@@ -120,6 +120,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     chunk_size: 1,
     external_data_threshold: 65536,
     enable_dce: true,
+    enable_opt: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -281,6 +282,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     chunk_size: 16,
     external_data_threshold: 8,
     enable_dce: true,
+    enable_opt: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -293,6 +295,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     chunk_size: 16,
     external_data_threshold: 64,
     enable_dce: true,
+    enable_opt: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -562,4 +565,167 @@ test "wasm threads (0xFE) atomics, shared memory, and arbitrary import origin me
   assert_true(funcs.contains("rt.mem.atomic_rmw32_cmpxchg_u("))
   assert_true(funcs.contains("rt.mem.atomic_wait64("))
   assert_true(funcs.contains("rt.mem.atomic_load_i64("))
+}
+
+///|
+test "opt: masked and guarded linear memory accesses elide mem_addr and BCE" {
+  // Module with 1 page (65536 bytes) of memory and 2 exported functions:
+  // f0(p0: i32) -> i32:
+  //   (p0 & 0x3F) -> load_i32(offset=16)  (max addr = 63 + 16 + 4 = 83 <= 65536)
+  // f1(p0: i32) -> i32:
+  //   block { if (p0 >=u 1000) br 0; return load_i32(p0, offset=8) }
+  //   return 0
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7F]
+  let func_sec = [2, 0, 0]
+  let mem_sec = [1, 0x00, 1] // min=1 page
+  let export_sec = [
+    2, 2, 0x66, 0x30, 0x00, 0, // "f0"
+     2, 0x66, 0x31, 0x00, 1, // "f1"
+  ]
+  // f0: local.get 0, i32.const 63, i32.and, i32.load align=2 offset=16, end
+  let f0 = [0, 0x20, 0, 0x41, 0x3F, 0x71, 0x28, 2, 16, 0x0B]
+  // f1: block(empty), local.get 0, i32.const 1000 (0xE8 0x07), i32.ge_u (0x4F), br_if 0,
+  //     local.get 0, i32.load align=2 offset=8, return, end, i32.const 0, end
+  let f1 = [
+    0, 0x02, 0x40, 0x20, 0, 0x41, 0xE8, 0x07, 0x4F, 0x0D, 0, 0x20, 0, 0x28, 2, 8,
+    0x0F, 0x0B, 0x41, 0, 0x0B,
+  ]
+  let code_sec : Array[Int32] = [2]
+  for body in [f0, f1] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+
+  // With opt enabled (default)
+  let out_opt = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/opt_mem"),
+  )
+  assert_eq(out_opt.stats.opt_mem_addr_elided, 2)
+  assert_eq(out_opt.stats.opt_mem_bce_elided, 2)
+  let funcs_opt = find_file(out_opt.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs_opt.contains("rt.mem.load_i32_unchecked("))
+  assert_true(!funcs_opt.contains("@rt.mem_addr("))
+
+  // With opt disabled (--no-opt)
+  let cfg_no_opt : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/no_opt_mem"),
+    enable_opt: false,
+  }
+  let out_no_opt = @wasm2moon.transpile(m, cfg_no_opt)
+  assert_eq(out_no_opt.stats.opt_mem_addr_elided, 0)
+  assert_eq(out_no_opt.stats.opt_mem_bce_elided, 0)
+  let funcs_no_opt = find_file(out_no_opt.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs_no_opt.contains("@rt.mem_addr("))
+  assert_true(!funcs_no_opt.contains("load_i32_unchecked"))
+}
+
+///|
+test "opt: div/rem trap elision and atomic alignment elision respect soundness" {
+  // f0(a: i32, b: i32) -> i32:
+  //   (a /s 7) + (a /u (b | 1))  -> both elided!
+  // f1(a: i32, b: i32) -> i32:
+  //   if (b != 0) { return a /s b } -> NOT elided because a could be INT_MIN and b could be -1!
+  //   return 0
+  // f2(p: i32) -> i32:
+  //   i32.atomic.load(((p & 0xFF) << 2) + 8) -> aligned (mask 3) & in-bounds (max 1020+8+4=1032 <= 65536)!
+  // f3(p: i32) -> i32:
+  //   i32.atomic.load(p + 1) -> NOT aligned, keeps atomic_load_i32
+  let type_sec = [
+    2, 0x60, 2, 0x7F, 0x7F, 1, 0x7F, // type 0: (i32, i32) -> i32
+     0x60, 1, 0x7F, 1, 0x7F, // type 1: (i32) -> i32
+  ]
+  let func_sec = [4, 0, 0, 1, 1]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [
+    4, 2, 0x66, 0x30, 0x00, 0, 2, 0x66, 0x31, 0x00, 1, 2, 0x66, 0x32, 0x00, 2, 2,
+    0x66, 0x33, 0x00, 3,
+  ]
+  // f0: (l0 /s 7) + (l0 /u (l1 | 1))
+  let f0 = [
+    0, 0x20, 0, 0x41, 7, 0x6D, 0x20, 0, 0x20, 1, 0x41, 1, 0x72, 0x6E, 0x6A, 0x0B,
+  ]
+  // f1: local.get 1, if(empty), local.get 0, local.get 1, i32.div_s, return, end, i32.const 0, end
+  let f1 = [
+    0, 0x20, 1, 0x04, 0x40, 0x20, 0, 0x20, 1, 0x6D, 0x0F, 0x0B, 0x41, 0, 0x0B,
+  ]
+  // f2: ((l0 & 63) << 2) -> i32.atomic.load align=2 offset=8
+  let f2 = [0, 0x20, 0, 0x41, 0x3F, 0x71, 0x41, 2, 0x74, 0xFE, 0x10, 2, 8, 0x0B]
+  // f3: l0 -> i32.atomic.load align=2 offset=1
+  let f3 = [0, 0x20, 0, 0xFE, 0x10, 2, 1, 0x0B]
+  let code_sec : Array[Int32] = [4]
+  for body in [f0, f1, f2, f3] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/opt_div_atomic"),
+  )
+  // f0 elides 2 div traps; f1 must NOT elide signed div
+  assert_eq(out.stats.opt_div_trap_elided, 2)
+  // f2 elides atomic align + mem_addr + BCE; f3 keeps atomic_load_i32
+  assert_eq(out.stats.opt_atomic_align_elided, 1)
+  assert_eq(out.stats.opt_mem_bce_elided, 1)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("@rt.i32_div_s(l_0, l_1)"))
+  assert_true(funcs.contains("rt.mem.load_i32_unchecked("))
+  assert_true(funcs.contains("rt.mem.atomic_load_i32(@rt.mem_addr(l_0, 1))"))
+}
+
+///|
+test "opt: loop-modified locals are soundly invalidated before loop body" {
+  // f0(n: i32) -> i32:
+  //   local l1 (init 0)
+  //   loop { l1 = l1 + 4; drop(load_i32(l1)); br_if(l1 <u n) }
+  // Because l1 is modified inside the loop, load_i32(l1) MUST NOT be BCE-elided!
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  // 1 extra i32 local (l_1, init 0)
+  let f0 = [
+    1, 1, 0x7F, 0x03, 0x40, 0x20, 1, 0x41, 4, 0x6A, 0x22, 1, 0x28, 2, 0, 0x1A, 0x20,
+    1, 0x20, 0, 0x49, 0x0D, 0, 0x0B, 0x20, 1, 0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/opt_loop"),
+  )
+  assert_eq(out.stats.opt_mem_bce_elided, 0)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(!funcs.contains("load_i32_unchecked"))
+  assert_true(funcs.contains("rt.mem.load_i32(l_1)"))
 }

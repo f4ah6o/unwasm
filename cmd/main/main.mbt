@@ -90,6 +90,9 @@ fn print_usage() -> Unit {
     "  --data-threshold <bytes>  External data.bin threshold (default: 65536)",
   )
   println("  --no-dce                  Disable dead code elimination")
+  println(
+    "  --no-opt                  Disable static range/alignment/BCE optimizations",
+  )
 }
 
 ///|
@@ -100,6 +103,7 @@ fn main {
   let mut chunk_size_opt : Int32? = None
   let mut external_data_threshold : Int32 = 65536
   let mut enable_dce = true
+  let mut enable_opt = true
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
 
@@ -129,6 +133,8 @@ fn main {
       external_data_threshold = parse_int_or(args[i], 65536)
     } else if a == "--no-dce" {
       enable_dce = false
+    } else if a == "--no-opt" {
+      enable_opt = false
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
@@ -193,6 +199,7 @@ fn main {
       chunk_size,
       external_data_threshold,
       enable_dce,
+      enable_opt,
       override_funcs,
       drop_overridden_bodies,
     }
@@ -218,7 +225,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided})",
     )
   } catch {
     e => println("error: \{e}")
