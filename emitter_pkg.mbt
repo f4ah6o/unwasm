@@ -1032,6 +1032,7 @@ pub fn transpile(
   files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
+  let opt_stats = OptStats::new()
   let num_live = plan.reachable_def_indices.length()
   let chunk_pkg_content = "import {\n  \"\{cfg.mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n"
   for c = 0; c < plan.num_chunks; c = c + 1 {
@@ -1046,7 +1047,7 @@ pub fn transpile(
     let sb = StringBuilder(capacity=4096)
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
-      sb.write_string(emit_defined_function(m, plan, def_i))
+      sb.write_string(emit_defined_function(m, plan, def_i, opt_stats))
     }
     files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
   }
@@ -1068,6 +1069,10 @@ pub fn transpile(
       num_chunks: plan.num_chunks,
       num_canonical_sigs: plan.canonical_sigs.length(),
       total_data_bytes: plan.total_data_bytes,
+      opt_mem_addr_elided: opt_stats.mem_addr_elided,
+      opt_mem_bce_elided: opt_stats.mem_bce_elided,
+      opt_div_trap_elided: opt_stats.div_trap_elided,
+      opt_atomic_align_elided: opt_stats.atomic_align_elided,
     },
   }
 }
