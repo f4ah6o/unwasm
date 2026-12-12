@@ -3,6 +3,7 @@ package "f4ah6o/wasm2moon/tools/verify_override"
 
 import {
   "f4ah6o/wasm2moon",
+  "moonbitlang/core/debug",
 }
 
 // Values
@@ -12,9 +13,11 @@ pub fn emit_smt2_spec(@wasm2moon.WasmModule, Int32, String) -> FormalResult
 
 pub fn format_override_signature(@wasm2moon.FuncType, String) -> String
 
-pub fn generate_diff_harness(TargetFuncInfo, OverrideSlot, String, Int32, UInt64, Int32) -> String
+pub fn generate_diff_harness(TargetFuncInfo, OverrideSlot, String, Int32, UInt64, Int32, arg_ranges? : Array[ArgRange]) -> String
 
 pub fn generate_verify_pkg(String) -> String
+
+pub fn parse_arg_range(String) -> ArgRange?
 
 pub fn parse_override_slot(String) -> OverrideSlot?
 
@@ -25,6 +28,14 @@ pub fn run_verify_bytes(Bytes, VerifyConfig, String?) -> VerifyOutcome
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ArgRange {
+  param_idx : Int32
+  min : Int64
+  max : Int64
+  step : Int64
+}
+
 pub(all) struct FormalResult {
   code : String
   fully_modeled : Bool
@@ -52,6 +63,7 @@ pub(all) struct VerifyConfig {
   num_cases : Int32
   seed : UInt64
   fuzz_mem_bytes : Int32
+  arg_ranges : Array[ArgRange]
   target : String
   emit_lean_path : String?
   emit_smt2_path : String?

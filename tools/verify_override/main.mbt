@@ -7,6 +7,7 @@ pub(all) struct VerifyConfig {
   num_cases : Int32
   seed : UInt64
   fuzz_mem_bytes : Int32
+  arg_ranges : Array[ArgRange]
   target : String // "native" | "js" | "both"
   emit_lean_path : String?
   emit_smt2_path : String?
@@ -46,30 +47,37 @@ fn print_usage() -> Unit {
   println("Usage: verify_override <input.wasm> --func <name> [options]")
   println("Options:")
   println(
-    "  --func <name>              Target Wasm function (export or name-section)",
+    "  --func <name>                        Target Wasm function (export or name-section)",
   )
   println(
-    "  --override-file <path.mbt> MoonBit file implementing the override function",
+    "  --override-file <path.mbt>           MoonBit file implementing the override function",
   )
   println(
-    "  --override-fn <name>       Override function name in file (default: override_impl)",
-  )
-  println("  --cases <n>                Differential test cases (default: 256)")
-  println(
-    "  --seed <n>                 Deterministic PRNG seed (default: 20261212)",
+    "  --override-fn <name>                 Override function name in file (default: override_impl)",
   )
   println(
-    "  --fuzz-mem <bytes>         Randomize first N bytes of linear memory per case (default: 0)",
-  )
-  println("  --target <native|js|both>  MoonBit test target (default: native)")
-  println(
-    "  --emit-lean <path.lean>    Export Tier 2 Lean 4 BitVec equivalence spec",
+    "  --cases <n>                          Differential test cases (default: 256)",
   )
   println(
-    "  --emit-smt2 <path.smt2>    Export Tier 2 SMT-LIB2 QF_BV equivalence spec",
+    "  --seed <n>                           Deterministic PRNG seed (default: 20261212)",
   )
   println(
-    "  --keep-dir <dir>           Keep generated verification workspace at <dir>",
+    "  --fuzz-mem <bytes>                   Randomize first N bytes of linear memory per case (default: 0)",
+  )
+  println(
+    "  --arg-range <idx>:<lo>..<hi>[:<step>] Constrain param <idx> to [lo, hi] with optional stride (repeatable)",
+  )
+  println(
+    "  --target <native|js|both>            MoonBit test target (default: native)",
+  )
+  println(
+    "  --emit-lean <path.lean>              Export Tier 2 Lean 4 BitVec equivalence spec",
+  )
+  println(
+    "  --emit-smt2 <path.smt2>              Export Tier 2 SMT-LIB2 QF_BV equivalence spec",
+  )
+  println(
+    "  --keep-dir <dir>                     Keep generated verification workspace at <dir>",
   )
 }
 
@@ -253,6 +261,7 @@ pub fn run_verify_bytes(
         cfg.num_cases,
         cfg.seed,
         cfg.fuzz_mem_bytes,
+        arg_ranges=cfg.arg_ranges,
       ),
     ),
   )
@@ -302,6 +311,7 @@ fn main {
   let mut num_cases = 256
   let mut seed : UInt64 = 20261212UL
   let mut fuzz_mem_bytes = 0
+  let arg_ranges : Array[ArgRange] = []
   let mut target = "native"
   let mut emit_lean_path : String? = None
   let mut emit_smt2_path : String? = None
@@ -331,6 +341,17 @@ fn main {
     } else if a == "--fuzz-mem" && i + 1 < args.length() {
       i += 1
       fuzz_mem_bytes = parse_int_or(args[i], 0)
+    } else if a == "--arg-range" && i + 1 < args.length() {
+      i += 1
+      match parse_arg_range(args[i]) {
+        Some(r) => arg_ranges.push(r)
+        None => {
+          println(
+            "error: invalid --arg-range '\{args[i]}' (expected <idx>:<lo>..<hi>[:<step>])",
+          )
+          @env.exit(1)
+        }
+      }
     } else if a == "--target" && i + 1 < args.length() {
       i += 1
       target = args[i]
@@ -378,6 +399,7 @@ fn main {
     num_cases,
     seed,
     fuzz_mem_bytes,
+    arg_ranges,
     target,
     emit_lean_path,
     emit_smt2_path,

@@ -14,6 +14,128 @@ pub(all) struct OverrideSlot {
 }
 
 ///|
+/// Inclusive domain constraint `[min, max]` with optional stride `step >= 1`
+/// for differential test generation of parameter `param_idx`.
+#derive(Debug, Eq)
+pub(all) struct ArgRange {
+  param_idx : Int32
+  min : Int64
+  max : Int64
+  step : Int64
+}
+
+///|
+fn parse_i64_strict(s : String) -> Int64? {
+  let chars = s.to_array()
+  if chars.length() == 0 {
+    return None
+  }
+  let mut idx = 0
+  let mut neg = false
+  if chars[0] == '-' {
+    neg = true
+    idx = 1
+  } else if chars[0] == '+' {
+    idx = 1
+  }
+  if idx >= chars.length() {
+    return None
+  }
+  let mut acc = 0L
+  while idx < chars.length() {
+    let ch = chars[idx]
+    if ch < '0' || ch > '9' {
+      return None
+    }
+    acc = acc * 10L + (ch.to_int() - '0'.to_int()).to_int64()
+    idx += 1
+  }
+  Some(if neg { -acc } else { acc })
+}
+
+///|
+/// Parse `<param_idx>:<min>..<max>[:<step>]` into an `ArgRange`.
+pub fn parse_arg_range(spec : String) -> ArgRange? {
+  let chars = spec.to_array()
+  let n = chars.length()
+  let mut colon1 = -1
+  for i = 0; i < n; i = i + 1 {
+    if chars[i] == ':' {
+      colon1 = i
+      break
+    }
+  }
+  if colon1 <= 0 {
+    return None
+  }
+  let idx_i64 = match parse_i64_strict(@common.slice_chars(chars, 0, colon1)) {
+    Some(v) => v
+    None => return None
+  }
+  if idx_i64 < 0L || idx_i64 > 2147483647L {
+    return None
+  }
+  let mut dots = -1
+  for i = colon1 + 1; i + 1 < n; i = i + 1 {
+    if chars[i] == '.' && chars[i + 1] == '.' {
+      dots = i
+      break
+    }
+  }
+  if dots <= colon1 + 1 {
+    return None
+  }
+  let min_val = match
+    parse_i64_strict(@common.slice_chars(chars, colon1 + 1, dots)) {
+    Some(v) => v
+    None => return None
+  }
+  let mut colon2 = -1
+  for i = dots + 2; i < n; i = i + 1 {
+    if chars[i] == ':' {
+      colon2 = i
+      break
+    }
+  }
+  let (max_str, step_str) = if colon2 == -1 {
+    (@common.slice_chars(chars, dots + 2, n), "1")
+  } else {
+    (
+      @common.slice_chars(chars, dots + 2, colon2),
+      @common.slice_chars(chars, colon2 + 1, n),
+    )
+  }
+  let max_val = match parse_i64_strict(max_str) {
+    Some(v) => v
+    None => return None
+  }
+  let step_val = match parse_i64_strict(step_str) {
+    Some(v) => v
+    None => return None
+  }
+  if min_val > max_val || step_val <= 0L {
+    return None
+  }
+  Some({
+    param_idx: idx_i64.to_int(),
+    min: min_val,
+    max: max_val,
+    step: step_val,
+  })
+}
+
+///|
+fn find_arg_range(ranges : Array[ArgRange], idx : Int32) -> ArgRange? {
+  let mut found : ArgRange? = None
+  for r in ranges {
+    if r.param_idx == idx {
+      found = Some(r)
+    }
+  }
+  found
+}
+
+///|
 fn count_imported_funcs(m : @w2m.WasmModule) -> Int32 {
   let mut n = 0
   for imp in m.imports {
@@ -165,13 +287,33 @@ fn emit_ret_eq_expr(
 }
 
 ///|
-fn emit_arg_gen(vt : @w2m.ValType, idx : Int32) -> String {
-  match vt {
-    I32 => "  let a_\{idx} = next_i32(rng, case_idx, \{idx})\n"
-    I64 => "  let a_\{idx} = next_i64(rng, case_idx, \{idx})\n"
-    F32 => "  let a_\{idx} = next_f32(rng, case_idx, \{idx})\n"
-    F64 => "  let a_\{idx} = next_f64(rng, case_idx, \{idx})\n"
-    _ => "  let a_\{idx} = next_i32(rng, case_idx, \{idx})\n"
+fn emit_arg_gen(
+  vt : @w2m.ValType,
+  idx : Int32,
+  arg_ranges : Array[ArgRange],
+) -> String {
+  match find_arg_range(arg_ranges, idx) {
+    Some(r) =>
+      match vt {
+        I32 =>
+          "  let a_\{idx} = next_i64_range(rng, case_idx, \{r.min}L, \{r.max}L, \{r.step}L).to_int()\n"
+        I64 =>
+          "  let a_\{idx} = next_i64_range(rng, case_idx, \{r.min}L, \{r.max}L, \{r.step}L)\n"
+        F32 =>
+          "  let a_\{idx} = Float::from_int(next_i64_range(rng, case_idx, \{r.min}L, \{r.max}L, \{r.step}L).to_int())\n"
+        F64 =>
+          "  let a_\{idx} = next_i64_range(rng, case_idx, \{r.min}L, \{r.max}L, \{r.step}L).to_double()\n"
+        _ =>
+          "  let a_\{idx} = next_i64_range(rng, case_idx, \{r.min}L, \{r.max}L, \{r.step}L).to_int()\n"
+      }
+    None =>
+      match vt {
+        I32 => "  let a_\{idx} = next_i32(rng, case_idx, \{idx})\n"
+        I64 => "  let a_\{idx} = next_i64(rng, case_idx, \{idx})\n"
+        F32 => "  let a_\{idx} = next_f32(rng, case_idx, \{idx})\n"
+        F64 => "  let a_\{idx} = next_f64(rng, case_idx, \{idx})\n"
+        _ => "  let a_\{idx} = next_i32(rng, case_idx, \{idx})\n"
+      }
   }
 }
 
@@ -184,6 +326,7 @@ pub fn generate_diff_harness(
   num_cases : Int32,
   seed : UInt64,
   fuzz_mem_bytes : Int32,
+  arg_ranges~ : Array[ArgRange] = [],
 ) -> String {
   let ft = info.func_type
   let sb = StringBuilder(capacity=4096)
@@ -236,6 +379,28 @@ pub fn generate_diff_harness(
       #|}
       #|
       #|///|
+      #|fn next_i64_range(
+      #|  rng : Rng,
+      #|  case_idx : Int,
+      #|  lo : Int64,
+      #|  hi : Int64,
+      #|  step : Int64,
+      #|) -> Int64 {
+      #|  let span = (hi - lo).reinterpret_as_uint64()
+      #|  let ustep = step.reinterpret_as_uint64()
+      #|  let max_k = span / ustep
+      #|  let k = match case_idx {
+      #|    0 => 0UL
+      #|    1 => max_k
+      #|    2 => if max_k > 0UL { 1UL } else { 0UL }
+      #|    3 => max_k >> 1
+      #|    4 => if max_k > 1UL { max_k - 1UL } else { max_k }
+      #|    _ => rng.next_u64() % (max_k + 1UL)
+      #|  }
+      #|  lo + (k * ustep).reinterpret_as_int64()
+      #|}
+      #|
+      #|///|
       #|fn next_f32(rng : Rng, case_idx : Int, param_idx : Int) -> Float {
       #|  let v = next_i32(rng, case_idx, param_idx)
       #|  Float::from_int(v)
@@ -274,7 +439,7 @@ pub fn generate_diff_harness(
     sb.write_string("    }\n")
   }
   for i = 0; i < ft.params.length(); i = i + 1 {
-    sb.write_string("  " + emit_arg_gen(ft.params[i], i))
+    sb.write_string("  " + emit_arg_gen(ft.params[i], i, arg_ranges))
   }
   let arg_names : Array[String] = []
   for i = 0; i < ft.params.length(); i = i + 1 {
@@ -321,7 +486,7 @@ pub fn generate_diff_harness(
 ///|
 /// Generate the `verify/moon.pkg` file for the differential harness workspace.
 pub fn generate_verify_pkg(mod_name : String) -> String {
-  "import {\n  \"\{mod_name}/boot\" @boot,\n  \"\{mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37-60\"\n"
+  "import {\n  \"\{mod_name}/boot\" @boot,\n  \"\{mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-29-37-60\"\n"
 }
 
 ///|
