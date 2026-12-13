@@ -225,7 +225,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided})",
     )
   } catch {
     e => println("error: \{e}")
