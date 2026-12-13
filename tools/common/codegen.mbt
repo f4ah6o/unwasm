@@ -89,10 +89,19 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     let name = slice_chars(chars, name_start, i)
     let params_start = i + 1
     i += 1
-    while i < n && chars[i] != ')' {
+    let mut depth = 0
+    while i < n {
+      if chars[i] == ')' {
+        if depth == 0 {
+          break
+        }
+        depth -= 1
+      } else if chars[i] == '(' {
+        depth += 1
+      }
       i += 1
     }
-    if i >= n || chars[i] != ')' {
+    if i >= n {
       continue
     }
     let params = slice_chars(chars, params_start, i)
@@ -135,7 +144,18 @@ pub fn extract_param_names(params : String) -> Array[String] {
   let mut i = 0
   while i < n {
     let start = i
-    while i < n && chars[i] != ',' {
+    let mut depth = 0
+    while i < n {
+      let ch = chars[i]
+      if ch == ',' && depth == 0 {
+        break
+      }
+      if ch == '(' {
+        depth += 1
+      }
+      if ch == ')' {
+        depth -= 1
+      }
       i += 1
     }
     let seg = trim_ascii(slice_chars(chars, start, i))

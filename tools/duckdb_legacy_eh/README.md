@@ -103,9 +103,10 @@ whole control. This is not a measurement of concurrent SQL threads.
 ### Official threads binary: source conversion and shared memory
 
 On main `0e06458` plus this branch, the pinned `duckdb-threads.wasm`
-passes source conversion: all 55,312 defined functions emit MoonBit into
-222 chunks. This is not a claim that the full Emscripten pthread engine
-has run SQL.
+passes source conversion and split JS linking: all 55,312 functions in
+222 chunks with 55,312 registrations. The unminified thread chunk files
+and index total 920,260,299 bytes. This is not a claim that the full
+Emscripten pthread engine has run SQL.
 
     bash tools/duckdb_legacy_eh/probe-threads.sh <wasm> <new-generated-dir>
     bash tools/duckdb_legacy_eh/simd/check.sh

@@ -191,3 +191,13 @@ test "split parser retains raising single and tuple functions" {
   assert_eq(funcs[2].ret_type, "(Int, Int64)")
   assert_false(funcs[2].raises)
 }
+
+///|
+test "split header preserves vector arguments represented by tuples" {
+  let header = "pub fn f_55101(rt : @rt.Runtime, p_0 : (Int64, Int64), p_1 : Int) -> (Int64, (Int64, Int64)) raise @rt.WasmException {"
+  let f = @common.parse_chunk_funcs(header)[0]
+  assert_eq(f.name, "f_55101")
+  assert_eq(f.ret_type, "(Int64, (Int64, Int64))")
+  assert_eq(f.raises, true)
+  assert_eq(@common.extract_param_names(f.params), ["rt", "p_0", "p_1"])
+}
