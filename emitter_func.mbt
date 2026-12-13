@@ -1677,6 +1677,23 @@ fn FuncEmitter::emit_instr(
       let (c, _, _, _, _, c_bool) = self.pop_slot_cond()
       let (v2, vt, f2, _, _) = self.pop_slot_full()
       let (v1, _, f1, _, _) = self.pop_slot_full()
+      // Wasm `select` evaluates v1, v2, then c eagerly.
+      // Materialize non-atomic operands so an unselected operand that may trap
+      // (OOB load, div-by-zero, overflow) is still evaluated in Wasm order.
+      let ev1 = if is_trivially_pure_atom(v1) {
+        v1
+      } else {
+        let name = self.next_label("sel1")
+        self.line("let \{name} = \{v1}")
+        name
+      }
+      let ev2 = if is_trivially_pure_atom(v2) {
+        v2
+      } else {
+        let name = self.next_label("sel2")
+        self.line("let \{name} = \{v2}")
+        name
+      }
       let cond_code = match c_bool {
         Some(b) => {
           self.opt_stats.b2i_elided += 1
@@ -1686,7 +1703,7 @@ fn FuncEmitter::emit_instr(
       }
       self.push_val_full(
         vt,
-        "(if \{cond_code} { \{v1} } else { \{v2} })",
+        "(if \{cond_code} { \{ev1} } else { \{ev2} })",
         f1.join(f2),
         None,
         None,
@@ -2872,4 +2889,70 @@ fn emit_defined_function(
   }
   out.write_string("}\n\n")
   out.to_string()
+}
+
+///|
+/// Returns true only when `expr` is a simple identifier or numeric literal
+/// that cannot trap or observe/mutate state.
+fn is_trivially_pure_atom(expr : String) -> Bool {
+  if expr.length() == 0 {
+    return false
+  }
+  let mut i = 0
+  let first = expr.get_char(0).unwrap()
+  if first == '-' {
+    if expr.length() == 1 {
+      return false
+    }
+    i = 1
+    while i < expr.length() {
+      let c = expr.get_char(i).unwrap()
+      let ok = (c >= '0' && c <= '9') ||
+        c == 'L' ||
+        c == 'F' ||
+        c == '.' ||
+        c == 'x' ||
+        (c >= 'a' && c <= 'f') ||
+        (c >= 'A' && c <= 'F')
+      if !ok {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  if first >= '0' && first <= '9' {
+    while i < expr.length() {
+      let c = expr.get_char(i).unwrap()
+      let ok = (c >= '0' && c <= '9') ||
+        c == 'L' ||
+        c == 'F' ||
+        c == '.' ||
+        c == 'x' ||
+        (c >= 'a' && c <= 'f') ||
+        (c >= 'A' && c <= 'F')
+      if !ok {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  if (first >= 'a' && first <= 'z') ||
+    (first >= 'A' && first <= 'Z') ||
+    first == '_' {
+    while i < expr.length() {
+      let c = expr.get_char(i).unwrap()
+      let ok = (c >= 'a' && c <= 'z') ||
+        (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') ||
+        c == '_'
+      if !ok {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  false
 }

@@ -1054,3 +1054,44 @@ test "opt: SCC locality chunk packing co-locates mutually calling funcs and emit
   assert_true(meta.contains("\"callGraph\":"))
   assert_true(meta.contains("\"addressTakenBySig\":"))
 }
+
+///|
+test "select eagerly materializes potentially trapping unselected operands" {
+  // (func (param i32 i32 i32) (result i32)
+  //   (select (local.get 0) (i32.div_s (i32.const 1) (local.get 1)) (local.get 2)))
+  let wm : @wasm2moon.WasmModule = {
+    types: [{ params: [I32, I32, I32], results: [I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    exports: [{ name: "sel_div", kind: Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          I32Const(1),
+          LocalGet(1),
+          I32DivS,
+          LocalGet(2),
+          Select(None),
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out = @wasm2moon.transpile(
+    wm,
+    @wasm2moon.TranspileConfig::default("t/sel"),
+  )
+  let c0 = find_file(out.files, "c0/c0.mbt").unwrap()
+  // The div_s expression must be materialized before the `if` branch.
+  assert_true(c0.contains("let sel2_"))
+  assert_true(c0.contains("i32_div_s"))
+}
