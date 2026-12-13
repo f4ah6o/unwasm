@@ -76,6 +76,14 @@ jobs:
         run: |
           moon test --target all --release
 
+      - name: moonc roundtrip smoke (js + native + wasm)
+        if: runner.os == 'Linux'
+        run: |
+          RUN_DIR="$(mktemp -d)"
+          moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine --out "$RUN_DIR/smoke"
+          moon run tools/roundtrip --target native -- --replay "$RUN_DIR/smoke/sample_case.json" --out "$RUN_DIR/replay"
+          rm -rf "$RUN_DIR"
+
   spec-conformance:
     name: spec conformance (js + native ratchet)
     runs-on: ubuntu-latest
