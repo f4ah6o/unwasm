@@ -1,0 +1,348 @@
+///|
+/// Independent WebAssembly reference oracle CLI powered by `moonbitlang/wasm5`
+/// (pinned at v0.1.1 / 1be897d99a4f71c0027eb809883bcf6182076dae).
+///
+/// Built in an isolated checkout of `moonbitlang/wasm5` via
+/// `tools/wasm5_oracle/build.sh` so the product `f4ah6o/wasm2moon` module has
+/// zero dependency on any Wasm VM. Imports only the public `"moonbitlang/wasm5"`
+/// package (no `internal/*` imports).
+
+///|
+fn parse_hex_u64(hex : String) -> Result[UInt64, String] {
+  let s = if hex.has_prefix("0x") || hex.has_prefix("0X") {
+    hex.unsafe_substring(start=2, end=hex.length())
+  } else {
+    hex
+  }
+  if s.length() == 0 || s.length() > 16 {
+    return Err("invalid hex u64 length: \{hex}")
+  }
+  let mut acc = 0UL
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s.get_char(i).unwrap()
+    let d : UInt64 = if ch >= '0' && ch <= '9' {
+      (ch.to_int() - '0'.to_int()).to_uint64()
+    } else if ch >= 'a' && ch <= 'f' {
+      (ch.to_int() - 'a'.to_int() + 10).to_uint64()
+    } else if ch >= 'A' && ch <= 'F' {
+      (ch.to_int() - 'A'.to_int() + 10).to_uint64()
+    } else {
+      return Err("invalid hex digit in \{hex}")
+    }
+    acc = (acc << 4) | d
+  }
+  Ok(acc)
+}
+
+///|
+fn format_hex_u32(u : UInt32) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder()
+  sb.write_string("i32:0x")
+  for shift = 28; shift >= 0; shift = shift - 4 {
+    let nib = ((u >> shift) & 0xFU).reinterpret_as_int()
+    sb.write_char(hex[nib].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+fn format_hex_u64(u : UInt64) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder()
+  sb.write_string("i64:0x")
+  for shift = 60; shift >= 0; shift = shift - 4 {
+    let nib = ((u >> shift) & 0xFUL).to_int()
+    sb.write_char(hex[nib].to_int().unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+fn parse_arg_spec(spec : String) -> Result[@wasm5.Value, String] {
+  if spec.has_prefix("i32:") {
+    let rest = spec.unsafe_substring(start=4, end=spec.length())
+    match parse_hex_u64(rest) {
+      Ok(v) => Ok(@wasm5.Value::I32((v & 0xFFFFFFFFUL).to_uint()))
+      Err(e) => Err(e)
+    }
+  } else if spec.has_prefix("i64:") {
+    let rest = spec.unsafe_substring(start=4, end=spec.length())
+    match parse_hex_u64(rest) {
+      Ok(v) => Ok(@wasm5.Value::I64(v))
+      Err(e) => Err(e)
+    }
+  } else {
+    Err("unsupported arg spec: \{spec}")
+  }
+}
+
+///|
+fn classify_runtime_error(err : @wasm5.RuntimeError) -> String {
+  match err {
+    DivisionByZero => "trap:divide_by_zero"
+    IntegerOverflow => "trap:integer_overflow"
+    MemoryOutOfBounds => "trap:out_of_bounds"
+    TableOutOfBounds => "trap:table_out_of_bounds"
+    Unreachable => "trap:unreachable"
+    InvalidType(_) => "trap:indirect_call_type_mismatch"
+    StackOverflow => "trap:call_stack_exhausted"
+    FunctionNotFound(msg) => "harness_error:func_not_found:\{msg}"
+    FunctionNotCompiled(msg) => "harness_error:func_not_compiled:\{msg}"
+    UnsupportedInitExpression(msg) => "unsupported:init_expr:\{msg}"
+  }
+}
+
+///|
+fn format_value(v : @wasm5.Value) -> String {
+  match v {
+    I32(u) => format_hex_u32(u)
+    I64(u) => format_hex_u64(u)
+    F32(f) => format_hex_u32(f.reinterpret_as_uint())
+    F64(d) => format_hex_u64(d.reinterpret_as_uint64())
+    _ => "unsupported:ref_value"
+  }
+}
+
+///|
+fn eval_wasm5_single(
+  wasm_bytes : Bytes,
+  export_name : String,
+  calls : Int,
+  args : Array[@wasm5.Value],
+  with_host_ping : Bool,
+) -> (String, String, Int) {
+  let mod_ = @wasm5.parse(wasm_bytes) catch {
+    _ => return ("harness_error", "parse_error", 0)
+  }
+  let host_calls = Ref(0)
+  let imports = if with_host_ping {
+    @wasm5.Imports::new().func(
+      "env",
+      "ping",
+      @wasm5.HostFunc::new(fn(_a) {
+        host_calls.val = host_calls.val + 1
+        [@wasm5.Value::I32(1U)]
+      }),
+    )
+  } else {
+    @wasm5.Imports::new()
+  }
+  let inst = @wasm5.Instance::new(mod_, imports) catch {
+    e => {
+      let cls = classify_runtime_error(e)
+      let st = if cls.has_prefix("trap:") { "trap" } else { "harness_error" }
+      return (st, cls, host_calls.val)
+    }
+  }
+  inst.run_start() catch {
+    e => {
+      let cls = classify_runtime_error(e)
+      let st = if cls.has_prefix("trap:") { "trap" } else { "harness_error" }
+      return (st, cls, host_calls.val)
+    }
+  }
+  let f = match inst.get_func(export_name) {
+    Some(func) => func
+    None =>
+      return (
+        "harness_error",
+        "export_not_found:\{export_name}",
+        host_calls.val,
+      )
+  }
+  let vals : Array[String] = []
+  for i = 0; i < calls; i = i + 1 {
+    let res = f.call(args) catch {
+      e => {
+        let cls = classify_runtime_error(e)
+        let st = if cls.has_prefix("trap:") { "trap" } else { "harness_error" }
+        return (st, cls, host_calls.val)
+      }
+    }
+    if res.length() == 0 {
+      vals.push("void")
+    } else if res.length() == 1 {
+      vals.push(format_value(res[0]))
+    } else {
+      let sb = StringBuilder()
+      for j = 0; j < res.length(); j = j + 1 {
+        if j > 0 {
+          sb.write_char(';')
+        }
+        sb.write_string(format_value(res[j]))
+      }
+      vals.push(sb.to_string())
+    }
+  }
+  let sb = StringBuilder()
+  for i = 0; i < vals.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    sb.write_string(vals[i])
+  }
+  ("ok", sb.to_string(), host_calls.val)
+}
+
+///|
+fn json_result_obj(status : String, value : String, host_calls : Int) -> Json {
+  Json::object({
+    "status": Json::string(status),
+    "value": Json::string(value),
+    "host_calls": Json::number(host_calls.to_double()),
+  })
+}
+
+///|
+fn run_batch(wasm_bytes : Bytes, spec_json_str : String) -> Result[String, String] {
+  let j = @json.parse(spec_json_str) catch {
+    e => return Err("batch spec json parse error: \{e}")
+  }
+  let items = match j {
+    Array(arr) => arr
+    _ => return Err("batch spec must be JSON array")
+  }
+  let mod_ = @wasm5.parse(wasm_bytes) catch {
+    _ => return Err("wasm5 parse error")
+  }
+  let inst = @wasm5.Instance::new(mod_, @wasm5.Imports::new()) catch {
+    e => return Err("wasm5 instantiate error: \{e}")
+  }
+  inst.run_start() catch {
+    e => return Err("wasm5 start error: \{e}")
+  }
+  let out : Array[Json] = []
+  for item in items {
+    match item {
+      Object(obj) => {
+        let exp_name = match obj.get("export") {
+          Some(String(s)) => s
+          _ => return Err("missing export in batch item")
+        }
+        let args_arr : Array[@wasm5.Value] = []
+        match obj.get("args") {
+          Some(Array(a)) =>
+            for elem in a {
+              match elem {
+                String(spec) =>
+                  match parse_arg_spec(spec) {
+                    Ok(v) => args_arr.push(v)
+                    Err(e) => return Err(e)
+                  }
+                _ => return Err("arg spec must be string")
+              }
+            }
+          _ => ()
+        }
+        match inst.get_func(exp_name) {
+          None =>
+            out.push(
+              json_result_obj(
+                "harness_error",
+                "export_not_found:\{exp_name}",
+                0,
+              ),
+            )
+          Some(f) => {
+            let res = f.call(args_arr) catch {
+              e => {
+                let cls = classify_runtime_error(e)
+                let st = if cls.has_prefix("trap:") {
+                  "trap"
+                } else {
+                  "harness_error"
+                }
+                out.push(json_result_obj(st, cls, 0))
+                continue
+              }
+            }
+            let val = if res.length() == 1 {
+              format_value(res[0])
+            } else {
+              "void"
+            }
+            out.push(json_result_obj("ok", val, 0))
+          }
+        }
+      }
+      _ => return Err("batch item must be object")
+    }
+  }
+  Ok(Json::array(out).stringify())
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() < 4 {
+    println(
+      "Usage: wasm5_oracle <wasm_path> (--batch <spec.json> | <export> <calls> [--host-ping] [arg ...])",
+    )
+    abort("invalid arguments")
+  }
+  let wasm_path = args[1]
+  let wasm_bytes = @fs.read_file_to_bytes(wasm_path) catch {
+    _ => abort("failed to read wasm file \{wasm_path}")
+  }
+  if args[2] == "--batch" {
+    let spec_path = args[3]
+    let spec_txt = @fs.read_file_to_string(spec_path) catch {
+      _ => abort("failed to read batch spec \{spec_path}")
+    }
+    match run_batch(wasm_bytes, spec_txt) {
+      Ok(js) => println(js)
+      Err(e) => abort(e)
+    }
+    return
+  }
+  let export_name = args[2]
+  let calls = @string.parse_int(args[3]) catch {
+    _ => abort("invalid calls count: \{args[3]}")
+  }
+  let mut with_host_ping = false
+  let call_args : Array[@wasm5.Value] = []
+  let mut i = 4
+  while i < args.length() {
+    if args[i] == "--host-ping" {
+      with_host_ping = true
+    } else {
+      match parse_arg_spec(args[i]) {
+        Ok(v) => call_args.push(v)
+        Err(e) => abort(e)
+      }
+    }
+    i += 1
+  }
+  let (st, val, hc) = eval_wasm5_single(
+    wasm_bytes,
+    export_name,
+    calls,
+    call_args,
+    with_host_ping,
+  )
+  println(json_result_obj(st, val, hc).stringify())
+}
+
+///|
+test "wasm5 start function executes exactly once" {
+  // (module
+  //   (global (mut i32) (i32.const 0))
+  //   (func $start (global.set 0 (i32.add (global.get 0) (i32.const 1))))
+  //   (func (export "f") (result i32) (global.get 0))
+  //   (start $start))
+  let bytes : Bytes = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
+    0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7f, // types: ()->(), ()->i32
+    0x03, 0x03, 0x02, 0x00, 0x01, // funcs: 0=type0, 1=type1
+    0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b, // global 0: mut i32 = 0
+    0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x01, // export "f" func 1
+    0x08, 0x01, 0x00, // start func 0
+    0x0a, 0x0f, 0x02, // code section, 2 bodies
+    0x08, 0x00, 0x23, 0x00, 0x41, 0x01, 0x6a, 0x24, 0x00, 0x0b, // $start: g0 = g0 + 1
+    0x04, 0x00, 0x23, 0x00, 0x0b, // f: global.get 0
+  ]
+  let (st, val, _) = eval_wasm5_single(bytes, "f", 1, [], false)
+  assert_eq(st, "ok")
+  assert_eq(val, "i32:0x00000001")
+}
