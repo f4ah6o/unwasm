@@ -541,9 +541,7 @@ fn Reader::read_instrs(
       0xFD => {
         let offset = self.pos - 1
         let sub = self.read_u32()
-        raise DecodeError(
-          "unsupported SIMD (0xFD sub-opcode \{sub}) at byte \{offset}",
-        )
+        self.read_simd(sub, offset)
       }
       0xFE => {
         let sub = self.read_u32()

@@ -197,6 +197,15 @@ pub(all) enum Instr {
   MemoryCopy(Int32, Int32) // dst, src
   MemoryFill(Int32)
 
+  // Fixed-width SIMD. The two halves are little-endian i64 bit patterns.
+  V128Const(Int64, Int64)
+  V128Load(MemArg)
+  V128Store(MemArg)
+  SimdMem(Int32, MemArg, Int32)
+  SimdShuffle(Int64, Int64)
+  SimdLane(Int32, Int32)
+  SimdOp(Int32)
+
   // Constants
   I32Const(Int32)
   I64Const(Int64)

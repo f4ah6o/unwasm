@@ -5,6 +5,7 @@ pub(all) struct TranspileConfig {
   external_data_threshold : Int32 // bytes; if total data > threshold, emit data.bin
   enable_dce : Bool
   enable_opt : Bool
+  enable_recover : Bool
   override_funcs : Array[String]
   drop_overridden_bodies : Bool
 }
@@ -17,6 +18,7 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     external_data_threshold: 65536,
     enable_dce: true,
     enable_opt: true,
+    enable_recover: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -51,6 +53,14 @@ pub(all) struct TranspileStats {
   opt_atomic_align_elided : Int32
   opt_b2i_elided : Int32
   opt_stack_flushes_elided : Int32
+  opt_recover_r01_applied : Int32
+  opt_recover_r02_applied : Int32
+  opt_recover_r03_applied : Int32
+  opt_recover_r04_applied : Int32
+  opt_recover_r05_applied : Int32
+  opt_recover_if_expr_applied : Int32
+  opt_recover_candidates : Int32
+  opt_recover_rejected : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
 }
@@ -63,7 +73,7 @@ fn valtype_to_mbt(vt : ValType) -> String {
     F32 => "Float"
     F64 => "Double"
     FuncRef | ExternRef => "Int"
-    V128 => "Int"
+    V128 => "(Int64, Int64)"
   }
 }
 
@@ -75,7 +85,7 @@ fn valtype_zero(vt : ValType) -> String {
     F32 => "0.0F"
     F64 => "0.0"
     FuncRef | ExternRef => "-1"
-    V128 => "0"
+    V128 => "(0L, 0L)"
   }
 }
 
@@ -225,7 +235,7 @@ fn sanitize_ident(s : String) -> String {
 }
 
 ///|
-fn emit_rt_memory() -> String {
+fn emit_rt_memory_common() -> String {
   (
     #|///|
     #|pub(all) struct Memory {
@@ -233,12 +243,6 @@ fn emit_rt_memory() -> String {
     #|  mut pages : Int
     #|  mut byte_len : Int
     #|  max_pages : Int
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::new(min_pages : Int, max_pages : Int) -> Memory {
-    #|  let size = min_pages * 65536
-    #|  { data: FixedArray::make(size, b'\x00'), pages: min_pages, byte_len: size, max_pages }
     #|}
     #|
     #|///|
@@ -253,30 +257,6 @@ fn emit_rt_memory() -> String {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  sum.to_int()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::grow(self : Memory, delta : Int) -> Int {
-    #|  let old_pages = self.pages
-    #|  let d = delta.reinterpret_as_uint().to_uint64()
-    #|  let new_pages_u = old_pages.to_uint64() + d
-    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 65536UL {
-    #|    return -1
-    #|  }
-    #|  let new_pages = new_pages_u.to_int()
-    #|  if delta == 0 {
-    #|    return old_pages
-    #|  }
-    #|  let new_len = new_pages * 65536
-    #|  let new_data = FixedArray::make(new_len, b'\x00')
-    #|  let old_len = self.byte_len
-    #|  if old_len > 0 {
-    #|    self.data.blit_to(new_data, len=old_len)
-    #|  }
-    #|  self.data = new_data
-    #|  self.pages = new_pages
-    #|  self.byte_len = new_len
-    #|  old_pages
     #|}
     #|
     #|///|
@@ -593,6 +573,48 @@ fn emit_rt_memory() -> String {
     #|  self.store_i64(addr, val.reinterpret_as_int64())
     #|}
     #|
+  )
+}
+
+///|
+fn emit_rt_memory_alloc() -> String {
+  (
+    #|///|
+    #|pub fn Memory::new(min_pages : Int, max_pages : Int) -> Memory {
+    #|  let size = min_pages * 65536
+    #|  { data: FixedArray::make(size, b'\x00'), pages: min_pages, byte_len: size, max_pages }
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::grow(self : Memory, delta : Int) -> Int {
+    #|  let old_pages = self.pages
+    #|  let d = delta.reinterpret_as_uint().to_uint64()
+    #|  let new_pages_u = old_pages.to_uint64() + d
+    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 65536UL {
+    #|    return -1
+    #|  }
+    #|  let new_pages = new_pages_u.to_int()
+    #|  if delta == 0 {
+    #|    return old_pages
+    #|  }
+    #|  let new_len = new_pages * 65536
+    #|  let new_data = FixedArray::make(new_len, b'\x00')
+    #|  let old_len = self.byte_len
+    #|  if old_len > 0 {
+    #|    self.data.blit_to(new_data, len=old_len)
+    #|  }
+    #|  self.data = new_data
+    #|  self.pages = new_pages
+    #|  self.byte_len = new_len
+    #|  old_pages
+    #|}
+    #|
+  )
+}
+
+///|
+fn emit_rt_memory_atomics_scalar() -> String {
+  (
     #|///|
     #|fn check_atomic_align(addr : Int, mask : Int) -> Unit {
     #|  if (addr & mask) != 0 {
@@ -1006,6 +1028,13 @@ fn emit_rt_memory() -> String {
     #|}
     #|
   )
+}
+
+///|
+fn emit_rt_memory() -> String {
+  emit_rt_memory_common() +
+  emit_rt_memory_alloc() +
+  emit_rt_memory_atomics_scalar()
 }
 
 ///|

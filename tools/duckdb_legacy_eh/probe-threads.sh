@@ -37,5 +37,5 @@ echo "Official threads Wasm validation: PASS"
 cd "$root"
 moon build --target native cmd/main
 ulimit -s 65536
-# Preserve converter failure as the probe exit status. This is not a runtime test.
+# Propagate the converter status. This is a source-generation test, not a runtime test.
 exec _build/native/debug/build/cmd/main/main.exe "$input" "$output" audit/duckdb_threads --no-opt

@@ -11,6 +11,7 @@ fn eval_const_expr_mbt(expr : Array[Instr], vt : ValType) -> String {
   match expr {
     [I32Const(v)] => v.to_string()
     [I64Const(v)] => v.to_string() + "L"
+    [V128Const(lo, hi)] => simd_literal(lo, hi)
     [F32Const(v)] => "Float::reinterpret_from_int(\{v.reinterpret_as_int()})"
     [F64Const(v)] => "(\{v.reinterpret_as_int64()}L).reinterpret_as_double()"
     [RefNull(_)] => "-1"
@@ -571,8 +572,12 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  }\n")
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     match plan.global_types[i] {
-      I32 | FuncRef | ExternRef | V128 =>
+      I32 | FuncRef | ExternRef =>
         sb.write_string("  snap_push_i32(out, self.g_\{i})\n")
+      V128 =>
+        sb.write_string(
+          "  snap_push_i64(out, self.g_\{i}.0)\n  snap_push_i64(out, self.g_\{i}.1)\n",
+        )
       I64 => sb.write_string("  snap_push_i64(out, self.g_\{i})\n")
       F32 =>
         sb.write_string(
@@ -682,7 +687,11 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  }\n")
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     match plan.global_types[i] {
-      I32 | FuncRef | ExternRef | V128 =>
+      V128 =>
+        sb.write_string(
+          "  let lo_\{i} = match snap_read_i64(raw, pos) { Some(v) => v; None => return None }\n  let hi_\{i} = match snap_read_i64(raw, pos) { Some(v) => v; None => return None }\n  let g_\{i} = (lo_\{i}, hi_\{i})\n",
+        )
+      I32 | FuncRef | ExternRef =>
         sb.write_string(
           "  let g_\{i} = match snap_read_i32(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
         )
@@ -1285,6 +1294,12 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
     let val_json = match g.init {
       [I32Const(v)] => v.to_string()
       [I64Const(v)] => json_escape_str(v.to_string() + "n")
+      [V128Const(lo, hi)] =>
+        "[" +
+        json_escape_str(lo.to_string() + "n") +
+        "," +
+        json_escape_str(hi.to_string() + "n") +
+        "]"
       [F32Const(v)] =>
         json_escape_str("f32:" + v.reinterpret_as_int().to_string())
       [F64Const(v)] =>
@@ -1486,8 +1501,27 @@ pub fn transpile(
   files.push({ path: "moon.mod", content: moon_mod, })
 
   // rt/ package
-  files.push({ path: "rt/moon.pkg", content: "\n", })
-  files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+  if plan.mem_shared {
+    files.push({ path: "rt/moon.pkg", content: emit_rt_shared_memory_pkg(), })
+    files.push({ path: "rt/memory.mbt", content: emit_rt_memory_common(), })
+    files.push({
+      path: "rt/memory_shared_js.mbt",
+      content: emit_rt_shared_memory_js(),
+    })
+    files.push({
+      path: "rt/memory_shared_unsupported.mbt",
+      content: emit_rt_shared_memory_unsupported(),
+    })
+  } else {
+    files.push({ path: "rt/moon.pkg", content: "\n", })
+    files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+  }
+  if module_has_simd(m) {
+    files.push({
+      path: "rt/simd.mbt",
+      content: emit_rt_simd() + emit_rt_simd_numeric(),
+    })
+  }
   files.push({ path: "rt/ops.mbt", content: emit_rt_ops(), })
   files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
@@ -1537,6 +1571,14 @@ pub fn transpile(
       opt_atomic_align_elided: opt_stats.atomic_align_elided,
       opt_b2i_elided: opt_stats.b2i_elided,
       opt_stack_flushes_elided: opt_stats.stack_flushes_elided,
+      opt_recover_r01_applied: opt_stats.recover_r01_applied,
+      opt_recover_r02_applied: opt_stats.recover_r02_applied,
+      opt_recover_r03_applied: opt_stats.recover_r03_applied,
+      opt_recover_r04_applied: opt_stats.recover_r04_applied,
+      opt_recover_r05_applied: opt_stats.recover_r05_applied,
+      opt_recover_if_expr_applied: opt_stats.recover_if_expr_applied,
+      opt_recover_candidates: opt_stats.recover_candidates,
+      opt_recover_rejected: opt_stats.recover_rejected,
       direct_intra_chunk_calls: opt_stats.direct_intra_chunk_calls,
       indirect_cross_chunk_calls: opt_stats.indirect_cross_chunk_calls,
     },

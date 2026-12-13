@@ -100,26 +100,29 @@ The official threads positive control passed the four SQL checks and the
 eight pthread Workers and dispatched five pthread entries during the
 whole control. This is not a measurement of concurrent SQL threads.
 
-### Official threads binary: compiler gate
+### Official threads binary: source conversion and shared memory
 
-After extracting `dist/duckdb-threads.wasm` from the same pinned npm tarball,
-run `bash tools/duckdb_legacy_eh/probe-threads.sh <wasm> <new-generated-dir>`
-with wasm-tools 1.264.0. The probe validates the pinned binary, inventories
-instructions, and reports the converter's exact exit status. It does not
-instantiate the module, run SQL, or test the pthread host.
+On main `0e06458` plus this branch, the pinned `duckdb-threads.wasm`
+passes source conversion: all 55,312 defined functions emit MoonBit into
+222 chunks. This is not a claim that the full Emscripten pthread engine
+has run SQL.
 
-At the tested baseline the binary contains 100,805 SIMD instructions (162
-distinct opcodes) and 50,090 atomic instructions (39 distinct opcodes). The
-converter rejects the first SIMD operation, `v128.const`, at byte 6,152,697.
-Implementing just the SIMD decoder is insufficient: the current emitter's
-`V128` type and operand slots are 32-bit placeholders. The binary also imports
-`env.memory` (shared, 256 initial and 65,536 maximum 64 KiB pages) and has a
-start function. Browser pthread workers need to reuse that memory while
-keeping instance-local globals/table state and running initialization in the
-correct order. The single-thread bridge is intentionally not a fallback for
-these semantics.
+    bash tools/duckdb_legacy_eh/probe-threads.sh <wasm> <new-generated-dir>
+    bash tools/duckdb_legacy_eh/simd/check.sh
+    bash tools/check_shared_atomics/check.sh
 
-The current generated memory helpers implement only single-agent atomic
-emulation: wait ignores its timeout and notify wakes no other agent. Passing
-a SharedArrayBuffer to that helper is not enough. A true threaded lane needs
-real atomic load/store/RMW/wait/notify against the same imported memory.
+The probe validates the SHA-pinned Wasm and inventories its instructions.
+All 162 distinct fixed-width SIMD opcodes present in the binary are lowered
+with scalar MoonBit over two little-endian i64 halves. The SIMD fixture
+checks 313 scalar results on both generated JS and Native against the same
+Wasm running on V8. This is the pinned profile, not all of Wasm SIMD or
+relaxed SIMD. Unsupported instructions still report the exact opcode and
+byte offset.
+
+The JS shared-memory target performs actual load/store/RMW/wait/notify via
+`Atomics` on a shared `WebAssembly.Memory`. The standalone fixture exercises
+original, generated and mixed pairs of real Workers, and checks memory
+growth and traps. The Native target refuses shared execution instead of
+emulating synchronization. For the official DuckDB threads workload, the
+browser host still must pass through the imported memory and perform its
+per-worker start and TLS initialization before SQL.
