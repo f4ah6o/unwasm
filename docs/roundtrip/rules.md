@@ -34,10 +34,22 @@
 # 評価順序・trap・local.tee 回帰（9ケース × 3モード × 3ターゲット = 81セル）
 moon run tools/eval_order_regression --target native
 
-# moonc 往復検証
+# 独立 wasm5 オラクル（moonbitlang/wasm5@0.1.1 / 1be897d9 固定、製品依存から分離）のビルド
 RUN_DIR="$(mktemp -d)"
-moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine --out "$RUN_DIR/smoke"
+bash tools/wasm5_oracle/build.sh "$RUN_DIR/wasm5_oracle.exe"
+export W2M_WASM5_ORACLE="$RUN_DIR/wasm5_oracle.exe"
+
+# moonc 往復検証（smoke: 基本12関数 + 16ユニーク式木 × 16入力 + 手書き12ケース = 460入力 × 9セル = 4,140セル）
+moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine,wasm5 --out "$RUN_DIR/smoke"
+
+# 保存ケースの独立再実行（SHA-256 検証・オラクル再実行・変換/再ビルド/再実行）
 moon run tools/roundtrip --target native -- --replay "$RUN_DIR/smoke/sample_case.json" --out "$RUN_DIR/replay"
+
+# CLI 負例・wasm5 単独/利用不能検証・条件付き 1bit 故障縮小と前後 replay
+bash tools/roundtrip/verify_cli_negative_and_shrink.sh "$RUN_DIR/smoke"
+
+# full スイート（基本12関数 + 128ユニーク式木 × 16入力 + 手書き12ケース = 2,252入力 × 9セル = 20,268セル）
+moon run tools/roundtrip --target native -- --suite full --targets js,native,wasm --modes off,prior,recover --oracle engine,wasm5 --out "$RUN_DIR/full"
 ```
 
 無効化方法: CLI で `--no-recover`、API で `TranspileConfig { ..TranspileConfig::default(name), enable_recover: false }` を指定する。`--no-opt` は常に `enable_recover` も無効化する。
