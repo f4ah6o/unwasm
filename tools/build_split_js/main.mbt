@@ -74,7 +74,9 @@ fn main {
 
   // Step 1: Build missing/stale JS .core files
   let t0 = @sys.now_ms()
-  let rt_core = @common.path_join(proj_dir, "_build/js/debug/build/rt/rt.core")
+  let rt_core = @common.path_join(
+    proj_dir, "_build/js/release/build/rt/rt.core",
+  )
   let stale_pkgs : Array[String] = []
   if !@sys.is_file(rt_core) {
     stale_pkgs.push("rt")
@@ -82,7 +84,7 @@ fn main {
   for c in chunks {
     let c_core = @common.path_join(
       proj_dir,
-      "_build/js/debug/build/\{c}/\{c}.core",
+      "_build/js/release/build/\{c}/\{c}.core",
     )
     let c_src = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
@@ -93,7 +95,9 @@ fn main {
     println(
       "[split-js] Building \{stale_pkgs.length()} missing/stale JS .core files...",
     )
-    let build_cmd : Array[String] = ["moon", "build", "--target", "js"]
+    let build_cmd : Array[String] = [
+      "moon", "build", "--target", "js", "--release",
+    ]
     for p in stale_pkgs {
       build_cmd.push(p)
     }
@@ -120,7 +124,7 @@ fn main {
     }
     let chunk_core = @common.path_join(
       proj_dir,
-      "_build/js/debug/build/\{c}/\{c}.core",
+      "_build/js/release/build/\{c}/\{c}.core",
     )
     let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
     if @sys.is_file(mjs_path) &&

@@ -277,11 +277,33 @@ fn build_module_plan(
       })
     }
   }
+  if canonical_sigs.length() >= 1024 {
+    raise TranspileError(
+      "too many canonical signatures (\{canonical_sigs.length()} >= 1024) for func_packed",
+    )
+  }
+  for sid = 0; sid < sig_counts.length(); sid = sid + 1 {
+    if sig_counts[sid] >= 1048576 {
+      raise TranspileError(
+        "too many functions in signature \{sid} (\{sig_counts[sid]} >= 1048576) for func_packed",
+      )
+    }
+  }
+
   let num_live = reachable_def_indices.length()
   let num_chunks = if num_live == 0 {
     0
   } else {
     (num_live + chunk_size - 1) / chunk_size
+  }
+
+  // Deterministic Tarjan SCC + weighted call-graph locality chunk packing
+  let packed_reachable_def_indices = if num_chunks > 1 {
+    pack_chunks_by_locality(
+      m, reachable_def_indices, num_imported_funcs, num_defined, chunk_size, funcs,
+    )
+  } else {
+    reachable_def_indices
   }
 
   let mut total_data_bytes = 0
@@ -296,7 +318,7 @@ fn build_module_plan(
     num_chunks,
     num_dropped_funcs,
     num_overridden_funcs,
-    reachable_def_indices,
+    reachable_def_indices: packed_reachable_def_indices,
     canonical_sigs,
     type_to_sig,
     sig_counts,
@@ -314,6 +336,299 @@ fn build_module_plan(
     total_data_bytes,
     enable_opt: cfg.enable_opt,
   }
+}
+
+///|
+fn sat_add_i32(a : Int32, b : Int32) -> Int32 {
+  let cap = 1000000000
+  if a >= cap - b {
+    cap
+  } else {
+    a + b
+  }
+}
+
+///|
+fn collect_call_weights(
+  instrs : Array[Instr],
+  loop_depth : Int32,
+  num_imported_funcs : Int32,
+  def_to_live : FixedArray[Int32],
+  src_u : Int32,
+  out_edges : Map[Int32, Int32],
+) -> Unit {
+  for instr in instrs {
+    match instr {
+      Call(fidx) =>
+        if fidx >= num_imported_funcs {
+          let def_i = fidx - num_imported_funcs
+          if def_i >= 0 && def_i < def_to_live.length() {
+            let v = def_to_live[def_i]
+            if v >= 0 && v != src_u {
+              let shift = if loop_depth * 3 > 12 { 12 } else { loop_depth * 3 }
+              let w = 1 << shift
+              let prev = out_edges.get(v).unwrap_or(0)
+              out_edges[v] = sat_add_i32(prev, w)
+            }
+          }
+        }
+      Block(_, body) =>
+        collect_call_weights(
+          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+      Loop(_, body) =>
+        collect_call_weights(
+          body,
+          loop_depth + 1,
+          num_imported_funcs,
+          def_to_live,
+          src_u,
+          out_edges,
+        )
+      If(_, then_b, else_b) => {
+        collect_call_weights(
+          then_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+        collect_call_weights(
+          else_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn pack_chunks_by_locality(
+  m : WasmModule,
+  reachable_def_indices : Array[Int32],
+  num_imported_funcs : Int32,
+  num_defined : Int32,
+  chunk_size : Int32,
+  funcs : Array[FuncPlan],
+) -> Array[Int32] {
+  let n = reachable_def_indices.length()
+  let def_to_live = FixedArray::make(num_defined, -1)
+  for u = 0; u < n; u = u + 1 {
+    def_to_live[reachable_def_indices[u]] = u
+  }
+
+  // 1. Build directed adjacency (sorted) and undirected affinity lists
+  let adj : Array[Array[Int32]] = Array(capacity=n)
+  let aff_map : Array[Map[Int32, Int32]] = Array(capacity=n)
+  for _u = 0; _u < n; _u = _u + 1 {
+    adj.push([])
+    aff_map.push(Map([]))
+  }
+  for u = 0; u < n; u = u + 1 {
+    let def_i = reachable_def_indices[u]
+    let out_edges : Map[Int32, Int32] = Map([])
+    if def_i >= 0 && def_i < m.codes.length() {
+      collect_call_weights(
+        m.codes[def_i].body,
+        0,
+        num_imported_funcs,
+        def_to_live,
+        u,
+        out_edges,
+      )
+    }
+    let targets : Array[Int32] = []
+    out_edges.each(fn(v, w) {
+      targets.push(v)
+      let prev_uv = aff_map[u].get(v).unwrap_or(0)
+      aff_map[u][v] = sat_add_i32(prev_uv, w)
+      let prev_vu = aff_map[v].get(u).unwrap_or(0)
+      aff_map[v][u] = sat_add_i32(prev_vu, w)
+    })
+    targets.sort()
+    adj[u] = targets
+  }
+  let aff : Array[Array[(Int32, Int32)]] = Array(capacity=n)
+  for u = 0; u < n; u = u + 1 {
+    let pairs : Array[(Int32, Int32)] = []
+    aff_map[u].each(fn(v, w) { pairs.push((v, w)) })
+    pairs.sort_by(fn(a, b) { a.0.compare(b.0) })
+    aff.push(pairs)
+  }
+
+  // 2. Iterative Tarjan SCC in ascending live index order
+  let index_arr = FixedArray::make(n, -1)
+  let lowlink = FixedArray::make(n, 0)
+  let on_stack = FixedArray::make(n, false)
+  let tarjan_stack : Array[Int32] = []
+  let scc_id = FixedArray::make(n, -1)
+  let sccs : Array[Array[Int32]] = []
+  let mut cur_index = 0
+
+  // Explicit DFS stack: (node, next_edge_idx)
+  let dfs_stack : Array[(Int32, Int32)] = []
+  for start = 0; start < n; start = start + 1 {
+    if index_arr[start] != -1 {
+      continue
+    }
+    index_arr[start] = cur_index
+    lowlink[start] = cur_index
+    cur_index += 1
+    tarjan_stack.push(start)
+    on_stack[start] = true
+    dfs_stack.push((start, 0))
+
+    while dfs_stack.length() > 0 {
+      let top_pos = dfs_stack.length() - 1
+      let (v, ei) = dfs_stack[top_pos]
+      let edges = adj[v]
+      if ei < edges.length() {
+        dfs_stack[top_pos] = (v, ei + 1)
+        let w = edges[ei]
+        if index_arr[w] == -1 {
+          index_arr[w] = cur_index
+          lowlink[w] = cur_index
+          cur_index += 1
+          tarjan_stack.push(w)
+          on_stack[w] = true
+          dfs_stack.push((w, 0))
+        } else if on_stack[w] {
+          if index_arr[w] < lowlink[v] {
+            lowlink[v] = index_arr[w]
+          }
+        }
+      } else {
+        ignore(dfs_stack.pop())
+        if lowlink[v] == index_arr[v] {
+          let sid = sccs.length()
+          let comp : Array[Int32] = []
+          while true {
+            let w = tarjan_stack.pop().unwrap()
+            on_stack[w] = false
+            scc_id[w] = sid
+            comp.push(w)
+            if w == v {
+              break
+            }
+          }
+          comp.sort()
+          sccs.push(comp)
+        }
+        if dfs_stack.length() > 0 {
+          let parent = dfs_stack[dfs_stack.length() - 1].0
+          if lowlink[v] < lowlink[parent] {
+            lowlink[parent] = lowlink[v]
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Deterministic greedy SCC + affinity chunk packing
+  let assigned = FixedArray::make(n, false)
+  let score = FixedArray::make(n, 0)
+  let in_cands = FixedArray::make(n, false)
+  let cands : Array[Int32] = []
+  let ordered_defs : Array[Int32] = Array(capacity=n)
+  let mut next_unassigned = 0
+  let mut cur_chunk_id = 0
+
+  fn add_node(
+    u : Int32,
+    cur : Array[Int32],
+    assigned : FixedArray[Bool],
+    score : FixedArray[Int32],
+    in_cands : FixedArray[Bool],
+    cands : Array[Int32],
+    aff : Array[Array[(Int32, Int32)]],
+  ) -> Unit {
+    assigned[u] = true
+    cur.push(u)
+    for pair in aff[u] {
+      let nb = pair.0
+      let w = pair.1
+      if !assigned[nb] {
+        if !in_cands[nb] {
+          in_cands[nb] = true
+          cands.push(nb)
+        }
+        score[nb] = sat_add_i32(score[nb], w)
+      }
+    }
+  }
+
+  while ordered_defs.length() < n {
+    while next_unassigned < n && assigned[next_unassigned] {
+      next_unassigned += 1
+    }
+    if next_unassigned >= n {
+      break
+    }
+    let cur : Array[Int32] = Array(capacity=chunk_size)
+    // Seed chunk with next_unassigned and its SCC members
+    let seed = next_unassigned
+    let seed_scc = sccs[scc_id[seed]]
+    for node in seed_scc {
+      if !assigned[node] && cur.length() < chunk_size {
+        add_node(node, cur, assigned, score, in_cands, cands, aff)
+      }
+    }
+    if !assigned[seed] && cur.length() < chunk_size {
+      add_node(seed, cur, assigned, score, in_cands, cands, aff)
+    }
+
+    while cur.length() < chunk_size {
+      let mut best = -1
+      let mut best_score = -1
+      for c in cands {
+        if !assigned[c] {
+          let sc = score[c]
+          if sc > best_score || (sc == best_score && (best == -1 || c < best)) {
+            best = c
+            best_score = sc
+          }
+        }
+      }
+      if best == -1 {
+        while next_unassigned < n && assigned[next_unassigned] {
+          next_unassigned += 1
+        }
+        if next_unassigned >= n {
+          break
+        }
+        best = next_unassigned
+      }
+      let comp = sccs[scc_id[best]]
+      let mut unassigned_in_comp = 0
+      for node in comp {
+        if !assigned[node] {
+          unassigned_in_comp += 1
+        }
+      }
+      if unassigned_in_comp > 1 &&
+        cur.length() + unassigned_in_comp <= chunk_size {
+        for node in comp {
+          if !assigned[node] {
+            add_node(node, cur, assigned, score, in_cands, cands, aff)
+          }
+        }
+      } else {
+        add_node(best, cur, assigned, score, in_cands, cands, aff)
+      }
+    }
+
+    for c in cands {
+      score[c] = 0
+      in_cands[c] = false
+    }
+    cands.clear()
+
+    for u in cur {
+      let def_i = reachable_def_indices[u]
+      let fidx = num_imported_funcs + def_i
+      let fp = funcs[fidx]
+      funcs[fidx] = { ..fp, chunk_id: cur_chunk_id, }
+      ordered_defs.push(def_i)
+    }
+    cur_chunk_id += 1
+  }
+  ordered_defs
 }
 
 ///|
@@ -336,7 +651,7 @@ priv struct FuncEmitter {
   sb : StringBuilder
   mut label_counter : Int32
   stack : Array[(ValType, String?)]
-  stack_facts : Array[(ValFact, Pred?, Int32?)]
+  stack_facts : Array[(ValFact, Pred?, Int32?, String?)]
   mut local_facts : Array[ValFact]
   opt_stats : OptStats
   frames : Array[Frame]
@@ -388,6 +703,40 @@ fn FuncEmitter::line(self : FuncEmitter, s : String) -> Unit {
 }
 
 ///|
+fn is_ident_char_code(c : Int32) -> Bool {
+  (c >= 97 && c <= 122) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 48 && c <= 57) ||
+  c == 95
+}
+
+///|
+fn expr_contains_ident(expr : String, ident : String) -> Bool {
+  let n = expr.length()
+  let m = ident.length()
+  if m == 0 || m > n {
+    return false
+  }
+  for i = 0; i <= n - m; i = i + 1 {
+    let mut matched = true
+    for j = 0; j < m; j = j + 1 {
+      if expr[i + j] != ident[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      let left_ok = i == 0 || !is_ident_char_code(expr[i - 1].to_int())
+      let right_ok = i + m == n || !is_ident_char_code(expr[i + m].to_int())
+      if left_ok && right_ok {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 fn FuncEmitter::flush_stack(self : FuncEmitter) -> Unit {
   for i = 0; i < self.stack.length(); i = i + 1 {
     let (vt, pending) = self.stack[i]
@@ -398,8 +747,55 @@ fn FuncEmitter::flush_stack(self : FuncEmitter) -> Unit {
           self.line(slot + " = " + expr)
         }
         self.stack[i] = (vt, None)
+        let (fact, pred, loc, _) = self.stack_facts[i]
+        self.stack_facts[i] = (fact, pred, loc, None)
       }
-      None => ()
+      None => {
+        let (fact, pred, loc, be) = self.stack_facts[i]
+        if be is Some(_) {
+          self.stack_facts[i] = (fact, pred, loc, None)
+        }
+      }
+    }
+  }
+}
+
+///|
+fn FuncEmitter::flush_stack_ident(
+  self : FuncEmitter,
+  target_ident : String,
+) -> Unit {
+  for i = 0; i < self.stack.length(); i = i + 1 {
+    let (vt, pending) = self.stack[i]
+    match pending {
+      Some(expr) => {
+        let (fact, pred, loc, be) = self.stack_facts[i]
+        let mentions = expr_contains_ident(expr, target_ident) ||
+          (match be {
+            Some(b) => expr_contains_ident(b, target_ident)
+            None => false
+          })
+        if mentions {
+          let slot = self.slot_name(i, vt)
+          if expr != slot {
+            self.line(slot + " = " + expr)
+          }
+          self.stack[i] = (vt, None)
+          self.stack_facts[i] = (fact, pred, loc, None)
+        } else {
+          self.opt_stats.stack_flushes_elided += 1
+        }
+      }
+      None => {
+        let (fact, pred, loc, be) = self.stack_facts[i]
+        match be {
+          Some(b) =>
+            if expr_contains_ident(b, target_ident) {
+              self.stack_facts[i] = (fact, pred, loc, None)
+            }
+          None => ()
+        }
+      }
     }
   }
 }
@@ -421,7 +817,27 @@ fn FuncEmitter::push_val_full(
     self.line(slot + " = " + expr)
     self.stack.push((vt, None))
   }
-  self.stack_facts.push((fact, pred, local_origin))
+  self.stack_facts.push((fact, pred, local_origin, None))
+}
+
+///|
+fn FuncEmitter::push_val_bool(
+  self : FuncEmitter,
+  cmp_expr : String,
+  pred : Pred?,
+) -> Unit {
+  let expr = "@rt.b2i(" + cmp_expr + ")"
+  let fact = FI32(I32Fact::from_u_range(0UL, 1UL))
+  if expr.length() <= 240 {
+    self.stack.push((I32, Some(expr)))
+    self.stack_facts.push((fact, pred, None, Some("(" + cmp_expr + ")")))
+  } else {
+    let depth = self.stack.length()
+    let slot = self.slot_name(depth, I32)
+    self.line(slot + " = " + expr)
+    self.stack.push((I32, None))
+    self.stack_facts.push((fact, pred, None, None))
+  }
 }
 
 ///|
@@ -444,7 +860,7 @@ fn FuncEmitter::push_mat_fact(
   let slot = self.slot_name(depth, vt)
   self.line(slot + " = " + expr)
   self.stack.push((vt, None))
-  self.stack_facts.push((fact, None, None))
+  self.stack_facts.push((fact, None, None, None))
 }
 
 ///|
@@ -457,19 +873,27 @@ fn FuncEmitter::push_mat(
 }
 
 ///|
-fn FuncEmitter::pop_slot_full(
+fn FuncEmitter::pop_slot_cond(
   self : FuncEmitter,
-) -> (String, ValType, ValFact, Pred?, Int32?) raise TranspileError {
+) -> (String, ValType, ValFact, Pred?, Int32?, String?) raise TranspileError {
   if self.stack.length() == 0 {
     raise TranspileError("virtual stack underflow")
   }
   let (vt, pending) = self.stack.pop().unwrap()
-  let (fact, pred, loc) = self.stack_facts.pop().unwrap()
+  let (fact, pred, loc, bool_expr) = self.stack_facts.pop().unwrap()
   let depth = self.stack.length()
   let expr = match pending {
     Some(e) => e
     None => self.slot_name(depth, vt)
   }
+  (expr, vt, fact, pred, loc, bool_expr)
+}
+
+///|
+fn FuncEmitter::pop_slot_full(
+  self : FuncEmitter,
+) -> (String, ValType, ValFact, Pred?, Int32?) raise TranspileError {
+  let (expr, vt, fact, pred, loc, _) = self.pop_slot_cond()
   (expr, vt, fact, pred, loc)
 }
 
@@ -492,7 +916,7 @@ fn pred_mentions_local(p : Pred, idx : Int32) -> Bool {
 ///|
 fn FuncEmitter::clear_stack_local_refs(self : FuncEmitter, idx : Int32) -> Unit {
   for i = 0; i < self.stack_facts.length(); i = i + 1 {
-    let (fact, pred, loc) = self.stack_facts[i]
+    let (fact, pred, loc, be) = self.stack_facts[i]
     let new_pred = match pred {
       Some(p) => if pred_mentions_local(p, idx) { None } else { Some(p) }
       None => None
@@ -501,7 +925,7 @@ fn FuncEmitter::clear_stack_local_refs(self : FuncEmitter, idx : Int32) -> Unit 
       Some(l) => if l == idx { None } else { Some(l) }
       None => None
     }
-    self.stack_facts[i] = (fact, new_pred, new_loc)
+    self.stack_facts[i] = (fact, new_pred, new_loc, be)
   }
 }
 
@@ -817,10 +1241,12 @@ fn FuncEmitter::emit_call_expr(
   let sb = StringBuilder(capacity=64)
   if fp.chunk_id == self.cur_chunk && fp.override_field is None {
     // Direct intra-chunk call
+    self.opt_stats.direct_intra_chunk_calls += 1
     sb.write_string(fp.mbt_name)
     sb.write_string("(rt")
   } else {
     // Cross-chunk, imported, or overridable call via rt.fn_sig_K
+    self.opt_stats.indirect_cross_chunk_calls += 1
     sb.write_string("(rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(rt")
   }
   for a in args {
@@ -981,7 +1407,7 @@ fn FuncEmitter::emit_instr(
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
         self.stack.push((r, None))
-        self.stack_facts.push((Top, None, None))
+        self.stack_facts.push((Top, None, None, None))
       }
     }
     Loop(bt, body) => {
@@ -1031,12 +1457,12 @@ fn FuncEmitter::emit_instr(
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
         self.stack.push((r, None))
-        self.stack_facts.push((Top, None, None))
+        self.stack_facts.push((Top, None, None, None))
       }
     }
     If(bt, then_body, else_body) => {
+      let (cond, _, _, cond_pred, cond_local, cond_bool) = self.pop_slot_cond()
       self.flush_stack()
-      let (cond, _, _, cond_pred, cond_local) = self.pop_slot_full()
       let eff_pred : Pred? = match cond_pred {
         Some(p) => Some(p)
         None =>
@@ -1044,6 +1470,13 @@ fn FuncEmitter::emit_instr(
             Some(idx) => Some(LocalTruthyI32(idx))
             None => None
           }
+      }
+      let cond_code = match cond_bool {
+        Some(b) => {
+          self.opt_stats.b2i_elided += 1
+          b
+        }
+        None => "\{cond} != 0"
       }
       let (params, results) = self.block_sig(bt)
       let base = self.stack.length() - params.length()
@@ -1060,7 +1493,7 @@ fn FuncEmitter::emit_instr(
         has_br_target: false,
       })
       self.line("\{lbl}~: {")
-      self.line("if \{cond} != 0 {")
+      self.line("if \{cond_code} {")
       refine_locals(self.local_facts, eff_pred, true)
       self.emit_instrs(then_body)
       let then_unreach = self.is_unreachable
@@ -1140,7 +1573,7 @@ fn FuncEmitter::emit_instr(
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
         self.stack.push((r, None))
-        self.stack_facts.push((Top, None, None))
+        self.stack_facts.push((Top, None, None, None))
       }
     }
     Br(depth) => {
@@ -1148,8 +1581,8 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = true
     }
     BrIf(depth) => {
+      let (cond, _, _, cond_pred, cond_local, cond_bool) = self.pop_slot_cond()
       self.flush_stack()
-      let (cond, _, _, cond_pred, cond_local) = self.pop_slot_full()
       let eff_pred : Pred? = match cond_pred {
         Some(p) => Some(p)
         None =>
@@ -1158,7 +1591,14 @@ fn FuncEmitter::emit_instr(
             None => None
           }
       }
-      self.line("if \{cond} != 0 {")
+      let cond_code = match cond_bool {
+        Some(b) => {
+          self.opt_stats.b2i_elided += 1
+          b
+        }
+        None => "\{cond} != 0"
+      }
+      self.line("if \{cond_code} {")
       self.emit_branch(depth)
       self.line("}")
       refine_locals(self.local_facts, eff_pred, false)
@@ -1208,10 +1648,14 @@ fn FuncEmitter::emit_instr(
       self.flush_stack()
       self.line("let _ci_fidx = rt.table_get(\{tbl_idx}, \{elem_idx})")
       self.line(
-        "if _ci_fidx < 0 || rt.func_sig[_ci_fidx] != \{sid} { abort(\"wasm trap: indirect call type mismatch\") }",
+        "if _ci_fidx < 0 { abort(\"wasm trap: uninitialized table element\") }",
+      )
+      self.line("let _ci_p = rt.func_packed[_ci_fidx]")
+      self.line(
+        "if (_ci_p >> 20) != \{sid} { abort(\"wasm trap: indirect call type mismatch\") }",
       )
       let sb = StringBuilder(capacity=64)
-      sb.write_string("(rt.fn_sig_\{sid}[rt.func_slot[_ci_fidx]])(rt")
+      sb.write_string("(rt.fn_sig_\{sid}[_ci_p & 0xFFFFF])(rt")
       for a in args {
         sb.write_string(", ")
         sb.write_string(a)
@@ -1222,7 +1666,7 @@ fn FuncEmitter::emit_instr(
     RefNull(vt) => self.push_val(vt, "-1")
     RefIsNull => {
       let (v, _) = self.pop_slot()
-      self.push_val(I32, "@rt.b2i(\{v} < 0)")
+      self.push_val_bool("\{v} < 0", None)
     }
     RefFunc(fidx) => self.push_val(FuncRef, fidx.to_string())
     Drop => {
@@ -1230,13 +1674,19 @@ fn FuncEmitter::emit_instr(
       self.line("ignore(\{v})")
     }
     Select(_) => {
-      self.flush_stack()
-      let (c, _) = self.pop_slot()
+      let (c, _, _, _, _, c_bool) = self.pop_slot_cond()
       let (v2, vt, f2, _, _) = self.pop_slot_full()
       let (v1, _, f1, _, _) = self.pop_slot_full()
+      let cond_code = match c_bool {
+        Some(b) => {
+          self.opt_stats.b2i_elided += 1
+          b
+        }
+        None => "\{c} != 0"
+      }
       self.push_val_full(
         vt,
-        "(if \{c} != 0 { \{v1} } else { \{v2} })",
+        "(if \{cond_code} { \{v1} } else { \{v2} })",
         f1.join(f2),
         None,
         None,
@@ -1249,19 +1699,19 @@ fn FuncEmitter::emit_instr(
     }
     LocalSet(idx) => {
       let (v, _, vf, _, _) = self.pop_slot_full()
-      self.flush_stack()
+      self.flush_stack_ident("l_\{idx}")
       self.line("l_\{idx} = \{v}")
       self.local_facts[idx] = vf
       self.clear_stack_local_refs(idx)
     }
     LocalTee(idx) => {
       let (v, vt, vf, _, _) = self.pop_slot_full()
-      self.flush_stack()
+      self.flush_stack_ident("l_\{idx}")
       self.line("l_\{idx} = \{v}")
       self.local_facts[idx] = vf
       self.clear_stack_local_refs(idx)
       self.stack.push((vt, Some("l_\{idx}")))
-      self.stack_facts.push((vf, None, Some(idx)))
+      self.stack_facts.push((vf, None, Some(idx), None))
     }
     GlobalGet(idx) => {
       let vt = self.plan.global_types[idx]
@@ -1269,7 +1719,7 @@ fn FuncEmitter::emit_instr(
     }
     GlobalSet(idx) => {
       let (v, _) = self.pop_slot()
-      self.flush_stack()
+      self.flush_stack_ident("rt.g_\{idx}")
       self.line("rt.g_\{idx} = \{v}")
     }
     TableGet(tidx) => {
@@ -1728,7 +2178,7 @@ fn FuncEmitter::emit_instr(
 
     // Comparisons
     I32Eqz => {
-      let (a, _, _, ap, al) = self.pop_slot_full()
+      let (a, _, _, ap, al, ab) = self.pop_slot_cond()
       let pred : Pred? = match ap {
         Some(p) => Some(Not(p))
         None =>
@@ -1737,35 +2187,33 @@ fn FuncEmitter::emit_instr(
             None => None
           }
       }
-      self.push_val_full(
-        I32,
-        "@rt.b2i(\{a} == 0)",
-        FI32(I32Fact::from_u_range(0UL, 1UL)),
-        pred,
-        None,
-      )
+      let cmp_expr = match ab {
+        Some(b) => "(!\{b})"
+        None => "\{a} == 0"
+      }
+      self.push_val_bool(cmp_expr, pred)
     }
-    I32Eq => self.emit_i32_cmp(Eq, fn(a, b) { "@rt.b2i(\{a} == \{b})" })
-    I32Ne => self.emit_i32_cmp(Ne, fn(a, b) { "@rt.b2i(\{a} != \{b})" })
-    I32LtS => self.emit_i32_cmp(LtS, fn(a, b) { "@rt.b2i(\{a} < \{b})" })
+    I32Eq => self.emit_i32_cmp(Eq, fn(a, b) { "\{a} == \{b}" })
+    I32Ne => self.emit_i32_cmp(Ne, fn(a, b) { "\{a} != \{b}" })
+    I32LtS => self.emit_i32_cmp(LtS, fn(a, b) { "\{a} < \{b}" })
     I32LtU =>
       self.emit_i32_cmp(LtU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint() < \{b}.reinterpret_as_uint())"
+        "\{a}.reinterpret_as_uint() < \{b}.reinterpret_as_uint()"
       })
-    I32GtS => self.emit_i32_cmp(GtS, fn(a, b) { "@rt.b2i(\{a} > \{b})" })
+    I32GtS => self.emit_i32_cmp(GtS, fn(a, b) { "\{a} > \{b}" })
     I32GtU =>
       self.emit_i32_cmp(GtU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint() > \{b}.reinterpret_as_uint())"
+        "\{a}.reinterpret_as_uint() > \{b}.reinterpret_as_uint()"
       })
-    I32LeS => self.emit_i32_cmp(LeS, fn(a, b) { "@rt.b2i(\{a} <= \{b})" })
+    I32LeS => self.emit_i32_cmp(LeS, fn(a, b) { "\{a} <= \{b}" })
     I32LeU =>
       self.emit_i32_cmp(LeU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint() <= \{b}.reinterpret_as_uint())"
+        "\{a}.reinterpret_as_uint() <= \{b}.reinterpret_as_uint()"
       })
-    I32GeS => self.emit_i32_cmp(GeS, fn(a, b) { "@rt.b2i(\{a} >= \{b})" })
+    I32GeS => self.emit_i32_cmp(GeS, fn(a, b) { "\{a} >= \{b}" })
     I32GeU =>
       self.emit_i32_cmp(GeU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint() >= \{b}.reinterpret_as_uint())"
+        "\{a}.reinterpret_as_uint() >= \{b}.reinterpret_as_uint()"
       })
     I64Eqz => {
       let (a, _, _, _, al) = self.pop_slot_full()
@@ -1773,42 +2221,60 @@ fn FuncEmitter::emit_instr(
         Some(idx) => Some(LocalCmpI64(idx, Eq, 0L))
         None => None
       }
-      self.push_val_full(
-        I32,
-        "@rt.b2i(\{a} == 0L)",
-        FI32(I32Fact::from_u_range(0UL, 1UL)),
-        pred,
-        None,
-      )
+      self.push_val_bool("\{a} == 0L", pred)
     }
-    I64Eq => self.emit_i64_cmp(Eq, fn(a, b) { "@rt.b2i(\{a} == \{b})" })
-    I64Ne => self.emit_i64_cmp(Ne, fn(a, b) { "@rt.b2i(\{a} != \{b})" })
-    I64LtS => self.emit_i64_cmp(LtS, fn(a, b) { "@rt.b2i(\{a} < \{b})" })
+    I64Eq => self.emit_i64_cmp(Eq, fn(a, b) { "\{a} == \{b}" })
+    I64Ne => self.emit_i64_cmp(Ne, fn(a, b) { "\{a} != \{b}" })
+    I64LtS => self.emit_i64_cmp(LtS, fn(a, b) { "\{a} < \{b}" })
     I64LtU =>
       self.emit_i64_cmp(LtU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint64() < \{b}.reinterpret_as_uint64())"
+        "\{a}.reinterpret_as_uint64() < \{b}.reinterpret_as_uint64()"
       })
-    I64GtS => self.emit_i64_cmp(GtS, fn(a, b) { "@rt.b2i(\{a} > \{b})" })
+    I64GtS => self.emit_i64_cmp(GtS, fn(a, b) { "\{a} > \{b}" })
     I64GtU =>
       self.emit_i64_cmp(GtU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint64() > \{b}.reinterpret_as_uint64())"
+        "\{a}.reinterpret_as_uint64() > \{b}.reinterpret_as_uint64()"
       })
-    I64LeS => self.emit_i64_cmp(LeS, fn(a, b) { "@rt.b2i(\{a} <= \{b})" })
+    I64LeS => self.emit_i64_cmp(LeS, fn(a, b) { "\{a} <= \{b}" })
     I64LeU =>
       self.emit_i64_cmp(LeU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint64() <= \{b}.reinterpret_as_uint64())"
+        "\{a}.reinterpret_as_uint64() <= \{b}.reinterpret_as_uint64()"
       })
-    I64GeS => self.emit_i64_cmp(GeS, fn(a, b) { "@rt.b2i(\{a} >= \{b})" })
+    I64GeS => self.emit_i64_cmp(GeS, fn(a, b) { "\{a} >= \{b}" })
     I64GeU =>
       self.emit_i64_cmp(GeU, fn(a, b) {
-        "@rt.b2i(\{a}.reinterpret_as_uint64() >= \{b}.reinterpret_as_uint64())"
+        "\{a}.reinterpret_as_uint64() >= \{b}.reinterpret_as_uint64()"
       })
-    F32Eq | F64Eq => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} == \{b})" })
-    F32Ne | F64Ne => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} != \{b})" })
-    F32Lt | F64Lt => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} < \{b})" })
-    F32Gt | F64Gt => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} > \{b})" })
-    F32Le | F64Le => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} <= \{b})" })
-    F32Ge | F64Ge => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} >= \{b})" })
+    F32Eq | F64Eq => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} == \{b}", None)
+    }
+    F32Ne | F64Ne => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} != \{b}", None)
+    }
+    F32Lt | F64Lt => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} < \{b}", None)
+    }
+    F32Gt | F64Gt => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} > \{b}", None)
+    }
+    F32Le | F64Le => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} <= \{b}", None)
+    }
+    F32Ge | F64Ge => {
+      let (b, _) = self.pop_slot()
+      let (a, _) = self.pop_slot()
+      self.push_val_bool("\{a} >= \{b}", None)
+    }
 
     // i32 numeric
     I32Clz =>
@@ -1899,37 +2365,89 @@ fn FuncEmitter::emit_instr(
       self.emit_bin_fact(I32, fn(a, b) { "(\{a} ^ \{b})" }, fn(fa, fb) {
         FI32(I32Fact::bit_xor(fa.i32_or_top(), fb.i32_or_top()))
       })
-    I32Shl =>
-      self.emit_bin_fact(I32, fn(a, b) { "@rt.i32_shl(\{a}, \{b})" }, fn(
-        fa,
-        fb,
-      ) {
-        FI32(I32Fact::shl(fa.i32_or_top(), fb.i32_or_top()))
-      })
-    I32ShrS =>
-      self.emit_bin_fact(I32, fn(a, b) { "@rt.i32_shr_s(\{a}, \{b})" }, fn(
-        fa,
-        fb,
-      ) {
-        FI32(I32Fact::shr_s(fa.i32_or_top(), fb.i32_or_top()))
-      })
-    I32ShrU =>
-      self.emit_bin_fact(I32, fn(a, b) { "@rt.i32_shr_u(\{a}, \{b})" }, fn(
-        fa,
-        fb,
-      ) {
-        FI32(I32Fact::shr_u(fa.i32_or_top(), fb.i32_or_top()))
-      })
+    I32Shl => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i32_or_top()
+      let fb = bf.i32_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c & 31
+          if k == 0 {
+            a
+          } else {
+            "(\{a} << \{k})"
+          }
+        }
+        None => "(\{a} << (\{b} & 31))"
+      }
+      self.push_val_full(I32, expr, FI32(I32Fact::shl(fa, fb)), None, None)
+    }
+    I32ShrS => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i32_or_top()
+      let fb = bf.i32_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c & 31
+          if k == 0 {
+            a
+          } else {
+            "(\{a} >> \{k})"
+          }
+        }
+        None => "(\{a} >> (\{b} & 31))"
+      }
+      self.push_val_full(I32, expr, FI32(I32Fact::shr_s(fa, fb)), None, None)
+    }
+    I32ShrU => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i32_or_top()
+      let fb = bf.i32_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c & 31
+          if k == 0 {
+            a
+          } else {
+            "(\{a}.reinterpret_as_uint() >> \{k}).reinterpret_as_int()"
+          }
+        }
+        None =>
+          "(\{a}.reinterpret_as_uint() >> (\{b} & 31)).reinterpret_as_int()"
+      }
+      self.push_val_full(I32, expr, FI32(I32Fact::shr_u(fa, fb)), None, None)
+    }
     I32Rotl => self.emit_bin(I32, fn(a, b) { "@rt.i32_rotl(\{a}, \{b})" })
     I32Rotr => self.emit_bin(I32, fn(a, b) { "@rt.i32_rotr(\{a}, \{b})" })
 
     // i64 numeric
-    I64Clz => self.emit_un(I64, fn(a) { "@rt.i64_clz(\{a})" })
-    I64Ctz => self.emit_un(I64, fn(a) { "@rt.i64_ctz(\{a})" })
-    I64Popcnt => self.emit_un(I64, fn(a) { "@rt.i64_popcnt(\{a})" })
-    I64Add => self.emit_bin(I64, fn(a, b) { "(\{a} + \{b})" })
-    I64Sub => self.emit_bin(I64, fn(a, b) { "(\{a} - \{b})" })
-    I64Mul => self.emit_bin(I64, fn(a, b) { "(\{a} * \{b})" })
+    I64Clz =>
+      self.emit_un_fact(I64, fn(a) { "@rt.i64_clz(\{a})" }, fn(_) {
+        FI64(I64Fact::from_u_range(0UL, 64UL))
+      })
+    I64Ctz =>
+      self.emit_un_fact(I64, fn(a) { "@rt.i64_ctz(\{a})" }, fn(_) {
+        FI64(I64Fact::from_u_range(0UL, 64UL))
+      })
+    I64Popcnt =>
+      self.emit_un_fact(I64, fn(a) { "@rt.i64_popcnt(\{a})" }, fn(_) {
+        FI64(I64Fact::from_u_range(0UL, 64UL))
+      })
+    I64Add =>
+      self.emit_bin_fact(I64, fn(a, b) { "(\{a} + \{b})" }, fn(fa, fb) {
+        FI64(I64Fact::add(fa.i64_or_top(), fb.i64_or_top()))
+      })
+    I64Sub =>
+      self.emit_bin_fact(I64, fn(a, b) { "(\{a} - \{b})" }, fn(fa, fb) {
+        FI64(I64Fact::sub(fa.i64_or_top(), fb.i64_or_top()))
+      })
+    I64Mul =>
+      self.emit_bin_fact(I64, fn(a, b) { "(\{a} * \{b})" }, fn(fa, fb) {
+        FI64(I64Fact::mul(fa.i64_or_top(), fb.i64_or_top()))
+      })
     I64DivS => {
       let (b, _, bf, _, _) = self.pop_slot_full()
       let (a, _, af, _, _) = self.pop_slot_full()
@@ -1945,7 +2463,8 @@ fn FuncEmitter::emit_instr(
     }
     I64DivU => {
       let (b, _, bf, _, _) = self.pop_slot_full()
-      let (a, _, _, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i64_or_top()
       let fb = bf.i64_or_top()
       let expr = if self.plan.enable_opt && can_elide_i64_div_u(fb) {
         self.opt_stats.div_trap_elided += 1
@@ -1953,7 +2472,7 @@ fn FuncEmitter::emit_instr(
       } else {
         "@rt.i64_div_u(\{a}, \{b})"
       }
-      self.push_val(I64, expr)
+      self.push_val_full(I64, expr, FI64(I64Fact::div_u(fa, fb)), None, None)
     }
     I64RemS => {
       let (b, _, bf, _, _) = self.pop_slot_full()
@@ -1970,7 +2489,8 @@ fn FuncEmitter::emit_instr(
     }
     I64RemU => {
       let (b, _, bf, _, _) = self.pop_slot_full()
-      let (a, _, _, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i64_or_top()
       let fb = bf.i64_or_top()
       let expr = if self.plan.enable_opt && can_elide_i64_div_u(fb) {
         self.opt_stats.div_trap_elided += 1
@@ -1978,17 +2498,75 @@ fn FuncEmitter::emit_instr(
       } else {
         "@rt.i64_rem_u(\{a}, \{b})"
       }
-      self.push_val(I64, expr)
+      self.push_val_full(I64, expr, FI64(I64Fact::rem_u(fa, fb)), None, None)
     }
-    I64And => self.emit_bin(I64, fn(a, b) { "(\{a} & \{b})" })
+    I64And =>
+      self.emit_bin_fact(I64, fn(a, b) { "(\{a} & \{b})" }, fn(fa, fb) {
+        FI64(I64Fact::bit_and(fa.i64_or_top(), fb.i64_or_top()))
+      })
     I64Or =>
       self.emit_bin_fact(I64, fn(a, b) { "(\{a} | \{b})" }, fn(fa, fb) {
         FI64(I64Fact::bit_or(fa.i64_or_top(), fb.i64_or_top()))
       })
-    I64Xor => self.emit_bin(I64, fn(a, b) { "(\{a} ^ \{b})" })
-    I64Shl => self.emit_bin(I64, fn(a, b) { "@rt.i64_shl(\{a}, \{b})" })
-    I64ShrS => self.emit_bin(I64, fn(a, b) { "@rt.i64_shr_s(\{a}, \{b})" })
-    I64ShrU => self.emit_bin(I64, fn(a, b) { "@rt.i64_shr_u(\{a}, \{b})" })
+    I64Xor =>
+      self.emit_bin_fact(I64, fn(a, b) { "(\{a} ^ \{b})" }, fn(fa, fb) {
+        FI64(I64Fact::bit_xor(fa.i64_or_top(), fb.i64_or_top()))
+      })
+    I64Shl => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i64_or_top()
+      let fb = bf.i64_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c.to_int() & 63
+          if k == 0 {
+            a
+          } else {
+            "(\{a} << \{k})"
+          }
+        }
+        None => "(\{a} << (\{b}.to_int() & 63))"
+      }
+      self.push_val_full(I64, expr, FI64(I64Fact::shl(fa, fb)), None, None)
+    }
+    I64ShrS => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i64_or_top()
+      let fb = bf.i64_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c.to_int() & 63
+          if k == 0 {
+            a
+          } else {
+            "(\{a} >> \{k})"
+          }
+        }
+        None => "(\{a} >> (\{b}.to_int() & 63))"
+      }
+      self.push_val_full(I64, expr, FI64(I64Fact::shr_s(fa, fb)), None, None)
+    }
+    I64ShrU => {
+      let (b, _, bf, _, _) = self.pop_slot_full()
+      let (a, _, af, _, _) = self.pop_slot_full()
+      let fa = af.i64_or_top()
+      let fb = bf.i64_or_top()
+      let expr = match fb.as_const() {
+        Some(c) => {
+          let k = c.to_int() & 63
+          if k == 0 {
+            a
+          } else {
+            "(\{a}.reinterpret_as_uint64() >> \{k}).reinterpret_as_int64()"
+          }
+        }
+        None =>
+          "(\{a}.reinterpret_as_uint64() >> (\{b}.to_int() & 63)).reinterpret_as_int64()"
+      }
+      self.push_val_full(I64, expr, FI64(I64Fact::shr_u(fa, fb)), None, None)
+    }
     I64Rotl => self.emit_bin(I64, fn(a, b) { "@rt.i64_rotl(\{a}, \{b})" })
     I64Rotr => self.emit_bin(I64, fn(a, b) { "@rt.i64_rotr(\{a}, \{b})" })
 
@@ -2036,18 +2614,28 @@ fn FuncEmitter::emit_instr(
       self.emit_bin(F64, fn(a, b) { "@rt.f64_copysign(\{a}, \{b})" })
 
     // Conversions
-    I32WrapI64 => self.emit_un(I32, fn(a) { "\{a}.to_int()" })
+    I32WrapI64 =>
+      self.emit_un_fact(I32, fn(a) { "\{a}.to_int()" }, fn(af) {
+        FI32(I32Fact::wrap_i64(af.i64_or_top()))
+      })
     I32TruncF32S =>
       self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_s(\{a}.to_double())" })
     I32TruncF32U =>
       self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a}.to_double())" })
     I32TruncF64S => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_s(\{a})" })
     I32TruncF64U => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a})" })
-    I64ExtendI32S => self.emit_un(I64, fn(a) { "\{a}.to_int64()" })
-    I64ExtendI32U =>
-      self.emit_un(I64, fn(a) {
-        "\{a}.reinterpret_as_uint().to_uint64().reinterpret_as_int64()"
+    I64ExtendI32S =>
+      self.emit_un_fact(I64, fn(a) { "\{a}.to_int64()" }, fn(af) {
+        FI64(I64Fact::extend_i32_s(af.i32_or_top()))
       })
+    I64ExtendI32U =>
+      self.emit_un_fact(
+        I64,
+        fn(a) {
+          "\{a}.reinterpret_as_uint().to_uint64().reinterpret_as_int64()"
+        },
+        fn(af) { FI64(I64Fact::extend_i32_u(af.i32_or_top())) },
+      )
     I64TruncF32S =>
       self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_s(\{a}.to_double())" })
     I64TruncF32U =>
@@ -2073,12 +2661,12 @@ fn FuncEmitter::emit_instr(
     F64ReinterpretI64 =>
       self.emit_un(F64, fn(a) { "\{a}.reinterpret_as_double()" })
 
-    // Sign-extension
-    I32Extend8S => self.emit_un(I32, fn(a) { "@rt.i32_extend8_s(\{a})" })
-    I32Extend16S => self.emit_un(I32, fn(a) { "@rt.i32_extend16_s(\{a})" })
-    I64Extend8S => self.emit_un(I64, fn(a) { "@rt.i64_extend8_s(\{a})" })
-    I64Extend16S => self.emit_un(I64, fn(a) { "@rt.i64_extend16_s(\{a})" })
-    I64Extend32S => self.emit_un(I64, fn(a) { "@rt.i64_extend32_s(\{a})" })
+    // Sign-extension (inlined)
+    I32Extend8S => self.emit_un(I32, fn(a) { "((\{a} << 24) >> 24)" })
+    I32Extend16S => self.emit_un(I32, fn(a) { "((\{a} << 16) >> 16)" })
+    I64Extend8S => self.emit_un(I64, fn(a) { "((\{a} << 56) >> 56)" })
+    I64Extend16S => self.emit_un(I64, fn(a) { "((\{a} << 48) >> 48)" })
+    I64Extend32S => self.emit_un(I64, fn(a) { "((\{a} << 32) >> 32)" })
 
     // Saturating trunc
     I32TruncSatF32S =>
@@ -2160,13 +2748,7 @@ fn FuncEmitter::emit_i32_cmp(
         _ => None
       }
   }
-  self.push_val_full(
-    I32,
-    f(a, b),
-    FI32(I32Fact::from_u_range(0UL, 1UL)),
-    pred,
-    None,
-  )
+  self.push_val_bool(f(a, b), pred)
 }
 
 ///|
@@ -2185,13 +2767,7 @@ fn FuncEmitter::emit_i64_cmp(
         _ => None
       }
   }
-  self.push_val_full(
-    I32,
-    f(a, b),
-    FI32(I32Fact::from_u_range(0UL, 1UL)),
-    pred,
-    None,
-  )
+  self.push_val_bool(f(a, b), pred)
 }
 
 ///|
@@ -2205,6 +2781,8 @@ fn emit_defined_function(
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
   let body = m.codes[def_idx]
+  let mutated_locals : Map[Int32, Bool] = Map([])
+  collect_modified_locals(body.body, mutated_locals)
 
   let local_types : Array[ValType] = Array(
     capacity=ft.params.length() + body.locals.length(),
@@ -2258,10 +2836,11 @@ fn emit_defined_function(
   }
   out.write_string(") -> \{results_to_mbt(ft.results)} {\n")
 
-  // Mutable parameter copies
+  // Parameter bindings (immutable unless mutated)
   for i = 0; i < ft.params.length(); i = i + 1 {
+    let mut_kw = if mutated_locals.contains(i) { "mut " } else { "" }
     out.write_string(
-      "  let mut l_\{i} : \{valtype_to_mbt(ft.params[i])} = p_\{i}\n",
+      "  let \{mut_kw}l_\{i} : \{valtype_to_mbt(ft.params[i])} = p_\{i}\n",
     )
   }
   // Zero-initialized locals

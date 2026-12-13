@@ -5,6 +5,10 @@ priv struct OptStats {
   mut mem_dom_bce_elided : Int32
   mut div_trap_elided : Int32
   mut atomic_align_elided : Int32
+  mut b2i_elided : Int32
+  mut stack_flushes_elided : Int32
+  mut direct_intra_chunk_calls : Int32
+  mut indirect_cross_chunk_calls : Int32
 }
 
 ///|
@@ -15,6 +19,10 @@ fn OptStats::new() -> OptStats {
     mem_dom_bce_elided: 0,
     div_trap_elided: 0,
     atomic_align_elided: 0,
+    b2i_elided: 0,
+    stack_flushes_elided: 0,
+    direct_intra_chunk_calls: 0,
+    indirect_cross_chunk_calls: 0,
   }
 }
 
@@ -631,6 +639,46 @@ fn I32Fact::refine(
 }
 
 ///|
+fn trailing_ones_u64(v : UInt64) -> Int32 {
+  let mut x = v
+  let mut n = 0
+  while n < 64 && (x & 1UL) != 0UL {
+    n += 1
+    x = x >> 1
+  }
+  n
+}
+
+///|
+fn low_bits_mask_u64(n : Int32) -> UInt64 {
+  if n <= 0 {
+    0UL
+  } else if n >= 64 {
+    0xFFFFFFFFFFFFFFFFUL
+  } else {
+    (1UL << n) - 1UL
+  }
+}
+
+///|
+fn high_zero_mask_u64(umax : UInt64) -> UInt64 {
+  if umax == 0UL {
+    return 0xFFFFFFFFFFFFFFFFUL
+  }
+  if umax >= 0x8000000000000000UL {
+    return 0UL
+  }
+  let mut v = umax
+  v = v | (v >> 1)
+  v = v | (v >> 2)
+  v = v | (v >> 4)
+  v = v | (v >> 8)
+  v = v | (v >> 16)
+  v = v | (v >> 32)
+  v ^ 0xFFFFFFFFFFFFFFFFUL
+}
+
+///|
 fn I64Fact::top() -> I64Fact {
   {
     umin: 0UL,
@@ -640,6 +688,46 @@ fn I64Fact::top() -> I64Fact {
     non_zero: false,
     known_zero: 0UL,
   }
+}
+
+///|
+fn I64Fact::normalize(self : I64Fact) -> I64Fact {
+  let mut umin = self.umin
+  let mut umax = self.umax
+  if umin > umax {
+    umin = 0UL
+    umax = 0xFFFFFFFFFFFFFFFFUL
+  }
+  let mut smin = self.smin
+  let mut smax = self.smax
+  if smin > smax {
+    smin = -9223372036854775808L
+    smax = 9223372036854775807L
+  }
+  if umax <= 0x7FFFFFFFFFFFFFFFUL {
+    let us_min = umin.reinterpret_as_int64()
+    let us_max = umax.reinterpret_as_int64()
+    smin = i64_max(smin, us_min)
+    smax = i64_min(smax, us_max)
+  } else if umin >= 0x8000000000000000UL {
+    let us_min = umin.reinterpret_as_int64()
+    let us_max = umax.reinterpret_as_int64()
+    smin = i64_max(smin, us_min)
+    smax = i64_min(smax, us_max)
+  }
+  if smin >= 0L {
+    umin = u64_max(umin, smin.reinterpret_as_uint64())
+    umax = u64_min(umax, smax.reinterpret_as_uint64())
+  } else if smax < 0L {
+    umin = u64_max(umin, smin.reinterpret_as_uint64())
+    umax = u64_min(umax, smax.reinterpret_as_uint64())
+  }
+  if umin > umax || smin > smax {
+    return I64Fact::top()
+  }
+  let known_zero = self.known_zero | high_zero_mask_u64(umax)
+  let nz = self.non_zero || umin > 0UL || smin > 0L || smax < 0L
+  { umin, umax, smin, smax, non_zero: nz, known_zero, }
 }
 
 ///|
@@ -657,12 +745,28 @@ fn I64Fact::from_const(v : Int64) -> I64Fact {
 
 ///|
 fn I64Fact::from_u_range(lo : UInt64, hi : UInt64) -> I64Fact {
-  let (smin, smax) = if hi <= 0x7FFFFFFFFFFFFFFFUL {
-    (lo.reinterpret_as_int64(), hi.reinterpret_as_int64())
-  } else {
-    (-9223372036854775808L, 9223372036854775807L)
+  let f : I64Fact = {
+    umin: lo,
+    umax: hi,
+    smin: -9223372036854775808L,
+    smax: 9223372036854775807L,
+    non_zero: lo > 0UL,
+    known_zero: 0UL,
   }
-  { umin: lo, umax: hi, smin, smax, non_zero: lo > 0UL, known_zero: 0UL, }
+  f.normalize()
+}
+
+///|
+fn I64Fact::from_s_range(lo : Int64, hi : Int64) -> I64Fact {
+  let f : I64Fact = {
+    umin: 0UL,
+    umax: 0xFFFFFFFFFFFFFFFFUL,
+    smin: lo,
+    smax: hi,
+    non_zero: lo > 0L || hi < 0L,
+    known_zero: 0UL,
+  }
+  f.normalize()
 }
 
 ///|
@@ -687,13 +791,108 @@ fn I64Fact::join(self : I64Fact, other : I64Fact) -> I64Fact {
 }
 
 ///|
+fn I64Fact::add(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x + y)
+    _ => ()
+  }
+  let tz_a = trailing_ones_u64(a.known_zero)
+  let tz_b = trailing_ones_u64(b.known_zero)
+  let tz = if tz_a < tz_b { tz_a } else { tz_b }
+  let kz = low_bits_mask_u64(tz)
+  if a.umax <= 0xFFFFFFFFFFFFFFFFUL - b.umax {
+    let umin = a.umin + b.umin
+    let umax = a.umax + b.umax
+    let f : I64Fact = {
+      umin,
+      umax,
+      smin: -9223372036854775808L,
+      smax: 9223372036854775807L,
+      non_zero: umin > 0UL,
+      known_zero: kz,
+    }
+    return f.normalize()
+  }
+  { ..I64Fact::top(), known_zero: kz, }
+}
+
+///|
+fn I64Fact::sub(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x - y)
+    _ => ()
+  }
+  let tz_a = trailing_ones_u64(a.known_zero)
+  let tz_b = trailing_ones_u64(b.known_zero)
+  let tz = if tz_a < tz_b { tz_a } else { tz_b }
+  let kz = low_bits_mask_u64(tz)
+  if a.umin >= b.umax {
+    let umin = a.umin - b.umax
+    let umax = a.umax - b.umin
+    let f : I64Fact = {
+      umin,
+      umax,
+      smin: -9223372036854775808L,
+      smax: 9223372036854775807L,
+      non_zero: umin > 0UL,
+      known_zero: kz,
+    }
+    return f.normalize()
+  }
+  { ..I64Fact::top(), known_zero: kz, }
+}
+
+///|
+fn I64Fact::mul(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x * y)
+    _ => ()
+  }
+  let tz = trailing_ones_u64(a.known_zero) + trailing_ones_u64(b.known_zero)
+  let kz = low_bits_mask_u64(if tz > 64 { 64 } else { tz })
+  if b.umax == 0UL || a.umax <= 0xFFFFFFFFFFFFFFFFUL / b.umax {
+    let umin = a.umin * b.umin
+    let umax = a.umax * b.umax
+    let f : I64Fact = {
+      umin,
+      umax,
+      smin: -9223372036854775808L,
+      smax: 9223372036854775807L,
+      non_zero: umin > 0UL,
+      known_zero: kz,
+    }
+    return f.normalize()
+  }
+  { ..I64Fact::top(), known_zero: kz, }
+}
+
+///|
+fn I64Fact::bit_and(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x & y)
+    _ => ()
+  }
+  let kz = a.known_zero | b.known_zero
+  let umax = u64_min(u64_min(a.umax, b.umax), kz ^ 0xFFFFFFFFFFFFFFFFUL)
+  let f : I64Fact = {
+    umin: 0UL,
+    umax,
+    smin: -9223372036854775808L,
+    smax: 9223372036854775807L,
+    non_zero: false,
+    known_zero: kz,
+  }
+  f.normalize()
+}
+
+///|
 fn I64Fact::bit_or(a : I64Fact, b : I64Fact) -> I64Fact {
   match (a.as_const(), b.as_const()) {
     (Some(x), Some(y)) => return I64Fact::from_const(x | y)
     _ => ()
   }
   let kz = a.known_zero & b.known_zero
-  {
+  let f : I64Fact = {
     umin: u64_max(a.umin, b.umin),
     umax: kz ^ 0xFFFFFFFFFFFFFFFFUL,
     smin: -9223372036854775808L,
@@ -701,6 +900,200 @@ fn I64Fact::bit_or(a : I64Fact, b : I64Fact) -> I64Fact {
     non_zero: a.non_zero || b.non_zero,
     known_zero: kz,
   }
+  f.normalize()
+}
+
+///|
+fn I64Fact::bit_xor(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x ^ y)
+    _ => ()
+  }
+  let kz = a.known_zero & b.known_zero
+  let f : I64Fact = {
+    umin: 0UL,
+    umax: kz ^ 0xFFFFFFFFFFFFFFFFUL,
+    smin: -9223372036854775808L,
+    smax: 9223372036854775807L,
+    non_zero: false,
+    known_zero: kz,
+  }
+  f.normalize()
+}
+
+///|
+fn I64Fact::shl(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x << (y.to_int() & 63))
+    _ => ()
+  }
+  match b.as_const() {
+    Some(sh_raw) => {
+      let sh = sh_raw.to_int() & 63
+      if sh == 0 {
+        return a
+      }
+      let kz = (a.known_zero << sh) | low_bits_mask_u64(sh)
+      let limit = 0xFFFFFFFFFFFFFFFFUL >> sh
+      if a.umax <= limit {
+        let f : I64Fact = {
+          umin: a.umin << sh,
+          umax: a.umax << sh,
+          smin: -9223372036854775808L,
+          smax: 9223372036854775807L,
+          non_zero: a.umin << sh > 0UL,
+          known_zero: kz,
+        }
+        return f.normalize()
+      }
+      { ..I64Fact::top(), known_zero: kz, }
+    }
+    None => I64Fact::top()
+  }
+}
+
+///|
+fn I64Fact::shr_u(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => {
+      let sh = y.to_int() & 63
+      return I64Fact::from_const(
+        (x.reinterpret_as_uint64() >> sh).reinterpret_as_int64(),
+      )
+    }
+    _ => ()
+  }
+  match b.as_const() {
+    Some(sh_raw) => {
+      let sh = sh_raw.to_int() & 63
+      if sh == 0 {
+        return a
+      }
+      let top_zeros = 0xFFFFFFFFFFFFFFFFUL << (64 - sh)
+      let kz = (a.known_zero >> sh) | top_zeros
+      let f : I64Fact = {
+        umin: a.umin >> sh,
+        umax: a.umax >> sh,
+        smin: -9223372036854775808L,
+        smax: 9223372036854775807L,
+        non_zero: a.umin >> sh > 0UL,
+        known_zero: kz,
+      }
+      f.normalize()
+    }
+    None => I64Fact::from_u_range(0UL, a.umax)
+  }
+}
+
+///|
+fn I64Fact::shr_s(a : I64Fact, b : I64Fact) -> I64Fact {
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) => return I64Fact::from_const(x >> (y.to_int() & 63))
+    _ => ()
+  }
+  match b.as_const() {
+    Some(sh_raw) => {
+      let sh = sh_raw.to_int() & 63
+      if sh == 0 {
+        return a
+      }
+      I64Fact::from_s_range(a.smin >> sh, a.smax >> sh)
+    }
+    None => I64Fact::top()
+  }
+}
+
+///|
+fn I64Fact::div_u(a : I64Fact, b : I64Fact) -> I64Fact {
+  if b.umin == 0UL {
+    return I64Fact::top()
+  }
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) =>
+      return I64Fact::from_const(
+        (x.reinterpret_as_uint64() / y.reinterpret_as_uint64()).reinterpret_as_int64(),
+      )
+    _ => ()
+  }
+  I64Fact::from_u_range(a.umin / b.umax, a.umax / b.umin)
+}
+
+///|
+fn I64Fact::rem_u(a : I64Fact, b : I64Fact) -> I64Fact {
+  if b.umin == 0UL {
+    return I64Fact::top()
+  }
+  match (a.as_const(), b.as_const()) {
+    (Some(x), Some(y)) =>
+      return I64Fact::from_const(
+        (x.reinterpret_as_uint64() % y.reinterpret_as_uint64()).reinterpret_as_int64(),
+      )
+    _ => ()
+  }
+  let hi = u64_min(a.umax, b.umax - 1UL)
+  I64Fact::from_u_range(0UL, hi)
+}
+
+///|
+fn I64Fact::extend_i32_u(fa : I32Fact) -> I64Fact {
+  let kz = fa.known_zero.to_uint64() | 0xFFFFFFFF00000000UL
+  let f : I64Fact = {
+    umin: fa.umin,
+    umax: fa.umax,
+    smin: fa.umin.reinterpret_as_int64(),
+    smax: fa.umax.reinterpret_as_int64(),
+    non_zero: fa.non_zero,
+    known_zero: kz,
+  }
+  f.normalize()
+}
+
+///|
+fn I64Fact::extend_i32_s(fa : I32Fact) -> I64Fact {
+  let kz = if fa.smin >= 0L {
+    fa.known_zero.to_uint64() | 0xFFFFFFFF00000000UL
+  } else {
+    fa.known_zero.to_uint64()
+  }
+  let f : I64Fact = {
+    umin: 0UL,
+    umax: 0xFFFFFFFFFFFFFFFFUL,
+    smin: fa.smin,
+    smax: fa.smax,
+    non_zero: fa.non_zero,
+    known_zero: kz,
+  }
+  f.normalize()
+}
+
+///|
+fn I32Fact::wrap_i64(fa : I64Fact) -> I32Fact {
+  let kz32 = (fa.known_zero & 0xFFFFFFFFUL).to_uint()
+  let mut umin = 0UL
+  let mut umax = 0xFFFFFFFFUL
+  let mut smin = -2147483648L
+  let mut smax = 2147483647L
+  let mut nz = false
+  if fa.umax <= 0xFFFFFFFFUL {
+    umin = fa.umin
+    umax = fa.umax
+    nz = fa.non_zero
+  }
+  if fa.smin >= -2147483648L && fa.smax <= 2147483647L {
+    smin = fa.smin
+    smax = fa.smax
+    nz = nz || fa.non_zero
+  }
+  let f : I32Fact = {
+    umin,
+    umax,
+    smin,
+    smax,
+    non_zero: nz,
+    known_zero: kz32,
+    checked_end: 0UL,
+  }
+  f.normalize()
 }
 
 ///|
@@ -740,11 +1133,15 @@ fn I64Fact::refine(
       }
     }
   }
-  if umin > umax || smin > smax {
-    return I64Fact::top()
+  let f : I64Fact = {
+    umin,
+    umax,
+    smin,
+    smax,
+    non_zero: nz,
+    known_zero: self.known_zero,
   }
-  nz = nz || umin > 0UL || smin > 0L || smax < 0L
-  { umin, umax, smin, smax, non_zero: nz, known_zero: self.known_zero, }
+  f.normalize()
 }
 
 ///|

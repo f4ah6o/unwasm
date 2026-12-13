@@ -167,7 +167,7 @@ fn main {
   let moon_include = @common.path_join(mhome, "include")
   let moon_lib = @common.path_join(mhome, "lib")
   let cc = @sys.get_env_or("CC", "gcc")
-  let opt_level = @sys.get_env_or("WASM2MOON_OPT", "-O1")
+  let opt_level = @sys.get_env_or("WASM2MOON_OPT", "-O2")
 
   let proj_dir = @sys.abs_path(args.project_dir)
   let split_dir = @common.path_join(proj_dir, "_split")
@@ -201,7 +201,7 @@ fn main {
   // Step 1: Ensure rt.core and all chunk_NNN.core are built and up-to-date
   let t0 = @sys.now_ms()
   let rt_core = @common.path_join(
-    proj_dir, "_build/native/debug/build/rt/rt.core",
+    proj_dir, "_build/native/release/build/rt/rt.core",
   )
   let stale_pkgs : Array[String] = []
   if !@sys.is_file(rt_core) {
@@ -210,7 +210,7 @@ fn main {
   for c in chunks {
     let c_core = @common.path_join(
       proj_dir,
-      "_build/native/debug/build/\{c}/\{c}.core",
+      "_build/native/release/build/\{c}/\{c}.core",
     )
     let c_src = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
@@ -221,7 +221,9 @@ fn main {
     println(
       "[split-build] Building \{stale_pkgs.length()} missing/stale .core files...",
     )
-    let build_cmd : Array[String] = ["moon", "build", "--target", "native"]
+    let build_cmd : Array[String] = [
+      "moon", "build", "--target", "native", "--release",
+    ]
     for p in stale_pkgs {
       build_cmd.push(p)
     }
@@ -255,7 +257,7 @@ fn main {
     }
     let chunk_core = @common.path_join(
       proj_dir,
-      "_build/native/debug/build/\{c}/\{c}.core",
+      "_build/native/release/build/\{c}/\{c}.core",
     )
     let c_path = @common.path_join(split_dir, "\{c}.c")
     let o_path = @common.path_join(split_dir, "\{c}.o")
@@ -285,7 +287,7 @@ fn main {
   }
 
   let cpus = @sys.cpu_count()
-  let workers = if cpus < 1 { 2 } else if cpus > 4 { 4 } else { cpus }
+  let workers = if cpus < 1 { 2 } else if cpus > 8 { 8 } else { cpus }
   let stage1_queue : Array[ChunkJob] = []
   let active : Map[Int64, ActiveProc] = Map([])
   let mut next_pending = 0
@@ -440,20 +442,20 @@ fn main {
     "[split-build] Building boot_split + cmd/boot (zero chunk .core imports)...",
   )
   let _ = @sys.run_cmd_checked(
-    ["moon", "build", "--target", "native", "boot_split"],
+    ["moon", "build", "--target", "native", "--release", "boot_split"],
     proj_dir,
   )
   // Ignore exit code here just like build_split_native.py (linking cmd/boot fails without chunk objs, but boot.core is produced)
   let _ = @sys.run_cmd(
-    ["moon", "build", "--target", "native", "cmd/boot"],
+    ["moon", "build", "--target", "native", "--release", "cmd/boot"],
     proj_dir,
   )
 
   let boot_split_core = @common.path_join(
-    proj_dir, "_build/native/debug/build/boot_split/boot_split.core",
+    proj_dir, "_build/native/release/build/boot_split/boot_split.core",
   )
   let cmd_boot_core = @common.path_join(
-    proj_dir, "_build/native/debug/build/cmd/boot/boot.core",
+    proj_dir, "_build/native/release/build/cmd/boot/boot.core",
   )
   let boot_main_c = @common.path_join(split_dir, "boot_main.c")
   let boot_main_o = @common.path_join(split_dir, "boot_main.o")

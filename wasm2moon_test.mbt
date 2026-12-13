@@ -188,7 +188,7 @@ test "br_if flushes pending stack values before branch condition" {
   )
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
   let flush_pos = funcs.find("s_i32_0 = (l_0 + (7))").unwrap()
-  let if_pos = funcs.find("if s_i32_1 != 0").unwrap()
+  let if_pos = funcs.find("if l_1 != 0").unwrap()
   assert_true(flush_pos < if_pos)
 }
 
@@ -246,8 +246,8 @@ test "if/else multi-value, i64 unsigned compare, sign-ext, and bulk-memory" {
   )
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
   assert_true(funcs.contains("reinterpret_as_uint64() < "))
-  assert_true(funcs.contains("@rt.i32_extend8_s("))
-  assert_true(funcs.contains("@rt.i64_extend32_s("))
+  assert_true(funcs.contains("<< 24) >> 24)"))
+  assert_true(funcs.contains("<< 32) >> 32)"))
   assert_true(funcs.contains("rt.mem.fill("))
   assert_true(funcs.contains("rt.mem.copy("))
   assert_true(funcs.contains("rt.mem.grow("))
@@ -862,4 +862,195 @@ test "rt: generated Memory::copy uses blit_to and Memory::fill uses fill" {
     ),
   )
   assert_true(mem_mbt.contains("self.data.fill(b, start=dst, end=dst + len)"))
+}
+
+///|
+test "opt: i64 pointer arithmetic -> i32.wrap_i64 preserves alignment and BCE" {
+  // (param i32) -> i64:
+  // p64 = (i64.extend_i32_u(p & 255) & -8L) + 16L
+  // addr = i32.wrap_i64(p64)
+  // return i64.atomic.load(addr)
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7E]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [
+    0, // 0 locals
+     0x20, 0, // local.get 0
+     0x41, 0xFF, 0x01, // i32.const 255 (signed LEB128)
+     0x71, // i32.and -> [0, 255]
+     0xAD, // i64.extend_i32_u -> [0, 255]
+     0x42, 0x78, // i64.const -8 (signed LEB128: 0x78)
+     0x83, // i64.and -> aligned 8, [0, 248]
+     0x42, 0x10, // i64.const 16
+     0x7C, // i64.add -> aligned 8, [16, 264]
+     0xA7, // i32.wrap_i64 -> aligned 8, [16, 264]
+     0xFE, 0x11, 0x03, 0x00, // i64.atomic.load align=3 offset=0
+     0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/i64_wrap"),
+  )
+  assert_eq(out.stats.opt_atomic_align_elided, 1)
+  assert_eq(out.stats.opt_mem_bce_elided, 1)
+}
+
+///|
+test "opt: b2i elision in if/br_if/select and constant shift inlining" {
+  // (param i32, i32) -> i32:
+  // if (p0 < p1) { return (p0 << 3) } else { return select(p0, p1, p0 == 0) }
+  let type_sec = [1, 0x60, 2, 0x7F, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [
+    0, 0x20, 0, 0x20, 1, 0x48, // p0 <s p1
+     0x04, 0x7F, // if (result i32)
+     0x20, 0, 0x41, 3, 0x74, // p0 << 3
+     0x05, // else
+     0x20, 0, 0x20, 1, 0x20, 0, 0x45, // p0 == 0 (i32.eqz)
+     0x1B, // select
+     0x0B, // end if
+     0x0B, // end func
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/b2i_shift"),
+  )
+  assert_eq(out.stats.opt_b2i_elided, 2)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("(l_0 << 3)"))
+  assert_true(!funcs.contains("@rt.i32_shl"))
+  assert_true(funcs.contains("let l_0 : Int = p_0"))
+}
+
+///|
+test "opt: selective flush_stack_ident protects aliased local and elides unrelated flush" {
+  // (param i32, i32) -> i32:
+  // push l_1 (unrelated), push l_0 (will be mutated), set l_0 = 99, return (l_1 + old_l_0)
+  let type_sec = [1, 0x60, 2, 0x7F, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [
+    0, 0x20, 1, // push l_1
+     0x20, 0, // push l_0
+     0x41, 99, 0x21, 0, // l_0 = 99
+     0x6A, // i32.add (must use saved s_i32_1, NOT mutated l_0!)
+     0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/sel_flush"),
+  )
+  assert_eq(out.stats.opt_stack_flushes_elided, 1)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("s_i32_1 = l_0"))
+  assert_true(funcs.contains("(l_1 + s_i32_1)"))
+}
+
+///|
+test "rt: 0-page memory bounds check guards against underflow" {
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x01, 0, 0] // min=0, max=0
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [0, 0x41, 0, 0x28, 2, 0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/zero_mem"),
+  )
+  let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
+  assert_true(mem_mbt.contains("let limit = self.byte_len - 4"))
+  assert_true(
+    mem_mbt.contains(
+      "if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint()",
+    ),
+  )
+}
+
+///|
+test "opt: SCC locality chunk packing co-locates mutually calling funcs and emits w2m_meta.json" {
+  // 4 funcs, chunk_size=2:
+  // f0 <-> f3 (mutually recursive), f1 <-> f2 (mutually recursive)
+  // Without locality packing: chunk_000={f0, f1}, chunk_001={f2, f3} -> 0 direct calls!
+  // With SCC/affinity packing: chunk_000={f0, f3}, chunk_001={f1, f2} -> all 4 calls direct!
+  let type_sec = [1, 0x60, 0, 0]
+  let func_sec = [4, 0, 0, 0, 0]
+  let export_sec = [2, 2, 0x66, 0x30, 0x00, 0, 2, 0x66, 0x31, 0x00, 1]
+  let f0 = [0, 0x10, 3, 0x0B] // call f3
+  let f1 = [0, 0x10, 2, 0x0B] // call f2
+  let f2 = [0, 0x10, 1, 0x0B] // call f1
+  let f3 = [0, 0x10, 0, 0x0B] // call f0
+  let code_sec : Array[Int32] = [4]
+  for body in [f0, f1, f2, f3] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let cfg : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/scc_pack"),
+    chunk_size: 2,
+  }
+  let out = @wasm2moon.transpile(m, cfg)
+  assert_eq(out.stats.num_chunks, 2)
+  assert_eq(out.stats.direct_intra_chunk_calls, 4)
+  assert_eq(out.stats.indirect_cross_chunk_calls, 0)
+  let meta = find_file(out.files, "w2m_meta.json").unwrap()
+  assert_true(meta.contains("\"schema\": 2"))
+  assert_true(meta.contains("\"callGraph\":"))
+  assert_true(meta.contains("\"addressTakenBySig\":"))
 }
