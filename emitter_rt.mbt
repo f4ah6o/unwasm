@@ -46,6 +46,7 @@ pub(all) struct TranspileStats {
   total_data_bytes : Int32
   opt_mem_addr_elided : Int32
   opt_mem_bce_elided : Int32
+  opt_mem_dom_bce_elided : Int32
   opt_div_trap_elided : Int32
   opt_atomic_align_elided : Int32
 }
@@ -314,15 +315,7 @@ fn emit_rt_memory() -> String {
     #|  if len == 0 {
     #|    return
     #|  }
-    #|  if d_u <= s_u {
-    #|    for i = 0; i < len; i = i + 1 {
-    #|      self.data[dst + i] = self.data[src + i]
-    #|    }
-    #|  } else {
-    #|    for i = len - 1; i >= 0; i = i - 1 {
-    #|      self.data[dst + i] = self.data[src + i]
-    #|    }
-    #|  }
+    #|  self.data.blit_to(self.data, len~, src_offset=src, dst_offset=dst)
     #|}
     #|
     #|///|
@@ -332,10 +325,11 @@ fn emit_rt_memory() -> String {
     #|  if d_u + n_u > self.data.length().to_uint64() {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
-    #|  let b = (val & 0xFF).to_byte()
-    #|  for i = 0; i < len; i = i + 1 {
-    #|    self.data[dst + i] = b
+    #|  if len == 0 {
+    #|    return
     #|  }
+    #|  let b = (val & 0xFF).to_byte()
+    #|  self.data.fill(b, start=dst, end=dst + len)
     #|}
     #|
     #|///|

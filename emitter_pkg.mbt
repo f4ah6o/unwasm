@@ -1071,6 +1071,7 @@ pub fn transpile(
       total_data_bytes: plan.total_data_bytes,
       opt_mem_addr_elided: opt_stats.mem_addr_elided,
       opt_mem_bce_elided: opt_stats.mem_bce_elided,
+      opt_mem_dom_bce_elided: opt_stats.mem_dom_bce_elided,
       opt_div_trap_elided: opt_stats.div_trap_elided,
       opt_atomic_align_elided: opt_stats.atomic_align_elided,
     },
