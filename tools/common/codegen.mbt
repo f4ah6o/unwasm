@@ -4,6 +4,7 @@ pub(all) struct ChunkFunc {
   name : String
   params : String
   ret_type : String
+  raises : Bool
 }
 
 ///|
@@ -29,11 +30,6 @@ pub fn embed_spec_for(key : String) -> (String, String)? {
 ///|
 fn is_digit(c : Char) -> Bool {
   c >= '0' && c <= '9'
-}
-
-///|
-fn is_non_ws(c : Char) -> Bool {
-  c != ' ' && c != '\t' && c != '\r' && c != '\n'
 }
 
 ///|
@@ -71,7 +67,7 @@ pub fn parse_mod_name(moon_mod : String) -> String? {
 }
 
 ///|
-/// Extract every `pub fn f_<digits>(<params>) -> <ret_type> {` from `funcs.mbt`.
+/// Extract generated function headers, including multi-value returns and typed raises.
 pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
   let out : Array[ChunkFunc] = []
   let lines = split_lines(funcs_mbt)
@@ -111,15 +107,20 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     }
     i += 4
     let ret_start = i
-    while i < n && is_non_ws(chars[i]) {
+    let mut raise_at = -1
+    while i < n && chars[i] != '{' {
+      if i + 7 <= n && slice_chars(chars, i, i + 7) == " raise " {
+        raise_at = i
+      }
       i += 1
     }
-    if i == ret_start {
+    if i >= n {
       continue
     }
-    let ret_type = slice_chars(chars, ret_start, i)
-    if i + 2 <= n && chars[i] == ' ' && chars[i + 1] == '{' {
-      out.push({ name, params, ret_type, })
+    let ret_end = if raise_at >= 0 { raise_at } else { i }
+    let ret_type = trim_ascii(slice_chars(chars, ret_start, ret_end))
+    if ret_type.length() > 0 {
+      out.push({ name, params, ret_type, raises: raise_at >= 0, })
     }
   }
   out

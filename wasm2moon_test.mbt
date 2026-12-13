@@ -1054,3 +1054,24 @@ test "opt: SCC locality chunk packing co-locates mutually calling funcs and emit
   assert_true(meta.contains("\"callGraph\":"))
   assert_true(meta.contains("\"addressTakenBySig\":"))
 }
+
+///|
+test "SIMD v128.const is rejected before scalar lowering" {
+  let body = [0, 0xFD, 0x0C] // no locals, v128.const
+  for _ in 0..<16 {
+    body.push(0) // 128-bit zero
+  }
+  body.push(0x1A) // drop
+  body.push(0x0B) // end
+  let code = [1, body.length()]
+  for byte in body {
+    code.push(byte)
+  }
+  let wasm = make_wasm([(1, [1, 0x60, 0, 0]), (3, [1, 0]), (10, code)])
+  let result = Ok(@wasm2moon.decode(wasm)) catch { e => Err(e) }
+  match result {
+    Err(@wasm2moon.DecodeError(message)) =>
+      assert_eq(message, "unsupported SIMD (0xFD sub-opcode 12) at byte 23")
+    _ => fail("expected diagnostic for unsupported SIMD")
+  }
+}

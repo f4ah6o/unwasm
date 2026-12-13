@@ -34,6 +34,7 @@ priv struct ModulePlan {
   use_external_data : Bool
   total_data_bytes : Int32
   enable_opt : Bool
+  eh : Bool
 }
 
 ///|
@@ -335,6 +336,7 @@ fn build_module_plan(
     use_external_data,
     total_data_bytes,
     enable_opt: cfg.enable_opt,
+    eh: m.tags.length() > 0 || m.codes.any(fn(f) { has_legacy_eh(f.body) }),
   }
 }
 
@@ -385,6 +387,21 @@ fn collect_call_weights(
           src_u,
           out_edges,
         )
+      LegacyTry(_, body, catches, _) => {
+        collect_call_weights(
+          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+        for c in catches {
+          collect_call_weights(
+            c.body,
+            loop_depth,
+            num_imported_funcs,
+            def_to_live,
+            src_u,
+            out_edges,
+          )
+        }
+      }
       If(_, then_b, else_b) => {
         collect_call_weights(
           then_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
@@ -639,6 +656,8 @@ priv struct Frame {
   params : Array[ValType]
   results : Array[ValType]
   mut has_br_target : Bool
+  mut eh_handler : Bool
+  mut caught_label : String?
 }
 
 ///|
@@ -1358,6 +1377,23 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = true
     }
     Nop => ()
+    LegacyTry(bt, body, catches, delegate) =>
+      self.emit_legacy_try(bt, body, catches, delegate)
+    Throw(tag) => self.emit_wasm_throw(tag)
+    Rethrow(depth) => {
+      let i = self.frames.length() - 1 - depth
+      if i < 0 || i >= self.frames.length() {
+        raise TranspileError("invalid legacy rethrow depth \{depth}")
+      }
+      match self.frames[i].caught_label {
+        Some(label) => {
+          self.flush_stack()
+          self.line("raise \{label}")
+          self.is_unreachable = true
+        }
+        None => raise TranspileError("legacy rethrow does not target a catch")
+      }
+    }
     Block(bt, body) => {
       self.flush_stack()
       let (params, results) = self.block_sig(bt)
@@ -1371,6 +1407,8 @@ fn FuncEmitter::emit_instr(
         params,
         results,
         has_br_target: false,
+        eh_handler: false,
+        caught_label: None,
       })
       self.line("\{lbl}~: {")
       self.emit_instrs(body)
@@ -1426,6 +1464,8 @@ fn FuncEmitter::emit_instr(
         params,
         results,
         has_br_target: false,
+        eh_handler: false,
+        caught_label: None,
       })
       self.line("\{lbl}~: while true {")
       self.emit_instrs(body)
@@ -1491,6 +1531,8 @@ fn FuncEmitter::emit_instr(
         params,
         results,
         has_br_target: false,
+        eh_handler: false,
+        caught_label: None,
       })
       self.line("\{lbl}~: {")
       self.line("if \{cond_code} {")
@@ -2834,7 +2876,8 @@ fn emit_defined_function(
   for i = 0; i < ft.params.length(); i = i + 1 {
     out.write_string(", p_\{i} : \{valtype_to_mbt(ft.params[i])}")
   }
-  out.write_string(") -> \{results_to_mbt(ft.results)} {\n")
+  let raises = if plan.eh { " raise @rt.WasmException" } else { "" }
+  out.write_string(") -> \{results_to_mbt(ft.results)}\{raises} {\n")
 
   // Parameter bindings (immutable unless mutated)
   for i = 0; i < ft.params.length(); i = i + 1 {

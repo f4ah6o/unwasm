@@ -1,0 +1,125 @@
+# DuckDB-Wasm legacy exception support
+
+This branch adds the legacy Wasm exception instructions used by the official
+DuckDB-Wasm 1.33.1-dev128.0 **base** module. It emits real MoonBit code for
+legacy try/catch/catch_all, throw, rethrow and delegate. Uses numeric tagged
+payloads and instance-specific tag identity; a Wasm trap remains noncatchable.
+The modern try_table/exnref encoding and imported foreign tags are separate
+features. Arbitrary JS exceptions are not modeled by this MoonBit-only ABI.
+
+The source-conversion pass emits the full base module. The Node integration
+below runs that code with the upstream Emscripten glue; it is a separate
+verification stage. The threaded bundle and other versions are separate
+targets. Do not strip EH or replace it with traps.
+
+Prerequisites: Linux, Node 24, MoonBit RC2. For the fixture, also install
+wasm-tools v1.264.0 (or set WASM_TOOLS to its path).
+
+    bash tools/duckdb_legacy_eh/check.sh
+    bash tools/duckdb_legacy_eh/transpile-base.sh /tmp/duckdb-moonbit
+    (cd /tmp/duckdb-moonbit && moon check --target js -j 4)
+
+The first command compares generated MoonBit→JS and MoonBit→Native
+with V8's original Wasm, including typed payloads, tag mismatch across
+instances, rethrow, delegate, and a noncatchable trap. The second command
+authenticates the registry archive and Wasm by pinned hashes, emits sources
+without optional optimizations, and exits nonzero if generation fails.
+The outputs contain DuckDB's data segments in data.bin, not a Wasm loader.
+
+## Emscripten SQL smoke test (Node)
+
+The narrow prototype replaces the upstream blocking wrapper's engine hook
+with split JavaScript compiled from the generated MoonBit. It retains
+Emscripten for runtime imports, the official Arrow result adapter, and
+WebAssembly.Memory, Global and Tag as host ABI objects. It uses a
+custom-section-only Wasm carrier for dylink metadata; the original DuckDB
+Wasm engine is not instantiated in the converted lane.
+
+    bash tools/duckdb_legacy_eh/run-sql.sh /tmp/duckdb-sql-proof
+
+Verified with MoonBit 1.0.0-rc2+ca74ebe6d and Node 24.24.0, without further
+minification: 54,897 functions linked into 220 ESM chunks. DuckDB reported
+v2.0.1; SELECT 42, NULL-aware grouping, a missing-table error, and the exact
+64-bit integer 9007199254740993 after that error all passed. The host linked
+263 dynamic callbacks during initialization. This checks single-process,
+single-thread, in-memory operation. It does not claim dynamically loaded extensions or Wasm
+API elimination.
+
+For isolated diagnostics after source generation, the ABI probe exercises
+GOT globals, heap sharing and growth, table identity and tagged exceptions
+with mock chunk implementations. It cannot demonstrate a positive SQL gate.
+
+    node tools/duckdb_legacy_eh/abi-probe.mjs official-base.wasm generated-dir
+
+The compiler version is intentional: the split ESM stage uses MoonBit RC2's
+boxed Result shape for typed raises. Compiler upgrades must rerun the split
+fixture, not just the monolithic JS/native fixture.
+
+## Browser smoke tests
+
+After running the Node smoke test above, stage the pinned npm package's
+browser host and Arrow dependencies. This example assumes Playwright with
+its Chromium installed, or set `CHROME_EXE` to an existing Chromium
+headless-shell executable. Set `PLAYWRIGHT_MODULE` to the installed module
+path if it is not already in the Node module search path.
+
+    work=/tmp/duckdb-sql-proof
+    stage=/tmp/duckdb-browser-stage
+    bash tools/duckdb_legacy_eh/stage-browser.sh "$work" "$stage"
+    node tools/duckdb_legacy_eh/run-browser.mjs base "$stage" "$work/generated" "$work/split"
+    node tools/duckdb_legacy_eh/run-browser.mjs threads "$stage"
+
+The `base` lane starts a module Worker and replaces the official blocking
+browser host's engine hook with the split MoonBit output. The original Wasm
+is used only by the offline packaging step to reflect its import/export
+table and dylink metadata, and the local server denies serving any Wasm file
+in this lane. The host still uses WebAssembly API objects (Memory, Global,
+Tag and the metadata-only module). No public hosting, OPFS persistence,
+dynamic extensions, or production bundle size/performance is tested here.
+
+The `threads` lane is a **positive control using the original official
+Wasm**, not a converted engine. It serves the cross-origin-isolation
+headers, counts both construction and entry dispatch for nested pthread Workers,
+sets and reads a thread limit of two, and asserts an eight-million-row
+aggregate as well as the same four basic SQL gates. A passing result here
+only verifies the upstream binary and browser environment.
+
+### Verified results
+
+Baseline: wasm2moon `00932a3225d35f21746129e43e4852315c3ab4fa`,
+DuckDB-Wasm npm `1.33.1-dev128.0`, MoonBit `1.0.0-rc2+ca74ebe6d`,
+Chrome for Testing headless `143.0.7499.4`. The converted browser base
+passed all four SQL checks; 220 generated chunks plus their ESM index
+were served, zero Wasm files were served, and no request returned 404.
+The unminified generated ESM files total 879,029,817 bytes (838 MiB),
+so this is a local correctness result, not a production bundle.
+Node's converted base passed the same checks.
+
+The official threads positive control passed the four SQL checks and the
+8,000,000-row aggregate (383,999,175) at `threads=2`. It constructed
+eight pthread Workers and dispatched five pthread entries during the
+whole control. This is not a measurement of concurrent SQL threads.
+
+### Official threads binary: compiler gate
+
+After extracting `dist/duckdb-threads.wasm` from the same pinned npm tarball,
+run `bash tools/duckdb_legacy_eh/probe-threads.sh <wasm> <new-generated-dir>`
+with wasm-tools 1.264.0. The probe validates the pinned binary, inventories
+instructions, and reports the converter's exact exit status. It does not
+instantiate the module, run SQL, or test the pthread host.
+
+At the tested baseline the binary contains 100,805 SIMD instructions (162
+distinct opcodes) and 50,090 atomic instructions (39 distinct opcodes). The
+converter rejects the first SIMD operation, `v128.const`, at byte 6,152,697.
+Implementing just the SIMD decoder is insufficient: the current emitter's
+`V128` type and operand slots are 32-bit placeholders. The binary also imports
+`env.memory` (shared, 256 initial and 65,536 maximum 64 KiB pages) and has a
+start function. Browser pthread workers need to reuse that memory while
+keeping instance-local globals/table state and running initialization in the
+correct order. The single-thread bridge is intentionally not a fallback for
+these semantics.
+
+The current generated memory helpers implement only single-agent atomic
+emulation: wait ignores its timeout and notify wakes no other agent. Passing
+a SharedArrayBuffer to that helper is not enough. A true threaded lane needs
+real atomic load/store/RMW/wait/notify against the same imported memory.

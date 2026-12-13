@@ -1223,6 +1223,12 @@ fn collect_modified_locals(
     match instr {
       LocalSet(idx) | LocalTee(idx) => modified[idx] = true
       Block(_, body) | Loop(_, body) => collect_modified_locals(body, modified)
+      LegacyTry(_, body, catches, _) => {
+        collect_modified_locals(body, modified)
+        for c in catches {
+          collect_modified_locals(c.body, modified)
+        }
+      }
       If(_, then_b, else_b) => {
         collect_modified_locals(then_b, modified)
         collect_modified_locals(else_b, modified)

@@ -170,3 +170,24 @@ test "formatting and path helpers" {
   assert_eq(@common.path_basename("/a/b/c/"), "c")
   assert_eq(@common.escape_asm_string("a\\b\"c"), "a\\\\b\\\"c")
 }
+
+///|
+test "split parser retains raising single and tuple functions" {
+  let funcs = @common.parse_chunk_funcs(
+    (
+      #|pub fn f_17(rt : @rt.Runtime) -> Int raise @rt.WasmException {
+      #|}
+      #|pub fn f_18(rt : @rt.Runtime, a : Int) -> (Int, Int64) raise @rt.WasmException {
+      #|}
+      #|pub fn f_19(rt : @rt.Runtime) -> (Int, Int64) {
+      #|}
+    ),
+  )
+  assert_eq(funcs.length(), 3)
+  assert_eq(funcs[0].ret_type, "Int")
+  assert_true(funcs[0].raises)
+  assert_eq(funcs[1].ret_type, "(Int, Int64)")
+  assert_true(funcs[1].raises)
+  assert_eq(funcs[2].ret_type, "(Int, Int64)")
+  assert_false(funcs[2].raises)
+}

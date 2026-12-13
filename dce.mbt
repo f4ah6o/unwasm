@@ -4,6 +4,12 @@ fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
     match instr {
       Call(fidx) | RefFunc(fidx) => out.push(fidx)
       Block(_, body) | Loop(_, body) => collect_instr_refs(body, out)
+      LegacyTry(_, body, catches, _) => {
+        collect_instr_refs(body, out)
+        for c in catches {
+          collect_instr_refs(c.body, out)
+        }
+      }
       If(_, then_b, else_b) => {
         collect_instr_refs(then_b, out)
         collect_instr_refs(else_b, out)

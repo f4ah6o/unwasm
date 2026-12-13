@@ -1,0 +1,268 @@
+// Host-neutral ABI for the pinned, single-threaded DuckDB-Wasm module.
+import { splitOk, unwrapSplit, wrapWasmException, unwrapWasmException } from './split-effects.mjs';
+
+const pg = 65536;
+const mask = (1 << 20) - 1;
+const signed = (v) => typeof v === 'bigint' ? BigInt.asIntN(64, v) : v;
+const internal = (v) => typeof v === 'bigint' ? BigInt.asUintN(64, v) : v;
+const convertResult = (v, f) => Array.isArray(v) ? v.map(f) : f(v);
+function leb(n) {
+  const bytes = [];
+  do {
+    bytes.push((n & 127) | (n > 127 ? 128 : 0));
+    n >>>= 7;
+  } while (n);
+  return bytes;
+}
+function customsOnly(dylink) {
+  const name = new TextEncoder().encode('dylink.0');
+  const nameLen = leb(name.length);
+  const bodyLen = leb(nameLen.length + name.length + dylink.length);
+  const head = [0, 97, 115, 109, 1, 0, 0, 0, 0, ...bodyLen, ...nameLen];
+  const bytes = new Uint8Array(head.length + name.length + dylink.length);
+  bytes.set(head);
+  bytes.set(name, head.length);
+  bytes.set(dylink, head.length + name.length);
+  return new WebAssembly.Module(bytes);
+}
+// The split metadata uses the first occurrence of each Wasm function type
+// as its canonical signature ID. Recover the same ordering for JS callbacks
+// that Emscripten inserts after Runtime creation.
+export function signatureIds(wasm, expected) {
+  let p = 8;
+  function u32() {
+    let out = 0;
+    for (let shift = 0; shift < 35 && p < wasm.length; shift += 7) {
+      const b = wasm[p++];
+      out += (b & 127) * 2 ** shift;
+      if (b < 128) return out;
+    }
+    throw new Error('invalid Wasm u32');
+  }
+  const codes = new Map([[0x7f,'i'],[0x7e,'j'],[0x7d,'f'],[0x7c,'d'],[0x70,'r'],[0x6f,'e']]);
+  const map = new Map();
+  const all = new Set();
+  while (p < wasm.length) {
+    const section = wasm[p++];
+    const bytes = u32();
+    const end = p + bytes;
+    if (end > wasm.length) throw new Error('truncated Wasm section');
+    if (section !== 1) { p = end; continue; }
+    const count = u32();
+    for (let i=0; i<count; i++) {
+      if (wasm[p++] !== 0x60) throw new Error('unsupported Wasm type form');
+      const args = u32();
+      const params = Array.from({length:args},()=>wasm[p++]);
+      const results = u32();
+      const returns = Array.from({length:results},()=>wasm[p++]);
+      const key = JSON.stringify([params,returns]);
+      if (all.has(key)) continue;
+      const sid = all.size;
+      all.add(key);
+      if (returns.length <= 1 && [...params,...returns].every(x=>codes.has(x))) {
+        const sig = (returns.length ? codes.get(returns[0]) : 'v') + params.map(x=>codes.get(x)).join('');
+        map.set(sig,sid);
+      }
+    }
+    break;
+  }
+  if (all.size !== expected) throw new Error('canonical signature metadata mismatch');
+  return map;
+}
+
+function initializer(source, runtime) {
+  if (typeof source === 'number') return source;
+  if (/^g_\d+$/.test(source)) return runtime[source];
+  if (/^-?\d+n$/.test(source)) return internal(BigInt(source.slice(0, -1)));
+  const view = new DataView(new ArrayBuffer(8));
+  const [kind, bits] = source.split(':');
+  if (kind === 'f32') {
+    view.setInt32(0, Number(bits), true);
+    return view.getFloat32(0, true);
+  }
+  if (kind === 'f64') {
+    view.setBigInt64(0, BigInt(bits), true);
+    return view.getFloat64(0, true);
+  }
+  throw new Error('unhandled global initializer: ' + source);
+}
+
+export function makeDuckDbEngine({ descriptors, publicNames, dylink, signatures }, meta, data, registerAll) {
+  const metadataOnly = customsOnly(Uint8Array.from(dylink));
+  if (meta.schema !== 2 || !meta.legacyExceptions || meta.memShared || meta.startCall !== null) {
+    throw new Error('unexpected generated ABI/wasm profile');
+  }
+
+  function instantiate(imports) {
+    const memory = new WebAssembly.Memory({initial: meta.memInitial, maximum: meta.memMax});
+    let view = new Uint8Array(memory.buffer);
+    const mem = {
+      get data() {
+        if (view.buffer !== memory.buffer) view = new Uint8Array(memory.buffer);
+        return view;
+      },
+      set data(bytes) {
+        const delta = bytes.length - memory.buffer.byteLength;
+        if (delta < 0 || delta % pg !== 0) throw new Error('unsupported guest memory resize');
+        if (delta > 0) memory.grow(delta / pg);
+        this.data.set(bytes);
+      },
+      get pages() { return memory.buffer.byteLength / pg; },
+      set pages(p) { if (p !== this.pages) throw new Error('inconsistent pages'); },
+      get byte_len() { return memory.buffer.byteLength; },
+      set byte_len(n) { if (n !== this.byte_len) throw new Error('inconsistent byte_len'); },
+      max_pages: meta.memMax,
+    };
+    const rt = {
+      mem,
+      host: Object.create(null),
+      tables: [meta.table0.slice()],
+      table_maxs: [0x7fff_ffff],
+      func_packed: meta.funcPacked.slice(),
+      data_segs: Array.from(meta.dataWrites, () => new Uint8Array()),
+      elem_segs: [new Int32Array()],
+      eh_tags: [{index: 0, identity: {val: undefined}}, {index: 1, identity: {val: undefined}}],
+    };
+    const nativeTags = [0, 1].map(() => new WebAssembly.Tag({parameters: ['i32']}));
+    let g = 0;
+    for (const desc of descriptors) {
+      if (desc.kind === 'function') continue;
+      if (desc.kind !== 'global') throw new Error('unsupported import: ' + JSON.stringify(desc));
+      const linked = imports[desc.module]?.[desc.name];
+      if (!(linked instanceof WebAssembly.Global)) throw new Error('unlinked global: ' + desc.name);
+      Object.defineProperty(rt, 'g_' + g++, {
+        configurable: false, enumerable: true,
+        get: () => internal(linked.value),
+        set: value => { linked.value = signed(value); },
+      });
+    }
+    for (const [name, initial] of Object.entries(meta.globalsInit)) {
+      rt[name] = initializer(initial, rt);
+    }
+    for (const [dst, src, len] of meta.dataWrites) {
+      if (dst < 0 || src < 0 || len < 0 || src + len > data.length) {
+        throw new Error('invalid data segment placement');
+      }
+      mem.data.set(data.subarray(src, src + len), dst);
+    }
+    for (const [sig, length] of Object.entries(meta.sigLengths)) {
+      rt[sig] = new Array(length);
+    }
+    const calls = {export: 0, host: 0, dynamicCallbacks: 0};
+    let lastExport;
+    for (const [module, name, field, sig, slot] of meta.imports) {
+      const fn = imports[module]?.[name];
+      if (typeof fn !== 'function') throw new Error('unlinked function: ' + module + '.' + name);
+      rt.host[field] = rt['fn_sig_' + sig][slot] = bindHost(fn);
+    }
+    registerAll(rt);
+
+    function bindHost(fn) {
+      return (_rt, ...args) => {
+        calls.host++;
+        try {
+          return splitOk(convertResult(fn(...args.map(signed)), internal));
+        } catch (error) {
+          return wrapWasmException(error, nativeTags, rt.eh_tags);
+        }
+      };
+    }
+    const activeSignatures = new Map(signatures);
+    let nextSignature = Object.keys(meta.sigLengths).length;
+    const wrappers = new Map();
+    const indices = new WeakMap();
+    function registerCallback(fn) {
+      const sig = fn.sig?.replaceAll('p','i');
+      if (typeof sig !== 'string' || !/^[vijfdre][ijfdre]*$/.test(sig)) {
+        throw new Error('unsupported dynamic host funcref signature: ' + fn.name + ' / ' + sig);
+      }
+      let sid = activeSignatures.get(sig);
+      if (sid === undefined) {
+        // The upstream runtime interns even callbacks without a matching
+        // guest call_indirect type. Give them their own signature IDs so
+        // JS can use them but guest type checks cannot accept them by error.
+        sid = nextSignature++;
+        if (sid >= 2048) throw new RangeError('guest signature ID space full');
+        activeSignatures.set(sig,sid);
+        rt['fn_sig_' + sid] = [];
+      }
+      const ib = rt['fn_sig_' + sid];
+      const slot = ib.length;
+      if (slot > mask) throw new RangeError('guest signature table full');
+      const idx = rt.func_packed.length;
+      ib.push(bindHost(fn));
+      rt.func_packed.push((sid << 20) | slot);
+      wrappers.set(idx,fn);
+      indices.set(fn,idx);
+      calls.dynamicCallbacks++;
+      return idx;
+    }
+    function wrapper(idx) {
+      if (idx < 0) return null;
+      if (wrappers.has(idx)) return wrappers.get(idx);
+      const packed = rt.func_packed[idx];
+      if (typeof packed !== 'number' || packed < 0) throw new Error('function not registered: ' + idx);
+      const fn = rt['fn_sig_' + (packed >> 20)]?.[packed & mask];
+      if (typeof fn !== 'function') throw new Error('unresolved guest function: ' + idx);
+      const exported = (...args) => {
+        calls.export++;
+        lastExport = idx;
+        const result = fn(rt, ...args.map(internal));
+        const value = unwrapSplit(result, error => unwrapWasmException(error, nativeTags, rt.eh_tags));
+        return convertResult(value, signed);
+      };
+      wrappers.set(idx, exported);
+      indices.set(exported, idx);
+      return exported;
+    }
+    const table = {
+      get length() { return rt.tables[0].length; },
+      get(i) {
+        if (!Number.isInteger(i) || i < 0 || i >= this.length) throw new RangeError('table get');
+        return wrapper(rt.tables[0][i]);
+      },
+      set(i, value) {
+        if (!Number.isInteger(i) || i < 0 || i >= this.length) throw new RangeError('table set');
+        if (value !== null && typeof value !== 'function') throw new TypeError('invalid funcref');
+        rt.tables[0][i] = value === null ? -1 : (indices.get(value) ?? registerCallback(value));
+      },
+      grow(n) {
+        if (!Number.isInteger(n) || n < 0) throw new RangeError('table grow');
+        const old = this.length;
+        for (let i = 0; i < n; i++) rt.tables[0].push(-1);
+        return old;
+      },
+    };
+    const out = Object.create(null);
+    for (const {name, kind} of publicNames) {
+      switch (kind) {
+        case 'function': out[name] = wrapper(meta.exportsFn[name][2]); break;
+        case 'global': {
+          const key = meta.exportsGlobal[name];
+          if (!(key in rt)) throw new Error('unlinked exported global: ' + name);
+          out[name] = {
+            get value() { return signed(rt[key]); },
+            set value(v) { rt[key] = internal(v); },
+            valueOf() { return signed(rt[key]); },
+          };
+          break;
+        }
+        case 'memory':
+          if (name !== 'memory') throw new Error('unknown memory export ' + name);
+          out[name] = memory;
+          break;
+        case 'table':
+          if (name !== '__indirect_function_table') throw new Error('unknown table export ' + name);
+          out[name] = table;
+          break;
+        case 'tag':
+          if (name !== '__cpp_exception' && name !== '__c_longjmp') throw new Error('unknown tag export ' + name);
+          out[name] = nativeTags[name === '__cpp_exception' ? 1 : 0];
+          break;
+        default: throw new Error('unsupported export: ' + kind);
+      }
+    }
+    return {instance: {exports: out}, module: metadataOnly, calls, rt, get lastExport() {return lastExport;}};
+  }
+  return {instantiate};
+}

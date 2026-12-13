@@ -228,8 +228,8 @@ fn Reader::read_memarg(self : Reader) -> MemArg raise DecodeError {
 
 ///|
 fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
-  let (instrs, ended_with_else) = self.read_instrs(false)
-  if ended_with_else {
+  let (instrs, terminal) = self.read_instrs(0)
+  if terminal != 0x0B {
     raise DecodeError("unexpected else in expr at \{self.pos}")
   }
   instrs
@@ -238,44 +238,68 @@ fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
 ///|
 fn Reader::read_instrs(
   self : Reader,
-  allow_else : Bool,
-) -> (Array[Instr], Bool) raise DecodeError {
+  stops : Int32,
+) -> (Array[Instr], Int32) raise DecodeError {
   let out : Array[Instr] = []
   while true {
     let op = self.read_byte()
     if op == 0x0B {
-      return (out, false)
+      return (out, op)
     }
-    if op == 0x05 {
-      if allow_else {
-        return (out, true)
-      }
-      raise DecodeError("unexpected else opcode at \{self.pos}")
+    if (op == 0x05 && (stops & 1) != 0) ||
+      ((op == 0x07 || op == 0x18 || op == 0x19) && (stops & 2) != 0) {
+      return (out, op)
     }
     let instr : Instr = match op {
       0x00 => Unreachable
       0x01 => Nop
       0x02 => {
         let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(false)
+        let (body, _) = self.read_instrs(0)
         Block(bt, body)
       }
       0x03 => {
         let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(false)
+        let (body, _) = self.read_instrs(0)
         Loop(bt, body)
       }
       0x04 => {
         let bt = self.read_blocktype()
-        let (then_body, has_else) = self.read_instrs(true)
-        let else_body = if has_else {
-          let (eb, _) = self.read_instrs(false)
+        let (then_body, terminal) = self.read_instrs(1)
+        let else_body = if terminal == 0x05 {
+          let (eb, _) = self.read_instrs(0)
           eb
         } else {
           []
         }
         If(bt, then_body, else_body)
       }
+      0x06 => {
+        let bt = self.read_blocktype()
+        let (body, initial_end) = self.read_instrs(2)
+        let catches : Array[LegacyCatch] = []
+        let mut terminal = initial_end
+        let mut delegate = None
+        if terminal == 0x18 {
+          delegate = Some(self.read_u32())
+        } else {
+          while terminal == 0x07 {
+            let tag = self.read_u32()
+            let (handler, next) = self.read_instrs(2)
+            catches.push({ tag: Some(tag), body: handler, })
+            terminal = next
+          }
+          if terminal == 0x19 {
+            let (handler, _) = self.read_instrs(0)
+            catches.push({ tag: None, body: handler, })
+          } else if terminal != 0x0B {
+            raise DecodeError("invalid delegate after catch at \{self.pos}")
+          }
+        }
+        LegacyTry(bt, body, catches, delegate)
+      }
+      0x08 => Throw(self.read_u32())
+      0x09 => Rethrow(self.read_u32())
       0x0C => Br(self.read_u32())
       0x0D => BrIf(self.read_u32())
       0x0E => {
@@ -514,6 +538,13 @@ fn Reader::read_instrs(
             )
         }
       }
+      0xFD => {
+        let offset = self.pos - 1
+        let sub = self.read_u32()
+        raise DecodeError(
+          "unsupported SIMD (0xFD sub-opcode \{sub}) at byte \{offset}",
+        )
+      }
       0xFE => {
         let sub = self.read_u32()
         match sub {
@@ -602,7 +633,7 @@ fn Reader::read_instrs(
     }
     out.push(instr)
   }
-  (out, false)
+  (out, 0x0B)
 }
 
 ///|
@@ -649,6 +680,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
   let tables : Array[TableDef] = []
   let memories : Array[Limits] = []
   let globals : Array[GlobalDef] = []
+  let tags : Array[Int32] = []
   let exports : Array[Export] = []
   let mut start : Int32? = None
   let elems : Array[ElemSeg] = []
@@ -754,6 +786,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             1 => Table
             2 => Memory
             3 => Global
+            4 => Tag
             _ => raise DecodeError("unknown export kind \{k}")
           }
           let index = r.read_u32()
@@ -881,9 +914,33 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
       12 => {
         let _dc = r.read_u32()
       }
+      13 => {
+        let count = r.read_u32()
+        for _i = 0; _i < count; _i = _i + 1 {
+          if r.read_byte() != 0 {
+            raise DecodeError("unsupported exception tag attribute at \{r.pos}")
+          }
+          let tidx = r.read_u32()
+          if tidx < 0 ||
+            tidx >= types.length() ||
+            !types[tidx].results.is_empty() {
+            raise DecodeError("invalid exception tag type index \{tidx}")
+          }
+          tags.push(tidx)
+        }
+        if r.pos != sec_end {
+          raise DecodeError("exception tag section size mismatch")
+        }
+      }
       _ => raise DecodeError("unsupported section id \{sec_id}")
     }
     r.pos = sec_end
+  }
+
+  for exp in exports {
+    if exp.kind == Tag && (exp.index < 0 || exp.index >= tags.length()) {
+      raise DecodeError("invalid exported exception tag index \{exp.index}")
+    }
   }
 
   {
@@ -893,6 +950,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
     tables,
     memories,
     globals,
+    tags,
     exports,
     start,
     elems,

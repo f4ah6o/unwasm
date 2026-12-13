@@ -117,7 +117,20 @@ fn main {
 
   for c in chunks {
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    let funcs = @common.parse_chunk_funcs(@sys.read_text(funcs_path))
+    let funcs_src = @sys.read_text(funcs_path)
+    let funcs = @common.parse_chunk_funcs(funcs_src)
+    let expected = @common.split_lines(funcs_src).fold(init=0, fn(count, line) {
+      if line.has_prefix("pub fn f_") {
+        count + 1
+      } else {
+        count
+      }
+    })
+    if funcs.length() != expected {
+      @sys.die(
+        "error: only parsed \{funcs.length()} of \{expected} generated functions in \{c}",
+      )
+    }
     if funcs.length() == 0 {
       done += 1
       continue

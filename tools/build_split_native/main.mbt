@@ -245,6 +245,11 @@ fn main {
   for c in chunks {
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     let funcs = @common.parse_chunk_funcs(@sys.read_text(funcs_path))
+    if funcs.any(fn(f) { f.raises }) {
+      @sys.die(
+        "error: split native C ABI does not yet support raising MoonBit functions",
+      )
+    }
     for f in funcs {
       if !all_funcs_map.contains(f.name) {
         all_funcs_list.push(f)

@@ -82,6 +82,33 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   let shared_lit = if plan.mem_shared { "true" } else { "false" }
   sb.write_string("///|\npub const MEM_SHARED : Bool = \{shared_lit}\n\n")
 
+  let raises = if plan.eh { " raise WasmException" } else { "" }
+  if plan.eh {
+    sb.write_string(
+      (
+        #|///|
+        #|pub(all) enum WasmPayload {
+        #|  PayloadI32(Int)
+        #|  PayloadI64(Int64)
+        #|  PayloadF32(Float)
+        #|  PayloadF64(Double)
+        #|}
+        #|
+        #|///|
+        #|pub(all) struct WasmTag {
+        #|  index : Int
+        #|  identity : Ref[Unit]
+        #|}
+        #|
+        #|///|
+        #|pub(all) suberror WasmException {
+        #|  Thrown(WasmTag, Array[WasmPayload], Int)
+        #|}
+        #|
+      ),
+    )
+    sb.write_string("\n")
+  }
   // Host struct
   sb.write_string("///|\npub(all) struct Host {\n")
   let mut has_imports = false
@@ -90,7 +117,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       Some(field) => {
         has_imports = true
         let ft = plan.canonical_sigs[fp.sig_id]
-        let fty = fn_type_to_mbt(ft, "")
+        let fty = fn_type_to_mbt(ft, "") + raises
         match fp.import_origin {
           Some((orig_mod, orig_name)) =>
             sb.write_string("  // import: \"\{orig_mod}\".\"\{orig_name}\"\n")
@@ -135,7 +162,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       Some(field) => {
         has_overrides = true
         let ft = plan.canonical_sigs[fp.sig_id]
-        let fty = fn_type_to_mbt(ft, "")
+        let fty = fn_type_to_mbt(ft, "") + raises
         sb.write_string("  \{field} : (\{fty})?\n")
       }
       None => ()
@@ -169,12 +196,15 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  data_segs : FixedArray[Bytes]\n")
   sb.write_string("  elem_segs : FixedArray[FixedArray[Int]]\n")
   sb.write_string("  func_packed : FixedArray[Int]\n")
+  if plan.eh {
+    sb.write_string("  eh_tags : FixedArray[WasmTag]\n")
+  }
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     sb.write_string("  mut g_\{i} : \{valtype_to_mbt(plan.global_types[i])}\n")
   }
   for sid = 0; sid < plan.canonical_sigs.length(); sid = sid + 1 {
     let ft = plan.canonical_sigs[sid]
-    let fty = fn_type_to_mbt(ft, "")
+    let fty = fn_type_to_mbt(ft, "") + raises
     sb.write_string("  fn_sig_\{sid} : FixedArray[\{fty}]\n")
   }
   sb.write_string("}\n\n")
@@ -208,6 +238,11 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("    data_segs,\n")
   sb.write_string("    elem_segs,\n")
   sb.write_string("    func_packed: FixedArray::make(\{num_funcs}, -1),\n")
+  if plan.eh {
+    sb.write_string(
+      "    eh_tags: FixedArray::makei(\{m.tags.length()}, fn(index) { { index, identity: Ref(()) } }),\n",
+    )
+  }
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     sb.write_string("    g_\{i}: \{valtype_zero(plan.global_types[i])},\n")
   }
@@ -789,8 +824,13 @@ fn emit_boot_files(
   }
   reg.write_string("}\n\n")
 
+  let raises = if plan.eh && m.start is Some(_) {
+    " raise @rt.WasmException"
+  } else {
+    ""
+  }
   reg.write_string(
-    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit {\n",
+    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit\{raises} {\n",
   )
   reg.write_string("  ignore(data_bin)\n")
   for b = 0; b < num_batches; b = b + 1 {
@@ -934,7 +974,7 @@ fn emit_boot_files(
       #|  host? : @rt.Host = @rt.Host::stub(),
       #|  overrides? : @rt.Overrides = @rt.Overrides::none(),
       #|  data_bin? : Bytes = b"",
-      #|) -> Module {
+      #|) -> Module__EH_NEW_RAISES__ {
       #|  let rt = @rt.Runtime::new(host)
       #|  register_all(rt, data_bin, overrides)
       #|  { rt, }
@@ -950,7 +990,7 @@ fn emit_boot_files(
       #|  self.rt.restore(snap)
       #|}
       #|
-    ),
+    ).replace(old="__EH_NEW_RAISES__", new=raises),
   )
 
   let used_export_names : Map[String, Int32] = Map([])
@@ -977,7 +1017,8 @@ fn emit_boot_files(
         for i = 0; i < ft.params.length(); i = i + 1 {
           mod_sb.write_string(", p_\{i} : \{valtype_to_mbt(ft.params[i])}")
         }
-        mod_sb.write_string(") -> \{results_to_mbt(ft.results)} {\n")
+        let raises = if plan.eh { " raise @rt.WasmException" } else { "" }
+        mod_sb.write_string(") -> \{results_to_mbt(ft.results)}\{raises} {\n")
         mod_sb.write_string(
           "  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt",
         )
@@ -998,6 +1039,12 @@ fn emit_boot_files(
           "\n///|\npub fn Module::\{mname}(self : Module) -> @rt.Memory {\n",
         )
         mod_sb.write_string("  self.rt.mem\n}\n")
+      }
+      Tag => {
+        mod_sb.write_string(
+          "\n///|\npub fn Module::\{mname}(self : Module) -> @rt.WasmTag {\n",
+        )
+        mod_sb.write_string("  self.rt.eh_tags[\{exp.index}]\n}\n")
       }
       Table => ()
     }
@@ -1064,6 +1111,12 @@ fn collect_fn_meta_edges(
           indirect_sigs[plan.type_to_sig[tidx]] = true
         }
       RefFunc(fidx) => ref_funcs[fidx] = true
+      LegacyTry(_, body, catches, _) => {
+        collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
+        for c in catches {
+          collect_fn_meta_edges(c.body, plan, direct, indirect_sigs, ref_funcs)
+        }
+      }
       Block(_, body) | Loop(_, body) =>
         collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
       If(_, then_b, else_b) => {
@@ -1087,6 +1140,10 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  \"memMax\": \{max_pages},\n")
   let shared_s = if plan.mem_shared { "true" } else { "false" }
   sb.write_string("  \"memShared\": \{shared_s},\n")
+
+  if plan.eh {
+    sb.write_string("  \"legacyExceptions\": true,\n")
+  }
 
   // sigLengths
   sb.write_string("  \"sigLengths\": {")
