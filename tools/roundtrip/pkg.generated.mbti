@@ -1,0 +1,19 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/roundtrip"
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq)
+type CompareOutcome
+
+#derive(Eq)
+type EvalResult
+
+type RoundtripConfig
+
+// Type aliases
+
+// Traits
