@@ -76,6 +76,11 @@ jobs:
         run: |
           moon test --target all --release
 
+      - name: eval order & trap regression (js + native + wasm)
+        if: runner.os == 'Linux'
+        run: |
+          moon run tools/eval_order_regression --target native
+
       - name: moonc roundtrip smoke (js + native + wasm)
         if: runner.os == 'Linux'
         run: |

@@ -1,0 +1,13 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/eval_order_regression"
+
+// Values
+
+// Errors
+
+// Types and methods
+type RegressionCase
+
+// Type aliases
+
+// Traits
