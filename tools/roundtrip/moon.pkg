@@ -3,6 +3,8 @@ import {
   "f4ah6o/wasm2moon/tools/common",
   "f4ah6o/wasm2moon/tools/sys",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/debug",
 }
 
 pkgtype(kind: "executable")
