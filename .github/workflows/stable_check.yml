@@ -29,7 +29,7 @@ jobs:
           MOONBIT_INSTALL_VERSION: latest
         run: |
           $ErrorActionPreference = "Stop"
-          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::Tls12
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $maxAttempts = 4
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             try {

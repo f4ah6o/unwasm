@@ -12,6 +12,12 @@
 #include <process.h>
 #include <windows.h>
 #define w2m_mkdir_one(p) _mkdir(p)
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -46,6 +52,9 @@ static int mkdir_p_cstr(const char *path) {
   memcpy(tmp, path, len + 1);
   for (size_t i = 1; i < len; i++) {
     if (tmp[i] == '/' || tmp[i] == '\\') {
+#ifdef _WIN32
+      if (i == 2 && tmp[1] == ':') continue;
+#endif
       char saved = tmp[i];
       tmp[i] = '\0';
       w2m_mkdir_one(tmp);
@@ -65,6 +74,9 @@ static void ensure_parent_dirs(const char *path) {
   memcpy(tmp, path, len + 1);
   for (size_t i = 1; i < len; i++) {
     if (tmp[i] == '/' || tmp[i] == '\\') {
+#ifdef _WIN32
+      if (i == 2 && tmp[1] == ':') continue;
+#endif
       char saved = tmp[i];
       tmp[i] = '\0';
       w2m_mkdir_one(tmp);
@@ -136,8 +148,36 @@ int32_t w2m_sys_remove_file(moonbit_bytes_t path_b) {
 
 static int remove_dir_recursive(const char *path) {
 #ifdef _WIN32
-  (void)path;
-  return -1;
+  DWORD attr = GetFileAttributesA(path);
+  if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+  if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (attr & FILE_ATTRIBUTE_READONLY) {
+      SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
+    }
+    return DeleteFileA(path) ? 0 : -1;
+  }
+  size_t plen = strlen(path);
+  char *pattern = (char *)malloc(plen + 3);
+  if (!pattern) return -1;
+  snprintf(pattern, plen + 3, "%s\\*", path);
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pattern, &fd);
+  free(pattern);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
+        continue;
+      }
+      size_t clen = plen + 1 + strlen(fd.cFileName) + 1;
+      char *child = (char *)malloc(clen);
+      if (!child) continue;
+      snprintf(child, clen, "%s\\%s", path, fd.cFileName);
+      remove_dir_recursive(child);
+      free(child);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+  return RemoveDirectoryA(path) ? 0 : -1;
 #else
   struct stat st;
   if (lstat(path, &st) != 0) return 0;
@@ -260,8 +300,47 @@ int64_t w2m_sys_file_mtime(moonbit_bytes_t path_b) {
 
 moonbit_bytes_t w2m_sys_list_dir(moonbit_bytes_t path_b) {
 #ifdef _WIN32
-  (void)path_b;
-  return moonbit_make_bytes(0, 0);
+  char *path = bytes_to_cstr(path_b);
+  if (!path) return moonbit_make_bytes(0, 0);
+  size_t plen = strlen(path);
+  char *pattern = (char *)malloc(plen + 3);
+  if (!pattern) {
+    free(path);
+    return moonbit_make_bytes(0, 0);
+  }
+  snprintf(pattern, plen + 3, "%s\\*", path);
+  free(path);
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(pattern, &fd);
+  free(pattern);
+  if (h == INVALID_HANDLE_VALUE) return moonbit_make_bytes(0, 0);
+  size_t cap = 4096;
+  size_t len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    FindClose(h);
+    return moonbit_make_bytes(0, 0);
+  }
+  do {
+    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
+      continue;
+    }
+    size_t nlen = strlen(fd.cFileName);
+    if (len + nlen + 2 > cap) {
+      cap = (len + nlen + 2) * 2;
+      char *nb = (char *)realloc(buf, cap);
+      if (!nb) break;
+      buf = nb;
+    }
+    memcpy(buf + len, fd.cFileName, nlen);
+    len += nlen;
+    buf[len++] = '\n';
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)len, 0);
+  if (len > 0) memcpy(out, buf, len);
+  free(buf);
+  return out;
 #else
   char *path = bytes_to_cstr(path_b);
   if (!path) return moonbit_make_bytes(0, 0);
@@ -299,8 +378,49 @@ moonbit_bytes_t w2m_sys_list_dir(moonbit_bytes_t path_b) {
 
 moonbit_bytes_t w2m_sys_mkdtemp(moonbit_bytes_t prefix_b) {
 #ifdef _WIN32
-  (void)prefix_b;
-  return moonbit_make_bytes(0, 0);
+  char *prefix = bytes_to_cstr(prefix_b);
+  if (!prefix) return moonbit_make_bytes(0, 0);
+  char tmp[MAX_PATH];
+  DWORD tlen = GetTempPathA(MAX_PATH, tmp);
+  if (tlen == 0 || tlen >= MAX_PATH) {
+    strcpy(tmp, ".");
+    tlen = 1;
+  }
+  for (DWORD i = 0; i < tlen; i++) {
+    if (tmp[i] == '\\') tmp[i] = '/';
+  }
+  while (tlen > 1 && tmp[tlen - 1] == '/') {
+    tmp[--tlen] = '\0';
+  }
+  static unsigned long counter = 0;
+  DWORD pid = GetCurrentProcessId();
+  ULONGLONG tick = GetTickCount64();
+  size_t n = (size_t)tlen + 1 + strlen(prefix) + 48;
+  char *cand = (char *)malloc(n);
+  if (!cand) {
+    free(prefix);
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(0, 0);
+  for (int attempt = 0; attempt < 256; attempt++) {
+    unsigned long seq = ++counter;
+    snprintf(
+        cand,
+        n,
+        "%s/%s%lu_%llu_%lu",
+        tmp,
+        prefix,
+        (unsigned long)pid,
+        (unsigned long long)tick,
+        seq);
+    if (_mkdir(cand) == 0) {
+      out = cstr_to_bytes(cand);
+      break;
+    }
+  }
+  free(cand);
+  free(prefix);
+  return out;
 #else
   char *prefix = bytes_to_cstr(prefix_b);
   if (!prefix) return moonbit_make_bytes(0, 0);
@@ -338,17 +458,152 @@ int32_t w2m_sys_last_exit_code(void) {
   return g_last_exit_code;
 }
 
+#ifdef _WIN32
+static void append_win_arg(
+    char **buf,
+    size_t *len,
+    size_t *cap,
+    const char *arg) {
+  int need_quote = (*arg == '\0');
+  for (const char *p = arg; *p; p++) {
+    if (*p == ' ' || *p == '\t' || *p == '"' || *p == '\n' || *p == '\v') {
+      need_quote = 1;
+      break;
+    }
+  }
+  size_t alen = strlen(arg);
+  size_t worst = alen * 2 + 4;
+  if (*len + worst > *cap) {
+    size_t ncap = (*cap + worst) * 2;
+    char *nb = (char *)realloc(*buf, ncap);
+    if (!nb) return;
+    *buf = nb;
+    *cap = ncap;
+  }
+  if (*len > 0) (*buf)[(*len)++] = ' ';
+  if (!need_quote) {
+    memcpy(*buf + *len, arg, alen);
+    *len += alen;
+    (*buf)[*len] = '\0';
+    return;
+  }
+  (*buf)[(*len)++] = '"';
+  size_t bs = 0;
+  for (const char *p = arg; *p; p++) {
+    if (*p == '\\') {
+      bs++;
+    } else if (*p == '"') {
+      for (size_t k = 0; k < bs * 2 + 1; k++) (*buf)[(*len)++] = '\\';
+      (*buf)[(*len)++] = '"';
+      bs = 0;
+    } else {
+      for (size_t k = 0; k < bs; k++) (*buf)[(*len)++] = '\\';
+      bs = 0;
+      (*buf)[(*len)++] = *p;
+    }
+  }
+  for (size_t k = 0; k < bs * 2; k++) (*buf)[(*len)++] = '\\';
+  (*buf)[(*len)++] = '"';
+  (*buf)[*len] = '\0';
+}
+#endif
+
 int64_t w2m_sys_spawn_cmd(
     moonbit_bytes_t argv_nul_b,
     moonbit_bytes_t cwd_b,
     moonbit_bytes_t stdout_path_b,
     moonbit_bytes_t stderr_path_b) {
 #ifdef _WIN32
-  (void)argv_nul_b;
-  (void)cwd_b;
-  (void)stdout_path_b;
-  (void)stderr_path_b;
-  return -1;
+  int32_t alen = Moonbit_array_length(argv_nul_b);
+  if (alen <= 0) return -1;
+  char *buf = (char *)malloc((size_t)alen + 1);
+  if (!buf) return -1;
+  memcpy(buf, argv_nul_b, (size_t)alen);
+  buf[alen] = '\0';
+
+  size_t clcap = 256;
+  size_t cllen = 0;
+  char *cmdline = (char *)malloc(clcap);
+  if (!cmdline) {
+    free(buf);
+    return -1;
+  }
+  cmdline[0] = '\0';
+
+  for (int32_t i = 0; i < alen; ) {
+    append_win_arg(&cmdline, &cllen, &clcap, buf + i);
+    while (i < alen && buf[i] != '\0') i++;
+    i++;
+  }
+  free(buf);
+
+  char *cwd = bytes_to_cstr(cwd_b);
+  char *out_p = bytes_to_cstr(stdout_path_b);
+  char *err_p = bytes_to_cstr(stderr_path_b);
+
+  SECURITY_ATTRIBUTES sa;
+  ZeroMemory(&sa, sizeof(sa));
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE h_out = INVALID_HANDLE_VALUE;
+  HANDLE h_err = INVALID_HANDLE_VALUE;
+  if (out_p && out_p[0] != '\0') {
+    h_out = CreateFileA(
+        out_p,
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+  }
+  if (err_p && err_p[0] != '\0') {
+    h_err = CreateFileA(
+        err_p,
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+  }
+
+  STARTUPINFOA si;
+  ZeroMemory(&si, sizeof(si));
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput =
+      (h_out != INVALID_HANDLE_VALUE) ? h_out : GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError =
+      (h_err != INVALID_HANDLE_VALUE) ? h_err : GetStdHandle(STD_ERROR_HANDLE);
+
+  PROCESS_INFORMATION pi;
+  ZeroMemory(&pi, sizeof(pi));
+  const char *cwd_arg = (cwd && cwd[0] != '\0') ? cwd : NULL;
+  BOOL ok = CreateProcessA(
+      NULL,
+      cmdline,
+      NULL,
+      NULL,
+      TRUE,
+      0,
+      NULL,
+      cwd_arg,
+      &si,
+      &pi);
+
+  if (h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
+  if (h_err != INVALID_HANDLE_VALUE) CloseHandle(h_err);
+  free(cwd);
+  free(out_p);
+  free(err_p);
+  free(cmdline);
+
+  if (!ok) return -1;
+  CloseHandle(pi.hThread);
+  return (int64_t)(uintptr_t)pi.hProcess;
 #else
   int32_t alen = Moonbit_array_length(argv_nul_b);
   if (alen <= 0) return -1;
@@ -436,8 +691,16 @@ int64_t w2m_sys_wait_any(void) {
 
 int32_t w2m_sys_wait_pid(int64_t pid) {
 #ifdef _WIN32
-  (void)pid;
-  return -1;
+  if (pid <= 0) return -1;
+  HANDLE h = (HANDLE)(uintptr_t)pid;
+  WaitForSingleObject(h, INFINITE);
+  DWORD code = 1;
+  if (!GetExitCodeProcess(h, &code)) {
+    CloseHandle(h);
+    return -1;
+  }
+  CloseHandle(h);
+  return (int32_t)code;
 #else
   int status = 0;
   pid_t r = waitpid((pid_t)pid, &status, 0);
