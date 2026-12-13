@@ -43,6 +43,27 @@ fn OptStats::new() -> OptStats {
 }
 
 ///|
+fn OptStats::merge_from(self : OptStats, other : OptStats) -> Unit {
+  self.mem_addr_elided += other.mem_addr_elided
+  self.mem_bce_elided += other.mem_bce_elided
+  self.mem_dom_bce_elided += other.mem_dom_bce_elided
+  self.div_trap_elided += other.div_trap_elided
+  self.atomic_align_elided += other.atomic_align_elided
+  self.b2i_elided += other.b2i_elided
+  self.stack_flushes_elided += other.stack_flushes_elided
+  self.recover_r01_applied += other.recover_r01_applied
+  self.recover_r02_applied += other.recover_r02_applied
+  self.recover_r03_applied += other.recover_r03_applied
+  self.recover_r04_applied += other.recover_r04_applied
+  self.recover_r05_applied += other.recover_r05_applied
+  self.recover_if_expr_applied += other.recover_if_expr_applied
+  self.recover_candidates += other.recover_candidates
+  self.recover_rejected += other.recover_rejected
+  self.direct_intra_chunk_calls += other.direct_intra_chunk_calls
+  self.indirect_cross_chunk_calls += other.indirect_cross_chunk_calls
+}
+
+///|
 priv enum CmpOp {
   LtU
   LeU

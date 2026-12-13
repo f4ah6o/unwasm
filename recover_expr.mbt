@@ -30,16 +30,17 @@ fn i64_fact_upper32_zero(fact : ValFact) -> Bool {
 }
 
 ///|
-/// Returns true if `expr` references local `l_<idx>` as an identifier token.
-fn recover_expr_refs_local(expr : RecoverExpr, idx : Int32) -> Bool {
-  let target = "l_\{idx}"
+/// Returns the underlying operand expression stored in `RecoverExpr` so callers
+/// can check token-boundary identifier references (avoiding `l_1` vs `l_10`
+/// substring collisions).
+fn recover_expr_operand(expr : RecoverExpr) -> String {
   match expr {
     I64Clz(s)
     | I64Ctz(s)
     | I64Popcnt(s)
     | I64ExtendI32S(s)
     | I64ExtendI32U(s)
-    | I32WrapI64(s, _) => s == target || s.contains(target)
+    | I32WrapI64(s, _) => s
   }
 }
 

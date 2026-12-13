@@ -1147,11 +1147,8 @@ test "expression recovery R01-R05 and value-returning if positive and negative c
           I32Add,
         ],
       },
-      // f1: R02 with local.tee
-      {
-        locals: [I64],
-        body: [LocalGet(0), I64ExtendI32S, LocalTee(1), I32WrapI64],
-      },
+      // f1: R02 direct extend -> wrap (local.tee intentionally drops RecoverExpr)
+      { locals: [], body: [LocalGet(0), I64ExtendI32S, I32WrapI64], },
       // f2: R03 positive (-1L) and negative (0xffffffffL)
       {
         locals: [],
@@ -1236,4 +1233,171 @@ test "expression recovery R01-R05 and value-returning if positive and negative c
   assert_eq(out_off.stats.opt_recover_r04_applied, 0)
   assert_eq(out_off.stats.opt_recover_r05_applied, 0)
   assert_eq(out_off.stats.opt_recover_if_expr_applied, 0)
+}
+
+///|
+test "soundness: local.tee drops RecoverExpr so global.set does not corrupt saved value" {
+  // global.get 0 -> i64.extend_i32_u -> local.tee 0 -> global.set 0(2) -> i32.wrap_i64
+  let wm : @wasm2moon.WasmModule = {
+    types: [{ params: [], results: [I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [{ val_type: I32, is_mut: true, init: [I32Const(1)], }],
+    exports: [{ name: "f", kind: Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [I64],
+        body: [
+          GlobalGet(0),
+          I64ExtendI32U,
+          LocalTee(0),
+          I32Const(2),
+          GlobalSet(0),
+          I32WrapI64,
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out = @wasm2moon.transpile(
+    wm,
+    @wasm2moon.TranspileConfig::default("t/tee_global"),
+  )
+  assert_eq(out.stats.opt_recover_r02_applied, 0)
+  let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(c0.contains("l_0.to_int()"))
+}
+
+///|
+test "soundness: trapping single-point ValFact is never dropped by R03 xor or const shift" {
+  // f0: 5 ^ (select(-1, -1, 1 / 0))
+  // f1: 5 << (select(0, 0, 1 / 0))
+  // f2: 5 << (0 * (1 / 0))
+  let wm : @wasm2moon.WasmModule = {
+    types: [{ params: [], results: [I32], }],
+    imports: [],
+    func_type_indices: [0, 0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    exports: [
+      { name: "f0", kind: Func, index: 0, },
+      { name: "f1", kind: Func, index: 1, },
+      { name: "f2", kind: Func, index: 2, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [],
+        body: [
+          I32Const(5),
+          I32Const(-1),
+          I32Const(-1),
+          I32Const(1),
+          I32Const(0),
+          I32DivS,
+          Select(None),
+          I32Xor,
+        ],
+      },
+      {
+        locals: [],
+        body: [
+          I32Const(5),
+          I32Const(0),
+          I32Const(0),
+          I32Const(1),
+          I32Const(0),
+          I32DivS,
+          Select(None),
+          I32Shl,
+        ],
+      },
+      {
+        locals: [],
+        body: [
+          I32Const(5),
+          I32Const(0),
+          I32Const(1),
+          I32Const(0),
+          I32DivS,
+          I32Mul,
+          I32Shl,
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out = @wasm2moon.transpile(
+    wm,
+    @wasm2moon.TranspileConfig::default("t/trap_fold"),
+  )
+  let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  // All three functions must retain the @rt.i32_div_s((1), (0)) call.
+  let mut count = 0
+  let mut idx = 0
+  let needle = "@rt.i32_div_s((1), (0))"
+  while idx + needle.length() <= c0.length() {
+    let mut matched = true
+    for j = 0; j < needle.length(); j = j + 1 {
+      if c0[idx + j] != needle[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      count += 1
+      idx += needle.length()
+    } else {
+      idx += 1
+    }
+  }
+  assert_eq(count, 3)
+}
+
+///|
+test "soundness: l_1 update does not falsely invalidate l_10 RecoverExpr" {
+  // l_10 extended to i64, then l_1 is updated, then i32.wrap_i64 on l_10's value.
+  let wm : @wasm2moon.WasmModule = {
+    types: [{ params: [I32], results: [I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    exports: [{ name: "f", kind: Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], // l_1..l_10
+        body: [
+          LocalGet(0),
+          LocalSet(10),
+          LocalGet(10),
+          I64ExtendI32S,
+          I32Const(99),
+          LocalSet(1),
+          I32WrapI64,
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out = @wasm2moon.transpile(
+    wm,
+    @wasm2moon.TranspileConfig::default("t/l1_l10"),
+  )
+  assert_eq(out.stats.opt_recover_r02_applied, 1)
 }
