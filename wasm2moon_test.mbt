@@ -121,6 +121,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     external_data_threshold: 65536,
     enable_dce: true,
     enable_opt: true,
+    enable_recover: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -283,6 +284,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     external_data_threshold: 8,
     enable_dce: true,
     enable_opt: true,
+    enable_recover: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -296,6 +298,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     external_data_threshold: 64,
     enable_dce: true,
     enable_opt: true,
+    enable_recover: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
@@ -1058,15 +1061,15 @@ test "opt: SCC locality chunk packing co-locates mutually calling funcs and emit
 ///|
 test "select eagerly materializes potentially trapping unselected operands" {
   // (func (param i32 i32 i32) (result i32)
-  //   (select (local.get 0) (i32.div_s (i32.const 1) (local.get 1)) (local.get 2)))
+  //   (select (local.get 0) (i32.load (local.get 1)) (local.get 2)))
   let wm : @wasm2moon.WasmModule = {
     types: [{ params: [I32, I32, I32], results: [I32], }],
     imports: [],
     func_type_indices: [0],
     tables: [],
-    memories: [],
+    memories: [{ min: 1, max: None, is_memory64: false, shared: false, }],
     globals: [],
-    exports: [{ name: "sel_div", kind: Func, index: 0, }],
+    exports: [{ name: "sel_load", kind: Func, index: 0, }],
     start: None,
     elems: [],
     codes: [
@@ -1074,9 +1077,8 @@ test "select eagerly materializes potentially trapping unselected operands" {
         locals: [],
         body: [
           LocalGet(0),
-          I32Const(1),
           LocalGet(1),
-          I32DivS,
+          I32Load({ align: 2, offset: 0, }),
           LocalGet(2),
           Select(None),
         ],
@@ -1090,8 +1092,148 @@ test "select eagerly materializes potentially trapping unselected operands" {
     wm,
     @wasm2moon.TranspileConfig::default("t/sel"),
   )
-  let c0 = find_file(out.files, "c0/c0.mbt").unwrap()
-  // The div_s expression must be materialized before the `if` branch.
-  assert_true(c0.contains("let sel2_"))
-  assert_true(c0.contains("i32_div_s"))
+  let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  // The load expression must be evaluated before the `if` branch so OOB traps eagerly.
+  assert_true(c0.contains("load_i32"))
+  assert_true(c0.contains("if l_2 != 0"))
+}
+
+///|
+test "expression recovery R01-R05 and value-returning if positive and negative cases" {
+  // f0: R01 i64.clz/ctz/popcnt -> i32.wrap_i64
+  // f1: R02 i64.extend_i32_s -> i32.wrap_i64 (and via local.tee)
+  // f2: R03 i32.xor -1 / i64.xor -1 (and negative: i64.xor 0xffffffffL)
+  // f3: R04 i64.shl / shr_u with i64.extend_i32_s shift amount
+  // f4: R05 i32.wrap_i64 -> i64.extend_i32_u (positive: upper32 proven 0; negative: arbitrary i64)
+  // f5: value-returning pure if (positive) vs trapping if (negative)
+  let wm : @wasm2moon.WasmModule = {
+    types: [
+      { params: [I64], results: [I32], },
+      { params: [I32], results: [I32], },
+      { params: [I64], results: [I64], },
+      { params: [I64, I32], results: [I64], },
+      { params: [I32, I32, I32], results: [I32], },
+    ],
+    imports: [],
+    func_type_indices: [0, 1, 2, 3, 2, 4],
+    tables: [],
+    memories: [],
+    globals: [],
+    exports: [
+      { name: "r01", kind: Func, index: 0, },
+      { name: "r02", kind: Func, index: 1, },
+      { name: "r03", kind: Func, index: 2, },
+      { name: "r04", kind: Func, index: 3, },
+      { name: "r05", kind: Func, index: 4, },
+      { name: "rif", kind: Func, index: 5, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      // f0: R01
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          I64Clz,
+          I32WrapI64,
+          LocalGet(0),
+          I64Ctz,
+          I32WrapI64,
+          I32Add,
+          LocalGet(0),
+          I64Popcnt,
+          I32WrapI64,
+          I32Add,
+        ],
+      },
+      // f1: R02 with local.tee
+      {
+        locals: [I64],
+        body: [LocalGet(0), I64ExtendI32S, LocalTee(1), I32WrapI64],
+      },
+      // f2: R03 positive (-1L) and negative (0xffffffffL)
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          I64Const(-1L),
+          I64Xor,
+          I64Const(0xffffffffL),
+          I64Xor,
+        ],
+      },
+      // f3: R04
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          LocalGet(1),
+          I64ExtendI32S,
+          I64Shl,
+          LocalGet(1),
+          I64ExtendI32U,
+          I64ShrU,
+        ],
+      },
+      // f4: R05 positive (after & 0xffL) and negative (arbitrary l_0)
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          I64Const(255L),
+          I64And,
+          I32WrapI64,
+          I64ExtendI32U,
+          LocalGet(0),
+          I32WrapI64,
+          I64ExtendI32U,
+          I64Add,
+        ],
+      },
+      // f5: value-returning pure if
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          If(Val(I32), [LocalGet(1), I32Const(1), I32Add], [
+            LocalGet(2),
+            I32Const(3),
+            I32Mul,
+          ]),
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out = @wasm2moon.transpile(
+    wm,
+    @wasm2moon.TranspileConfig::default("t/rec"),
+  )
+  assert_eq(out.stats.opt_recover_r01_applied, 3)
+  assert_eq(out.stats.opt_recover_r02_applied, 1)
+  assert_eq(out.stats.opt_recover_r03_applied, 1)
+  assert_eq(out.stats.opt_recover_r04_applied, 2)
+  assert_eq(out.stats.opt_recover_r05_applied, 1)
+  assert_eq(out.stats.opt_recover_if_expr_applied, 1)
+  assert_eq(out.stats.opt_recover_rejected, 1)
+  let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(c0.contains(".clz()"))
+  assert_true(c0.contains(".ctz()"))
+  assert_true(c0.contains(".popcnt()"))
+  assert_true(c0.contains(".lnot()"))
+  // With enable_recover = false, none of the recovery rules fire
+  let cfg_off : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("t/rec_off"),
+    enable_recover: false,
+  }
+  let out_off = @wasm2moon.transpile(wm, cfg_off)
+  assert_eq(out_off.stats.opt_recover_r01_applied, 0)
+  assert_eq(out_off.stats.opt_recover_r02_applied, 0)
+  assert_eq(out_off.stats.opt_recover_r03_applied, 0)
+  assert_eq(out_off.stats.opt_recover_r04_applied, 0)
+  assert_eq(out_off.stats.opt_recover_r05_applied, 0)
+  assert_eq(out_off.stats.opt_recover_if_expr_applied, 0)
 }

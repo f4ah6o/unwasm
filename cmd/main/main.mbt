@@ -104,6 +104,8 @@ fn main {
   let mut external_data_threshold : Int32 = 65536
   let mut enable_dce = true
   let mut enable_opt = true
+  let mut enable_recover = true
+  let mut explicit_recover = false
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
 
@@ -135,6 +137,11 @@ fn main {
       enable_dce = false
     } else if a == "--no-opt" {
       enable_opt = false
+    } else if a == "--no-recover" {
+      enable_recover = false
+    } else if a == "--recover" {
+      enable_recover = true
+      explicit_recover = true
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
@@ -157,6 +164,14 @@ fn main {
       positional.push(a)
     }
     i += 1
+  }
+
+  if !enable_opt && explicit_recover {
+    println("error: --recover cannot be combined with --no-opt")
+    return
+  }
+  if !enable_opt {
+    enable_recover = false
   }
 
   if positional.length() < 2 {
@@ -200,6 +215,7 @@ fn main {
       external_data_threshold,
       enable_dce,
       enable_opt,
+      enable_recover,
       override_funcs,
       drop_overridden_bodies,
     }
@@ -225,7 +241,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, opt_rec_r01=\{out.stats.opt_recover_r01_applied}, opt_rec_r02=\{out.stats.opt_recover_r02_applied}, opt_rec_r03=\{out.stats.opt_recover_r03_applied}, opt_rec_r04=\{out.stats.opt_recover_r04_applied}, opt_rec_r05=\{out.stats.opt_recover_r05_applied}, opt_rec_if=\{out.stats.opt_recover_if_expr_applied}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls})",
     )
   } catch {
     e => println("error: \{e}")
