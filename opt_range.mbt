@@ -2,6 +2,7 @@
 priv struct OptStats {
   mut mem_addr_elided : Int32
   mut mem_bce_elided : Int32
+  mut mem_dom_bce_elided : Int32
   mut div_trap_elided : Int32
   mut atomic_align_elided : Int32
 }
@@ -11,6 +12,7 @@ fn OptStats::new() -> OptStats {
   {
     mem_addr_elided: 0,
     mem_bce_elided: 0,
+    mem_dom_bce_elided: 0,
     div_trap_elided: 0,
     atomic_align_elided: 0,
   }
@@ -78,6 +80,7 @@ priv struct I32Fact {
   smax : Int64
   non_zero : Bool
   known_zero : UInt32
+  checked_end : UInt64
 }
 
 ///|
@@ -181,6 +184,7 @@ fn I32Fact::top() -> I32Fact {
     smax: 2147483647L,
     non_zero: false,
     known_zero: 0U,
+    checked_end: 0UL,
   }
 }
 
@@ -221,7 +225,15 @@ fn I32Fact::normalize(self : I32Fact) -> I32Fact {
   }
   let known_zero = self.known_zero | high_zero_mask_u32(umax)
   let nz = self.non_zero || umin > 0UL || smin > 0L || smax < 0L
-  { umin, umax, smin, smax, non_zero: nz, known_zero, }
+  {
+    umin,
+    umax,
+    smin,
+    smax,
+    non_zero: nz,
+    known_zero,
+    checked_end: self.checked_end,
+  }
 }
 
 ///|
@@ -235,6 +247,7 @@ fn I32Fact::from_const(v : Int32) -> I32Fact {
     smax: s,
     non_zero: v != 0,
     known_zero: v.reinterpret_as_uint() ^ 0xFFFFFFFFU,
+    checked_end: 0UL,
   }
 }
 
@@ -247,6 +260,7 @@ fn I32Fact::from_u_range(lo : UInt64, hi : UInt64) -> I32Fact {
     smax: 2147483647L,
     non_zero: lo > 0UL,
     known_zero: high_zero_mask_u32(hi),
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -260,6 +274,7 @@ fn I32Fact::from_s_range(lo : Int64, hi : Int64) -> I32Fact {
     smax: hi,
     non_zero: lo > 0L || hi < 0L,
     known_zero: 0U,
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -287,6 +302,7 @@ fn I32Fact::join(self : I32Fact, other : I32Fact) -> I32Fact {
     smax: i64_max(self.smax, other.smax),
     non_zero: self.non_zero && other.non_zero,
     known_zero: self.known_zero & other.known_zero,
+    checked_end: u64_min(self.checked_end, other.checked_end),
   }
 }
 
@@ -310,6 +326,25 @@ fn I32Fact::add(a : I32Fact, b : I32Fact) -> I32Fact {
   let tz_a = trailing_ones_u32(a.known_zero)
   let tz_b = trailing_ones_u32(b.known_zero)
   let tz = if tz_a < tz_b { tz_a } else { tz_b }
+  let mut checked_end = 0UL
+  match b.as_const() {
+    Some(c) => {
+      let cu = c.reinterpret_as_uint().to_uint64()
+      if cu < a.checked_end {
+        checked_end = a.checked_end - cu
+      }
+    }
+    None =>
+      match a.as_const() {
+        Some(c) => {
+          let cu = c.reinterpret_as_uint().to_uint64()
+          if cu < b.checked_end {
+            checked_end = b.checked_end - cu
+          }
+        }
+        None => ()
+      }
+  }
   let f : I32Fact = {
     umin,
     umax,
@@ -317,6 +352,7 @@ fn I32Fact::add(a : I32Fact, b : I32Fact) -> I32Fact {
     smax,
     non_zero: false,
     known_zero: low_bits_mask_u32(tz),
+    checked_end,
   }
   f.normalize()
 }
@@ -348,6 +384,7 @@ fn I32Fact::sub(a : I32Fact, b : I32Fact) -> I32Fact {
     smax,
     non_zero: false,
     known_zero: low_bits_mask_u32(tz),
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -380,6 +417,7 @@ fn I32Fact::mul(a : I32Fact, b : I32Fact) -> I32Fact {
     smax,
     non_zero: false,
     known_zero: low_bits_mask_u32(tz),
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -400,6 +438,7 @@ fn I32Fact::bit_and(a : I32Fact, b : I32Fact) -> I32Fact {
     smax: 2147483647L,
     non_zero: false,
     known_zero: kz,
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -420,6 +459,7 @@ fn I32Fact::bit_or(a : I32Fact, b : I32Fact) -> I32Fact {
     smax: 2147483647L,
     non_zero: a.non_zero || b.non_zero,
     known_zero: kz,
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -439,6 +479,7 @@ fn I32Fact::bit_xor(a : I32Fact, b : I32Fact) -> I32Fact {
     smax: 2147483647L,
     non_zero: false,
     known_zero: kz,
+    checked_end: 0UL,
   }
   f.normalize()
 }
@@ -468,6 +509,7 @@ fn I32Fact::shl(a : I32Fact, b : I32Fact) -> I32Fact {
         smax: 2147483647L,
         non_zero: false,
         known_zero: kz,
+        checked_end: 0UL,
       }
       f.normalize()
     }
@@ -491,6 +533,7 @@ fn I32Fact::shr_u(a : I32Fact, b : I32Fact) -> I32Fact {
         smax: 2147483647L,
         non_zero: umin > 0UL,
         known_zero: kz,
+        checked_end: 0UL,
       }
       f.normalize()
     }
@@ -554,7 +597,7 @@ fn I32Fact::refine(
     LeS => smax = i64_min(smax, cs)
     GtS => if cs < 2147483647L { smin = i64_max(smin, cs + 1L) }
     GeS => smin = i64_max(smin, cs)
-    Eq => return I32Fact::from_const(c)
+    Eq => return { ..I32Fact::from_const(c), checked_end: self.checked_end, }
     Ne => {
       if c == 0 {
         nz = true
@@ -575,7 +618,15 @@ fn I32Fact::refine(
     }
   }
   kz = kz | high_zero_mask_u32(umax)
-  let f : I32Fact = { umin, umax, smin, smax, non_zero: nz, known_zero: kz, }
+  let f : I32Fact = {
+    umin,
+    umax,
+    smin,
+    smax,
+    non_zero: nz,
+    known_zero: kz,
+    checked_end: self.checked_end,
+  }
   f.normalize()
 }
 
@@ -797,9 +848,27 @@ fn invalidate_locals(
 }
 
 ///|
+fn I32Fact::record_checked_end(self : I32Fact, req_end : UInt64) -> I32Fact {
+  if req_end == 0UL || req_end > 0x7FFFFFFFUL {
+    return self
+  }
+  let new_end = u64_max(self.checked_end, req_end)
+  let new_umax = u64_min(self.umax, 0x7FFFFFF0UL)
+  let f : I32Fact = { ..self, umax: new_umax, checked_end: new_end, }
+  f.normalize()
+}
+
+///|
+fn can_elide_dom_bce(base : I32Fact, offset : Int32, width : Int32) -> Bool {
+  let off_u = offset.reinterpret_as_uint().to_uint64()
+  let req_end = off_u + width.to_uint64()
+  req_end > 0UL && base.checked_end >= req_end
+}
+
+///|
 fn can_elide_mem_addr(base : I32Fact, offset : Int32) -> Bool {
   let off_u = offset.reinterpret_as_uint().to_uint64()
-  base.umax + off_u <= 0x7FFFFFF0UL
+  base.umax + off_u <= 0x7FFFFFF0UL || off_u < base.checked_end
 }
 
 ///|

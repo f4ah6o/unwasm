@@ -622,6 +622,28 @@ fn FuncEmitter::emit_addr_opt(
 }
 
 ///|
+fn FuncEmitter::record_local_checked_end(
+  self : FuncEmitter,
+  orig_local : Int32?,
+  offset : Int32,
+  width : Int32,
+) -> Unit {
+  if !self.plan.enable_opt {
+    return
+  }
+  match orig_local {
+    Some(lidx) =>
+      if lidx >= 0 && lidx < self.local_facts.length() {
+        let req_end = offset.reinterpret_as_uint().to_uint64() +
+          width.to_uint64()
+        let cur = self.local_facts[lidx].i32_or_top()
+        self.local_facts[lidx] = FI32(cur.record_checked_end(req_end))
+      }
+    None => ()
+  }
+}
+
+///|
 fn FuncEmitter::emit_mem_load(
   self : FuncEmitter,
   ma : MemArg,
@@ -631,17 +653,21 @@ fn FuncEmitter::emit_mem_load(
   unchecked_method : String,
   result_fact : ValFact,
 ) -> Unit raise TranspileError {
-  let (a, _, af, _, _) = self.pop_slot_full()
+  let (a, _, af, _, orig_local) = self.pop_slot_full()
+  let bf = af.i32_or_top()
   let (addr, _) = self.emit_addr_opt(a, af, ma.offset)
   let method_name = if self.plan.enable_opt &&
     can_elide_mem_bce(
-      af.i32_or_top(),
+      bf,
       ma.offset,
       width,
       self.plan.has_memory,
       self.plan.mem_min,
     ) {
     self.opt_stats.mem_bce_elided += 1
+    unchecked_method
+  } else if self.plan.enable_opt && can_elide_dom_bce(bf, ma.offset, width) {
+    self.opt_stats.mem_dom_bce_elided += 1
     unchecked_method
   } else {
     checked_method
@@ -653,6 +679,7 @@ fn FuncEmitter::emit_mem_load(
     None,
     None,
   )
+  self.record_local_checked_end(orig_local, ma.offset, width)
 }
 
 ///|
@@ -665,12 +692,13 @@ fn FuncEmitter::emit_mem_store(
   to_int : Bool,
 ) -> Unit raise TranspileError {
   let (v, _) = self.pop_slot()
-  let (a, _, af, _, _) = self.pop_slot_full()
+  let (a, _, af, _, orig_local) = self.pop_slot_full()
+  let bf = af.i32_or_top()
   self.flush_stack()
   let (addr, _) = self.emit_addr_opt(a, af, ma.offset)
   let method_name = if self.plan.enable_opt &&
     can_elide_mem_bce(
-      af.i32_or_top(),
+      bf,
       ma.offset,
       width,
       self.plan.has_memory,
@@ -678,11 +706,15 @@ fn FuncEmitter::emit_mem_store(
     ) {
     self.opt_stats.mem_bce_elided += 1
     unchecked_method
+  } else if self.plan.enable_opt && can_elide_dom_bce(bf, ma.offset, width) {
+    self.opt_stats.mem_dom_bce_elided += 1
+    unchecked_method
   } else {
     checked_method
   }
   let val_expr = if to_int { "\{v}.to_int()" } else { v }
   self.line("rt.mem.\{method_name}(\{addr}, \{val_expr})")
+  self.record_local_checked_end(orig_local, ma.offset, width)
 }
 
 ///|
@@ -697,7 +729,8 @@ fn FuncEmitter::emit_atomic_load_opt(
   unchecked_method : String,
   result_fact : ValFact,
 ) -> Unit raise TranspileError {
-  let (a, _, af, _, _) = self.pop_slot_full()
+  let (a, _, af, _, orig_local) = self.pop_slot_full()
+  let bf = af.i32_or_top()
   self.flush_stack()
   let (addr, ef) = self.emit_addr_opt(a, af, ma.offset)
   let method_name = if self.plan.enable_opt &&
@@ -706,13 +739,16 @@ fn FuncEmitter::emit_atomic_load_opt(
       self.opt_stats.atomic_align_elided += 1
     }
     if can_elide_mem_bce(
-        af.i32_or_top(),
+        bf,
         ma.offset,
         width,
         self.plan.has_memory,
         self.plan.mem_min,
       ) {
       self.opt_stats.mem_bce_elided += 1
+      unchecked_method
+    } else if can_elide_dom_bce(bf, ma.offset, width) {
+      self.opt_stats.mem_dom_bce_elided += 1
       unchecked_method
     } else {
       checked_method
@@ -721,6 +757,7 @@ fn FuncEmitter::emit_atomic_load_opt(
     atomic_method
   }
   self.push_mat_fact(out_vt, "rt.mem.\{method_name}(\{addr})", result_fact)
+  self.record_local_checked_end(orig_local, ma.offset, width)
 }
 
 ///|
@@ -735,7 +772,8 @@ fn FuncEmitter::emit_atomic_store_opt(
   to_int : Bool,
 ) -> Unit raise TranspileError {
   let (v, _) = self.pop_slot()
-  let (a, _, af, _, _) = self.pop_slot_full()
+  let (a, _, af, _, orig_local) = self.pop_slot_full()
+  let bf = af.i32_or_top()
   self.flush_stack()
   let (addr, ef) = self.emit_addr_opt(a, af, ma.offset)
   let method_name = if self.plan.enable_opt &&
@@ -744,13 +782,16 @@ fn FuncEmitter::emit_atomic_store_opt(
       self.opt_stats.atomic_align_elided += 1
     }
     if can_elide_mem_bce(
-        af.i32_or_top(),
+        bf,
         ma.offset,
         width,
         self.plan.has_memory,
         self.plan.mem_min,
       ) {
       self.opt_stats.mem_bce_elided += 1
+      unchecked_method
+    } else if can_elide_dom_bce(bf, ma.offset, width) {
+      self.opt_stats.mem_dom_bce_elided += 1
       unchecked_method
     } else {
       checked_method
@@ -760,6 +801,7 @@ fn FuncEmitter::emit_atomic_store_opt(
   }
   let val_expr = if to_int { "\{v}.to_int()" } else { v }
   self.line("rt.mem.\{method_name}(\{addr}, \{val_expr})")
+  self.record_local_checked_end(orig_local, ma.offset, width)
 }
 
 ///|

@@ -729,3 +729,137 @@ test "opt: loop-modified locals are soundly invalidated before loop body" {
   assert_true(!funcs.contains("load_i32_unchecked"))
   assert_true(funcs.contains("rt.mem.load_i32(l_1)"))
 }
+
+///|
+test "opt: dominated pointer-base BCE elides repeated, lower-offset, and base+const accesses" {
+  // f0(p: i32) -> i32:
+  //   let a = load_i32(p, offset=16)       // checked -> records checked_end[p] = 20
+  //   let b = load_i32(p, offset=0)        // dominated (4 <= 20) -> unchecked!
+  //   store_i32(p, offset=16, a + b)       // dominated (20 <= 20) -> unchecked + mem_addr elided!
+  //   let c = load_i32(p + 4, offset=0)    // dominated via add-const (16 >= 4) -> unchecked!
+  //   let d = load_i32(p, offset=24)       // NOT dominated (28 > 20) -> MUST stay checked!
+  //   return c + d
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  // 2 extra i32 locals: l_1 = a, l_2 = b
+  let f0 = [
+    1, 2, 0x7F, 0x20, 0, 0x28, 2, 16, 0x21, 1, // l_1 = load(l_0, 16)
+     0x20, 0, 0x28, 2, 0, 0x21, 2, // l_2 = load(l_0, 0)
+     0x20, 0, 0x20, 1, 0x20, 2, 0x6A, 0x36, 2, 16, // store(l_0, 16, l_1 + l_2)
+     0x20, 0, 0x41, 4, 0x6A, 0x28, 2, 0, // load(l_0 + 4, 0)
+     0x20, 0, 0x28, 2, 24, // load(l_0, 24)
+     0x6A, 0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out_opt = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/dom_bce"),
+  )
+  assert_eq(out_opt.stats.opt_mem_bce_elided, 0)
+  assert_eq(out_opt.stats.opt_mem_dom_bce_elided, 3)
+  assert_true(out_opt.stats.opt_mem_addr_elided >= 1)
+  let funcs = find_file(out_opt.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("rt.mem.load_i32(@rt.mem_addr(l_0, 16))"))
+  assert_true(funcs.contains("rt.mem.load_i32_unchecked(l_0)"))
+  assert_true(funcs.contains("rt.mem.store_i32_unchecked((l_0 + 16),"))
+  assert_true(funcs.contains("rt.mem.load_i32_unchecked((l_0 + (4)))"))
+  assert_true(funcs.contains("rt.mem.load_i32(@rt.mem_addr(l_0, 24))"))
+
+  let out_no_opt = @wasm2moon.transpile(m, {
+    ..@wasm2moon.TranspileConfig::default("test/dom_bce_off"),
+    enable_opt: false,
+  })
+  assert_eq(out_no_opt.stats.opt_mem_dom_bce_elided, 0)
+}
+
+///|
+test "opt: local.set invalidates dominated checked_end while loop-invariant pointer preserves it" {
+  // f0(p: i32, n: i32) -> i32:
+  //   drop(load_i32(p, offset=8))          // checked -> checked_end[p] = 12
+  //   loop {
+  //     drop(load_i32(p, offset=4))        // p is loop-invariant -> dominated BCE!
+  //     n = n - 1
+  //     br_if(n > 0)
+  //   }
+  //   p = p + n                            // modifies p -> invalidates checked_end[p]!
+  //   return load_i32(p, offset=0)         // MUST stay checked!
+  let type_sec = [1, 0x60, 2, 0x7F, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [
+    0, 0x20, 0, 0x28, 2, 8, 0x1A, // drop(load(p, 8))
+     0x03, 0x40, // loop
+     0x20, 0, 0x28, 2, 4, 0x1A, // drop(load(p, 4))
+     0x20, 1, 0x41, 1, 0x6B, 0x22, 1, // n = n - 1
+     0x41, 0, 0x4A, 0x0D, 0, // br_if(n >s 0)
+     0x0B, // end loop
+     0x20, 0, 0x20, 1, 0x6A, 0x21, 0, // p = p + n
+     0x20, 0, 0x28, 2, 0, 0x0B, // return load(p, 0)
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/dom_loop"),
+  )
+  assert_eq(out.stats.opt_mem_dom_bce_elided, 1)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("rt.mem.load_i32_unchecked((l_0 + 4))"))
+  assert_true(funcs.contains("rt.mem.load_i32(l_0)"))
+}
+
+///|
+test "rt: generated Memory::copy uses blit_to and Memory::fill uses fill" {
+  let type_sec = [1, 0x60, 0, 0]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/rt_bulk"),
+  )
+  let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
+  assert_true(
+    mem_mbt.contains(
+      "self.data.blit_to(self.data, len~, src_offset=src, dst_offset=dst)",
+    ),
+  )
+  assert_true(mem_mbt.contains("self.data.fill(b, start=dst, end=dst + len)"))
+}
