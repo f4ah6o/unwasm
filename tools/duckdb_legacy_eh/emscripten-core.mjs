@@ -1,4 +1,4 @@
-// Host-neutral ABI for the pinned, single-threaded DuckDB-Wasm module.
+// Host-neutral ABI for the pinned DuckDB-Wasm modules.
 import { splitOk, unwrapSplit, wrapWasmException, unwrapWasmException } from './split-effects.mjs';
 
 const pg = 65536;
@@ -14,7 +14,7 @@ function leb(n) {
   } while (n);
   return bytes;
 }
-function customsOnly(dylink) {
+export function customsOnlyBytes(dylink) {
   const name = new TextEncoder().encode('dylink.0');
   const nameLen = leb(name.length);
   const bodyLen = leb(nameLen.length + name.length + dylink.length);
@@ -23,7 +23,7 @@ function customsOnly(dylink) {
   bytes.set(head);
   bytes.set(name, head.length);
   bytes.set(dylink, head.length + name.length);
-  return new WebAssembly.Module(bytes);
+  return bytes;
 }
 // The split metadata uses the first occurrence of each Wasm function type
 // as its canonical signature ID. Recover the same ordering for JS callbacks
@@ -72,6 +72,7 @@ export function signatureIds(wasm, expected) {
 
 function initializer(source, runtime) {
   if (typeof source === 'number') return source;
+  if (Array.isArray(source)) return source.map(x => internal(BigInt(x.slice(0, -1))));
   if (/^g_\d+$/.test(source)) return runtime[source];
   if (/^-?\d+n$/.test(source)) return internal(BigInt(source.slice(0, -1)));
   const view = new DataView(new ArrayBuffer(8));
@@ -87,16 +88,30 @@ function initializer(source, runtime) {
   throw new Error('unhandled global initializer: ' + source);
 }
 
-export function makeDuckDbEngine({ descriptors, publicNames, dylink, signatures }, meta, data, registerAll) {
-  const metadataOnly = customsOnly(Uint8Array.from(dylink));
-  if (meta.schema !== 2 || !meta.legacyExceptions || meta.memShared || meta.startCall !== null) {
+export function makeDuckDbEngine({
+  descriptors, publicNames, dylink, signatures, passiveData = null,
+}, meta, data, registerAll) {
+  const metadataBytes = customsOnlyBytes(Uint8Array.from(dylink));
+  const metadataOnly = new WebAssembly.Module(metadataBytes);
+  const shared = passiveData !== null;
+  if (meta.schema !== 2 || !meta.legacyExceptions || meta.memShared !== shared ||
+      (meta.startCall !== null) !== shared || (shared && meta.dataWrites.length !== 0)) {
     throw new Error('unexpected generated ABI/wasm profile');
+  }
+  if (shared && passiveData.at(-1)?.reduce((a,b)=>a+b,0) !== data.length) {
+    throw new Error('passive data metadata length mismatch');
   }
 
   function instantiate(imports) {
-    const memory = new WebAssembly.Memory({initial: meta.memInitial, maximum: meta.memMax});
+    const memory = shared ? imports.env?.memory
+      : new WebAssembly.Memory({initial: meta.memInitial, maximum: meta.memMax});
+    if (!(memory instanceof WebAssembly.Memory) ||
+        (shared && !(memory.buffer instanceof SharedArrayBuffer))) {
+      throw new Error('threads needs Emscripten’s imported shared env.memory');
+    }
     let view = new Uint8Array(memory.buffer);
     const mem = {
+      w2m_memory: memory,
       get data() {
         if (view.buffer !== memory.buffer) view = new Uint8Array(memory.buffer);
         return view;
@@ -119,14 +134,17 @@ export function makeDuckDbEngine({ descriptors, publicNames, dylink, signatures 
       tables: [meta.table0.slice()],
       table_maxs: [0x7fff_ffff],
       func_packed: meta.funcPacked.slice(),
-      data_segs: Array.from(meta.dataWrites, () => new Uint8Array()),
+      data_segs: shared
+        ? passiveData.map(([src, len]) => data.subarray(src, src + len))
+        : Array.from(meta.dataWrites, () => new Uint8Array()),
       elem_segs: [new Int32Array()],
       eh_tags: [{index: 0, identity: {val: undefined}}, {index: 1, identity: {val: undefined}}],
     };
     const nativeTags = [0, 1].map(() => new WebAssembly.Tag({parameters: ['i32']}));
     let g = 0;
     for (const desc of descriptors) {
-      if (desc.kind === 'function') continue;
+      if (desc.kind === 'function' || (shared && desc.kind === 'memory' &&
+          desc.module === 'env' && desc.name === 'memory')) continue;
       if (desc.kind !== 'global') throw new Error('unsupported import: ' + JSON.stringify(desc));
       const linked = imports[desc.module]?.[desc.name];
       if (!(linked instanceof WebAssembly.Global)) throw new Error('unlinked global: ' + desc.name);
@@ -262,7 +280,13 @@ export function makeDuckDbEngine({ descriptors, publicNames, dylink, signatures 
         default: throw new Error('unsupported export: ' + kind);
       }
     }
+    if (shared) {
+      const [sig, slot] = meta.startCall;
+      const start = rt[sig]?.[slot];
+      if (typeof start !== 'function') throw new Error('unresolved Wasm start function');
+      unwrapSplit(start(rt), error => unwrapWasmException(error, nativeTags, rt.eh_tags));
+    }
     return {instance: {exports: out}, module: metadataOnly, calls, rt, get lastExport() {return lastExport;}};
   }
-  return {instantiate};
+  return {instantiate, metadataBytes};
 }

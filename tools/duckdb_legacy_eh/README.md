@@ -124,6 +124,48 @@ The JS shared-memory target performs actual load/store/RMW/wait/notify via
 `Atomics` on a shared `WebAssembly.Memory`. The standalone fixture exercises
 original, generated and mixed pairs of real Workers, and checks memory
 growth and traps. The Native target refuses shared execution instead of
-emulating synchronization. For the official DuckDB threads workload, the
-browser host still must pass through the imported memory and perform its
-per-worker start and TLS initialization before SQL.
+emulating synchronization.
+
+### Compress the browser build and load chunks on demand
+
+Use Node 24 and esbuild 0.25.12 on the split output. Staging the official
+pinned npm browser host is the same as in the other browser tests above.
+
+    gen=/tmp/duckdb-threads-generated
+    split=/tmp/duckdb-threads-split
+    stage=/tmp/duckdb-browser-stage
+    compact=/tmp/duckdb-threads-compact
+    lazy=/tmp/duckdb-threads-lazy
+    bash tools/duckdb_legacy_eh/probe-threads.sh /path/to/duckdb-threads.wasm "$gen"
+    moon run --target native tools/build_split_js -- "$gen" "$split"
+    node tools/duckdb_legacy_eh/compact-split.mjs "$split" "$gen" "$compact"
+    node tools/duckdb_legacy_eh/lazy-split.mjs "$split" "$compact/split" "$lazy"
+    W2M_BOOT_ONLY=1 W2M_COMPRESSED=1 node tools/duckdb_legacy_eh/run-browser.mjs threads-converted "$stage" "$compact/meta" "$lazy"
+
+Optionally set `ESBUILD` and `CHROME_EXE` to existing pinned executables.
+Remove `W2M_BOOT_ONLY=1` for the separate, experimental SQL gate. The
+browser worker uses shared imported memory and the metadata-only carrier;
+no original DuckDB Wasm is served. The pinned Emscripten host starts with
+one pre-warmed pthread rather than eight, but can create more. The lazy
+loader requires a **classic Worker** and caches each chunk on its first
+call. ESM eager output is still available for other hosts. The server
+negotiates gzip/Brotli; precompressed assets must be served with the
+matching Content-Encoding and Vary headers.
+
+| Official dev128 threads build | Size |
+|---|---:|
+| Raw split JS + index | 877.6 MiB |
+| Minified eager JS + index | 177.3 MiB |
+| Eager JS + index, gzip | 33.5 MiB |
+| Eager JS + index, Brotli | 21.9 MiB |
+| Lazy JS + registry, Brotli, all chunks | 21.6 MiB |
+| Lazy JS + registry + data and runtime metadata, Brotli | 23.2 MiB |
+
+In the local cold Chromium boot proof, the converted main Worker and
+pthread initialized with **42 of 222 chunks** fetched. Body bytes,
+including host assets and repeat requests: **12.2 MiB** (9.4 MiB for
+unique URLs, about 71.9 MiB of expanded assets for those URLs). No original Wasm file was served. This is a cold
+**initialization** check, not DuckDB converted pthread SQL or a
+production performance benchmark. The same loader's small fixture
+(`node tools/duckdb_legacy_eh/lazy-check.mjs`) verifies that Chromium
+decodes Brotli and never requests an unused chunk.
