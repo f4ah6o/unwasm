@@ -236,6 +236,6 @@ fn FuncEmitter::emit_legacy_try(
   for vt in results {
     let _ = self.slot_name(self.stack.length(), vt)
     self.stack.push((vt, None))
-    self.stack_facts.push((Top, None, None, None, None))
+    self.stack_facts.push(StackMeta::top())
   }
 }

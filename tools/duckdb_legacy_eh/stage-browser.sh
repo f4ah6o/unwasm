@@ -16,10 +16,10 @@ stage="$(realpath "$stage")"
   done
   cp duckdb-base.wasm duckdb-threads.wasm duckdb-browser-threads.worker.js "$stage"
 )
-# The raw converted split ESM is too large to eagerly parse in all eight
-# stock pthread workers. Start with one for the local two-thread proof;
-# Emscripten's ordinary lifecycle, dynamic worker creation and Wasm control
-# lane are otherwise unchanged. Fail closed if upstream code changes.
+# Keep four pthreads ready for the converted SQL run. One is supported
+# only for reproducing the earlier boot-size measurement: SQL can block
+# while waiting for a newly created Worker. The official control remains
+# unchanged. Fail closed if upstream code or the requested profile changes.
 node --input-type=module - "$stage" <<'JS'
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -33,8 +33,10 @@ if (createHash('sha256').update(js).digest('hex') !==
 }
 const stock = 'initMainThread(){for(var e=8;e--;)PThread.allocateUnusedWorker()';
 if (js.split(stock).length !== 2) throw new Error('unknown pthread pool initializer');
+const warmPool = process.env.W2M_PTHREAD_POOL || '4';
+if (!['1','4'].includes(warmPool)) throw new Error('W2M_PTHREAD_POOL must be 1 or 4');
 writeFileSync(join(stage, 'duckdb-browser-threads-converted-host.worker.js'),
-  js.replace(stock, 'initMainThread(){for(var e=1;e--;)PThread.allocateUnusedWorker()'));
+  js.replace(stock, 'initMainThread(){for(var e='+warmPool+';e--;)PThread.allocateUnusedWorker()'));
 for (const name of ['duckdb-browser.mjs', 'duckdb-browser-blocking.mjs',
                     'duckdb-browser-threads.worker.js', 'duckdb-browser-threads-converted-host.worker.js']) {
   const file = join(stage,name), data = readFileSync(file);

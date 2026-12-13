@@ -76,12 +76,21 @@ jobs:
         run: |
           moon test --target all --release
 
-      - name: moonc roundtrip smoke (js + native + wasm)
+      - name: eval order & trap regression (js + native + wasm)
+        if: runner.os == 'Linux'
+        run: |
+          moon run tools/eval_order_regression --target native
+
+      - name: moonc roundtrip smoke + dual oracle (engine,wasm5) + replay + shrink
         if: runner.os == 'Linux'
         run: |
           RUN_DIR="$(mktemp -d)"
-          moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine --out "$RUN_DIR/smoke"
+          WASM5_BIN="$RUN_DIR/wasm5_oracle.exe"
+          bash tools/wasm5_oracle/build.sh "$WASM5_BIN"
+          export W2M_WASM5_ORACLE="$WASM5_BIN"
+          moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine,wasm5 --out "$RUN_DIR/smoke"
           moon run tools/roundtrip --target native -- --replay "$RUN_DIR/smoke/sample_case.json" --out "$RUN_DIR/replay"
+          bash tools/roundtrip/verify_cli_negative_and_shrink.sh "$RUN_DIR/smoke"
           rm -rf "$RUN_DIR"
 
   spec-conformance:

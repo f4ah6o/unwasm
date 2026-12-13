@@ -6,11 +6,24 @@ package "f4ah6o/wasm2moon/tools/roundtrip"
 // Errors
 
 // Types and methods
+type BatchSpecItem
+
 #derive(Eq)
 type CompareOutcome
 
 #derive(Eq)
 type EvalResult
+
+type GeneratedExpr
+
+type HandwrittenCase
+
+#derive(Eq)
+type OracleResult
+
+type OracleStats
+
+type ParsedCase
 
 type RoundtripConfig
 

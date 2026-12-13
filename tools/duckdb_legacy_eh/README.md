@@ -140,13 +140,19 @@ pinned npm browser host is the same as in the other browser tests above.
     moon run --target native tools/build_split_js -- "$gen" "$split"
     node tools/duckdb_legacy_eh/compact-split.mjs "$split" "$gen" "$compact"
     node tools/duckdb_legacy_eh/lazy-split.mjs "$split" "$compact/split" "$lazy"
-    W2M_BOOT_ONLY=1 W2M_COMPRESSED=1 node tools/duckdb_legacy_eh/run-browser.mjs threads-converted "$stage" "$compact/meta" "$lazy"
+    bash tools/duckdb_legacy_eh/stage-browser.sh "$work" "$stage"
+    W2M_COMPRESSED=1 node tools/duckdb_legacy_eh/run-browser.mjs threads-converted "$stage" "$compact/meta" "$lazy"
 
 Optionally set `ESBUILD` and `CHROME_EXE` to existing pinned executables.
-Remove `W2M_BOOT_ONLY=1` for the separate, experimental SQL gate. The
-browser worker uses shared imported memory and the metadata-only carrier;
-no original DuckDB Wasm is served. The pinned Emscripten host starts with
-one pre-warmed pthread rather than eight, but can create more. The lazy
+The converted lane uses shared imported memory and a metadata-only carrier;
+no original DuckDB Wasm is served. The pinned converted host starts with
+four pre-warmed pthreads and can create more. Chromium 143 passed the four
+basic SQL checks and the 800,000-row aggregate (38,398,852) with
+`threads=2` after incorporating main `43567fc`. A single pre-warmed
+pthread is not the SQL configuration: it reproduced a stall during
+`db.open` in the same browser. To reproduce the historical boot-size
+measurement below, stage a fresh directory with `W2M_PTHREAD_POOL=1`
+and run the browser gate with `W2M_BOOT_ONLY=1`. The lazy
 loader requires a **classic Worker** and caches each chunk on its first
 call. ESM eager output is still available for other hosts. The server
 negotiates gzip/Brotli; precompressed assets must be served with the
