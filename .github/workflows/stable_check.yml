@@ -52,6 +52,15 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $moonBin
 
+      - name: Prove optimization guards
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          result=$(moon prove 2>&1) || { echo "$result"; exit 1; }
+          echo "$result"
+          grep -Eq '[1-9][0-9]* goals? proved' <<< "$result"
+
       - name: moon version
         run: |
           moon version --all
