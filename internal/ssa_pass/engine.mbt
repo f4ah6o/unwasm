@@ -1,0 +1,570 @@
+///|
+/// Phase 5 簡約パスの内部エンジン。
+///
+/// 契約（`docs/ssa/design.md` §10 / `.local/coordination/phase5-plan.md` §1.1）:
+/// - パスは `Func -> Func` の純粋関数。`Op.pos` は再採番しない（design §6.2-3）。
+/// - 各規則は「既存 op の kind 差し替え（pos 不変）」または「純粋な値の置換」だけを行い、
+///   新しい `Op` / `ValueId` を生成しない。これにより `pos` の狭義単調増加を保ったまま
+///   `values` 配列（ValueId.index -> 型）も変えずに済む。
+/// - 削除対象は **movable**（非 trap・副作用なし）で、かつ今回の書換えで未使用になった
+///   演算だけ。trap / 副作用を持つ演算は結果が未使用でも残す（評価順序・trap 保存）。
+///   `pos < 0` の合成ゼロ初期化 Const と `local_inits` 参照値は削除しない。
+/// - 削除した値の `ValueId` は `values` に残る（未定義・未使用）。Verifier は使用されない
+///   未定義値を違反にしないため、最終 Verifier で使用漏れだけを検査できる。
+
+///|
+/// Phase 5 の規則 ID。並びは r01..r05 の固定順（CLI・統計キーと一致）。
+priv enum Rule {
+  R01
+  R02
+  R03
+  R04
+  R05
+}
+
+///|
+fn Rule::key(self : Rule) -> String {
+  match self {
+    R01 => "r01"
+    R02 => "r02"
+    R03 => "r03"
+    R04 => "r04"
+    R05 => "r05"
+  }
+}
+
+///|
+/// 1 規則分の走査・書換え状態。
+///
+/// - `defs`: 関数全体の単一出力演算（`Const`/`Bin`/`Un`/`Cmp`/`Select`/`LocalTee`）の
+///   出力 ValueId -> 元の Op。`LocalGet` の out は別名であり定義ではないので含めない。
+/// - `subst`: 出力値を別の既存値へ置換する写像（R02/R03(d)/R04(a)/R05）。
+/// - `rewrites`: 出力値はそのままで op の kind だけ差し替える写像（R01/R03(a)(b)/R04(b)(c)）。
+/// - `seeds`: 書換えで使用されなくなった値。スコープ付き DCE の開始点。
+priv struct RuleCtx {
+  f : @ssa.Func
+  defs : Map[Int32, @ssa.Op]
+  subst : Map[Int32, @ssa.ValueId]
+  rewrites : Map[Int32, @ssa.Op]
+  seeds : Array[Int32]
+  mut applied : Int32
+  rejected : Map[String, Int32]
+}
+
+///|
+/// 1 規則を 1 回走査した結果。
+priv struct RuleOutcome {
+  func : @ssa.Func
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+
+///|
+/// 単一出力演算の出力。`LocalGet` は現在状態値の別名（新規定義ではない）ため
+/// `None`。構造 op は複数出力を持つため規則の対象外。
+fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
+  match kind {
+    @ssa.Const(_, out) => Some(out)
+    @ssa.Bin(_, _, _, out) => Some(out)
+    @ssa.Un(_, _, out) => Some(out)
+    @ssa.Cmp(_, _, _, out) => Some(out)
+    @ssa.Select(_, _, _, out) => Some(out)
+    @ssa.LocalTee(_, _, out) => Some(out)
+    _ => None
+  }
+}
+
+///|
+/// 値を使用する入力（DCE の依存方向）。`Const` は入力なし、`LocalGet` は
+/// 状態値の別名で使用ではない。構造 op は規則で削除しないため対象外。
+fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
+  match kind {
+    @ssa.Bin(_, lhs, rhs, _) => [lhs, rhs]
+    @ssa.Un(_, v, _) => [v]
+    @ssa.Cmp(_, lhs, rhs, _) => [lhs, rhs]
+    @ssa.Select(cond, a, b, _) => [cond, a, b]
+    @ssa.LocalSet(_, v) => [v]
+    @ssa.LocalTee(_, v, _) => [v]
+    @ssa.Drop(v) => [v]
+    @ssa.BrIf(cond, _, args) => {
+      let out : Array[@ssa.ValueId] = [cond]
+      for v in args {
+        out.push(v)
+      }
+      out
+    }
+    @ssa.Block(entry, _, _) | @ssa.Loop(entry, _, _) => entry
+    @ssa.If(cond, entry, _, _, _) => {
+      let out : Array[@ssa.ValueId] = [cond]
+      for v in entry {
+        out.push(v)
+      }
+      out
+    }
+    @ssa.Const(_, _) | @ssa.LocalGet(_, _) => []
+  }
+}
+
+///|
+/// 結果が未使用になったときに削除してよい演算か（movable の十分条件）。
+/// div/rem は may_trap のため削除しない。`LocalSet`/`LocalTee` は state 更新、
+/// 構造 op は制御、`Drop` は効果の保持、`LocalGet` は状態別名のため削除しない。
+fn op_is_removable(kind : @ssa.OpKind) -> Bool {
+  match kind {
+    @ssa.Const(_, _) | @ssa.Un(_, _, _) | @ssa.Cmp(_, _, _, _) => true
+    @ssa.Select(_, _, _, _) => true
+    @ssa.Bin(op, _, _, _) => !op.may_trap()
+    _ => false
+  }
+}
+
+///|
+fn RuleCtx::new(f : @ssa.Func) -> RuleCtx {
+  let defs : Map[Int32, @ssa.Op] = Map([])
+  collect_defs(f.body, defs)
+  {
+    f,
+    defs,
+    subst: Map([]),
+    rewrites: Map([]),
+    seeds: [],
+    applied: 0,
+    rejected: Map([]),
+  }
+}
+
+///|
+fn collect_defs(region : @ssa.Region, defs : Map[Int32, @ssa.Op]) -> Unit {
+  for op in region.ops {
+    match op_output(op.kind) {
+      Some(out) => defs[out.index] = op
+      None => ()
+    }
+    if op.pos < 0 {
+      // 合成ゼロ初期化 Const も「値の定義形」としては参照できる（定数シフト量など）。
+      // 規則はこの op 自体を書き換えず、DCE も pos<0 を削除しない。
+      continue
+    }
+    match op.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        collect_defs(child, defs)
+      @ssa.If(_, _, then_region, else_region, _) => {
+        collect_defs(then_region, defs)
+        collect_defs(else_region, defs)
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// 置換写像を推移的に解決する（置換先は常に先行定義なので停止する）。
+fn RuleCtx::resolve(self : RuleCtx, v : @ssa.ValueId) -> @ssa.ValueId {
+  let mut cur = v
+  let mut depth = 0
+  let mut more = true
+  while more && depth < 64 {
+    match self.subst.get(cur.index) {
+      Some(next) => {
+        cur = next
+        depth = depth + 1
+      }
+      None => more = false
+    }
+  }
+  cur
+}
+
+///|
+/// 現在の書換え結果を反映した実効 Op（kind 差し替え済み）。
+fn RuleCtx::effective_op(self : RuleCtx, op : @ssa.Op) -> @ssa.Op {
+  match op_output(op.kind) {
+    Some(out) =>
+      match self.rewrites.get(out.index) {
+        Some(rewritten) => rewritten
+        None => op
+      }
+    None => op
+  }
+}
+
+///|
+fn RuleCtx::def_of(self : RuleCtx, v : @ssa.ValueId) -> @ssa.Op? {
+  let resolved = self.resolve(v)
+  match self.rewrites.get(resolved.index) {
+    Some(op) => Some(op)
+    None =>
+      match self.defs.get(resolved.index) {
+        Some(op) => Some(op)
+        None => None
+      }
+  }
+}
+
+///|
+fn RuleCtx::def_kind(self : RuleCtx, v : @ssa.ValueId) -> @ssa.OpKind? {
+  match self.def_of(v) {
+    Some(op) => Some(op.kind)
+    None => None
+  }
+}
+
+///|
+fn RuleCtx::value_type(self : RuleCtx, v : @ssa.ValueId) -> @ssa.SType? {
+  let resolved = self.resolve(v)
+  if resolved.index >= 0 && resolved.index < self.f.values.length() {
+    Some(self.f.values[resolved.index])
+  } else {
+    None
+  }
+}
+
+///|
+fn RuleCtx::substitute(
+  self : RuleCtx,
+  from : @ssa.ValueId,
+  to : @ssa.ValueId,
+) -> Unit {
+  self.subst[from.index] = self.resolve(to)
+}
+
+///|
+fn RuleCtx::set_kind(
+  self : RuleCtx,
+  out : @ssa.ValueId,
+  pos : Int32,
+  kind : @ssa.OpKind,
+) -> Unit {
+  self.rewrites[out.index] = { pos, kind, }
+}
+
+///|
+fn RuleCtx::apply(self : RuleCtx) -> Unit {
+  self.applied = self.applied + 1
+}
+
+///|
+fn RuleCtx::seed(self : RuleCtx, v : @ssa.ValueId) -> Unit {
+  self.seeds.push(v.index)
+}
+
+///|
+fn RuleCtx::reject(self : RuleCtx, rule : Rule, reason : String) -> Unit {
+  let key = rule.key() + ":" + reason
+  match self.rejected.get(key) {
+    Some(n) => self.rejected[key] = n + 1
+    None => self.rejected[key] = 1
+  }
+}
+
+///|
+/// 各領域を深さ優先で走査し、規則を 1 箇所ずつ適用する。走査は元の `ops` 配列順
+/// （= pos 昇順）で、定義が使用より先に来ることを利用する。構造 op の子領域も走査する。
+fn scan_rule_region(ctx : RuleCtx, rule : Rule, region : @ssa.Region) -> Unit {
+  for op in region.ops {
+    if op.pos < 0 {
+      continue
+    }
+    let effective = ctx.effective_op(op)
+    apply_rule_at(ctx, rule, effective)
+    match effective.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        scan_rule_region(ctx, rule, child)
+      @ssa.If(_, _, then_region, else_region, _) => {
+        scan_rule_region(ctx, rule, then_region)
+        scan_rule_region(ctx, rule, else_region)
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// 1 規則を 1 回走査し、書換えとスコープ付き DCE を適用した Func を返す。
+fn scan_rule(f : @ssa.Func, rule : Rule) -> RuleOutcome {
+  let ctx = RuleCtx::new(f)
+  scan_rule_region(ctx, rule, f.body)
+  let rejected = rejected_list(ctx.rejected)
+  if ctx.applied == 0 {
+    return { func: f, applied: 0, rejected, }
+  }
+  let rewritten = ctx.rebuild_func()
+  let filtered = ctx.remove_dead(rewritten)
+  { func: filtered, applied: ctx.applied, rejected, }
+}
+
+///|
+fn rejected_list(rejected : Map[String, Int32]) -> Array[(String, Int32)] {
+  let out : Array[(String, Int32)] = []
+  rejected.each(fn(key, count) { if count > 0 { out.push((key, count)) } })
+  out.sort_by(fn(a, b) { a.0.compare(b.0) })
+  out
+}
+
+///|
+/// 書換え写像を適用した Func を再構築する。`subst` に出力が入っている op は削除する
+/// （その値の使用は全て置換先へ解決済み）。削除した op の入力を DCE の seed に加える。
+fn RuleCtx::rebuild_func(self : RuleCtx) -> @ssa.Func {
+  let body = self.rebuild_region(self.f.body)
+  { ..self.f, body, }
+}
+
+///|
+fn RuleCtx::rebuild_region(self : RuleCtx, region : @ssa.Region) -> @ssa.Region {
+  let ops : Array[@ssa.Op] = []
+  for op in region.ops {
+    if op.pos < 0 {
+      // 合成ゼロ初期化 Const。local_inits と 1:1 対応するため内容も位置も変えない。
+      ops.push(op)
+      continue
+    }
+    let effective = self.effective_op(op)
+    let mut keep = true
+    match op_output(effective.kind) {
+      Some(out) =>
+        match self.subst.get(out.index) {
+          Some(_) => {
+            // 置換済みの定義は削除。入力は DCE の候補にする。
+            for v in op_inputs(effective.kind) {
+              self.seeds.push(v.index)
+            }
+            keep = false
+          }
+          None => ()
+        }
+      None => ()
+    }
+    if keep {
+      let kind = self.rebuild_kind(effective.kind)
+      ops.push({ pos: effective.pos, kind, })
+    }
+  }
+  let term = self.rebuild_term(region.term)
+  { ..region, ops, term, }
+}
+
+///|
+fn RuleCtx::resolve_array(
+  self : RuleCtx,
+  values : Array[@ssa.ValueId],
+) -> Array[@ssa.ValueId] {
+  let out : Array[@ssa.ValueId] = []
+  for v in values {
+    out.push(self.resolve(v))
+  }
+  out
+}
+
+///|
+/// 演算の入力 ValueId を全て置換写像で解決する。`LocalGet` の out は「現在状態値の
+/// 別名」なので、状態値が置換された場合は out も同じ置換先へ揃える（Verifier の
+/// LocalGet identity 検査を保つ）。構造 op の子領域は再帰的に再構築する。
+fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
+  match kind {
+    @ssa.Const(lit, out) => @ssa.Const(lit, out)
+    @ssa.Bin(op, lhs, rhs, out) =>
+      @ssa.Bin(op, self.resolve(lhs), self.resolve(rhs), out)
+    @ssa.Un(op, v, out) => @ssa.Un(op, self.resolve(v), out)
+    @ssa.Cmp(op, lhs, rhs, out) =>
+      @ssa.Cmp(op, self.resolve(lhs), self.resolve(rhs), out)
+    @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
+    @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
+    @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)
+    @ssa.Select(cond, a, b, out) =>
+      @ssa.Select(self.resolve(cond), self.resolve(a), self.resolve(b), out)
+    @ssa.Drop(v) => @ssa.Drop(self.resolve(v))
+    @ssa.Block(entry, child, out) =>
+      @ssa.Block(self.resolve_array(entry), self.rebuild_region(child), out)
+    @ssa.Loop(entry, child, out) =>
+      @ssa.Loop(self.resolve_array(entry), self.rebuild_region(child), out)
+    @ssa.If(cond, entry, then_region, else_region, out) =>
+      @ssa.If(
+        self.resolve(cond),
+        self.resolve_array(entry),
+        self.rebuild_region(then_region),
+        self.rebuild_region(else_region),
+        out,
+      )
+    @ssa.BrIf(cond, target, args) =>
+      @ssa.BrIf(self.resolve(cond), target, self.resolve_array(args))
+  }
+}
+
+///|
+fn RuleCtx::rebuild_term(
+  self : RuleCtx,
+  term : @ssa.Terminator,
+) -> @ssa.Terminator {
+  match term {
+    @ssa.Yield(args) => @ssa.Yield(self.resolve_array(args))
+    @ssa.Br(label, args) => @ssa.Br(label, self.resolve_array(args))
+    @ssa.BrTable(index, targets, args) =>
+      @ssa.BrTable(self.resolve(index), targets, self.resolve_array(args))
+    @ssa.Return(args) => @ssa.Return(self.resolve_array(args))
+    @ssa.Unreachable => @ssa.Unreachable
+  }
+}
+
+///|
+/// `Func` 全体の値使用回数を数える（定義は数えない）。`LocalGet` の out は
+/// 状態値の別名であり使用ではない。構造 op の子領域・終端も走査する。
+fn count_uses_region(region : @ssa.Region, counts : Map[Int32, Int32]) -> Unit {
+  for op in region.ops {
+    for v in op_inputs(op.kind) {
+      bump_use(counts, v)
+    }
+    match op.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        count_uses_region(child, counts)
+      @ssa.If(_, _, then_region, else_region, _) => {
+        count_uses_region(then_region, counts)
+        count_uses_region(else_region, counts)
+      }
+      _ => ()
+    }
+  }
+  match region.term {
+    @ssa.Yield(args) | @ssa.Br(_, args) | @ssa.Return(args) =>
+      for v in args {
+        bump_use(counts, v)
+      }
+    @ssa.BrTable(index, _, args) => {
+      bump_use(counts, index)
+      for v in args {
+        bump_use(counts, v)
+      }
+    }
+    @ssa.Unreachable => ()
+  }
+}
+
+///|
+fn bump_use(counts : Map[Int32, Int32], v : @ssa.ValueId) -> Unit {
+  match counts.get(v.index) {
+    Some(n) => counts[v.index] = n + 1
+    None => counts[v.index] = 1
+  }
+}
+
+///|
+/// スコープ付き DCE。`seeds` から「使用回数 0 かつ movable な定義」を削除し、
+/// その入力を再帰的に候補へ広げる。trap・副作用・state 更新・構造・local init は
+/// 候補でも削除しない。
+fn RuleCtx::remove_dead(self : RuleCtx, f : @ssa.Func) -> @ssa.Func {
+  let defs : Map[Int32, @ssa.Op] = Map([])
+  collect_defs(f.body, defs)
+  let counts : Map[Int32, Int32] = Map([])
+  count_uses_region(f.body, counts)
+  let init_values : Map[Int32, Bool] = Map([])
+  for pair in f.local_inits {
+    init_values[pair.1.index] = true
+  }
+  let queued : Map[Int32, Bool] = Map([])
+  let work : Array[Int32] = []
+  for seed in self.seeds {
+    enqueue_dead(queued, work, seed)
+  }
+  let removed : Map[Int32, Bool] = Map([])
+  let mut cursor = 0
+  while cursor < work.length() {
+    let vi = work[cursor]
+    cursor = cursor + 1
+    let uses = match counts.get(vi) {
+      Some(n) => n
+      None => 0
+    }
+    if uses > 0 {
+      continue
+    }
+    match defs.get(vi) {
+      Some(op) =>
+        if op.pos >= 0 && op_is_removable(op.kind) && !map_has(init_values, vi) {
+          removed[vi] = true
+          for input in op_inputs(op.kind) {
+            let left = match counts.get(input.index) {
+              Some(n) => n - 1
+              None => 0
+            }
+            counts[input.index] = left
+            if left == 0 {
+              enqueue_dead(queued, work, input.index)
+            }
+          }
+        }
+      None => ()
+    }
+  }
+  if removed_size_is_zero(removed) {
+    return f
+  }
+  let body = filter_removed(f.body, removed)
+  { ..f, body, }
+}
+
+///|
+fn enqueue_dead(
+  queued : Map[Int32, Bool],
+  work : Array[Int32],
+  value_index : Int32,
+) -> Unit {
+  match queued.get(value_index) {
+    Some(_) => ()
+    None => {
+      queued[value_index] = true
+      work.push(value_index)
+    }
+  }
+}
+
+///|
+fn map_has(m : Map[Int32, Bool], value_index : Int32) -> Bool {
+  match m.get(value_index) {
+    Some(_) => true
+    None => false
+  }
+}
+
+///|
+fn removed_size_is_zero(removed : Map[Int32, Bool]) -> Bool {
+  let mut size = 0
+  removed.each(fn(_, _) { size = size + 1 })
+  size == 0
+}
+
+///|
+fn filter_removed(
+  region : @ssa.Region,
+  removed : Map[Int32, Bool],
+) -> @ssa.Region {
+  let ops : Array[@ssa.Op] = []
+  for op in region.ops {
+    let mut keep = true
+    match op_output(op.kind) {
+      Some(out) =>
+        match removed.get(out.index) {
+          Some(_) => keep = false
+          None => ()
+        }
+      None => ()
+    }
+    if keep {
+      let kind = match op.kind {
+        @ssa.Block(entry, child, out) =>
+          @ssa.Block(entry, filter_removed(child, removed), out)
+        @ssa.Loop(entry, child, out) =>
+          @ssa.Loop(entry, filter_removed(child, removed), out)
+        @ssa.If(cond, entry, then_region, else_region, out) =>
+          @ssa.If(
+            cond,
+            entry,
+            filter_removed(then_region, removed),
+            filter_removed(else_region, removed),
+            out,
+          )
+        other => other
+      }
+      ops.push({ pos: op.pos, kind, })
+    }
+  }
+  { ..region, ops, }
+}
