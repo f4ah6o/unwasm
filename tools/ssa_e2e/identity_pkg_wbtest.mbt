@@ -172,3 +172,58 @@ test "S2 R7: dead v128.xor drop emits no @simd import (deny-warn)" {
   assert_true(!pkg.contains("@simd"))
   s2_p1_check_generated(out)
 }
+
+///|
+/// R7 P1 用: SIMD を含まないモジュールに custom "name" section の関数名
+/// `@simd.fake` を付けた Wasm を作る（生成コードの
+/// `// wasm func #0: @simd.fake` コメント行だけが `@simd.` を含む）。
+fn s2_p1_module_with_func_name(name : String) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60, 0, 1, 0x7F]
+  let func_sec : Array[Int32] = [1, 0]
+  let exp_sec : Array[Int32] = [1, 1, 0x66, 0, 0]
+  let body : Array[Int32] = [0, 0x41, 0x00, 0x0B]
+  let code_sec : Array[Int32] = [1]
+  code_sec.append(e2e_uleb(body.length()))
+  code_sec.append(body)
+  // custom section "name" → subsection 1（function names）: count 1, idx 0, name
+  let names : Array[Int32] = [1, 0, name.length()]
+  for ch in name {
+    names.push(ch.to_int())
+  }
+  let subsection : Array[Int32] = [1] // function names subsection
+  subsection.append(e2e_uleb(names.length()))
+  subsection.append(names)
+  let custom : Array[Int32] = [4, 0x6E, 0x61, 0x6D, 0x65] // "name"
+  custom.append(subsection)
+  e2e_sections([
+    (1, type_sec),
+    (3, func_sec),
+    (7, exp_sec),
+    (10, code_sec),
+    (0, custom),
+  ])
+}
+
+///|
+/// R7 P1 回帰: custom name section の関数名 `@simd.fake` は生成コードの行頭
+/// コメント（`// wasm func #0: @simd.fake`）にだけ現れ、SIMD 式ではない。
+/// コメント行を除いて判定するため、chunk pkg に `@simd` import を付けず、
+/// 生成パッケージが deny-warn で通る。
+test "S2 R7: custom function name @simd.fake needs no @simd import (deny-warn)" {
+  let bytes = s2_p1_module_with_func_name("@simd.fake")
+  let m = @w2m.decode(bytes) catch { e => abort("decode failed: \{e}") }
+  let out = @w2m.transpile_with_ssa(
+    m,
+    @w2m.TranspileConfig::default("ssa_r7_fake_name"),
+    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+  ) catch {
+    e => abort("transpile failed: \{e}")
+  }
+  let funcs = s2_p1_find_file(out.files, "chunk_000/funcs.mbt")
+  let pkg = s2_p1_find_file(out.files, "chunk_000/moon.pkg")
+  // 罠が機能していること: コメント行には @simd.fake が現れる。
+  assert_true(funcs.contains("// wasm func #0: @simd.fake"))
+  // 本文に @simd 式は無いので import しない。
+  assert_true(!pkg.contains("@simd"))
+  s2_p1_check_generated(out)
+}

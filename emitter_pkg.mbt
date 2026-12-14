@@ -1417,6 +1417,53 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
 }
 
 ///|
+/// 生成コードの 1 行が行コメントか（trim 後の先頭が `//`）。
+/// 生成するコメントは `// wasm func #N: <name>` と `///|` のみで、ブロック
+/// コメント `/* */` は生成しない（chunk_has_simd の検査対象）。
+fn chunk_line_is_comment(line : String) -> Bool {
+  let mut i = 0
+  while i < line.length() {
+    let c = line.get_char(i).unwrap()
+    if c == ' ' || c == '\t' || c == '\r' {
+      i = i + 1
+      continue
+    }
+    if c == '/' && i + 1 < line.length() && line.get_char(i + 1).unwrap() == '/' {
+      return true
+    }
+    return false
+  }
+  false
+}
+
+///|
+/// 生成コードの行頭 `//` コメント行を除いた本文を返す。
+/// custom name section の関数名（`// wasm func #N: <name>`）は任意文字列を
+/// 含み得るため、`@simd.` の有無をコメント行で誤判定しないよう除去してから
+/// 検査する（PR #37 P1）。生成コードにブロックコメントは無い。
+fn chunk_without_line_comments(src : String) -> String {
+  let out = StringBuilder(capacity=src.length())
+  let line = StringBuilder(capacity=128)
+  for ch in src {
+    if ch == '\n' {
+      let text = line.to_string()
+      if !chunk_line_is_comment(text) {
+        out.write_string(text)
+        out.write_char('\n')
+      }
+      line.reset()
+    } else {
+      line.write_char(ch)
+    }
+  }
+  let rest = line.to_string()
+  if rest.length() > 0 && !chunk_line_is_comment(rest) {
+    out.write_string(rest)
+  }
+  out.to_string()
+}
+
+///|
 /// 生成 chunk パッケージの `moon.pkg`。SIMD（`@simd` 呼び出し）を含む chunk
 /// だけ `moonbitlang/core/simd` の import と実験的パッケージの許可を追加する。
 /// `has_simd = false` のときは従来とバイト単位で同一（既存 golden を変えない）。
@@ -1522,7 +1569,10 @@ pub fn transpile_with_ssa(
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
     let chunk_src = sb.to_string()
-    let chunk_has_simd = chunk_src.contains("@simd.")
+    // コメント行（custom name section 由来の関数名を含む）は判定から除く。
+    // `@simd.` が本文に無ければコメント除去のアロケーションも省く。
+    let chunk_has_simd = chunk_src.contains("@simd.") &&
+      chunk_without_line_comments(chunk_src).contains("@simd.")
     files.push({
       path: "\{cname}/moon.pkg",
       content: chunk_pkg_template(cfg.mod_name, chunk_has_simd),
