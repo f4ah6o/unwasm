@@ -1417,6 +1417,53 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
 }
 
 ///|
+/// 生成コードの 1 行が行コメントか（trim 後の先頭が `//`）。
+/// 生成するコメントは `// wasm func #N: <name>` と `///|` のみで、ブロック
+/// コメント `/* */` は生成しない（chunk_has_simd の検査対象）。
+fn chunk_line_is_comment(line : String) -> Bool {
+  let mut i = 0
+  while i < line.length() {
+    let c = line.get_char(i).unwrap()
+    if c == ' ' || c == '\t' || c == '\r' {
+      i = i + 1
+      continue
+    }
+    if c == '/' && i + 1 < line.length() && line.get_char(i + 1).unwrap() == '/' {
+      return true
+    }
+    return false
+  }
+  false
+}
+
+///|
+/// 生成コードの行頭 `//` コメント行を除いた本文を返す。
+/// custom name section の関数名（`// wasm func #N: <name>`）は任意文字列を
+/// 含み得るため、`@simd.` の有無をコメント行で誤判定しないよう除去してから
+/// 検査する（PR #37 P1）。生成コードにブロックコメントは無い。
+fn chunk_without_line_comments(src : String) -> String {
+  let out = StringBuilder(capacity=src.length())
+  let line = StringBuilder(capacity=128)
+  for ch in src {
+    if ch == '\n' {
+      let text = line.to_string()
+      if !chunk_line_is_comment(text) {
+        out.write_string(text)
+        out.write_char('\n')
+      }
+      line.reset()
+    } else {
+      line.write_char(ch)
+    }
+  }
+  let rest = line.to_string()
+  if rest.length() > 0 && !chunk_line_is_comment(rest) {
+    out.write_string(rest)
+  }
+  out.to_string()
+}
+
+///|
 /// 生成 chunk パッケージの `moon.pkg`。SIMD（`@simd` 呼び出し）を含む chunk
 /// だけ `moonbitlang/core/simd` の import と実験的パッケージの許可を追加する。
 /// `has_simd = false` のときは従来とバイト単位で同一（既存 golden を変えない）。
@@ -1502,12 +1549,12 @@ pub fn transpile_with_ssa(
   let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
-  // chunk ごとに、実際に lower した SIMD 演算と v128 local のゼロ初期化
-  // （`@simd.i32x4_const`）があるかを統計の差分で判定する。v128 を引数・
-  // 戻り値に使うだけの chunk は `V128`（builtin 型）だけで済むため @simd を
-  // import しない（未使用 import で生成パッケージの deny-warn を壊さない）。
-  let mut simd_ops_before = 0
-  let mut v128_local_inits_before = ssa_stats.v128_local_inits
+  // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
+  // 含むかで決める。lower 前の統計だと lower の DCE で消えた dead SIMD
+  // （`v128.const; drop` 等）にも import が付き、未使用 import で生成パッケージの
+  // `moon check --deny-warn` を壊す。DCE 後も残る式（unused trunc 等の trap 保持、
+  // v128 local のゼロ初期化 `@simd.i32x4_const`）だけが import を要求する。
+  // v128 を引数・戻り値に使うだけの chunk は `V128`（builtin 型）で済む。
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
     let start_i = c * plan.chunk_size
@@ -1521,16 +1568,16 @@ pub fn transpile_with_ssa(
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
-    let simd_ops_after = ssa_simd_op_total(ssa_stats)
-    let chunk_has_simd = simd_ops_after > simd_ops_before ||
-      ssa_stats.v128_local_inits > v128_local_inits_before
-    v128_local_inits_before = ssa_stats.v128_local_inits
-    simd_ops_before = simd_ops_after
+    let chunk_src = sb.to_string()
+    // コメント行（custom name section 由来の関数名を含む）は判定から除く。
+    // `@simd.` が本文に無ければコメント除去のアロケーションも省く。
+    let chunk_has_simd = chunk_src.contains("@simd.") &&
+      chunk_without_line_comments(chunk_src).contains("@simd.")
     files.push({
       path: "\{cname}/moon.pkg",
       content: chunk_pkg_template(cfg.mod_name, chunk_has_simd),
     })
-    files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
+    files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
   // boot/ package

@@ -4386,3 +4386,93 @@ test "ssa: A53 float function falls back when another instruction is unsupported
     }
   }
 }
+
+///|
+/// A49 用: SIMD を含まない関数 f() -> i32 に custom "name" section の関数名を
+/// 付けた Wasm。生成コードの `// wasm func #0: <name>` 行だけが `@simd.` を
+/// 含み得る（R7 P1 の再現入力）。
+fn ssa_test_wasm_with_func_name(name : String) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60, 0, 1, 0x7F]
+  let func_sec : Array[Int32] = [1, 0]
+  let exp_sec : Array[Int32] = [1, 1, 0x66, 0, 0]
+  let body : Array[Int32] = [0, 0x41, 0x00, 0x0B]
+  let code_sec : Array[Int32] = [1]
+  code_sec.append(ssa_test_uleb(body.length()))
+  code_sec.append(body)
+  // custom section "name" → subsection 1（function names）: count 1, idx 0, name
+  let names : Array[Int32] = [1, 0, name.length()]
+  for ch in name {
+    names.push(ch.to_int())
+  }
+  let subsection : Array[Int32] = [1]
+  subsection.append(ssa_test_uleb(names.length()))
+  subsection.append(names)
+  let custom : Array[Int32] = [4, 0x6E, 0x61, 0x6D, 0x65] // "name"
+  custom.append(subsection)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, func_sec),
+    (7, exp_sec),
+    (10, code_sec),
+    (0, custom),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A49: lower の DCE で SIMD 式が消える関数（`v128.const; drop` /
+/// `v128.xor; drop`）を含む chunk は `@simd` import を付けない（R7）。
+/// builder 統計は dead SIMD も数えるが、判定は生成された funcs の `@simd.`
+/// 参照で行う。統計キー自体は残る（`ssa_op_counts` に v128.const が載る）。
+/// P1: custom name section の関数名（`@simd.fake`）は行頭コメントにだけ現れる
+/// ため、コメント行を除いた本文で判定し import を要求しない。
+test "ssa: A49 dead SIMD drop chunk has no @simd import" {
+  let const_body : Array[Int32] = [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x1A, 0x41, 0x00,
+  ]
+  let xor_body : Array[Int32] = [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD, 0x51, 0x1A,
+    0x41, 0x00,
+  ]
+  for body in [const_body, xor_body] {
+    let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], body), true)
+    assert_eq(out.stats.ssa_functions, 1)
+    let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(!funcs.contains("@simd."))
+    assert_eq(
+      ssa_test_find(out.files, "chunk_000/moon.pkg"),
+      "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+    )
+    // dead SIMD でも統計キーは記録されたまま（R7 は import 判定だけを変える）。
+    assert_true(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const") >= 1)
+  }
+  // xor ケースは v128.xor も統計に残る。
+  let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], xor_body), true)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.xor"), 1)
+  // R7 P1: custom name section の `@simd.fake` はコメント行にだけ現れ、
+  // chunk pkg は従来どおり（@simd import なし）になる。
+  let named = ssa_test_ssa(ssa_test_wasm_with_func_name("@simd.fake"), true)
+  let named_funcs = ssa_test_find(named.files, "chunk_000/funcs.mbt")
+  assert_true(named_funcs.contains("// wasm func #0: @simd.fake"))
+  // 本文の `@simd.` は無い（コメント行のみ）が、pkg 判定はコメントを無視する。
+  assert_eq(
+    ssa_test_find(named.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+  )
+}
