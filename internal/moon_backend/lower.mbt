@@ -60,6 +60,24 @@
 ///   境界検査は rt の `Memory::check_v128`）。トップレベルの `1 op = 1 文`
 ///   経路・評価順・未使用 trap 保持は i32/i64/f32/f64 と同じ。
 ///
+/// SIMD S3b の範囲（SIMD メモリ残り 20 命令）:
+/// - 拡張 load 6 / splat 4 / zero 2 は IR の `Load` の `LoadKind` を 1 対 1 で
+///   `@moon_ast.MMemLoadKind` の 12 variant へ写す。結果型 `V128`・幅
+///   （拡張 load は 6 命令すべて 8B、splat は 1/2/4/8B、zero は 4/8B）は
+///   `@ssa.LoadKind` 側を情報源とし、生成形は
+///   `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
+/// - lane load / lane store は IR の `LoadLane` / `StoreLane` を 1 対 1 で
+///   `@moon_ast.MemLoadLane` / `@moon_ast.MemStoreLane` へ写す。lane 幅は
+///   `@ssa.LoadLaneKind` / `@ssa.StoreLaneKind` を `MMemLaneKind` へ写し、
+///   lane 即値は `Int32` のまま保持する。生成形は
+///   `@simd.v128_load<幅>_lane(rt.mem.data, rt.mem.check_bytes(..., <幅>), vec, lane)`
+///   / `@simd.v128_store<幅>_lane(...)` で、実 API の引数順は
+///   bytes → offset → value → lane。生成式は addr → vec → lane の順に評価する。
+/// - 20 命令はすべて `may_trap`（実効アドレス計算と幅込み境界検査）なので、
+///   未使用 load は `let _ = ...`、lane store は式文で残す（DCE 対象外）。
+/// - Verifier: addr=i32、vec=V128、lane 範囲（16/8/4/2）、load 出力=V128、
+///   lane store の値=V128。不正は LowerError。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -632,6 +650,45 @@ fn lower_load_kind(kind : @ssa.LoadKind) -> @moon_ast.MMemLoadKind {
     I64Load32S => @moon_ast.I64S32
     I64Load32U => @moon_ast.I64U32
     V128Load => @moon_ast.V128
+    // SIMD S3b: 拡張 load 6（すべて 8B）。
+    V128Load8x8S => @moon_ast.V128Load8x8S
+    V128Load8x8U => @moon_ast.V128Load8x8U
+    V128Load16x4S => @moon_ast.V128Load16x4S
+    V128Load16x4U => @moon_ast.V128Load16x4U
+    V128Load32x2S => @moon_ast.V128Load32x2S
+    V128Load32x2U => @moon_ast.V128Load32x2U
+    // SIMD S3b: splat 4（1/2/4/8B）。
+    V128Load8Splat => @moon_ast.V128Load8Splat
+    V128Load16Splat => @moon_ast.V128Load16Splat
+    V128Load32Splat => @moon_ast.V128Load32Splat
+    V128Load64Splat => @moon_ast.V128Load64Splat
+    // SIMD S3b: zero 2（4/8B）。
+    V128Load32Zero => @moon_ast.V128Load32Zero
+    V128Load64Zero => @moon_ast.V128Load64Zero
+  }
+}
+
+///|
+/// SIMD S3b: `@ssa.LoadLaneKind` → `@moon_ast.MMemLaneKind` の 1 対 1 写像。
+/// 幅（1/2/4/8B）と lane 数（16/8/4/2）の情報源は `internal/ssa` 側に置き、
+/// lower で再実装しない。
+fn lower_load_lane_kind(kind : @ssa.LoadLaneKind) -> @moon_ast.MMemLaneKind {
+  match kind {
+    V128Load8Lane => @moon_ast.Lane8
+    V128Load16Lane => @moon_ast.Lane16
+    V128Load32Lane => @moon_ast.Lane32
+    V128Load64Lane => @moon_ast.Lane64
+  }
+}
+
+///|
+/// SIMD S3b: `@ssa.StoreLaneKind` → `@moon_ast.MMemLaneKind` の 1 対 1 写像。
+fn lower_store_lane_kind(kind : @ssa.StoreLaneKind) -> @moon_ast.MMemLaneKind {
+  match kind {
+    V128Store8Lane => @moon_ast.Lane8
+    V128Store16Lane => @moon_ast.Lane16
+    V128Store32Lane => @moon_ast.Lane32
+    V128Store64Lane => @moon_ast.Lane64
   }
 }
 

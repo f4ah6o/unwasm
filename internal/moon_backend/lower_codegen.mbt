@@ -888,6 +888,45 @@ fn lower_op(
       )
       true
     }
+    // SIMD S3b: lane load。拡張 load/splat/zero は通常の `@ssa.Load` 経路で
+    // `MemLoad` の kind により Printer が `@simd.v128_load*` + `check_bytes`
+    // へ分岐する。lane load は `MemLoadLane` へ写す。may_trap なので結果が
+    // 未使用でも文を残す（`let _ = ...`）。addr → vec → lane の順。
+    @ssa.LoadLane(kind, memarg, lane, addr, vec, out) => {
+      let name = kind.mnemonic()
+      let expr : @moon_ast.MExpr = @moon_ast.MemLoadLane(
+        lower_load_lane_kind(kind),
+        lower_memarg(memarg),
+        lane,
+        use_expr(ctx, addr, "\{name} address"),
+        use_expr(ctx, vec, "\{name} vector"),
+      )
+      if ctx.needed[out.index] {
+        emit_let(ctx, out_stmts, out, expr)
+      } else {
+        out_stmts.push(@moon_ast.Let("_", expr))
+      }
+      true
+    }
+    // SIMD S3b: lane store。may_trap なので常に式文で残す。評価順は
+    // addr → vec（Wasm のスタック順）。Printer は
+    // `@simd.v128_store<幅>_lane(rt.mem.data, rt.mem.check_bytes(...), vec, lane)`
+    // を出す。
+    @ssa.StoreLane(kind, memarg, lane, addr, vec) => {
+      let name = kind.mnemonic()
+      out_stmts.push(
+        @moon_ast.Expr(
+          @moon_ast.MemStoreLane(
+            lower_store_lane_kind(kind),
+            lower_memarg(memarg),
+            lane,
+            use_expr(ctx, addr, "\{name} address"),
+            use_expr(ctx, vec, "\{name} value"),
+          ),
+        ),
+      )
+      true
+    }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,

@@ -617,6 +617,42 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, val, val_ty, "\{name} value")
       let _ = lower_type(ctx.fname, "\{name} value", val_ty)
     }
+    // SIMD S3b: lane load。addr は i32、vec と out は V128、lane は
+    // 0..n-1 の即値（n = 16/8/4/2。範囲外は LowerError）。
+    @ssa.LoadLane(kind, _, lane, addr, vec, out) => {
+      let name = kind.mnemonic()
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(vec, ctx.n_values, "\{name} vector in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      check_value_type(ctx.fname, ctx.f, vec, V128, "\{name} vector")
+      let out_ty = kind.result_type()
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", out_ty)
+      let n_lanes = kind.lane_count()
+      if lane < 0 || lane >= n_lanes {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
+        )
+      }
+    }
+    // SIMD S3b: lane store。addr は i32、値（vec）は V128、lane は
+    // 0..n-1 の即値（n = 16/8/4/2。範囲外は LowerError）。
+    @ssa.StoreLane(kind, _, lane, addr, vec) => {
+      let name = kind.mnemonic()
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(vec, ctx.n_values, "\{name} value in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let val_ty = kind.value_type()
+      check_value_type(ctx.fname, ctx.f, vec, val_ty, "\{name} value")
+      let _ = lower_type(ctx.fname, "\{name} value", val_ty)
+      let n_lanes = kind.lane_count()
+      if lane < 0 || lane >= n_lanes {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
+        )
+      }
+    }
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
       check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
@@ -1036,6 +1072,17 @@ fn analyze_op(
     @ssa.Store(_, _, addr, val) => {
       ctx.mark_needed(addr, "store address")
       ctx.mark_needed(val, "store value")
+    }
+    // SIMD S3b: lane load / lane store も may_trap のため常に文を出し、addr と
+    // vec の両方を無条件に実体化する（評価順は addr → vec → lane）。lane load
+    // は出力が未使用でも vec の評価（trap し得る式）を落とさない。
+    @ssa.LoadLane(_, _, _, addr, vec, _) => {
+      ctx.mark_needed(addr, "load lane address")
+      ctx.mark_needed(vec, "load lane vector")
+    }
+    @ssa.StoreLane(_, _, _, addr, vec) => {
+      ctx.mark_needed(addr, "store lane address")
+      ctx.mark_needed(vec, "store lane value")
     }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")
