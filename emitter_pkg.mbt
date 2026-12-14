@@ -1431,6 +1431,8 @@ pub fn transpile_with_ssa(
   cfg : TranspileConfig,
   ssa : SsaOptions,
 ) -> TranspileOutput raise TranspileError {
+  // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
+  let _ = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
   let files : Array[GeneratedFile] = []
 
@@ -1506,6 +1508,8 @@ pub fn transpile_with_ssa(
       ssa_fallback_functions: ssa_stats.fallback_functions,
       ssa_fallback_reasons: ssa_stats.fallback_reason_list(),
       ssa_op_counts: ssa_stats.op_count_list(),
+      ssa_simplify_applied: ssa_stats.simplify_applied_list(),
+      ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
     },
   }
 }

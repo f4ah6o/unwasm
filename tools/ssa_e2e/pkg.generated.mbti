@@ -17,6 +17,12 @@ type E2eOptions
 #derive(Eq)
 type OracleResult
 
+type SimplifyCase
+
+type SimplifyOutcome
+
+type SimplifyVariant
+
 // Type aliases
 
 // Traits

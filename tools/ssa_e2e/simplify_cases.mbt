@@ -1,0 +1,1726 @@
+///|
+/// Phase 5: 独立 SSA 簡約規則（R01-R05）の 3 者比較 e2e。
+///
+/// 各ケースは 1 関数の Wasm を持ち、境界入力の各 variant について
+/// **簡約 ON（規則を明示）**・**簡約 OFF（規則なし）**・**Node engine オラクル**
+/// の 3 者を比較する。結果は i64 で比較し、trap も status/value の一致で検査する。
+/// 適用回数は ON で規則別に `ssa_simplify_applied` を assert し、OFF では
+/// 全規則 0 であることを assert する。1 ケースにつき ON/OFF 各 1 回だけ
+/// native release ビルドし、variant は runner 内で順に呼ぶ（実行時間の抑制）。
+///
+/// 規則の適用 >0 ケースと =0（非適用）ケースを規則ごとに置く。
+/// trap variant は runner が途中終了するため、trap を含むケースは
+/// variant を 1 個だけにする（e2e_runner_source_multi の契約）。
+
+///|
+struct SimplifyVariant {
+  /// Node engine オラクルへ渡す引数（`i32:0x..` / `i64:0x..`）。
+  args : Array[String]
+  expected_status : String // "ok" | "trap"
+  expected_value : String // "i32:0x.." / "i64:0x.." / "void" / "trap:<kind>"
+}
+
+///|
+struct SimplifyCase {
+  id : String
+  fixture : String
+  title : String
+  bytes : Bytes
+  /// ON で有効化する規則（`"r01"`..`"r05"`）。1 規則に限定して集計を交絡させない。
+  rules : Array[String]
+  /// ON 時の規則別適用回数。`rules` の各規則についてこの値と一致すること
+  /// （>0 = 適用ケース、0 = 非適用ケース）。全規則 ON のケースでは
+  /// 規則ごとに異なる回数を書ける。
+  expected_applied : Array[(String, Int32)]
+  variants : Array[SimplifyVariant]
+}
+
+///|
+struct SimplifyOutcome {
+  id : String
+  fixture : String
+  title : String
+  mut passed : Bool
+  mut cells : Int32
+  mut cells_passed : Int32
+  failures : Array[String]
+  mut off_stats : @w2m.TranspileStats?
+  mut on_stats : @w2m.TranspileStats?
+  off_values : Array[OracleResult]
+  on_values : Array[OracleResult]
+  oracle_values : Array[OracleResult]
+}
+
+///|
+fn SimplifyOutcome::check(
+  self : SimplifyOutcome,
+  ok : Bool,
+  what : String,
+) -> Unit {
+  self.cells = self.cells + 1
+  if ok {
+    self.cells_passed = self.cells_passed + 1
+  } else {
+    self.passed = false
+    self.failures.push(what)
+  }
+}
+
+///|
+fn e2e_simplify_count(list : Array[(String, Int32)], key : String) -> Int32 {
+  for pair in list {
+    let (k, n) = pair
+    if k == key {
+      return n
+    }
+  }
+  0
+}
+
+///|
+fn e2e_simplify_total(list : Array[(String, Int32)]) -> Int32 {
+  let mut total = 0
+  for pair in list {
+    let (_, n) = pair
+    total += n
+  }
+  total
+}
+
+///|
+/// OFF（規則なし）の統計: SSA 経路で 1 関数、適用・不適用とも 0。
+fn e2e_simplify_off_stats_ok(stats : @w2m.TranspileStats) -> Bool {
+  stats.ssa_functions == 1 &&
+  stats.ssa_fallback_functions == 0 &&
+  e2e_simplify_total(stats.ssa_simplify_applied) == 0 &&
+  e2e_simplify_total(stats.ssa_simplify_rejected) == 0
+}
+
+///|
+/// ON の統計: 有効規則の適用回数が期待どおりで、合計も一致する
+/// （ケースは 1 規則だけを有効化するため、他規則の混入は不一致になる）。
+fn e2e_simplify_applied_match(
+  stats : @w2m.TranspileStats,
+  rule : String,
+  expected : Int32,
+) -> Bool {
+  e2e_simplify_count(stats.ssa_simplify_applied, rule) == expected
+}
+
+///|
+fn e2e_simplify_on_stats_ok(
+  stats : @w2m.TranspileStats,
+  c : SimplifyCase,
+) -> Bool {
+  if stats.ssa_functions != 1 || stats.ssa_fallback_functions != 0 {
+    return false
+  }
+  let mut ok = true
+  let mut expected_total = 0
+  for pair in c.expected_applied {
+    let (rule, expected) = pair
+    expected_total += expected
+    if !e2e_simplify_applied_match(stats, rule, expected) {
+      ok = false
+    }
+  }
+  if e2e_simplify_total(stats.ssa_simplify_applied) != expected_total {
+    ok = false
+  }
+  ok
+}
+
+///|
+fn e2e_simplify_stats_format(stats : @w2m.TranspileStats) -> String {
+  "applied=[\{e2e_format_reasons(stats.ssa_simplify_applied)}] " +
+  "rejected=[\{e2e_format_reasons(stats.ssa_simplify_rejected)}]"
+}
+
+///|
+/// variant の期待値と 1 個の結果を比較する。
+fn e2e_simplify_value_ok(v : SimplifyVariant, r : OracleResult) -> Bool {
+  r.status == v.expected_status && r.value == v.expected_value
+}
+
+///|
+/// 2 つの結果（status/value）が一致するか。host_calls は e2e fixture では
+/// 常に 0 だが、意味論比較なので status/value を正とする。
+fn e2e_simplify_results_equal(a : OracleResult, b : OracleResult) -> Bool {
+  a.status == b.status && a.value == b.value
+}
+
+///|
+fn e2e_simplify_variant_exprs(
+  variants : Array[SimplifyVariant],
+) -> Array[Array[String]] {
+  variants.map(fn(v) { v.args.map(fn(s) { e2e_arg_expr(s) }) })
+}
+
+///|
+/// 指定の簡約設定で 1 関数を transpile する。strict で SSA 経路を固定し、
+/// フォールバック（= 規則が実行されない）を検出できるようにする。
+fn e2e_simplify_transpile(
+  c : SimplifyCase,
+  mod_name : String,
+  rules : Array[String],
+) -> Result[@w2m.TranspileOutput, String] {
+  let res : Result[@w2m.TranspileOutput, String] = try {
+    let m = @w2m.decode(c.bytes)
+    let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
+    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict: true, simplify: rules, }
+    Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
+  } catch {
+    e => Err("\{e}")
+  }
+  res
+}
+
+///|
+/// ON または OFF の生成パッケージを書き出し、native release ビルドして
+/// 全 variant を実行する。エラー時は失敗セルを追加して空列を返す。
+fn e2e_simplify_build_and_run(
+  c : SimplifyCase,
+  o : SimplifyOutcome,
+  opts : E2eOptions,
+  gen_dir : String,
+  mod_name : String,
+  out : @w2m.TranspileOutput,
+  tag : String,
+) -> Array[OracleResult] {
+  let result : Array[OracleResult] = []
+  match e2e_write_package(gen_dir, out) {
+    Ok(_) => ()
+    Err(e) => {
+      o.check(false, "\{tag}-write-package: \{e}")
+      return result
+    }
+  }
+  let kind = match e2e_detect_result_kind(c.bytes) {
+    Ok(k) => k
+    Err(e) => {
+      o.check(false, "\{tag}-result-kind: \{e}")
+      return result
+    }
+  }
+  let exprs = e2e_simplify_variant_exprs(c.variants)
+  match e2e_runner_build_multi(gen_dir, mod_name, kind, exprs, opts.moon_bin) {
+    Ok(_) => ()
+    Err(e) => {
+      o.check(false, "\{tag}-runner-build: \{e}")
+      return result
+    }
+  }
+  match e2e_runner_run_multi(gen_dir) {
+    Ok(values) => values
+    Err(e) => {
+      o.check(false, "\{tag}-runner-run: \{e}")
+      result
+    }
+  }
+}
+
+///|
+fn e2e_simplify_outcome(c : SimplifyCase) -> SimplifyOutcome {
+  {
+    id: c.id,
+    fixture: c.fixture,
+    title: c.title,
+    passed: true,
+    cells: 0,
+    cells_passed: 0,
+    failures: [],
+    off_stats: None,
+    on_stats: None,
+    off_values: [],
+    on_values: [],
+    oracle_values: [],
+  }
+}
+
+///|
+fn e2e_run_simplify_case(
+  c : SimplifyCase,
+  opts : E2eOptions,
+) -> SimplifyOutcome {
+  let o = e2e_simplify_outcome(c)
+  let case_dir = @common.path_join(
+    opts.work_root,
+    "simplify_" + e2e_sanitize(c.id),
+  )
+  let _ = @sys.remove_dir_all(case_dir)
+  if @sys.mkdir_p(case_dir) != 0 {
+    o.check(false, "failed to create work directory: \{case_dir}")
+    return o
+  }
+  let wasm_path = @common.path_join(case_dir, "input.wasm")
+  if @sys.write_file(wasm_path, c.bytes) != 0 {
+    o.check(false, "failed to write input.wasm")
+    return o
+  }
+  // 1. オラクル（variant ごとに独立実行）
+  let mut oracle_ok = true
+  for i, v in c.variants {
+    match oracle_run_engine(wasm_path, v.args, case_dir) {
+      Ok(r) => {
+        o.oracle_values.push(r)
+        o.check(
+          e2e_simplify_value_ok(v, r),
+          "oracle-expectation[\{i}] expected=(\{v.expected_status},\{v.expected_value}) " +
+          "actual=(\{r.status},\{r.value})",
+        )
+      }
+      Err(e) => {
+        o.check(false, "oracle-expectation[\{i}]: \{e}")
+        oracle_ok = false
+      }
+    }
+  }
+  if !oracle_ok {
+    return o
+  }
+  // 2. OFF（規則なし）: 既存経路の意味論を固定する
+  let off_dir = @common.path_join(case_dir, "off")
+  let off_name = "ssa_e2e_" + e2e_sanitize(c.id) + "_off"
+  let off_out = match e2e_simplify_transpile(c, off_name, []) {
+    Ok(out) => out
+    Err(e) => {
+      o.check(false, "off-transpile: \{e}")
+      return o
+    }
+  }
+  o.off_stats = Some(off_out.stats)
+  o.check(
+    e2e_simplify_off_stats_ok(off_out.stats),
+    "off-ssa-stats functions=\{off_out.stats.ssa_functions} " +
+    "fallbacks=\{off_out.stats.ssa_fallback_functions} " +
+    e2e_simplify_stats_format(off_out.stats),
+  )
+  o.off_values.append(
+    e2e_simplify_build_and_run(c, o, opts, off_dir, off_name, off_out, "off"),
+  )
+  // 3. ON（規則を明示）: 適用回数を assert し、意味論を OFF/オラクルと比較する
+  let on_dir = @common.path_join(case_dir, "on")
+  let on_name = "ssa_e2e_" + e2e_sanitize(c.id) + "_on"
+  let on_out = match e2e_simplify_transpile(c, on_name, c.rules) {
+    Ok(out) => out
+    Err(e) => {
+      o.check(false, "on-transpile: \{e}")
+      return o
+    }
+  }
+  o.on_stats = Some(on_out.stats)
+  let expected_applied_text = StringBuilder()
+  for i, pair in c.expected_applied {
+    let (rule, expected) = pair
+    if i > 0 {
+      expected_applied_text.write_char(',')
+    }
+    expected_applied_text.write_string(rule + "=" + expected.to_string())
+  }
+  o.check(
+    e2e_simplify_on_stats_ok(on_out.stats, c),
+    "on-ssa-stats rules=[\{@common.join_strings(c.rules, ",")}] " +
+    "expected_applied=[\{expected_applied_text.to_string()}] " +
+    e2e_simplify_stats_format(on_out.stats),
+  )
+  o.on_values.append(
+    e2e_simplify_build_and_run(c, o, opts, on_dir, on_name, on_out, "on"),
+  )
+  // 4. variant ごとの 3 者比較
+  let n = c.variants.length()
+  if o.off_values.length() != n {
+    o.check(false, "off-values length=\{o.off_values.length()} expected \{n}")
+  }
+  if o.on_values.length() != n {
+    o.check(false, "on-values length=\{o.on_values.length()} expected \{n}")
+  }
+  for i = 0; i < n; i = i + 1 {
+    if i < o.off_values.length() {
+      let v = c.variants[i]
+      let r = o.off_values[i]
+      o.check(
+        e2e_simplify_value_ok(v, r),
+        "off-value[\{i}] expected=(\{v.expected_status},\{v.expected_value}) " +
+        "actual=(\{r.status},\{r.value})",
+      )
+    }
+    if i < o.on_values.length() {
+      let v = c.variants[i]
+      let r = o.on_values[i]
+      o.check(
+        e2e_simplify_value_ok(v, r),
+        "on-value[\{i}] expected=(\{v.expected_status},\{v.expected_value}) " +
+        "actual=(\{r.status},\{r.value})",
+      )
+    }
+    if i < o.off_values.length() &&
+      i < o.on_values.length() &&
+      i < o.oracle_values.length() {
+      let off = o.off_values[i]
+      let on = o.on_values[i]
+      let or = o.oracle_values[i]
+      o.check(
+        e2e_simplify_results_equal(on, off) &&
+        e2e_simplify_results_equal(on, or) &&
+        e2e_simplify_results_equal(off, or),
+        "differential[\{i}] on=(\{on.status},\{on.value}) " +
+        "off=(\{off.status},\{off.value}) " +
+        "oracle=(\{or.status},\{or.value})",
+      )
+    }
+  }
+  o
+}
+
+///|
+/// `--self-check`（Phase 5 分）: 簡約ケースの比較器が次の改ざんを検出できること。
+/// (a) 期待値の 1 ビット改ざん → オラクル比較が不一致
+/// (b) 適用回数期待の +1 改ざん → 統計比較が不一致
+/// (c) ON 結果の改ざん → OFF/オラクルとの 3 者比較が不一致
+fn e2e_self_check_simplify(
+  cases : Array[SimplifyCase],
+  outcomes : Array[SimplifyOutcome],
+) -> (Int32, Int32) {
+  let mut detected = 0
+  let mut total = 0
+  for i, c in cases {
+    let o = outcomes[i]
+    match (o.off_values, o.on_values, o.oracle_values) {
+      ([off, ..], [on, ..], [or, ..]) => {
+        // (a) 期待値の改ざん（先頭 variant）
+        total += 1
+        let tampered_expected : SimplifyVariant = {
+          args: c.variants[0].args,
+          expected_status: c.variants[0].expected_status,
+          expected_value: e2e_tamper_value(c.variants[0].expected_value),
+        }
+        if !e2e_simplify_value_ok(tampered_expected, or) {
+          detected += 1
+        }
+        // (b) 適用回数期待の改ざん
+        total += 1
+        match o.on_stats {
+          Some(stats) => {
+            let (rule, expected) = c.expected_applied[0]
+            if !e2e_simplify_applied_match(stats, rule, expected + 1) {
+              detected += 1
+            }
+          }
+          None => ()
+        }
+        // (b') OFF 統計の改ざん（適用 1 回の捏造）→ OFF 統計比較で検出
+        total += 1
+        match o.off_stats {
+          Some(stats) => {
+            let tampered : @w2m.TranspileStats = {
+              ..stats,
+              ssa_simplify_applied: [("r01", 1)],
+            }
+            if !e2e_simplify_off_stats_ok(tampered) {
+              detected += 1
+            }
+          }
+          None => ()
+        }
+        // (c) ON 結果の改ざん → OFF/オラクル比較で検出
+        total += 1
+        let tampered_on : OracleResult = {
+          status: on.status,
+          value: e2e_tamper_value(on.value),
+          host_calls: on.host_calls,
+        }
+        if !e2e_simplify_results_equal(tampered_on, off) ||
+          !e2e_simplify_results_equal(tampered_on, or) {
+          detected += 1
+        }
+      }
+      _ => ()
+    }
+  }
+  (detected, total)
+}
+
+///|
+/// ON 実行の規則別適用回数を全ケースで合計し、キー昇順で返す。
+fn e2e_simplify_applied_totals(
+  outcomes : Array[SimplifyOutcome],
+) -> Array[(String, Int32)] {
+  let totals : Map[String, Int32] = Map([])
+  for o in outcomes {
+    match o.on_stats {
+      Some(stats) =>
+        for pair in stats.ssa_simplify_applied {
+          let (key, n) = pair
+          if n > 0 {
+            let prev = match totals.get(key) {
+              Some(v) => v
+              None => 0
+            }
+            totals[key] = prev + n
+          }
+        }
+      None => ()
+    }
+  }
+  let out : Array[(String, Int32)] = []
+  totals.each(fn(k, v) { out.push((k, v)) })
+  out.sort_by(fn(a, b) { a.0.compare(b.0) })
+  out
+}
+
+///|
+/// ON 実行の不適用理由件数を全ケースで合計し、キー昇順で返す。
+fn e2e_simplify_rejected_totals(
+  outcomes : Array[SimplifyOutcome],
+) -> Array[(String, Int32)] {
+  let totals : Map[String, Int32] = Map([])
+  for o in outcomes {
+    match o.on_stats {
+      Some(stats) =>
+        for pair in stats.ssa_simplify_rejected {
+          let (key, n) = pair
+          if n > 0 {
+            let prev = match totals.get(key) {
+              Some(v) => v
+              None => 0
+            }
+            totals[key] = prev + n
+          }
+        }
+      None => ()
+    }
+  }
+  let out : Array[(String, Int32)] = []
+  totals.each(fn(k, v) { out.push((k, v)) })
+  out.sort_by(fn(a, b) { a.0.compare(b.0) })
+  out
+}
+
+///|
+/// Phase 5 の簡約ケース定義（境界入力つき）。
+///
+/// 入力境界は 0, 1, 31, 32, 63, 64, 65, -1, i32.min と負の左辺を含む。
+/// 期待値は Wasm 仕様から独立に計算した固定値（engine オラクルとは
+/// `oracle-expectation` セルで、ON/OFF 出力とは `differential` セルで
+/// 別々に突き合わせる）。
+fn e2e_simplify_cases() -> Array[SimplifyCase] {
+  [
+    // =================================================================
+    // R01 Count64: I32WrapI64(I64Popcnt(I64ExtendI32U(x))) -> I32Popcnt(x)
+    // =================================================================
+    // S-R01-pos: i32 境界をゼロ拡張して 64bit popcnt し、wrap する形。
+    {
+      id: "S-R01-pos",
+      fixture: "S01",
+      title: "R01 applies: popcnt of a zero-extended i32 (boundary popcounts)",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, // local.get 0
+         0xAD, // i64.extend_i32_u
+         0x7B, // i64.popcnt
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r01"],
+      expected_applied: [("r01", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000020",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000001f",
+        },
+        {
+          args: ["i32:0x0000ffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000010",
+        },
+        {
+          args: ["i32:0xffff0000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000010",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000d",
+        },
+      ],
+    },
+    // S-R01-neg: 任意 i64 の popcnt（ゼロ拡張でない）は不適用。
+    {
+      id: "S-R01-neg",
+      fixture: "S01",
+      title: "R01 non-applicable: popcnt of an arbitrary i64 argument",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, // local.get 0（i64）
+         0x7B, // i64.popcnt
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r01"],
+      expected_applied: [("r01", 0)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000040",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+      ],
+    },
+    // S-R01-neg-s: 符号拡張版（`i64.extend_i32_s`）も不適用。
+    {
+      id: "S-R01-neg-s",
+      fixture: "S01",
+      title: "R01 non-applicable: popcnt of a sign-extended i32",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, // local.get 0（i32）
+         0xAC, // i64.extend_i32_s
+         0x7B, // i64.popcnt
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r01"],
+      expected_applied: [("r01", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000040",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000021",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000001f",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000d",
+        },
+      ],
+    },
+    // =================================================================
+    // R02 extend/wrap: I32WrapI64(I64ExtendI32S/U(x)) -> x
+    // =================================================================
+    // S-R02-pos: ゼロ拡張と符号拡張の両形を 1 関数に含める（適用 2 回）。
+    {
+      id: "S-R02-pos",
+      fixture: "S02",
+      title: "R02 applies twice: zero- and sign-extend then wrap (2 * zext x)",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, 0xAD, 0xA7, 0xAD, // zext_u(x); wrap; zext_u
+         0x20, 0x00, 0xAC, 0xA7, 0xAD, // zext_s(x); wrap; zext_u
+         0x7C, // i64.add
+      ]),
+      rules: ["r02"],
+      expected_applied: [("r02", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000001fffffffe",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000100000000",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000fffffffe",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000002468acf0",
+        },
+      ],
+    },
+    // S-R02-neg: i64->i64 の符号拡張（extend8_s）は in-width-extend で不適用。
+    {
+      id: "S-R02-neg",
+      fixture: "S02",
+      title: "R02 non-applicable: wrap after an in-width i64 extend8_s",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, // local.get 0（i64）
+         0xC2, // i64.extend8_s
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r02"],
+      expected_applied: [("r02", 0)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0x000000000000007f"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000007f",
+        },
+        {
+          args: ["i64:0x0000000000000080"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffff80",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
+    // =================================================================
+    // R03 Complement / 0-1
+    // =================================================================
+    // S-R03-pos-cmp: eqz(cmp) -> dual(cmp)。lt_s を ge_s にする。
+    {
+      id: "S-R03-pos-cmp",
+      fixture: "S03",
+      title: "R03 applies: eqz(i32.lt_s) becomes i32.ge_s",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x48, // i32.lt_s
+         0x45, // i32.eqz
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x00000001", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000000", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x7fffffff", "i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
+    // S-R03-pos-xor: eqz(xor(x, -1)) -> (x == -1)。
+    {
+      id: "S-R03-pos-xor",
+      fixture: "S03",
+      title: "R03 applies: eqz(x xor -1) becomes (x == -1)",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, // x
+         0x41, 0x7F, // i32.const -1
+         0x73, // i32.xor
+         0x45, // i32.eqz
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 1)],
+      variants: [
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
+    // S-R03-pos-double-eqz: eqz(eqz(cmp)) は 2 回適用され元の cmp に戻る。
+    {
+      id: "S-R03-pos-double-eqz",
+      fixture: "S03",
+      title: "R03 applies twice: eqz(eqz(i32.lt_s)) returns to i32.lt_s",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x48, // i32.lt_s
+         0x45, // i32.eqz
+         0x45, // i32.eqz
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x00000000", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x7fffffff", "i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+      ],
+    },
+    // S-R03-pos-double-xor-i32: xor(x,-1);xor(x,-1) -> x。
+    {
+      id: "S-R03-pos-double-xor-i32",
+      fixture: "S03",
+      title: "R03 applies: double i32 complement returns the original bits",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x41, 0x7F, 0x73, // x ^ -1
+         0x41, 0x7F, 0x73, // ^ -1
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000000",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000007fffffff",
+        },
+      ],
+    },
+    // S-R03-pos-double-xor-i64: i64 の二重 complement も値置換で適用。
+    {
+      id: "S-R03-pos-double-xor-i64",
+      fixture: "S03",
+      title: "R03 applies: double i64 complement returns the original bits",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, // x
+         0x42, 0x7F, // i64.const -1
+         0x85, // i64.xor
+         0x42, 0x7F, // i64.const -1
+         0x85, // i64.xor
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 1)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0xffffffffffffffff",
+        },
+        {
+          args: ["i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x123456789abcdef0",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x8000000000000000",
+        },
+      ],
+    },
+    // S-R03-neg: nested eqz without const / xor without const operand は不適用。
+    {
+      id: "S-R03-neg",
+      fixture: "S03",
+      title: "R03 non-applicable: nested eqz and xor without a constant",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x45, 0x45, 0xAD, // eqz(eqz(x))
+         0x20, 0x00, 0x20, 0x01, 0x73, 0x45, 0xAD, // eqz(x ^ y)
+         0x7C, // i64.add
+      ]),
+      rules: ["r03"],
+      expected_applied: [("r03", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x00000001", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0x00000000", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i32:0x12345678", "i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i32:0x12345678", "i32:0x9abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+      ],
+    },
+    // =================================================================
+    // R04 シフト量
+    // =================================================================
+    // S-R04-pos-const: 定数シフト量が幅の倍数（32/64/0）→ 左辺へ置換。
+    {
+      id: "S-R04-pos-const",
+      fixture: "S04",
+      title: "R04 applies: shifts by 0/32/64 become the left operand",
+      bytes: e2e_module([0x7F, 0x7E], [0x7E], [0], [
+        0x20, 0x00, 0x41, 0x20, 0x74, 0xAD, // i32.shl x, 32 -> x
+         0x20, 0x01, 0x42, 0xC0, 0x00, 0x87, // i64.shr_s z, 64 -> z
+         0x7C, // +
+         0x20, 0x00, 0x41, 0x00, 0x76, 0xAD, // i32.shr_u x, 0 -> x
+         0x7C, // +
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 3)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001", "i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000003",
+        },
+        {
+          args: ["i32:0xffffffff", "i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000001fffffffd",
+        },
+        {
+          args: ["i32:0x80000000", "i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x8000000100000000",
+        },
+        {
+          args: ["i32:0x12345678", "i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x12345678bf258be0",
+        },
+        {
+          args: ["i32:0x7fffffff", "i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x80000000fffffffe",
+        },
+      ],
+    },
+    // S-R04-pos-mask-i64: i64.and(n, 63) の再マスクを省く（動的シフト量）。
+    {
+      id: "S-R04-pos-mask-i64",
+      fixture: "S04",
+      title: "R04 applies: i64 shift by a 63-masked amount skips the mask",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0x00, // a
+         0x20, 0x01, 0x42, 0x3F, 0x83, // n & 63
+         0x86, // i64.shl
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 1)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000", "i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001", "i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x0000000000000040"],
+          expected_status: "ok",
+          expected_value: "i64:0xffffffffffffffff",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x0000000000000041"],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffe",
+        },
+        {
+          args: ["i64:0x123456789abcdef0", "i64:0x000000000000001f"],
+          expected_status: "ok",
+          expected_value: "i64:0x4d5e6f7800000000",
+        },
+        {
+          args: ["i64:0x8000000000000000", "i64:0x0000000000000020"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x000000000000003f"],
+          expected_status: "ok",
+          expected_value: "i64:0x8000000000000000",
+        },
+      ],
+    },
+    // S-R04-pos-mask-i32: i32 版の 31 マスク。
+    {
+      id: "S-R04-pos-mask-i32",
+      fixture: "S04",
+      title: "R04 applies: i32 shift by a 31-masked amount skips the mask",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, // a
+         0x20, 0x01, 0x41, 0x1F, 0x71, // n & 31
+         0x74, // i32.shl
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000020"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x0000003f"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000000",
+        },
+        {
+          args: ["i32:0x12345678", "i32:0x0000001f"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0x00000040"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000000",
+        },
+        {
+          args: ["i32:0x7fffffff", "i32:0x00000041"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000fffffffe",
+        },
+      ],
+    },
+    // S-R04-pos-ext: shl/shr_s/shr_u × 符号/ゼロ拡張の 6 パターン（適用 6 回）。
+    {
+      id: "S-R04-pos-ext",
+      fixture: "S04",
+      title: "R04 applies 6x: shl/shr_s/shr_u over sign/zero extend of a wrap",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0xA7, 0xAD, 0x86, // shl,  zext(wrap(y))
+         0x20, 0x00, 0x20, 0x01, 0xA7, 0xAD, 0x87, // shr_s,zext(wrap(y))
+         0x20, 0x00, 0x20, 0x01, 0xA7, 0xAD, 0x88, // shr_u,zext(wrap(y))
+         0x7C, 0x7C, // +
+         0x20, 0x00, 0x20, 0x01, 0xA7, 0xAC, 0x86, // shl,  sext(wrap(y))
+         0x20, 0x00, 0x20, 0x01, 0xA7, 0xAC, 0x87, // shr_s,sext(wrap(y))
+         0x20, 0x00, 0x20, 0x01, 0xA7, 0xAC, 0x88, // shr_u,sext(wrap(y))
+         0x7C, 0x7C, 0x7C, // +
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 6)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000", "i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001", "i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000004",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x000000000000001f"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000002fffffffc",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x0000000000000020"],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffc",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x000000000000003f"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x0000000000000040"],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffa",
+        },
+        {
+          args: ["i64:0x123456789abcdef0", "i64:0x0000000000000041"],
+          expected_status: "ok",
+          expected_value: "i64:0x6d3a06d3a06d39a0",
+        },
+        {
+          args: ["i64:0x123456789abcdef0", "i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x8000000000000000", "i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x00000000ffffffff", "i64:0x0000000080000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000005fffffffa",
+        },
+        {
+          args: ["i64:0x0123456789abcdef", "i64:0x0000000100000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x06d3a06d3a06d39a",
+        },
+      ],
+    },
+    // S-R04-neg: 非ゼロ定数・下位ビットを保存しないマスク・wrap なし拡張は不適用。
+    {
+      id: "S-R04-neg",
+      fixture: "S04",
+      title: "R04 non-applicable: nonzero/mask32/extend without wrap",
+      bytes: e2e_module([0x7E, 0x7E, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x42, 0x01, 0x86, // a << 1L
+         0x20, 0x00, 0x20, 0x01, 0x42, 0x20, 0x83, 0x86, // a << (x & 32)
+         0x85, // xor
+         0x20, 0x00, 0x20, 0x02, 0xAD, 0x86, // a << zext(y)
+         0x85, // xor
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 0)],
+      variants: [
+        {
+          args: [
+            "i64:0x0000000000000000", "i64:0x0000000000000000", "i32:0x00000000",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: [
+            "i64:0x0000000000000001", "i64:0x0000000000000000", "i32:0x00000000",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000002",
+        },
+        {
+          args: [
+            "i64:0xffffffffffffffff", "i64:0x0000000000000000", "i32:0x00000000",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffe",
+        },
+        {
+          args: [
+            "i64:0x123456789abcdef0", "i64:0x8000000000000000", "i32:0xffffffff",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x365cfa89afc56310",
+        },
+        {
+          args: [
+            "i64:0xffffffffffffffff", "i64:0x0000000000000020", "i32:0x00000020",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffe",
+        },
+        {
+          args: [
+            "i64:0x8000000000000000", "i64:0x000000000000001f", "i32:0x0000001f",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x8000000000000000",
+        },
+      ],
+    },
+    // =================================================================
+    // R05 上位ゼロ
+    // =================================================================
+    // S-R05-pos-ext: ゼロ拡張由来の i64 は wrap しても extend_u が冗長。
+    {
+      id: "S-R05-pos-ext",
+      fixture: "S05",
+      title: "R05 applies: wrap of a zero-extended value re-extends to the same",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, 0xAD, // i64.extend_i32_u
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000000",
+        },
+        {
+          args: ["i32:0x7fffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000007fffffff",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000012345678",
+        },
+      ],
+    },
+    // S-R05-pos-and: (x & 0xffffffff) は上位 32bit ゼロと構文で判明。
+    {
+      id: "S-R05-pos-and",
+      fixture: "S05",
+      title: "R05 applies: i64.and with 0xffffffff proves the upper 32 bits",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, // x
+         0x42, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, // i64.const 0xffffffff
+         0x83, // i64.and
+         0xA7, // i32.wrap_i64
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 1)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0x00000000ffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i64:0x0000000100000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000009abcdef0",
+        },
+      ],
+    },
+    // S-R05-pos-shr: k >= 32 の shr_u 結果は上位 32bit ゼロ。
+    {
+      id: "S-R05-pos-shr",
+      fixture: "S05",
+      title: "R05 applies: i64.shr_u by 32 proves the upper 32 bits are zero",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, 0x42, 0x20, 0x88, // x >>u 32
+         0xA7, 0xAD, // wrap; extend_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 1)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000000",
+        },
+        {
+          args: ["i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000012345678",
+        },
+        {
+          args: ["i64:0xffffffff00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+      ],
+    },
+    // S-R05-pos-popcnt: 計数結果（0..64）も上位 32bit ゼロ。
+    {
+      id: "S-R05-pos-popcnt",
+      fixture: "S05",
+      title: "R05 applies: i64.popcnt proves the upper 32 bits are zero",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, 0x7B, // popcnt
+         0xA7, 0xAD, // wrap; extend_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 1)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000040",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000020",
+        },
+      ],
+    },
+    // S-R05-neg: 任意 i64 引数は上位ゼロ未証明で不適用。
+    {
+      id: "S-R05-neg",
+      fixture: "S05",
+      title: "R05 non-applicable: wrap/extend of an arbitrary i64 argument",
+      bytes: e2e_module([0x7E], [0x7E], [0], [
+        0x20, 0x00, 0xA7, 0xAD, // wrap; extend_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 0)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+        {
+          args: ["i64:0x8000000000000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0x123456789abcdef0"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000009abcdef0",
+        },
+      ],
+    },
+    // S-R05-neg-const: -1 と 2^32 の定数は上位ゼロ未証明で不適用。
+    {
+      id: "S-R05-neg-const",
+      fixture: "S05",
+      title: "R05 non-applicable: i64.const -1 and 2^32 are not upper-zero",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x42, 0x7F, 0xA7, 0xAD, // (-1L) wrap; extend_u
+         0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0xA7, 0xAD, // (2^32) wrap; extend_u
+         0x85, // i64.xor
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 0)],
+      variants: [
+        {
+          args: [],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+      ],
+    },
+    // =================================================================
+    // トラップ保存（簡約しても trap の種類・順序を変えない）
+    // =================================================================
+    // S-R01-trap: 除算 trap を R01 の入力に置いても trap する。
+    {
+      id: "S-R01-trap",
+      fixture: "S01",
+      title: "R01 preserves the div-by-zero trap in the popcnt operand",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x6D, // i32.div_s (traps if b = 0)
+         0xAD, 0x7B, 0xA7, 0xAD, // extend_u; popcnt; wrap; extend_u
+      ]),
+      rules: ["r01"],
+      expected_applied: [("r01", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000007", "i32:0x00000000"],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // S-R02-trap: wrap(extend(div)) の div trap を保存。
+    {
+      id: "S-R02-trap",
+      fixture: "S02",
+      title: "R02 preserves the div-by-zero trap in the extend/wrap chain",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x6D, // i32.div_s
+         0xAD, 0xA7, 0xAD, // extend_u; wrap; extend_u
+      ]),
+      rules: ["r02"],
+      expected_applied: [("r02", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000007", "i32:0x00000000"],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // S-R04-trap: シフト量の div trap を保存（i64.div_s）。
+    {
+      id: "S-R04-trap",
+      fixture: "S04",
+      title: "R04 preserves the div-by-zero trap in the shift amount",
+      bytes: e2e_module([0x7E, 0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0x00, // a
+         0x20, 0x01, 0x20, 0x02, 0x7F, // i64.div_s (traps if divisor = 0)
+         0xA7, 0xAD, // wrap; extend_u
+         0x86, // i64.shl
+      ]),
+      rules: ["r04"],
+      expected_applied: [("r04", 1)],
+      variants: [
+        {
+          args: [
+            "i64:0x0000000000000001", "i64:0x0000000000000007", "i64:0x0000000000000000",
+          ],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // S-R05-trap: extend_u(div) の trap を保存。
+    {
+      id: "S-R05-trap",
+      fixture: "S05",
+      title: "R05 preserves the div-by-zero trap in the proven value",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x6D, // i32.div_s
+         0xAD, 0xA7, 0xAD, // extend_u; wrap; extend_u
+      ]),
+      rules: ["r05"],
+      expected_applied: [("r05", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000007", "i32:0x00000000"],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // =================================================================
+    // 全規則同時 ON（R01->R05 の固定順・相互作用の確認）
+    // =================================================================
+    // S-ALL: R01/R02/R03/R04/R05 の互いに素な形を 1 関数に含める。
+    // R01 は先に走るため、R05 が R01 の wrap を二重に数えることはない。
+    {
+      id: "S-ALL",
+      fixture: "S06",
+      title: "all rules on: one disjoint pattern per rule applies exactly once",
+      bytes: e2e_module([0x7F, 0x7E, 0x7E], [0x7E], [0], [
+        // R01: zext_u(popcnt32(zext_u(x)))
+        0x20, 0x00, 0xAD, 0x7B, 0xA7, 0xAD,
+        // R02: wrap(zext_u(x)) を i32.gt_s の左辺に使う
+         0x20, 0x00, 0xAD, 0xA7, 0x41, 0x00, 0x4A, 0xAD, 0x7C, // +
+        // R03: eqz(i32.lt_s(x, 0)) -> ge_s
+         0x20, 0x00, 0x41, 0x00, 0x48, 0x45, 0xAD, 0x7C, // +
+        // R04: u << (v & 63)
+         0x20, 0x01, 0x20, 0x02, 0x42, 0x3F, 0x83, 0x86, 0x7C, // +
+        // R05: zext_u(wrap(u & 0xffffffff))
+         0x20, 0x01, 0x42, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x83, 0xA7, 0xAD, 0x7C, // +
+      ]),
+      rules: ["r01", "r02", "r03", "r04", "r05"],
+      expected_applied: [
+        ("r01", 1),
+        ("r02", 1),
+        ("r03", 1),
+        ("r04", 1),
+        ("r05", 1),
+      ],
+      variants: [
+        {
+          args: [
+            "i32:0x00000000", "i64:0x0000000000000000", "i64:0x0000000000000000",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: [
+            "i32:0x00000001", "i64:0x0000000000000001", "i64:0x0000000000000001",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000006",
+        },
+        {
+          args: [
+            "i32:0xffffffff", "i64:0xffffffffffffffff", "i64:0x0000000000000040",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x000000010000001e",
+        },
+        {
+          args: [
+            "i32:0x80000000", "i64:0x0000000100000000", "i64:0x0000000000000041",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000200000001",
+        },
+        {
+          args: [
+            "i32:0x7fffffff", "i64:0x8000000000000000", "i64:0x0000000000000020",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000021",
+        },
+        {
+          args: [
+            "i32:0x12345678", "i64:0x123456789abcdef0", "i64:0x000000000000003f",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x000000009abcdeff",
+        },
+        {
+          args: [
+            "i32:0xffff0000", "i64:0x0000000080000000", "i64:0x000000000000001f",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x4000000080000010",
+        },
+        {
+          args: [
+            "i32:0x80000000", "i64:0xffffffffffffffff", "i64:0x0000000000000000",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x00000000ffffffff",
+        },
+      ],
+    },
+  ]
+}

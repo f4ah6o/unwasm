@@ -100,6 +100,12 @@ fn print_usage() -> Unit {
     "  --ssa-strict              Fail instead of falling back to legacy for unsupported funcs",
   )
   println(
+    "  --ssa-simplify <spec>     SSA simplification rules: none (default), all, or r01,r02,...",
+  )
+  println(
+    "                            (requires --ssa=off or --ssa=on; r01..r05)",
+  )
+  println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
   )
   println(
@@ -122,6 +128,85 @@ fn set_ssa_mode(value : String, holder : Array[@w2m.SsaMode]) -> Unit {
 }
 
 ///|
+/// Phase 5 の簡約規則名。root 側の契約（`ssa_simplify_all_rules`）と同期する。
+fn ssa_simplify_rule_names() -> Array[String] {
+  ["r01", "r02", "r03", "r04", "r05"]
+}
+
+///|
+fn ssa_simplify_rule_known(rule : String) -> Bool {
+  match rule {
+    "r01" | "r02" | "r03" | "r04" | "r05" => true
+    _ => false
+  }
+}
+
+///|
+/// `--ssa-simplify none|all|r01,r02,...` の値を解析する。
+/// 未知の規則名は明示エラー（黙って無視しない）。重複は先勝ちで除去する。
+fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
+  if value == "none" {
+    holder.clear()
+    return
+  }
+  holder.clear()
+  if value == "all" {
+    for rule in ssa_simplify_rule_names() {
+      holder.push(rule)
+    }
+    return
+  }
+  let items : Array[String] = []
+  push_csv(items, value)
+  if items.length() == 0 {
+    println("error: --ssa-simplify requires none, all, or r01,r02,...")
+    @env.exit(1)
+  }
+  for item in items {
+    if !ssa_simplify_rule_known(item) {
+      println(
+        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, all, or none)",
+      )
+      @env.exit(1)
+    }
+    let mut duplicate = false
+    for seen in holder {
+      if seen == item {
+        duplicate = true
+      }
+    }
+    if !duplicate {
+      holder.push(item)
+    }
+  }
+}
+
+///|
+/// 規則別適用回数を `r01=0,r02=0,...` の固定順で整形する。
+/// 統計に現れない規則（適用 0）も 0 として表示し、CLI の観測を決定論にする。
+fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
+  let parts : Array[String] = []
+  for rule in ssa_simplify_rule_names() {
+    let mut count = 0
+    for pair in list {
+      let (key, n) = pair
+      if key == rule {
+        count = n
+      }
+    }
+    parts.push(rule + "=" + count.to_string())
+  }
+  let sb = StringBuilder()
+  for i = 0; i < parts.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+///|
 fn main {
   let args = @env.args()
   let positional : Array[String] = []
@@ -136,6 +221,8 @@ fn main {
   let mut cli_parse_error = false
   let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::Legacy]
   let mut ssa_strict = false
+  let ssa_simplify_ref : Array[String] = []
+  let mut explicit_simplify = false
   let mut dump_ssa_path : String? = None
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
@@ -201,6 +288,17 @@ fn main {
       set_ssa_mode(a[6:].to_owned(), ssa_mode_ref)
     } else if a == "--ssa-strict" {
       ssa_strict = true
+    } else if a == "--ssa-simplify" {
+      if i + 1 >= args.length() {
+        println("error: --ssa-simplify requires a value")
+        @env.exit(1)
+      }
+      i += 1
+      explicit_simplify = true
+      set_ssa_simplify(args[i], ssa_simplify_ref)
+    } else if a.has_prefix("--ssa-simplify=") {
+      explicit_simplify = true
+      set_ssa_simplify(a[15:].to_owned(), ssa_simplify_ref)
     } else if a == "--dump-ssa" {
       if i + 1 >= args.length() {
         println("error: --dump-ssa requires a value")
@@ -245,6 +343,11 @@ fn main {
         )
         @env.exit(1)
       }
+  }
+  // 簡約設定は SSA 経路でのみ有効。Legacy（既定）との併用は明示エラーにする。
+  if explicit_simplify && ssa_mode_ref[0] is @w2m.SsaMode::Legacy {
+    println("error: --ssa-simplify requires --ssa=off or --ssa=on")
+    @env.exit(1)
   }
   if !enable_opt {
     enable_recover = false
@@ -298,6 +401,7 @@ fn main {
     let ssa_opts : @w2m.SsaOptions = {
       mode: ssa_mode_ref[0],
       strict: ssa_strict,
+      simplify: ssa_simplify_ref.copy(),
     }
     let out = @w2m.transpile_with_ssa(m, cfg, ssa_opts)
     match dump_ssa_path {
@@ -332,7 +436,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, opt_rec_r01=\{out.stats.opt_recover_r01_applied}, opt_rec_r02=\{out.stats.opt_recover_r02_applied}, opt_rec_r03=\{out.stats.opt_recover_r03_applied}, opt_rec_r04=\{out.stats.opt_recover_r04_applied}, opt_rec_r05=\{out.stats.opt_recover_r05_applied}, opt_rec_if=\{out.stats.opt_recover_if_expr_applied}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls}, ssa_funcs=\{out.stats.ssa_functions}, ssa_fallbacks=\{out.stats.ssa_fallback_functions})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, opt_rec_r01=\{out.stats.opt_recover_r01_applied}, opt_rec_r02=\{out.stats.opt_recover_r02_applied}, opt_rec_r03=\{out.stats.opt_recover_r03_applied}, opt_rec_r04=\{out.stats.opt_recover_r04_applied}, opt_rec_r05=\{out.stats.opt_recover_r05_applied}, opt_rec_if=\{out.stats.opt_recover_if_expr_applied}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls}, ssa_funcs=\{out.stats.ssa_functions}, ssa_fallbacks=\{out.stats.ssa_fallback_functions}, ssa_simplify=[\{ssa_simplify_summary(out.stats.ssa_simplify_applied)}])",
     )
   } catch {
     e => {

@@ -1,0 +1,70 @@
+///|
+/// R04 shift amount: value-level lemmas for the shift-amount simplification.
+///
+/// SSA rule shape (Phase 5 plan 1.1): `i64.extend_i32_s/u(y)` used as an
+/// i64 shift amount can be replaced by the original i32 value's low bits,
+/// because shifts use only the low 6 bits (i64) or low 5 bits (i32); an amount
+/// already in range needs no further masking ("mask already applied").
+///
+/// The signed extension is the interesting case: `u - 2^32` for u >= 2^31 is
+/// negative, so the low-bit view must use the non-negative correction, not a
+/// naive remainder. i64/i32 values are compared at full width (no truncation
+/// in the middle of the proof).
+///
+/// The pass removes `i32.wrap_i64` inside `i64.extend_i32_s/u(i32.wrap_i64(y))`
+/// for an i64 shift amount. Two facts compose for that: the wrap preserves the
+/// low 6 bits of `y` (`r04_wrap_preserves_low6`), and the extension preserves
+/// the low 6 bits of the wrapped i32 value (`r04_shift_amount_low6`).
+///
+/// Not proved here: the Wasm shift semantics itself ("shift uses only low
+/// 6/5 bits"; needed for constant shift amounts), the `i32/i64.and` mask
+/// semantics (MoonBit `moon prove` currently has no bitwise operators, so the
+/// pass's `(m & 63) == 63` mask condition has no machine proof), single
+/// evaluation, trap/effect order, and type preservation of the replacement.
+
+///|
+/// R04 (i64): both extension kinds preserve the low 6 bits used by i64 shifts.
+predicate r04_low6_ok(u : Int64) {
+  low6(sext64(u)) == u % 64L &&
+  low6(zext64(u)) == u % 64L
+}
+
+///|
+/// R04 (already in range): an i64 shift amount in [0, 64) is unchanged by the
+/// 6-bit mask, and one in [0, 32) is unchanged by the 5-bit mask.
+predicate r04_in_range_ok(k : Int64) {
+  low6(k) == k && (32L <= k || low5(k) == k)
+}
+
+///|
+/// R04: low 6 bits of either extension equal the original i32 low 6 bits.
+lemma r04_shift_amount_low6(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: r04_low6_ok(u),
+} {
+}
+
+///|
+/// R04 (i64 wrap step): wrapping an i64 shift amount to i32 preserves the low
+/// 6 bits that the i64 shift instruction actually reads.
+lemma r04_wrap_preserves_low6(y : Int64) where {
+  proof_ensure: low6(low32u(y)) == low6(y),
+} {
+}
+
+///|
+/// R04 (i32 wrap step): wrapping to i32 preserves the low 5 bits read by i32
+/// shift instructions.
+lemma r04_wrap_preserves_low5(y : Int64) where {
+  proof_ensure: low5(low32u(y)) == low5(y),
+} {
+}
+
+///|
+/// R04: an in-range shift amount needs no additional masking.
+lemma r04_shift_amount_in_range(k : Int64) where {
+  proof_require: 0L <= k,
+  proof_require: k < 64L,
+  proof_ensure: r04_in_range_ok(k),
+} {
+}

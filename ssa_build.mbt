@@ -22,6 +22,8 @@ priv struct SsaBuildStats {
   mut fallback_functions : Int32
   fallback_reasons : Map[String, Int32]
   op_counts : Map[String, Int32]
+  simplify_applied : Map[String, Int32]
+  simplify_rejected : Map[String, Int32]
   dump : StringBuilder
 }
 
@@ -32,6 +34,8 @@ fn SsaBuildStats::new() -> SsaBuildStats {
     fallback_functions: 0,
     fallback_reasons: Map([]),
     op_counts: Map([]),
+    simplify_applied: Map([]),
+    simplify_rejected: Map([]),
     dump: StringBuilder(),
   }
 }
@@ -71,6 +75,101 @@ fn SsaBuildStats::fallback_reason_list(
 ///|
 fn SsaBuildStats::op_count_list(self : SsaBuildStats) -> Array[(String, Int32)] {
   ssa_map_to_sorted_array(self.op_counts)
+}
+
+///|
+fn SsaBuildStats::simplify_applied_list(
+  self : SsaBuildStats,
+) -> Array[(String, Int32)] {
+  ssa_map_to_sorted_array(self.simplify_applied)
+}
+
+///|
+fn SsaBuildStats::simplify_rejected_list(
+  self : SsaBuildStats,
+) -> Array[(String, Int32)] {
+  ssa_map_to_sorted_array(self.simplify_rejected)
+}
+
+///|
+/// 簡約パスの規則別統計を加算する。`applied`/`rejected` は 1 関数分の結果を
+/// 受け取り、関数横断の合計を `String::compare`（shortlex）昇順で保持する
+/// （決定論。Map の反復順に依存しない）。
+fn SsaBuildStats::record_simplify(
+  self : SsaBuildStats,
+  applied : Array[(String, Int32)],
+  rejected : Array[(String, Int32)],
+) -> Unit {
+  for pair in applied {
+    let (key, count) = pair
+    if count > 0 {
+      match self.simplify_applied.get(key) {
+        Some(n) => self.simplify_applied[key] = n + count
+        None => self.simplify_applied[key] = count
+      }
+    }
+  }
+  for pair in rejected {
+    let (key, count) = pair
+    if count > 0 {
+      match self.simplify_rejected.get(key) {
+        Some(n) => self.simplify_rejected[key] = n + count
+        None => self.simplify_rejected[key] = count
+      }
+    }
+  }
+}
+
+///|
+/// Phase 5 の簡約規則名（CLI・`SsaOptions.simplify`・統計キーで共通）。
+/// 並びは 1 始まりの番号順で、CLI の `all` と表示順の正とする。
+fn ssa_simplify_all_rules() -> Array[String] {
+  ["r01", "r02", "r03", "r04", "r05"]
+}
+
+///|
+fn ssa_simplify_rule_known(rule : String) -> Bool {
+  match rule {
+    "r01" | "r02" | "r03" | "r04" | "r05" => true
+    _ => false
+  }
+}
+
+///|
+/// `SsaOptions.simplify` を検証して正規化した規則列を返す。
+///
+/// - `mode == Legacy` かつ規則が指定された場合は明示エラー（簡約は SSA 経路専用）。
+/// - 未知の規則名・空文字列はエラー（黙って無視しない）。
+/// - 重複は先勝ちで除去し、結果は `ssa_simplify_all_rules()` の順に並べる
+///   （呼び出し順に依存しない決定論）。
+fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
+  for rule in ssa.simplify {
+    if !ssa_simplify_rule_known(rule) {
+      raise TranspileError(
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05)",
+      )
+    }
+  }
+  if ssa.mode is Legacy {
+    if ssa.simplify.length() > 0 {
+      raise TranspileError(
+        "SsaOptions.simplify requires mode=ssa-off or ssa-on (mode=legacy)",
+      )
+    }
+    return []
+  }
+  let enabled : Map[String, Bool] = Map([])
+  for rule in ssa.simplify {
+    enabled[rule] = true
+  }
+  let out : Array[String] = []
+  for rule in ssa_simplify_all_rules() {
+    match enabled.get(rule) {
+      Some(true) => out.push(rule)
+      _ => ()
+    }
+  }
+  out
 }
 
 ///|
@@ -685,6 +784,7 @@ fn build_ssa_func(
   m : WasmModule,
   ft : FuncType,
   fb : FuncBody,
+  simplify : Array[String],
   stats : SsaBuildStats,
 ) -> @ssa.Func raise TranspileError {
   let f = try {
@@ -717,7 +817,55 @@ fn build_ssa_func(
   if errors.length() > 0 {
     raise TranspileError("internal error: SSA verifier failed: \{errors[0]}")
   }
-  f
+  if simplify.length() == 0 {
+    return f
+  }
+  let simplified = ssa_apply_simplify(f, simplify, stats)
+  let errors_after = @ssa.verify(simplified)
+  if errors_after.length() > 0 {
+    raise TranspileError(
+      "internal error: SSA verifier failed after simplify: \{errors_after[0]}",
+    )
+  }
+  simplified
+}
+
+///|
+/// Phase 5 の独立簡約パスを 1 関数へ適用し、規則別統計を加算する。
+/// パスの前後で Verifier を通す（設計 §10）。`simplify` が空なら何もしない
+/// （簡約 OFF の出力は従来と完全に同一）。
+fn ssa_apply_simplify(
+  f : @ssa.Func,
+  simplify : Array[String],
+  stats : SsaBuildStats,
+) -> @ssa.Func raise TranspileError {
+  if simplify.length() == 0 {
+    return f
+  }
+  let cfg = ssa_pass_config(simplify)
+  let result = @ssa_pass.simplify(f, cfg) catch {
+    e =>
+      raise TranspileError("internal error: SSA simplify verifier failed: \{e}")
+  }
+  stats.record_simplify(result.applied, result.rejected)
+  result.func
+}
+
+///|
+/// `SsaOptions.simplify` の正規化済み規則列を `PassConfig` へ写す。
+fn ssa_pass_config(simplify : Array[String]) -> @ssa_pass.PassConfig {
+  let mut cfg = @ssa_pass.PassConfig::default()
+  for rule in simplify {
+    match rule {
+      "r01" => cfg = { ..cfg, enable_r01: true, }
+      "r02" => cfg = { ..cfg, enable_r02: true, }
+      "r03" => cfg = { ..cfg, enable_r03: true, }
+      "r04" => cfg = { ..cfg, enable_r04: true, }
+      "r05" => cfg = { ..cfg, enable_r05: true, }
+      _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
+    }
+  }
+  cfg
 }
 
 ///|
@@ -725,6 +873,7 @@ fn emit_ssa_function(
   m : WasmModule,
   plan : ModulePlan,
   def_idx : Int32,
+  simplify : Array[String],
   stats : SsaBuildStats,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
@@ -736,7 +885,7 @@ fn emit_ssa_function(
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
-  let f = build_ssa_func(m, ft, fb, stats)
+  let f = build_ssa_func(m, ft, fb, simplify, stats)
   stats.functions += 1
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
@@ -776,7 +925,8 @@ fn emit_function(
             stats.record_fallback(reason)
             emit_defined_function(m, plan, def_idx, opt_stats)
           }
-        None => emit_ssa_function(m, plan, def_idx, stats)
+        None =>
+          emit_ssa_function(m, plan, def_idx, ssa_simplify_rules(ssa), stats)
       }
     }
   }

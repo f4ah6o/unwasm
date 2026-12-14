@@ -1,0 +1,79 @@
+///|
+/// Phase 5 reduction lemmas (R01-R05): shared value-level models.
+///
+/// These definitions live on the proof side (`.mbtp`) and are used only by
+/// `moon prove`. Each model is a mathematical restatement of a Wasm value
+/// operation. The bridge between a model and the executable/runtime operation
+/// (MoonBit builtins, emitted code, single evaluation, writable state) is an
+/// explicit assumption and is **not** proved here; see `README.mbt.md`.
+///
+/// Reference: Wasm core spec 2.0, i32/i64 clz/ctz/popcnt, extend/wrap, xor,
+/// shl/shr (shift amount uses the low 5 bits for i32 and low 6 bits for i64).
+
+///|
+/// `u` is the unsigned interpretation of an i32 bit pattern: 0 <= u < 2^32.
+predicate in_u32(u : Int64) {
+  0L <= u && u < 4294967296L
+}
+
+///|
+/// Non-negative low bits of `x` with modulus `m > 0`: the truncating remainder
+/// corrected into `[0, m)`. This is the low-bit view of a two's-complement
+/// value without using bitwise operators (which `moon prove` does not support).
+fn low_bits(x : Int64, m : Int64) -> Int64 {
+  if x % m < 0L { x % m + m } else { x % m }
+}
+
+///|
+/// Low 6 bits of a value: the shift amount actually used by i64 shl/shr_s/shr_u.
+fn low6(x : Int64) -> Int64 {
+  low_bits(x, 64L)
+}
+
+///|
+/// Low 5 bits of a value: the shift amount actually used by i32 shl/shr_s/shr_u.
+fn low5(x : Int64) -> Int64 {
+  low_bits(x, 32L)
+}
+
+///|
+/// Low 32 bits of an i64 value as an unsigned value in `[0, 2^32)`.
+fn low32u(x : Int64) -> Int64 {
+  low_bits(x, 4294967296L)
+}
+
+///|
+/// `i64.extend_i32_s` applied to the i32 bit pattern `u` (mathematical value).
+fn sext64(u : Int64) -> Int64 {
+  if u < 2147483648L { u } else { u - 4294967296L }
+}
+
+///|
+/// `i64.extend_i32_u` applied to the i32 bit pattern `u` (mathematical value).
+fn zext64(u : Int64) -> Int64 {
+  u
+}
+
+///|
+/// `i32.eqz` applied to the i32 bit pattern `u` (0/1, never traps).
+fn eqz(u : Int64) -> Int64 {
+  if u == 0L { 1L } else { 0L }
+}
+
+///|
+/// `[u != 0]` as 0/1: the 0/1 complement of `eqz`.
+fn ne0(u : Int64) -> Int64 {
+  if u == 0L { 0L } else { 1L }
+}
+
+///|
+/// i32 `xor` with the all-ones mask, as an unsigned mathematical value.
+fn not32(u : Int64) -> Int64 {
+  4294967295L - u
+}
+
+///|
+/// i64 `xor` with the all-ones mask, as a two's-complement mathematical value.
+fn not64(x : Int64) -> Int64 {
+  -1L - x
+}

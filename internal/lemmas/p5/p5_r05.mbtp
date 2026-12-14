@@ -1,0 +1,67 @@
+///|
+/// R05 upper-32-zero: value-level lemmas for `i64.extend_i32_u(i32.wrap_i64(x))`
+/// -> `x`.
+///
+/// SSA rule shape (Phase 5 plan 1.1): the rewrite is legal only when the
+/// operand's upper 32 bits are known to be zero. The range-fact condition used
+/// by the legacy analysis is `umax <= 0xffffffff` (or a `known_zero` mask that
+/// covers all high bits); the Phase 5 SSA pass instead only accepts syntactic
+/// witnesses (`RuleCtx::upper32_zero`: small i64 const, `i64.extend_i32_u`,
+/// clz/ctz/popcnt results, and/or/xor of zero-upper operands, `shr_u` by >= 32,
+/// `select`/`local.tee` of such operands). This file proves the exact boundary
+/// of the value identity: `extend_u(wrap(x)) = x` holds if and only if
+/// `0 <= x <= 2^32 - 1`.
+///
+/// Not proved here: soundness of the range facts themselves (`umax`,
+/// `known_zero`), the `known_zero` mask branch (needs a bitwise semantics that
+/// `moon prove` does not currently provide; tracked as FV-15), and soundness of
+/// the syntactic `upper32_zero` witnesses (each case must still be shown to
+/// imply `0 <= orig <= 2^32 - 1`). The identity is only as good as the
+/// condition that feeds it.
+
+///|
+/// R05 (syntactic witness, count case): i64 clz/ctz results are in [0, 64], so
+/// they satisfy the upper-32-zero condition the pass accepts for these
+/// producers. The popcnt case is not proved (its digit-sum bound needs
+/// division reasoning the current prover setup does not discharge).
+predicate r05_count_ok(u : Int64) {
+  0L <= clz64(u) && clz64(u) <= 64L &&
+  0L <= ctz64(u) && ctz64(u) <= 64L
+}
+
+///|
+/// R05: wrapping to i32 and zero-extending back is the identity exactly for
+/// x in [0, 2^32).
+predicate r05_upper32_ok(x : Int64) {
+  ((x <= 4294967295L) == (low32u(x) == x))
+}
+
+///|
+/// R05: exact applicability boundary of the upper-32-zero rewrite.
+lemma r05_upper32_zero_iff(x : Int64) where {
+  proof_require: 0L <= x,
+  proof_require: x <= 9223372036854775807L,
+  proof_ensure: r05_upper32_ok(x),
+} {
+}
+
+///|
+/// R05 (fact form): if a sound range fact bounds `x` by `umax <= 2^32 - 1`,
+/// then wrapping and zero-extending returns `x` unchanged.
+lemma r05_umax_implies_identity(x : Int64, umax : Int64) where {
+  proof_require: 0L <= x,
+  proof_require: x <= umax,
+  proof_require: umax <= 4294967295L,
+  proof_ensure: low32u(x) == x,
+} {
+}
+
+///|
+/// R05 (syntactic witness, count case): clz/ctz of a non-negative i64 value are
+/// at most 64, hence upper-32-zero.
+lemma r05_count_results_upper_zero(u : Int64) where {
+  proof_require: 0L <= u,
+  proof_require: u <= 9223372036854775807L,
+  proof_ensure: r05_count_ok(u),
+} {
+}

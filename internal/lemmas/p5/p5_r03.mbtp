@@ -1,0 +1,136 @@
+///|
+/// R03 Complement: value-level lemmas for all-ones xor (`x.lnot()`).
+///
+/// SSA rule shape (Phase 5 plan 1.1): `i32/i64.xor(x, -1)` -> `lnot(x)`, and
+/// complement simplifications such as `eqz(eqz(x))` -> `x != 0` and
+/// `lnot(lnot(x))` -> `x`.
+///
+/// FV-06 already proves the per-bit XOR truth table. The new content here is
+/// the whole-value algebra the SSA rule needs:
+/// * i32: complement is `2^32 - 1 - u`, it preserves the [0, 2^32) range, and it
+///   is an involution; `eqz` is the 0/1 complement of `ne0`.
+/// * i32 comparisons: `eqz` of a comparison is its dual comparison.
+/// * i64: complement is `-1 - x` and it is an involution on all Int64 values.
+/// The Phase 5 pass rewrites `xor(xor(x, -1), -1)` to `x` and
+/// `eqz(compare)` to the dual compare; it does not rewrite a single
+/// `xor(x, -1)` (the SSA IR has no bitwise-not op), so the complement lemmas
+/// are used for the double-complement case.
+///
+/// Not proved here: that `xor(x, all-ones)` equals the arithmetic complement
+/// model (that is the per-bit FV-06 truth table lifted to the whole word by
+/// hand), the zero test after `xor` with a constant (`eqz(xor(x, c))` implies
+/// `x = c`; needs a bit-level xor), and the exactness of the `-1` constant
+/// match / absence of effects on the constant side.
+
+///|
+/// i32.eq as 0/1 (bit equality on unsigned values).
+fn eq01(a : Int64, b : Int64) -> Int64 {
+  if a == b { 1L } else { 0L }
+}
+
+///|
+/// i32.ne as 0/1.
+fn ne01(a : Int64, b : Int64) -> Int64 {
+  if a != b { 1L } else { 0L }
+}
+
+///|
+/// i32.lt_u as 0/1.
+fn lt_u(a : Int64, b : Int64) -> Int64 {
+  if a < b { 1L } else { 0L }
+}
+
+///|
+/// i32.ge_u as 0/1.
+fn ge_u(a : Int64, b : Int64) -> Int64 {
+  if b <= a { 1L } else { 0L }
+}
+
+///|
+/// i32.gt_u as 0/1.
+fn gt_u(a : Int64, b : Int64) -> Int64 {
+  if b < a { 1L } else { 0L }
+}
+
+///|
+/// i32.le_u as 0/1.
+fn le_u(a : Int64, b : Int64) -> Int64 {
+  if a <= b { 1L } else { 0L }
+}
+
+///|
+/// i32.lt_s as 0/1 (signed order of the i32 bit patterns).
+fn lt_s(a : Int64, b : Int64) -> Int64 {
+  if sext64(a) < sext64(b) { 1L } else { 0L }
+}
+
+///|
+/// i32.ge_s as 0/1.
+fn ge_s(a : Int64, b : Int64) -> Int64 {
+  if sext64(b) <= sext64(a) { 1L } else { 0L }
+}
+
+///|
+/// i32.gt_s as 0/1.
+fn gt_s(a : Int64, b : Int64) -> Int64 {
+  if sext64(b) < sext64(a) { 1L } else { 0L }
+}
+
+///|
+/// i32.le_s as 0/1.
+fn le_s(a : Int64, b : Int64) -> Int64 {
+  if sext64(a) <= sext64(b) { 1L } else { 0L }
+}
+
+///|
+/// R03 (i32): range-preserving double complement and eqz/ne0 complement laws.
+predicate r03_i32_ok(u : Int64) {
+  0L <= not32(u) && not32(u) < 4294967296L &&
+  not32(not32(u)) == u &&
+  eqz(eqz(u)) == ne0(u) &&
+  eqz(eqz(u)) == 1L - eqz(u)
+}
+
+///|
+/// R03 (i32): complement, double complement and 0/1 eqz laws.
+lemma r03_complement_i32(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: r03_i32_ok(u),
+} {
+}
+
+///|
+/// R03 (comparison duality): `eqz` of a comparison is the dual comparison
+/// (`eqz(lt) = ge`, `eqz(eq) = ne`, ...), for both signed and unsigned i32
+/// orders. This is the value-level fact behind the pass's
+/// `i32.eqz(compare)` -> dual-compare rewrite.
+predicate r03_dual_ok(a : Int64, b : Int64) {
+  eqz(eq01(a, b)) == ne01(a, b) &&
+  eqz(ne01(a, b)) == eq01(a, b) &&
+  eqz(lt_u(a, b)) == ge_u(a, b) &&
+  eqz(ge_u(a, b)) == lt_u(a, b) &&
+  eqz(gt_u(a, b)) == le_u(a, b) &&
+  eqz(le_u(a, b)) == gt_u(a, b) &&
+  eqz(lt_s(a, b)) == ge_s(a, b) &&
+  eqz(ge_s(a, b)) == lt_s(a, b) &&
+  eqz(gt_s(a, b)) == le_s(a, b) &&
+  eqz(le_s(a, b)) == gt_s(a, b)
+}
+
+///|
+/// R03: every i32 comparison is the 0/1 complement of its dual.
+lemma r03_eqz_dual_cmp(a : Int64, b : Int64) where {
+  proof_require: in_u32(a),
+  proof_require: in_u32(b),
+  proof_ensure: r03_dual_ok(a, b),
+} {
+}
+
+///|
+/// R03 (i64): complement as `-1 - x` is an involution on every Int64 value.
+lemma r03_complement_i64(x : Int64) where {
+  proof_require: -9223372036854775807L - 1L <= x,
+  proof_require: x <= 9223372036854775807L,
+  proof_ensure: not64(not64(x)) == x,
+} {
+}

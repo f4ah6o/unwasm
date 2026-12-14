@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/internal/ssa_pass"
+
+import {
+  "f4ah6o/wasm2moon/internal/ssa",
+}
+
+// Values
+pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
+
+// Errors
+pub(all) suberror SimplifyError {
+  VerifyFailed(String)
+}
+pub impl Show for SimplifyError
+
+// Types and methods
+pub(all) struct PassConfig {
+  enable_r01 : Bool
+  enable_r02 : Bool
+  enable_r03 : Bool
+  enable_r04 : Bool
+  enable_r05 : Bool
+}
+pub fn PassConfig::all() -> Self
+pub fn PassConfig::default() -> Self
+
+pub(all) struct SimplifyResult {
+  func : @ssa.Func
+  applied : Array[(String, Int32)]
+  rejected : Array[(String, Int32)]
+}
+
+// Type aliases
+
+// Traits
