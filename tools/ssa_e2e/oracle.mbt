@@ -111,6 +111,10 @@ fn oracle_run_engine(
 ///|
 /// 生成パッケージ runner の実行結果を oracle と同じ語彙へ正規化する。
 /// 分類名は tools/roundtrip の `classify_mbt_runtime` と同一（fixtures §7.1.4）。
+/// 除算 trap は Runtime ヘルパの文言（`wasm trap: <op>`）で分類する。ゼロ除算と
+/// 整数オーバーフロー（i32/i64 MIN / -1）は Legacy と同じく同一文言のため区別できず、
+/// どちらも `trap:divide_by_zero` になる（Node engine は後者を
+/// `trap:integer_overflow` と分類するため、MIN/-1 を e2e で比較する場合は注意）。
 fn oracle_classify_runner(
   code : Int32,
   stdout : String,
@@ -142,7 +146,11 @@ fn oracle_classify_runner(
   if combined.contains("wasm trap: i32.div_s") ||
     combined.contains("wasm trap: i32.div_u") ||
     combined.contains("wasm trap: i32.rem_s") ||
-    combined.contains("wasm trap: i32.rem_u") {
+    combined.contains("wasm trap: i32.rem_u") ||
+    combined.contains("wasm trap: i64.div_s") ||
+    combined.contains("wasm trap: i64.div_u") ||
+    combined.contains("wasm trap: i64.rem_s") ||
+    combined.contains("wasm trap: i64.rem_u") {
     return { status: "trap", value: "trap:divide_by_zero", host_calls, }
   }
   if combined.contains("wasm trap: out of bounds memory access") {

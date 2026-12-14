@@ -27,6 +27,11 @@ pub(all) enum VerifyErrorCode {
   EffectOrder // E_SSA_EFFECT_ORDER
   BlockInput // E_SSA_BLOCK_INPUT
   BlockOut // E_SSA_BLOCK_OUT
+  LocalIndex // E_SSA_LOCAL_INDEX
+  LocalState // E_SSA_LOCAL_STATE
+  LocalType // E_SSA_LOCAL_TYPE
+  SelectType // E_SSA_SELECT_TYPE
+  Init // E_SSA_INIT
   UnsupportedShape // E_SSA_UNSUPPORTED_SHAPE（Phase 1 の防御的検査）
 }
 
@@ -53,6 +58,11 @@ pub fn VerifyErrorCode::name(self : VerifyErrorCode) -> String {
     EffectOrder => "E_SSA_EFFECT_ORDER"
     BlockInput => "E_SSA_BLOCK_INPUT"
     BlockOut => "E_SSA_BLOCK_OUT"
+    LocalIndex => "E_SSA_LOCAL_INDEX"
+    LocalState => "E_SSA_LOCAL_STATE"
+    LocalType => "E_SSA_LOCAL_TYPE"
+    SelectType => "E_SSA_SELECT_TYPE"
+    Init => "E_SSA_INIT"
     UnsupportedShape => "E_SSA_UNSUPPORTED_SHAPE"
   }
 }
@@ -106,11 +116,6 @@ fn lit_type(lit : ConstLit) -> SType {
 }
 
 ///|
-fn bin_operand_type(_op : BinOp) -> SType {
-  SType::I32
-}
-
-///|
 /// 領域種別。ラベル分岐の引数型（loop = params / block・if = results）の判定と、
 /// 関数本体領域の例外規則に使う。
 priv enum RegionKind {
@@ -135,6 +140,8 @@ priv struct VerifyCtx {
   label_counts : Map[Int32, Int32]
   mut next_region_id : Int32
   mut last_effect_pos : Int32
+  // 可変 local の現在値（データフロー事実）。未初期化は index=-1。
+  mut local_state : Array[ValueId]
 }
 
 ///|
@@ -147,6 +154,11 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
     i = i + 1
   }
   let defined : FixedArray[Bool] = FixedArray::make(n, false)
+  let nlocals = f.params.length() + f.locals.length()
+  let local_state : Array[ValueId] = []
+  for i = 0; i < nlocals; i = i + 1 {
+    local_state.push({ index: -1, })
+  }
   {
     f,
     errors: [],
@@ -155,6 +167,7 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
     label_counts: Map([]),
     next_region_id: 1,
     last_effect_pos: -1,
+    local_state,
   }
 }
 
@@ -222,17 +235,7 @@ fn list_value_types(values : Array[SType]) -> String {
 
 ///|
 fn local_type(f : Func, idx : Int32) -> SType? {
-  if idx < 0 {
-    return None
-  }
-  let p = f.params.length()
-  if idx < p {
-    Some(f.params[idx])
-  } else if idx - p < f.locals.length() {
-    Some(f.locals[idx - p])
-  } else {
-    None
-  }
+  f.local_type(idx)
 }
 
 ///|
@@ -284,6 +287,207 @@ fn check_func_header(ctx : VerifyCtx) -> Unit {
     }
     prev = idx
   }
+  check_local_inits_header(ctx)
+}
+
+///|
+/// `Func.local_inits`（合成ゼロ初期化）のヘッダ検査:
+/// 昇順・一意、非パラメータ local の範囲、型一致、可変非パラメータ local の網羅。
+fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
+  let f = ctx.f
+  let num_params = f.params.length()
+  let num_locals = f.local_count()
+  let mut prev = -1
+  let seen : Array[Bool] = []
+  for i = 0; i < f.values.length(); i = i + 1 {
+    seen.push(false)
+  }
+  for i, pair in f.local_inits {
+    let idx = pair.0
+    let v = pair.1
+    if idx <= prev {
+      ctx.add(
+        Init,
+        [0],
+        -1,
+        "local_inits must be strictly increasing and unique (entry \{i}, local \{idx})",
+      )
+    }
+    prev = idx
+    if idx < num_params || idx >= num_locals {
+      ctx.add(
+        Init,
+        [0],
+        -1,
+        "local_inits[\{i}] local index \{idx} must be a non-parameter local in [\{num_params}, \{num_locals})",
+      )
+      continue
+    }
+    if v.index >= 0 && v.index < num_params {
+      ctx.add(
+        Init,
+        [0],
+        -1,
+        "local_inits[\{i}] value v\{v.index} must not be a function argument (params are initialized from arguments)",
+      )
+    }
+    match f.local_type(idx) {
+      Some(ty) =>
+        if v.index < 0 || v.index >= f.values.length() {
+          ctx.add(
+            Init,
+            [0],
+            -1,
+            "local_inits[\{i}] value \{v.index} out of range",
+          )
+        } else if seen[v.index] {
+          ctx.add(
+            Init,
+            [0],
+            -1,
+            "local_inits[\{i}] value v\{v.index} is used by more than one local",
+          )
+        } else {
+          seen[v.index] = true
+          if f.values[v.index] != ty {
+            ctx.add(
+              Init,
+              [0],
+              -1,
+              "local_inits[\{i}] value v\{v.index} type \{type_name(f.values[v.index])} != local \{idx} type \{type_name(ty)}",
+            )
+          }
+        }
+      None => ()
+    }
+  }
+  // 可変な非パラメータ local は必ずゼロ初期化を持つ（body が状態写像を始められる）。
+  for idx in f.mutable_locals {
+    if idx >= num_params && idx < num_locals {
+      let mut found = false
+      for pair in f.local_inits {
+        if pair.0 == idx {
+          found = true
+        }
+      }
+      if !found {
+        ctx.add(
+          Init,
+          [0],
+          -1,
+          "mutable local \{idx} is missing its zero init in Func.local_inits",
+        )
+      }
+    }
+  }
+}
+
+///|
+/// 合成ゼロ初期化リテラルが型のゼロ値か（design §4.4）。
+fn is_zero_init_lit(lit : ConstLit, ty : SType) -> Bool {
+  match (lit, ty) {
+    (I32(0), I32) | (I64(0L), I64) | (F32Bits(0), F32) | (F64Bits(0), F64) =>
+      true
+    _ => false
+  }
+}
+
+///|
+/// 関数本体先頭の合成ゼロ初期化 `Const` の配置検査。
+/// `pos` は `-1, -2, …` で `Func.local_inits` の順に対応し、実命令より前に置く。
+fn check_local_init_ops(ctx : VerifyCtx) -> Unit {
+  let f = ctx.f
+  let mut seen_real = false
+  let mut init_index : Int32 = 0
+  for op_index, op in f.body.ops {
+    if op.pos >= 0 {
+      seen_real = true
+      continue
+    }
+    if seen_real {
+      ctx.add(
+        Init,
+        [0],
+        op_index,
+        "synthetic init op (pos \{op.pos}) must precede all instructions",
+      )
+      continue
+    }
+    if init_index >= f.local_inits.length() {
+      ctx.add(
+        Init,
+        [0],
+        op_index,
+        "unexpected synthetic init op (pos \{op.pos})",
+      )
+      init_index = init_index + 1
+      continue
+    }
+    let pair = f.local_inits[init_index]
+    let idx = pair.0
+    let v = pair.1
+    if op.pos != -1 - init_index {
+      ctx.add(
+        Init,
+        [0],
+        op_index,
+        "synthetic init pos \{op.pos} != expected \{-1 - init_index}",
+      )
+    }
+    match op.kind {
+      Const(lit, out) => {
+        if out.index != v.index {
+          ctx.add(
+            Init,
+            [0],
+            op_index,
+            "synthetic init output v\{out.index} != local_inits[\{init_index}] value v\{v.index}",
+          )
+        }
+        if out.index >= 0 && out.index < f.values.length() {
+          if lit_type(lit) != f.values[out.index] {
+            ctx.add(
+              Init,
+              [0],
+              op_index,
+              "synthetic init literal type \{type_name(lit_type(lit))} != value v\{out.index} type \{type_name(f.values[out.index])}",
+            )
+          }
+          match f.local_type(idx) {
+            Some(ty) => {
+              if f.values[out.index] != ty {
+                ctx.add(
+                  Init,
+                  [0],
+                  op_index,
+                  "synthetic init type \{type_name(f.values[out.index])} != local \{idx} type \{type_name(ty)}",
+                )
+              }
+              if !is_zero_init_lit(lit, ty) {
+                ctx.add(
+                  Init,
+                  [0],
+                  op_index,
+                  "synthetic init literal for local \{idx} must be the type's zero value",
+                )
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ctx.add(Init, [0], op_index, "synthetic init op must be Const")
+    }
+    init_index = init_index + 1
+  }
+  if init_index != f.local_inits.length() {
+    ctx.add(
+      Init,
+      [0],
+      -1,
+      "Func.local_inits has \{f.local_inits.length()} entries but body has \{init_index} synthetic init op(s)",
+    )
+  }
 }
 
 ///|
@@ -320,9 +524,20 @@ fn collect_defs(
     record_def(ctx, v, path, -1, "region param_values[\{i}]")
   }
   for op_index, op in region.ops {
+    // 合成ゼロ初期化（pos<0）は check_local_init_ops が検査する。定義点の収集は
+    // verify() が local_inits から行うため、ここでは二重定義にしない。
+    if op.pos < 0 {
+      continue
+    }
     match op.kind {
       Const(_, out) => record_def(ctx, out, path, op_index, "const output")
       Bin(_, _, _, out) => record_def(ctx, out, path, op_index, "bin output")
+      LocalGet(_, _) => ()
+      LocalSet(_, _) => ()
+      LocalTee(_, _, out) =>
+        record_def(ctx, out, path, op_index, "local.tee output")
+      Select(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "select output")
       Drop(_) => ()
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
@@ -757,8 +972,26 @@ fn verify_region(
   }
   let entry = { region, kind, }
   stack.push(entry)
+  // 状態写像はデータフロー事実なので、子領域の検査後に親の状態へ戻す
+  // （Phase 2b の分岐マージ規則は未実装。Phase 2a は構造 op を Builder が
+  // 構築しないため、子領域内の局所的な整合検査だけを行う）。
+  let saved_state = ctx.local_state.copy()
   let mut last_pos = -1
   for op_index, op in region.ops {
+    if op.pos < 0 {
+      // 合成ゼロ初期化 Const（関数入口専用）。効果順序・単調性の対象外。
+      if kind is Body {
+        // check_local_init_ops が位置・型・順序を検査済み。
+      } else {
+        ctx.add(
+          Init,
+          path,
+          op_index,
+          "synthetic op with pos \{op.pos} is only allowed at the function entry",
+        )
+      }
+      continue
+    }
     if op.pos <= last_pos {
       ctx.add(
         EffectOrder,
@@ -783,6 +1016,174 @@ fn verify_region(
   }
   verify_terminator(ctx, region.term, region, path, stack)
   let _ = stack.pop()
+  ctx.local_state = saved_state
+}
+
+///|
+/// local 演算の対象検査: 範囲内かつ書き込み可能（mutable_locals）であること。
+/// 成功時は宣言型を返す。範囲外は E_SSA_LOCAL_INDEX、不変 local は E_SSA_LOCAL_STATE。
+fn check_mutable_local_target(
+  ctx : VerifyCtx,
+  idx : Int32,
+  path : Array[Int32],
+  op_index : Int32,
+  what : String,
+) -> SType? {
+  match ctx.f.local_type(idx) {
+    None => {
+      ctx.add(
+        LocalIndex,
+        path,
+        op_index,
+        "\{what}: local index \{idx} out of range (locals = \{ctx.f.local_count()})",
+      )
+      None
+    }
+    Some(ty) =>
+      if ctx.f.is_mutable_local(idx) {
+        Some(ty)
+      } else {
+        ctx.add(
+          LocalState,
+          path,
+          op_index,
+          "\{what}: local \{idx} is not mutable (in Func.mutable_locals)",
+        )
+        None
+      }
+  }
+}
+
+///|
+/// `LocalGet(idx, out)`: idx は可変 local。out は現在の状態値の別名で、
+/// 型は local 型でなければならない（plan §1.1）。
+fn verify_local_get(
+  ctx : VerifyCtx,
+  idx : Int32,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  match check_mutable_local_target(ctx, idx, path, op_index, "local.get") {
+    None => ()
+    Some(ty) => {
+      let state = ctx.local_state[idx]
+      if state.index < 0 {
+        ctx.add(
+          LocalState,
+          path,
+          op_index,
+          "local.get: mutable local \{idx} has no current state",
+        )
+      } else if out.index != state.index {
+        ctx.add(
+          LocalState,
+          path,
+          op_index,
+          "local.get: out v\{out.index} != current state v\{state.index} of local \{idx}",
+        )
+      }
+      if out.index < 0 || out.index >= ctx.f.values.length() {
+        ctx.add(
+          UndefinedValue,
+          path,
+          op_index,
+          "local.get: output value \{out.index} out of range",
+        )
+      } else if ctx.f.values[out.index] != ty {
+        ctx.add(
+          LocalType,
+          path,
+          op_index,
+          "local.get: out v\{out.index} type \{type_name(ctx.f.values[out.index])} != local \{idx} type \{type_name(ty)}",
+        )
+      }
+    }
+  }
+}
+
+///|
+/// `LocalSet(idx, v)`: idx は可変 local。v の型 = local 型。出力なし。
+/// `state[idx] = v` に更新する。
+fn verify_local_set(
+  ctx : VerifyCtx,
+  idx : Int32,
+  v : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  match check_mutable_local_target(ctx, idx, path, op_index, "local.set") {
+    None => ()
+    Some(ty) => {
+      use_value(ctx, v, Some(ty), LocalType, path, op_index, "local.set")
+      ctx.local_state[idx] = v
+    }
+  }
+}
+
+///|
+/// `LocalTee(idx, v, out)`: set + get の合成。out は新規 ValueId で型 = local 型。
+/// 状態は v に更新する（plan §1.1）。
+fn verify_local_tee(
+  ctx : VerifyCtx,
+  idx : Int32,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  match check_mutable_local_target(ctx, idx, path, op_index, "local.tee") {
+    None => ()
+    Some(ty) => {
+      use_value(ctx, v, Some(ty), LocalType, path, op_index, "local.tee value")
+      define_value(ctx, out, Some(ty), LocalType, path, op_index, "local.tee")
+      ctx.local_state[idx] = v
+    }
+  }
+}
+
+///|
+/// `Select(cond, a, b, out)`: cond は i32、a/b は同型、out は a/b と同型。
+/// 純粋（movable）で、両辺は評価済みの値として扱う。
+fn verify_select(
+  ctx : VerifyCtx,
+  cond : ValueId,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, cond, Some(I32), SelectType, path, op_index, "select cond")
+  use_value(ctx, a, None, SelectType, path, op_index, "select a")
+  use_value(ctx, b, None, SelectType, path, op_index, "select b")
+  let n = ctx.f.values.length()
+  let a_ty = if a.index >= 0 && a.index < n {
+    Some(ctx.f.values[a.index])
+  } else {
+    None
+  }
+  let b_ty = if b.index >= 0 && b.index < n {
+    Some(ctx.f.values[b.index])
+  } else {
+    None
+  }
+  let mut branch_ty : SType? = None
+  match (a_ty, b_ty) {
+    (Some(ta), Some(tb)) =>
+      if ta != tb {
+        ctx.add(
+          SelectType,
+          path,
+          op_index,
+          "select branches have different types: \{type_name(ta)} and \{type_name(tb)}",
+        )
+      } else {
+        branch_ty = Some(ta)
+      }
+    _ => ()
+  }
+  define_value(ctx, out, branch_ty, SelectType, path, op_index, "select")
 }
 
 ///|
@@ -805,11 +1206,40 @@ fn verify_op(
         "const",
       )
     Bin(binop, lhs, rhs, out) => {
-      let ty = bin_operand_type(binop)
-      use_value(ctx, lhs, Some(ty), TypeMismatch, path, op_index, "bin lhs")
-      use_value(ctx, rhs, Some(ty), TypeMismatch, path, op_index, "bin rhs")
-      define_value(ctx, out, Some(ty), TypeMismatch, path, op_index, "bin")
+      let (operand_ty, result_ty) = bin_types(binop)
+      use_value(
+        ctx,
+        lhs,
+        Some(operand_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "bin lhs",
+      )
+      use_value(
+        ctx,
+        rhs,
+        Some(operand_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "bin rhs",
+      )
+      define_value(
+        ctx,
+        out,
+        Some(result_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "bin",
+      )
     }
+    LocalGet(idx, out) => verify_local_get(ctx, idx, out, path, op_index)
+    LocalSet(idx, v) => verify_local_set(ctx, idx, v, path, op_index)
+    LocalTee(idx, v, out) => verify_local_tee(ctx, idx, v, out, path, op_index)
+    Select(cond, a, b, out) =>
+      verify_select(ctx, cond, a, b, out, path, op_index)
     Drop(v) => use_value(ctx, v, None, TypeMismatch, path, op_index, "drop")
     BrIf(cond, target, args) => {
       use_value(
@@ -1042,7 +1472,29 @@ pub fn verify(f : Func) -> Array[VerifyError] {
     }
     i = i + 1
   }
+  // 合成ゼロ初期化値の定義点は body 先頭の pos<0 Const。check_local_init_ops が
+  // 配置を検査し、ここで定義済みとして登録する（collect_defs は pos<0 を飛ばす）。
+  for pair in f.local_inits {
+    let v = pair.1
+    if v.index >= 0 &&
+      v.index < f.values.length() &&
+      ctx.def_path[v.index] is None {
+      ctx.def_path[v.index] = Some([0])
+      ctx.defined[v.index] = true
+    }
+  }
+  check_local_init_ops(ctx)
   collect_defs(ctx, f.body, [0], Body)
+  // 状態写像の初期化: パラメータは関数引数値、非パラメータは合成ゼロ値。
+  for i = 0; i < f.params.length() && i < ctx.local_state.length(); i = i + 1 {
+    ctx.local_state[i] = { index: i, }
+  }
+  for pair in f.local_inits {
+    let idx = pair.0
+    if idx >= 0 && idx < ctx.local_state.length() {
+      ctx.local_state[idx] = pair.1
+    }
+  }
   // 2 パス目は同じ領域 ID を振り直す（定義点のパスと使用位置のパスを一致させる）。
   ctx.next_region_id = 1
   verify_region(ctx, f.body, [0], [], Body)

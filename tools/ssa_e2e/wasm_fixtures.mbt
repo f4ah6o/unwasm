@@ -91,6 +91,27 @@ fn e2e_parse_hex(s : String) -> Int32 {
 }
 
 ///|
+/// 16 進文字列を Int64 にする（`0x` prefix なし）。i64 の arg spec 用。
+/// 64 ビットのビット列をそのまま Int64 の符号付き値へ写す（2 の補数）。
+fn e2e_parse_hex64(s : String) -> Int64 {
+  let mut v = 0L
+  for i = 0; i < s.length(); i = i + 1 {
+    let c = s.get_char(i).unwrap()
+    let d = if c >= '0' && c <= '9' {
+      c.to_int() - '0'.to_int()
+    } else if c >= 'a' && c <= 'f' {
+      c.to_int() - 'a'.to_int() + 10
+    } else if c >= 'A' && c <= 'F' {
+      c.to_int() - 'A'.to_int() + 10
+    } else {
+      0
+    }
+    v = v * 16L + d.to_int64()
+  }
+  v
+}
+
+///|
 /// arg spec（`i32:0x...` / `i64:0x...`）を runner 用の MoonBit 引数式にする。
 fn e2e_arg_expr(spec : String) -> String {
   if spec.has_prefix("i32:") {
@@ -105,9 +126,9 @@ fn e2e_arg_expr(spec : String) -> String {
   } else if spec.has_prefix("i64:") {
     let bits = spec.unsafe_substring(start=4, end=spec.length())
     let abs = if bits.has_prefix("0x") {
-      e2e_parse_hex(bits.unsafe_substring(start=2, end=bits.length()))
+      e2e_parse_hex64(bits.unsafe_substring(start=2, end=bits.length()))
     } else {
-      e2e_parse_hex(bits)
+      e2e_parse_hex64(bits)
     }
     "(\{abs.to_string()}L)"
   } else {

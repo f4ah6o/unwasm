@@ -148,15 +148,16 @@ pub(all) struct Op { pos : Int; kind : OpKind }
 pub(all) enum OpKind {
   // Phase 1 で構築する演算
   Const(ConstLit, ValueId)                        // 出力 1
-  Bin(BinOp, ValueId, ValueId, ValueId)           // 例: I32Add, I32Mul
+  Bin(BinOp, ValueId, ValueId, ValueId)           // Phase 1: I32Add/I32Mul、Phase 2a: I32DivS/U, I64DivS/U
   // Phase 1 は型のみ（構造検査用）。Builder の構築 API と lower は Phase 2/3
   // 以降の Phase で追加（variant を増やす。文字列・catch-all の抜け道は不可）
   Un(UnOp, ValueId, ValueId)                      // clz/ctz/popcnt/extend/wrap 等
   Cmp(CmpOp, ValueId, ValueId, ValueId)           // 結果 I32(0/1)
-  Select(ValueId, ValueId, ValueId, ValueId)      // cond, a, b -> out（両辺は値として評価済み）
-  Drop(ValueId)                                   // 効果は消さない（必要なら実体化）
-  LocalGet(Int, ValueId)                          // 可変 local の現在値取得（非可変は関数引数値を直接利用）
-  LocalSet(Int, ValueId)                          // 状態更新のみ（演算としては効果なし）
+  Select(ValueId, ValueId, ValueId, ValueId)      // Phase 2a: cond, a, b -> out（両辺は評価済み = ANF）
+  Drop(ValueId)                                   // Phase 2a: 効果は消さない（lower は no-op。値の定義は残す）
+  LocalGet(Int32, ValueId)                        // Phase 2a: 可変 local の現在値取得（不変 param は直接利用）
+  LocalSet(Int32, ValueId)                        // Phase 2a: 状態更新のみ（効果順序には参加。writes_local）
+  LocalTee(Int32, ValueId, ValueId)               // Phase 2a: 状態更新 + 値をスタックに残す
   GlobalGet(Int, ValueId) / GlobalSet(Int, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId) / Store(StoreKind, MemArg, ValueId, ValueId)
   MemSize(Int, ValueId) / MemGrow(Int, ValueId, ValueId)
@@ -183,11 +184,25 @@ pub(all) enum OpKind {
   `I32 → 0`、`I64 → 0L`、`F32 → F32Bits(0)`、`F64 → F64Bits(0)`、参照型 → null（Legacy の `-1` sentinel と同値）。
   非パラメータ**不変** local の `local.get` は、Legacy と同じゼロ値（参照型は null）を返す
   （Phase 1 の適格性では非パラメータ local.get は対象外）。
+- `Func` は `local_inits : Array[(Int32, ValueId)]`（local 添字 → 合成ゼロ初期化値。昇順・一意）を持つ。
+  `local_inits` は全 mutable 非パラメータ local を網羅し、ほかに「アクセスされた不変非パラメータ local」を
+  含めてよい（dump/生成コードで同じゼロ値を共有するため）。
 - 関数入口で合成するゼロ初期化 `Const` は「元の命令位置を持たない合成演算」であり、
-  その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では `  init v<id> = const <lit> : <ty>`
-  （合成 zero-init 専用行。`pos` は表示しない）として表現し、
-  最適化パスの効果順序検査（実際の命令由来の op のみ対象）には含めない。Phase 1 は可変 local が
-  無いため発生しない。
+  その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では
+  `  init l<idx> -> v<out> : <ty>`（合成 zero-init 専用行。`pos` は表示しない）として表現し、
+  最適化パスの効果順序検査（`pos >= 0` の実命令由来の op のみ対象）には含めない。
+- 可変パラメータの初期化は関数引数値 (`p_<idx>`) をそのまま使い、**`local_inits` には含めない**
+  （`local_inits` の値は必ず fresh な合成 `Const`。関数引数を参照してはならない）。
+  可変パラメータの `local.get` は `LocalGet` 演算を発行する。
+- 不変の非パラメータ local の `local.get` は `local_inits` のゼロ値 `Const` を直接スタックに積み、
+  `LocalGet` 演算は発行しない（生成コードは `let v = 0` 等）。
+- 不変パラメータの `local.get` は関数引数値をそのまま積む（演算なし）。
+- `LocalTee` は状態を `value` に更新し、スタックには**新しい ValueId**（out）を積む（out の型 = value の型）。
+- `LocalSet`/`LocalTee` は `Effect.writes_local = true` を持ち、movable ではない（順序固定）。
+- body 領域は状態 params/results を持たない（P1-03）。状態写像は Verifier のデータフロー事実として
+  `local_inits` から初期化し、`LocalSet`/`LocalTee` で更新、`LocalGet` の out は現在の写像値と
+  **同一 ValueId** であることを要求する（別名契約。コピー値を作りたくなったら契約を緩和する）。
+  構造 op（Phase 2b 以降）の入口では写像を領域の状態引数へ渡し、領域出口の状態結果で写像を更新する。
 - 領域へ入るときは状態写像を領域の状態引数（新しい `ValueId`）へ束縛する。出口・分岐では現在の状態値を引数として渡す。領域出力の状態部分で写像を更新する。
 - ループ運搬 local はループ領域の状態引数/結果として表される。`continue` 相当の `Br(loop)` は次反復の全引数（params + 状態）を渡す。
 - 並列コピー: Backend が分岐・出口で結果 slot へ書くとき、全ソースを一時変数へ退避してから slot へ書く（同一値の重複参照・交差があっても安全）。Legacy `ParallelCopy` の意味論を後継する。
@@ -201,6 +216,7 @@ pub(all) struct Effect {
   reads_global : Bool; writes_global : Bool
   reads_table : Bool; writes_table : Bool
   calls : Bool; host_reentry : Bool; sync : Bool; control : Bool
+  writes_local : Bool  // LocalSet/LocalTee（状態写像の順序固定）
   nan : Bool   // 浮動小数点の NaN/±0 自由度に関わる演算（定数折り畳みの制約。順序制約ではない）
 }
 fn op_effect(kind : OpKind) -> Effect
@@ -293,16 +309,23 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
 11. `Return(args)`: 任意の領域で許可。引数型 = `Func.results`。
     **Return した領域は `results` を親へ渡さない**（当該領域の通常出口は到達不能）。
 12. `Unreachable`: 引数なし。領域の通常出口は到達不能。
-13. 領域は必ず 1 つの終端を持ち、`Func.body` の `params=[]`・`results=Func.results`・
+13. `local_inits` は昇順・一意。全 mutable 非パラメータ local を網羅し、値の型 = local 型。
+    `pos < 0` の合成 init `Const` と 1:1 対応する。状態写像は `local_inits`/関数引数で初期化し、
+    ops を順に走査して更新する: `LocalSet`/`LocalTee` で更新、`LocalGet` の out は現在の写像値と同一 ValueId。
+    local 添字は関数の local 数内。不変 local への `LocalSet`/`LocalTee`、`local_inits` に無い
+    可変 local の `LocalGet` はエラー。
+15. `Select` の cond は i32、a/b は同型、out はその型。`Drop` の入力は任意の型。
+    `Bin(div)` の両オペランドと結果は同型で、`may_trap = true`。
+16. 領域は必ず 1 つの終端を持ち、`Func.body` の `params=[]`・`results=Func.results`・
     `value_param_count=0`・`value_result_count=Func.results.length()`・`param_values=[]`
     （§4.1 の関数本体例外）。
-14. `mutable_locals` は昇順・一意。関数本体以外の領域で
+17. `mutable_locals` は昇順・一意。関数本体以外の領域で
     `params.length() == value_param_count + mutable_locals.length()`、
     `results.length() == value_result_count + mutable_locals.length()`、
     状態部分の型列が `mutable_locals` の型と一致する。関数本体には状態 arity 検査を適用しない。
-15. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意で、
+18. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意で、
     定義する領域は 1 つ。
-16. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`BranchTarget::Function` も状態部分を運び、関数終了時に破棄する。`Return` は状態を運ばない）。
+19. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`BranchTarget::Function` も状態部分を運び、関数終了時に破棄する。`Return` は状態を運ばない）。
 
 ### 6.2 効果順序検査
 
@@ -430,6 +453,14 @@ func params=[i32, i32] results=[i32] locals=[]
 
 - `region` 行は深さ +1 のインデントで、`params`/`results` は「型 : 値 ID」を並べる
   （関数本体領域は `label=fn`）。
+- Phase 2a の行形式:
+  `  init l<idx> -> v<out> : <ty>` /
+  `  op pos=<n> local.get l<idx> -> v<out> : <ty>` /
+  `  op pos=<n> local.set l<idx> v<val>` /
+  `  op pos=<n> local.tee l<idx> v<val> -> v<out>` /
+  `  op pos=<n> select v<cond>, v<a>, v<b> -> v<out> : <ty>` /
+  `  op pos=<n> drop v<val>`。
+  除算は平坦 Bin 行（`  v<out> = i32.div_s v<a>, v<b> : i32`）で描画する。
 - 構造 op の行形式:
   `  op pos=N block entry=[v..] out=[v..]` / `  op pos=N loop entry=[v..] out=[v..]` /
   `  op pos=N if v<cond> entry=[v..] then=region#K else=region#M out=[v..]` /
@@ -536,6 +567,21 @@ pub fn transpile_with_ssa(
   Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セルの基準を動かさない）。オラクル核の共有化（`tools/diff_oracle`）は Phase 2 以降の独立 PR。
 - 生成フォーマット契約: `funcs.mbt` の関数シグネチャは 1 行の `pub fn f_<digits>(<params>) -> <ret> {` を維持する（`tools/common/codegen.mbt` の `parse_chunk_funcs` が生成物を再パースするため）。
 - 合格条件: `moon test --target all`、`moon check --deny-warn`、eval order 回帰、roundtrip smoke が既存と同結果。SSA strict で最小関数が全セル成功。Verifier 負例が期待通り失敗。IR dump golden 一致。フォールバック理由・演算別件数が統計に出る。`tools/ssa_e2e` の e2e が全セル成功し、`--self-check` で検査の有効性を確認する。
+
+### 12.1 Phase 2a（mutable local / select / drop / 除算）
+
+- 対象命令: `local.get`（全 local。不変非パラメータはゼロ値参照）, `local.set`, `local.tee`,
+  `select`, `drop`, `i32.div_s/u`, `i64.div_s/u`（トラップ含む）。`if`/`i64.const` は Phase 2b/4。
+- `internal/ssa`: `Func.local_inits`、`Effect.writes_local`、`LocalGet/Set/Tee/Select`、`BinOp::I32Div*/*I64Div*`、
+  状態写像データフローの Verifier、dump 行。エラーコード `E_SSA_LOCAL_INDEX` / `E_SSA_LOCAL_STATE` /
+  `E_SSA_LOCAL_TYPE` / `E_SSA_SELECT_TYPE` / `E_SSA_INIT`。
+- `internal/moon_ast`: `LetMut`/`Assign`/`Call`/`If`（式）、`MBinOp::Ne`。`internal/moon_backend`: 可変 local を
+  `let mut l_<idx>` で宣言、LocalSet/Tee は代入、Select は `if cond != 0 {...} else {...}`、Div は `@rt.i32_div_*` 呼び出し、
+  Drop は no-op（純粋値の let は DCE、トラップする定義は残す）。
+- Root 適格性: 可変 local 拒否を撤廃。**宣言 local の型は i32/i64 のみ**（lower の対応型。未使用でも型で拒否）。
+- テスト: internal/ssa 98、moon_ast 16、moon_backend 32、root SSA 50、e2e 17 cases/99 cells/self-check 33。
+- 送り: 値を返す `if`（Phase 2b）、ホスト副作用（Phase 7）、MIN/-1 trap の e2e 比較（Runtime の trap 文言が
+  `div_s` で同一のため、e2e はゼロ除算のみ。MIN/-1 は生成 rt のガード存在を assert）。
 
 ## 13. 未決事項
 

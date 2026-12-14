@@ -97,6 +97,18 @@ jobs:
         run: |
           moon run --target native tools/ssa_e2e -- --oracle engine --self-check
 
+      - name: SSA CLI exit-code matrix (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          moon run cmd/main --target native -- --help > /dev/null
+          moon run cmd/main --target native -- --unknown-option > /dev/null 2>&1
+          if moon run cmd/main --target native -- --ssa=on --unknown-option > /dev/null 2>&1; then
+            echo "error: --ssa=on + unknown option must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=on --no-opt > /dev/null 2>&1; then
+            echo "error: --ssa=on + --no-opt must fail"; exit 1
+          fi
+
       - name: eval order & trap regression (js + native + wasm)
         if: runner.os == 'Linux'
         run: |

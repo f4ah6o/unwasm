@@ -12,6 +12,9 @@ pub(all) enum MType {
   Float
   Double
   Tuple(Array[MType])
+  // 参照型（table 要素・将来の参照 lower 用。Phase 2a の lower は生成しない）。
+  // 描画は MoonBit の `Ref[T]` 表記に合わせる。
+  Ref(MType)
 }
 
 ///|
@@ -31,38 +34,54 @@ pub(all) enum MLit {
 
 ///|
 /// 二項演算子。優先順位は `bin_prec` を唯一の情報源とする。
+/// `Ne` は Select の条件（i32 を Bool へ変換する `x != 0`）のために追加した
+/// （設計 §7.2 の `MBinOp` は演算子を列挙しない。比較演算はプリミティブな
+/// MoonBit 演算子として 1 段低い優先順位で描画する）。
 pub(all) enum MBinOp {
   Add
   Mul
   Sub
+  Ne
 }
 
 ///|
 /// 式。演算は構造化ノードのみで表現する（`Raw(String)` 等の文字列式は禁止）。
 ///
 /// Phase 1 で Pretty Printer が描画するのは `Lit` / `Var` / `Bin` / `Abort` だけ。
-/// `Call` 以降は Phase 2 以降で使う variant を「型のみ先行定義」したもので、
-/// Phase 1 の Printer は到達したら明示的に abort する（黙って別表現にしない）。
+/// Phase 2a で `Call`（除算 Runtime ヘルパ）と `If`（値返し if。Select）を実装した。
+/// `MethodCall` 以降は Phase 2b 以降の予約で、Printer は到達したら明示的に
+/// abort する（黙って別表現にしない）。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
   Bin(MBinOp, MExpr, MExpr)
   Abort(MExpr)
-  // 以下は Phase 2 以降の予約（型のみ先行定義。Printer 未実装）。
   Call(MExpr, Array[MExpr]) // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数）
-  MethodCall(MExpr, String, Array[MExpr]) // レシーバ, メソッド名, 引数
   If(MExpr, MExpr, MExpr) // 値返し if: 条件, then, else
+  // 以下は Phase 2b 以降の予約（型のみ先行定義。Printer 未実装）。
+  MethodCall(MExpr, String, Array[MExpr]) // レシーバ, メソッド名, 引数
   Tuple(Array[MExpr])
   Field(MExpr, String)
   Index(MExpr, MExpr)
 }
 
 ///|
+/// `let mut` 用の束縛（契約 §7.2）。1 つの文に複数の束縛を持てる。
+/// `ty` は生成コードの型注釈、`expr` は初期化式（リテラル・変数・呼び出し等）。
+pub(all) struct MBind {
+  name : String
+  ty : MType
+  expr : MExpr
+}
+
+///|
 /// 文。Phase 1 は平坦な let 列 + 終端のみ。
-/// `LetMut` / `Assign` / `If` / `While` / `LabeledWhile` / `LabeledBlock` は
-/// Phase 2 以降（状態・分岐 lower）で追加する。
+/// Phase 2a で `LetMut`（可変 local の宣言）と `Assign`（local.set / local.tee）を
+/// 追加した。文 `If` / `While` / `LabeledWhile` / `LabeledBlock` は Phase 2b 以降。
 pub(all) enum MStmt {
   Let(String, MExpr)
+  LetMut(Array[MBind])
+  Assign(MExpr, MExpr) // 代入先（変数・Index）, 値
   Expr(MExpr)
   Return(MExpr?)
 }
@@ -89,6 +108,7 @@ fn mtype_str(ty : MType) -> String {
     Int64 => "Int64"
     Float => "Float"
     Double => "Double"
+    Ref(inner) => "Ref[" + mtype_str(inner) + "]"
     Tuple(items) => {
       let sb = StringBuilder()
       sb.write_char('(')
@@ -136,12 +156,13 @@ fn lit_str(lit : MLit) -> String {
 
 ///|
 /// 二項演算の優先順位（大きいほど強く結合）。
-/// 加減（Add/Sub）= 2、乗算（Mul）= 3。
+/// 不等号（Ne）= 1、加減（Add/Sub）= 2、乗算（Mul）= 3。
 /// 比較・除算等を追加するときはこの表だけを更新する。
 fn bin_prec(op : MBinOp) -> Int32 {
   match op {
     Mul => 3
     Add | Sub => 2
+    Ne => 1
   }
 }
 
@@ -151,6 +172,7 @@ fn bin_str(op : MBinOp) -> String {
     Add => "+"
     Mul => "*"
     Sub => "-"
+    Ne => "!="
   }
 }
 
@@ -192,18 +214,47 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
         body
       }
     }
-    // Phase 2 以降の予約 variant。Printer 未実装のまま出力すると誤った
+    // 自由関数呼び出し（`@rt.i32_div_s(a, b)` 等）。callee は識別子パス
+    // （`Var("@rt.i32_div_s")`）を渡す。演算文字列の組み立ては行わない。
+    // 呼び出しは原子的な式として描画し、外側の括弧は付けない。
+    Call(callee, args) => {
+      let sb = StringBuilder()
+      sb.write_string(expr_str(callee, 4, false))
+      sb.write_char('(')
+      for i, arg in args {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_string(expr_str(arg, 0, false))
+      }
+      sb.write_char(')')
+      sb.to_string()
+    }
+    // 値返し if。文脈（二項演算のオペランド等）では保守的に括弧で包む。
+    If(cond, then_expr, else_expr) => {
+      let body = "if " +
+        expr_str(cond, 0, false) +
+        " { " +
+        expr_str(then_expr, 0, false) +
+        " } else { " +
+        expr_str(else_expr, 0, false) +
+        " }"
+      if parent_prec > 0 {
+        "(" + body + ")"
+      } else {
+        body
+      }
+    }
+    // Phase 2b 以降の予約 variant。Printer 未実装のまま出力すると誤った
     // 文字列を生成してしまうため、明示的に失敗させる（契約 §1.5/§1.6）。
-    Call(_, _) =>
-      abort("moon_ast: Call is not supported by the phase 1 printer")
     MethodCall(_, _, _) =>
-      abort("moon_ast: MethodCall is not supported by the phase 1 printer")
-    If(_, _, _) => abort("moon_ast: If is not supported by the phase 1 printer")
-    Tuple(_) => abort("moon_ast: Tuple is not supported by the phase 1 printer")
+      abort("moon_ast: MethodCall is not supported by the phase 2a printer")
+    Tuple(_) =>
+      abort("moon_ast: Tuple is not supported by the phase 2a printer")
     Field(_, _) =>
-      abort("moon_ast: Field is not supported by the phase 1 printer")
+      abort("moon_ast: Field is not supported by the phase 2a printer")
     Index(_, _) =>
-      abort("moon_ast: Index is not supported by the phase 1 printer")
+      abort("moon_ast: Index is not supported by the phase 2a printer")
   }
 }
 
@@ -224,6 +275,25 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
     Let(name, expr) =>
       sb.write_string(
         pad + "let " + name + " = " + expr_str(expr, 0, false) + "\n",
+      )
+    // 可変 bind: 1 bind = 1 行（`let mut <name> : <T> = <expr>`）。
+    // 空配列は何も出さない（決定論的）。
+    LetMut(binds) =>
+      for b in binds {
+        sb.write_string(
+          pad +
+          "let mut " +
+          b.name +
+          " : " +
+          mtype_str(b.ty) +
+          " = " +
+          expr_str(b.expr, 0, false) +
+          "\n",
+        )
+      }
+    Assign(lhs, rhs) =>
+      sb.write_string(
+        pad + expr_str(lhs, 0, false) + " = " + expr_str(rhs, 0, false) + "\n",
       )
     Expr(expr) => sb.write_string(pad + expr_str(expr, 0, false) + "\n")
     Return(None) => sb.write_string(pad + "return\n")

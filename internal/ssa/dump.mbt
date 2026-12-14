@@ -61,6 +61,10 @@ fn dump_bin(op : BinOp) -> String {
   match op {
     I32Add => "i32.add"
     I32Mul => "i32.mul"
+    I32DivS => "i32.div_s"
+    I32DivU => "i32.div_u"
+    I64DivS => "i64.div_s"
+    I64DivU => "i64.div_u"
   }
 }
 
@@ -174,12 +178,14 @@ fn DumpState::indent(self : DumpState, depth : Int32) -> Unit {
 ///|
 fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
   match op.kind {
-    Const(lit, out) => {
-      self.indent(depth)
-      self.sb.write_string("\{dump_value(out)} = const \{dump_lit(lit)} : ")
-      self.sb.write_string(dump_type(self.f.values[out.index]))
-      self.sb.write_char('\n')
-    }
+    Const(lit, out) =>
+      // 合成ゼロ初期化（pos<0）は `init` 行として dump(f) が先に描画する。
+      if op.pos >= 0 {
+        self.indent(depth)
+        self.sb.write_string("\{dump_value(out)} = const \{dump_lit(lit)} : ")
+        self.sb.write_string(dump_type(self.f.values[out.index]))
+        self.sb.write_char('\n')
+      }
     Bin(binop, lhs, rhs, out) => {
       self.indent(depth)
       self.sb.write_string(
@@ -187,6 +193,30 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
+    }
+    LocalGet(idx, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} local.get l\{idx} -> \{dump_value(out)} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    LocalSet(idx, v) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} local.set l\{idx} \{dump_value(v)}\n",
+      )
+    }
+    LocalTee(idx, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} local.tee l\{idx} \{dump_value(v)} -> \{dump_value(out)}\n",
+      )
+    }
+    Select(cond, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} select \{dump_value(cond)}, \{dump_value(a)}, \{dump_value(b)} -> \{dump_value(out)} : \{dump_type(self.f.values[out.index])}\n",
+      )
     }
     Drop(v) => {
       self.indent(depth)
@@ -274,6 +304,14 @@ pub fn dump(f : Func) -> String {
   sb.write_string("]\n")
   for i, ty in f.params {
     sb.write_string("  v\{i}: param : \{dump_type(ty)}\n")
+  }
+  // 合成ゼロ初期化（可変・不変非パラメータ local）。pos は表示しない。
+  for pair in f.local_inits {
+    let idx = pair.0
+    let out = pair.1
+    sb.write_string("  init l\{idx} -> \{dump_value(out)} : ")
+    sb.write_string(dump_type(f.values[out.index]))
+    sb.write_char('\n')
   }
   let state = { f, sb, }
   state.ops(f.body.ops, 1)
