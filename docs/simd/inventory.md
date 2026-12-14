@@ -1,0 +1,577 @@
+# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
+
+> **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
+> 表の実装状態はすべて「未実装」であり、wasm2moon が対応済みの SIMD 命令は **0 件**である。
+> 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
+
+- 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
+- 対象外: Relaxed SIMD（subopcode `0x100`–`0x113`）、通常スカラーコードの自動ベクトル化、
+  atomic（Phase 8 の 67 件とは別集計）
+- 基準ツリー: `feat/simd` / base **`c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b`**（Phase 4 マージ後の main）。旧 base `99918fc` の実測は historical。
+- 作成日: 2026-12-14（Asia/Tokyo）
+- 仕様版: WebAssembly/spec tag `wg-2.0` = `fffc6e12fa454e475455a7b58d3b5dc343980c10`（2025-08-28）
+- 機械可読表: `docs/simd/inventory.tsv` / 生成: `tools/simd_spec/gen_inventory.py` /
+  検査: `tools/simd_spec/check_table.py`
+
+## 1. 固定した版と取得方法
+
+| 対象 | 固定した版 | SHA / 識別子 | 取得方法 |
+|---|---|---|---|
+| WebAssembly 仕様（固定幅 SIMD を含む） | spec tag `wg-2.0` | `fffc6e12fa454e475455a7b58d3b5dc343980c10` | GitHub `WebAssembly/spec` を tag 指定で取得 |
+| 公式 spec tests | 同 tag の `test/core/simd/` 58 ファイル | 各ファイルの git blob SHA をタグと照合（58/58 一致） | raw.githubusercontent.com から取得し `spec_test_manifest.tsv` に SHA-256 を記録 |
+| SIMD binary encoding の一次資料 | `WebAssembly/simd` 最終 commit | `a78b98a6899c9e91a13095e560767af6e99d98fd`（2021-11-16） | `proposals/simd/BinarySIMD.md` |
+| 仕様の実装側の裏取り | spec `interpreter/binary/decode.ml` | 上記 tag 内 | 0xFD 節の集合一致を確認 |
+| wast2json（既存 CI と同じ） | wabt `1.0.42` | release archive `SHA-256 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131` | GitHub release |
+| 参照実行系（第1候補） | Node.js `v26.15.0`（V8） | 環境実測。S6 で CI 側も固定する | 既存 `tools/roundtrip` の engine オラクル |
+| 参照実行系（第2候補） | Wasmtime | **未固定（未取得）** | S6 で公式 release の版と SHA-256 を固定する。S0 では使わない |
+| 既存 wasm5 オラクル | commit `1be897d99a4f71c0027eb809883bcf6182076dae`（v0.1.1） | **SIMD 対応は未確認** | SIMD の参照系には使わない（S6 で確認） |
+| MoonBit | `moon 0.1.20261207 (454d7df) / moonc v1.0.0-rc2+ca74ebe6d` | 環境実測 | V128 / core/simd の API 確認（`constraints.md`） |
+
+- 仕様文書（W3C）: [WebAssembly Core Specification 2.0](https://www.w3.org/TR/wasm-core-2/)
+  （2026-12-14 時点で **W3C Candidate Recommendation Draft**、2026-12-11 付）。
+- spec の `main`（`c92c47aa986f7e88a1bf355a17aaeeaa401f23ca`）は Relaxed SIMD を含むため、**固定幅 SIMD の対象版には使わない**。
+  `wg-2.0` の `decode.ml` には `0x100` 以降の relaxed opcode が存在しないことを確認済み。
+
+## 2. 現状の再確認（実測、base c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b。probe は HEAD と base の ancestor 関係を assert し、出力を `docs/simd/evidence/current_state.txt` に保存）
+
+過去の棚卸し（`docs/ssa/inventory.md` Q1）の「V128 値型のみ読み取り可能・0xFD は拒否」は
+**現在も事実として成立**している。以下は 2026-12-14 に本 worktree で再実行した結果である。
+
+実行（リポジトリルート。出力は `docs/simd/evidence/current_state.txt` にコミットされる）:
+
+```bash
+export PATH="$HOME/.moon/bin:$PATH"
+bash tools/simd_spec/probe_current_state.sh
+```
+
+probe は `BASE_SHA=c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b` が HEAD の ancestor であることを assert した上で以下を出力する。
+
+```text
+$ git merge-base --is-ancestor c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b HEAD && echo "base-ok: c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b (ancestor)"
+
+$ grep -n '0xFD' decoder.mbt            # 0 件（exit 1）
+$ grep -n '0xFC\|0xFE' decoder.mbt
+474:      0xFC => {
+517:      0xFE => {
+# 0xFC / 0xFE は read_u32()（符号なし LEB128）で sub-opcode を読む。
+# 0xFD の分岐は存在せず、外側の `_ => raise DecodeError(...)` に落ちる（decoder.mbt:601）。
+
+$ python3 - <<'EOF'  （V128 と Instr variant の確認）
+ast.mbt:8   V128
+decoder.mbt:175   0x7B => V128
+Instr variants: 265 / SIMD・V128・Lane variant: 0
+EOF
+```
+
+`tools/simd_spec/probe_current_state.sh`（最小 Wasm を生成して実 CLI に通す）:
+
+```text
+
+```
+
+再現コマンド:
+
+```bash
+export PATH="$HOME/.moon/bin:$PATH"
+tools/simd_spec/probe_current_state.sh
+```
+
+- **V128 値型**: 関数型 `(v128) -> (v128)` のモジュールは `Decoded:` まで到達する（読み取り可能）。
+- **0xFD 命令**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否される。
+  （メッセージの `0x253` は opcode 253 = 0xFD を 10 進 Int として保持した値の表示。）
+  0xFD は prefix の段階で拒否され、subopcode の LEB128 は読まれない。
+- **LEB128 経路**: 符号なし LEB128 の読み取りは `Reader::read_u32`（decoder.mbt:37）。
+  `read_memarg`（decoder.mbt:223）も align/offset をそれぞれ `read_u32` で読む。
+  S1 では `0xFD` の分岐を追加し、この `read_u32` で subopcode を読む。
+- **対照実験**: 同じモジュール形状で `i32.const; drop` は `Decoded:` になる。したがって上の拒否は
+  セクション不整合による偽陽性ではない。
+- **CLI の終了コード**: Legacy の CLI は decode エラーでも exit 0（design §15-3）である。
+  上の PASS 判定は終了コードではなくメッセージで行っている。
+- `Instr` enum は 265 variant で SIMD variant を持たない。`instr_mnemonic.mbt` の mnemonic 表も 265 件。
+
+**過去の調査結果（事実）と今後の実装方針（計画）の区別**:
+- 事実: V128 値型は decode 可能。0xFD 命令は decode 不能。SSA の `SType::V128` はあるが
+  op/constant/lower は未対応。Legacy emitter は V128 を `Int` に写像しており、SIMD 値の正しい表現ではない。
+- 計画: 0xFD を decoder に追加し、S1 の 3 命令から SSA strict 経路で実装する（§6）。
+  S0 の時点で「対応済み」の命令は 0 件である。
+
+## 3. 表の生成方法と機械検査
+
+- 正となる opcode 集合は `tools/simd_spec/upstream_simd_opcodes.tsv`（236 行）。
+  `BinarySIMD.md` の表から命令名・subopcode・即値を抽出し、spec `wg-2.0` の
+  `interpreter/binary/decode.ml` の 0xFD 節から抽出した集合と **完全一致**することを確認した。
+  - `BinarySIMD.md` SHA-256: `4893054033ab64fe88d9595f9ff438a1c9ff14b68697a04bb9445e9bf6d73cb0`
+  - `wg-2.0` `interpreter/binary/decode.ml` SHA-256: `9773379d95e2fe6817ab2362b24023493c3909ec53647c7ce439caf67ccd11a7`
+- subopcode は **`0xFD` の直後に置かれる符号なし LEB128** として扱う。1 バイト固定ではない。
+  表の `subopcode` 列は `0x00`–`0xFF` の値、`leb128_bytes` 列は実際のバイト列である
+  （`0x80` 以上は 2 バイト。例: `0x80` → `0x80 0x01`）。
+- 公式 spec tests のファイル一覧・SHA-256 は `tools/simd_spec/spec_test_manifest.tsv`。
+  58 ファイルすべてで git blob SHA が固定 tag の GitHub API 応答と一致した。
+- 各命令がどの spec test ファイルに現れるかは `tools/simd_spec/upstream_simd_tests.tsv`
+  （mnemonic のテキスト出現に基づく機械的な対応。ケース ID ではない）。
+- MoonBit API との対応は `tools/simd_spec/moonbit_api.tsv`。これは **MoonBit のライブラリに
+  相当 API がある**ことの記録であり、wasm2moon の実装状況ではない。
+- 検査: `python3 tools/simd_spec/check_table.py`。総数・重複・欠落・LEB128・即値・
+  TSV と Markdown の一致を検査する。
+
+### 3.1 検査結果（2026-12-14 実測）
+
+```text
+$ python3 tools/simd_spec/check_table.py
+S0 SIMD inventory check
+  total commands          : 236
+  duplicate mnemonics     : 0
+  duplicate subopcodes    : 0
+  missing vs upstream     : 0
+  extra vs upstream       : 0
+  unused subopcode holes  : 20
+  LEB128 1-byte / 2-byte  : 128 / 108
+  memory-effect commands  : 22
+  status columns          : all 未実装 (5 columns x 236)
+  spec tests              : 58 files, 24281 assert_return / 54 assert_trap
+  markdown rows           : 236 (row-for-row match)
+RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
+```
+
+検査器の負例（有効性確認）:
+
+- 1 行削除 → `FAIL: expected 236 rows, got 235`（exit 1）
+- 1 行複製 → `FAIL: duplicate mnemonic`（exit 1）
+- Markdown の状態を `対応済み` に改変 → `FAIL: markdown drift for v128.const`（exit 1）
+
+## 4. 集計
+
+- **命令総数: 236**（subopcode `0x00`–`0xFF` のうち、仕様で未使用の
+  20 スロットを除く）
+- 未使用 subopcode 20 件: 0x9a, 0xa2, 0xa5, 0xa6, 0xaf, 0xb0, 0xb2, 0xb3, 0xb4, 0xbb, 0xc2, 0xc5, 0xc6, 0xcf, 0xd0, 0xd2, 0xd3, 0xd4, 0xe2, 0xee
+- LEB128 長: 1 バイト 128 件 / 2 バイト 108 件
+- メモリ効果を持つ命令: 22 件（load 17 / store 5）
+- lane index 即値を持つ命令: 23 件（extract/replace 14、load/store lane 8、
+  shuffle 1 は 16 個の lane index）
+- 実装状態: decode / 検証 / SSA / scalar / native の全列が **未実装（236 件）**
+- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
+
+### 4.1 分類内訳
+
+| 分類 | 件数 |
+|---|---:|
+| メモリ load | 13 |
+| メモリ load lane | 4 |
+| メモリ store | 1 |
+| メモリ store lane | 4 |
+| v128.const | 1 |
+| lane 操作 | 22 |
+| v128 論理 | 6 |
+| bool/bitmask | 9 |
+| 整数比較 | 36 |
+| 浮動小数点比較 | 12 |
+| 整数算術 | 11 |
+| 整数飽和加減 | 8 |
+| 整数 min/max | 12 |
+| 丸め平均 | 2 |
+| 整数 abs/neg | 8 |
+| popcnt | 1 |
+| Q15 | 1 |
+| dot | 1 |
+| narrow | 4 |
+| extend | 12 |
+| extmul | 12 |
+| extadd_pairwise | 4 |
+| シフト | 12 |
+| 浮動小数点算術 | 8 |
+| sqrt | 2 |
+| 浮動小数点丸め | 8 |
+| 浮動小数点 min/max/pmin/pmax | 8 |
+| 浮動小数点 abs/neg | 4 |
+| 変換 | 10 |
+
+### 4.2 即値の形
+
+| immediate_kind | 件数 |
+|---|---:|
+| bytes16 | 1 |
+| lane16 | 3 |
+| lane2 | 4 |
+| lane4 | 4 |
+| lane8 | 3 |
+| memarg | 14 |
+| memarg_lane16 | 2 |
+| memarg_lane2 | 2 |
+| memarg_lane4 | 2 |
+| memarg_lane8 | 2 |
+| none | 198 |
+| shuffle16 | 1 |
+
+### 4.3 公式 spec tests の規模（wg-2.0、58 ファイル）
+
+| 種別 | 件数 |
+|---|---:|
+| assert_return | 24281 |
+| assert_trap | 54 |
+| assert_invalid | 669 |
+| assert_malformed | 510 |
+
+注意: `assert_invalid` / `assert_malformed` は validation / decode の負例であり、
+現在の wasm2moon には Wasm validation 層がない（`docs/ssa/inventory.md` Q16）。
+S6 では assert_return / assert_trap と、invalid/malformed を別集計する。
+
+## 5. 命令表
+
+凡例:
+- `subopcode` は `0xFD` の後の符号なし LEB128 値。2 バイトになる値は括弧内に実バイトを併記。
+- `memarg` は `align:u32`（LEB128）と `offset:u32`（LEB128）の 2 フィールド。
+  lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
+- 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
+- `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。S0 では全て未実装。
+- `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
+
+| # | 命令 | subopcode (LEB128) | 即値 | 入力型 | 出力型 | メモリ効果 | trap | decode | 検証 | SSA | scalar | native | テストID | 分類 | 仕様テスト |
+|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---:|
+| 1 | `v128.load` | 0x00 | memarg (align, offset) | i32 | v128 | 読 16B | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x00 (未作成) | メモリ load | 13 |
+| 2 | `v128.load8x8_s` | 0x01 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x01 (未作成) | メモリ load | 2 |
+| 3 | `v128.load8x8_u` | 0x02 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x02 (未作成) | メモリ load | 2 |
+| 4 | `v128.load16x4_s` | 0x03 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x03 (未作成) | メモリ load | 2 |
+| 5 | `v128.load16x4_u` | 0x04 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x04 (未作成) | メモリ load | 2 |
+| 6 | `v128.load32x2_s` | 0x05 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x05 (未作成) | メモリ load | 2 |
+| 7 | `v128.load32x2_u` | 0x06 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x06 (未作成) | メモリ load | 2 |
+| 8 | `v128.load8_splat` | 0x07 | memarg (align, offset) | i32 | v128 | 読 1B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x07 (未作成) | メモリ load | 2 |
+| 9 | `v128.load16_splat` | 0x08 | memarg (align, offset) | i32 | v128 | 読 2B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x08 (未作成) | メモリ load | 2 |
+| 10 | `v128.load32_splat` | 0x09 | memarg (align, offset) | i32 | v128 | 読 4B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x09 (未作成) | メモリ load | 2 |
+| 11 | `v128.load64_splat` | 0x0a | memarg (align, offset) | i32 | v128 | 読 8B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0a (未作成) | メモリ load | 2 |
+| 12 | `v128.store` | 0x0b | memarg (align, offset) | i32, v128 | - | 書 16B | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0b (未作成) | メモリ store | 9 |
+| 13 | `v128.const` | 0x0c | 16 バイト | - | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0c (未作成) | v128.const | 58 |
+| 14 | `i8x16.shuffle` | 0x0d | 16× lane index 0..31 | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0d (未作成) | lane 操作 | 1 |
+| 15 | `i8x16.swizzle` | 0x0e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0e (未作成) | lane 操作 | 3 |
+| 16 | `i8x16.splat` | 0x0f | なし | i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0f (未作成) | lane 操作 | 2 |
+| 17 | `i16x8.splat` | 0x10 | なし | i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x10 (未作成) | lane 操作 | 2 |
+| 18 | `i32x4.splat` | 0x11 | なし | i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x11 (未作成) | lane 操作 | 2 |
+| 19 | `i64x2.splat` | 0x12 | なし | i64 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x12 (未作成) | lane 操作 | 2 |
+| 20 | `f32x4.splat` | 0x13 | なし | f32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x13 (未作成) | lane 操作 | 2 |
+| 21 | `f64x2.splat` | 0x14 | なし | f64 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x14 (未作成) | lane 操作 | 2 |
+| 22 | `i8x16.extract_lane_s` | 0x15 | lane 0..15 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x15 (未作成) | lane 操作 | 5 |
+| 23 | `i8x16.extract_lane_u` | 0x16 | lane 0..15 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x16 (未作成) | lane 操作 | 1 |
+| 24 | `i8x16.replace_lane` | 0x17 | lane 0..15 | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x17 (未作成) | lane 操作 | 1 |
+| 25 | `i16x8.extract_lane_s` | 0x18 | lane 0..7 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x18 (未作成) | lane 操作 | 2 |
+| 26 | `i16x8.extract_lane_u` | 0x19 | lane 0..7 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x19 (未作成) | lane 操作 | 1 |
+| 27 | `i16x8.replace_lane` | 0x1a | lane 0..7 | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1a (未作成) | lane 操作 | 1 |
+| 28 | `i32x4.extract_lane` | 0x1b | lane 0..3 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1b (未作成) | lane 操作 | 3 |
+| 29 | `i32x4.replace_lane` | 0x1c | lane 0..3 | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1c (未作成) | lane 操作 | 1 |
+| 30 | `i64x2.extract_lane` | 0x1d | lane 0..1 | v128 | i64 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1d (未作成) | lane 操作 | 3 |
+| 31 | `i64x2.replace_lane` | 0x1e | lane 0..1 | v128, i64 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1e (未作成) | lane 操作 | 1 |
+| 32 | `f32x4.extract_lane` | 0x1f | lane 0..3 | v128 | f32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1f (未作成) | lane 操作 | 2 |
+| 33 | `f32x4.replace_lane` | 0x20 | lane 0..3 | v128, f32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x20 (未作成) | lane 操作 | 1 |
+| 34 | `f64x2.extract_lane` | 0x21 | lane 0..1 | v128 | f64 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x21 (未作成) | lane 操作 | 2 |
+| 35 | `f64x2.replace_lane` | 0x22 | lane 0..1 | v128, f64 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x22 (未作成) | lane 操作 | 1 |
+| 36 | `i8x16.eq` | 0x23 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x23 (未作成) | 整数比較 | 3 |
+| 37 | `i8x16.ne` | 0x24 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x24 (未作成) | 整数比較 | 1 |
+| 38 | `i8x16.lt_s` | 0x25 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x25 (未作成) | 整数比較 | 1 |
+| 39 | `i8x16.lt_u` | 0x26 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x26 (未作成) | 整数比較 | 1 |
+| 40 | `i8x16.gt_s` | 0x27 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x27 (未作成) | 整数比較 | 1 |
+| 41 | `i8x16.gt_u` | 0x28 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x28 (未作成) | 整数比較 | 1 |
+| 42 | `i8x16.le_s` | 0x29 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x29 (未作成) | 整数比較 | 1 |
+| 43 | `i8x16.le_u` | 0x2a | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2a (未作成) | 整数比較 | 1 |
+| 44 | `i8x16.ge_s` | 0x2b | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2b (未作成) | 整数比較 | 1 |
+| 45 | `i8x16.ge_u` | 0x2c | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2c (未作成) | 整数比較 | 1 |
+| 46 | `i16x8.eq` | 0x2d | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2d (未作成) | 整数比較 | 2 |
+| 47 | `i16x8.ne` | 0x2e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2e (未作成) | 整数比較 | 1 |
+| 48 | `i16x8.lt_s` | 0x2f | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x2f (未作成) | 整数比較 | 1 |
+| 49 | `i16x8.lt_u` | 0x30 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x30 (未作成) | 整数比較 | 1 |
+| 50 | `i16x8.gt_s` | 0x31 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x31 (未作成) | 整数比較 | 1 |
+| 51 | `i16x8.gt_u` | 0x32 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x32 (未作成) | 整数比較 | 1 |
+| 52 | `i16x8.le_s` | 0x33 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x33 (未作成) | 整数比較 | 1 |
+| 53 | `i16x8.le_u` | 0x34 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x34 (未作成) | 整数比較 | 1 |
+| 54 | `i16x8.ge_s` | 0x35 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x35 (未作成) | 整数比較 | 1 |
+| 55 | `i16x8.ge_u` | 0x36 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x36 (未作成) | 整数比較 | 1 |
+| 56 | `i32x4.eq` | 0x37 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x37 (未作成) | 整数比較 | 2 |
+| 57 | `i32x4.ne` | 0x38 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x38 (未作成) | 整数比較 | 1 |
+| 58 | `i32x4.lt_s` | 0x39 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x39 (未作成) | 整数比較 | 1 |
+| 59 | `i32x4.lt_u` | 0x3a | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3a (未作成) | 整数比較 | 1 |
+| 60 | `i32x4.gt_s` | 0x3b | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3b (未作成) | 整数比較 | 1 |
+| 61 | `i32x4.gt_u` | 0x3c | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3c (未作成) | 整数比較 | 1 |
+| 62 | `i32x4.le_s` | 0x3d | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3d (未作成) | 整数比較 | 1 |
+| 63 | `i32x4.le_u` | 0x3e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3e (未作成) | 整数比較 | 1 |
+| 64 | `i32x4.ge_s` | 0x3f | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x3f (未作成) | 整数比較 | 1 |
+| 65 | `i32x4.ge_u` | 0x40 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x40 (未作成) | 整数比較 | 1 |
+| 66 | `f32x4.eq` | 0x41 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x41 (未作成) | 浮動小数点比較 | 2 |
+| 67 | `f32x4.ne` | 0x42 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x42 (未作成) | 浮動小数点比較 | 1 |
+| 68 | `f32x4.lt` | 0x43 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x43 (未作成) | 浮動小数点比較 | 1 |
+| 69 | `f32x4.gt` | 0x44 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x44 (未作成) | 浮動小数点比較 | 1 |
+| 70 | `f32x4.le` | 0x45 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x45 (未作成) | 浮動小数点比較 | 1 |
+| 71 | `f32x4.ge` | 0x46 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x46 (未作成) | 浮動小数点比較 | 1 |
+| 72 | `f64x2.eq` | 0x47 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x47 (未作成) | 浮動小数点比較 | 2 |
+| 73 | `f64x2.ne` | 0x48 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x48 (未作成) | 浮動小数点比較 | 1 |
+| 74 | `f64x2.lt` | 0x49 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x49 (未作成) | 浮動小数点比較 | 1 |
+| 75 | `f64x2.gt` | 0x4a | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4a (未作成) | 浮動小数点比較 | 1 |
+| 76 | `f64x2.le` | 0x4b | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4b (未作成) | 浮動小数点比較 | 1 |
+| 77 | `f64x2.ge` | 0x4c | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4c (未作成) | 浮動小数点比較 | 1 |
+| 78 | `v128.not` | 0x4d | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4d (未作成) | v128 論理 | 3 |
+| 79 | `v128.and` | 0x4e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4e (未作成) | v128 論理 | 3 |
+| 80 | `v128.andnot` | 0x4f | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4f (未作成) | v128 論理 | 1 |
+| 81 | `v128.or` | 0x50 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x50 (未作成) | v128 論理 | 3 |
+| 82 | `v128.xor` | 0x51 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x51 (未作成) | v128 論理 | 3 |
+| 83 | `v128.bitselect` | 0x52 | なし | v128, v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x52 (未作成) | v128 論理 | 3 |
+| 84 | `v128.any_true` | 0x53 | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x53 (未作成) | bool/bitmask | 2 |
+| 85 | `v128.load8_lane` | 0x54 | memarg + lane 0..15 | i32, v128 | v128 | 読 1B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x54 (未作成) | メモリ load lane | 1 |
+| 86 | `v128.load16_lane` | 0x55 | memarg + lane 0..7 | i32, v128 | v128 | 読 2B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x55 (未作成) | メモリ load lane | 1 |
+| 87 | `v128.load32_lane` | 0x56 | memarg + lane 0..3 | i32, v128 | v128 | 読 4B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x56 (未作成) | メモリ load lane | 1 |
+| 88 | `v128.load64_lane` | 0x57 | memarg + lane 0..1 | i32, v128 | v128 | 読 8B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x57 (未作成) | メモリ load lane | 1 |
+| 89 | `v128.store8_lane` | 0x58 | memarg + lane 0..15 | i32, v128 | - | 書 1B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x58 (未作成) | メモリ store lane | 1 |
+| 90 | `v128.store16_lane` | 0x59 | memarg + lane 0..7 | i32, v128 | - | 書 2B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x59 (未作成) | メモリ store lane | 1 |
+| 91 | `v128.store32_lane` | 0x5a | memarg + lane 0..3 | i32, v128 | - | 書 4B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5a (未作成) | メモリ store lane | 1 |
+| 92 | `v128.store64_lane` | 0x5b | memarg + lane 0..1 | i32, v128 | - | 書 8B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5b (未作成) | メモリ store lane | 1 |
+| 93 | `v128.load32_zero` | 0x5c | memarg (align, offset) | i32 | v128 | 読 4B (zero 拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5c (未作成) | メモリ load | 1 |
+| 94 | `v128.load64_zero` | 0x5d | memarg (align, offset) | i32 | v128 | 読 8B (zero 拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5d (未作成) | メモリ load | 1 |
+| 95 | `f32x4.demote_f64x2_zero` | 0x5e | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5e (未作成) | 変換 | 1 |
+| 96 | `f64x2.promote_low_f32x4` | 0x5f | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x5f (未作成) | 変換 | 1 |
+| 97 | `i8x16.abs` | 0x60 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x60 (未作成) | 整数 abs/neg | 1 |
+| 98 | `i8x16.neg` | 0x61 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x61 (未作成) | 整数 abs/neg | 2 |
+| 99 | `i8x16.popcnt` | 0x62 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x62 (未作成) | popcnt | 1 |
+| 100 | `i8x16.all_true` | 0x63 | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x63 (未作成) | bool/bitmask | 4 |
+| 101 | `i8x16.bitmask` | 0x64 | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x64 (未作成) | bool/bitmask | 1 |
+| 102 | `i8x16.narrow_i16x8_s` | 0x65 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x65 (未作成) | narrow | 1 |
+| 103 | `i8x16.narrow_i16x8_u` | 0x66 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x66 (未作成) | narrow | 1 |
+| 104 | `f32x4.ceil` | 0x67 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x67 (未作成) | 浮動小数点丸め | 1 |
+| 105 | `f32x4.floor` | 0x68 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x68 (未作成) | 浮動小数点丸め | 1 |
+| 106 | `f32x4.trunc` | 0x69 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x69 (未作成) | 浮動小数点丸め | 1 |
+| 107 | `f32x4.nearest` | 0x6a | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6a (未作成) | 浮動小数点丸め | 1 |
+| 108 | `i8x16.shl` | 0x6b | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6b (未作成) | シフト | 2 |
+| 109 | `i8x16.shr_s` | 0x6c | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6c (未作成) | シフト | 2 |
+| 110 | `i8x16.shr_u` | 0x6d | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6d (未作成) | シフト | 1 |
+| 111 | `i8x16.add` | 0x6e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6e (未作成) | 整数算術 | 4 |
+| 112 | `i8x16.add_sat_s` | 0x6f | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x6f (未作成) | 整数飽和加減 | 2 |
+| 113 | `i8x16.add_sat_u` | 0x70 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x70 (未作成) | 整数飽和加減 | 1 |
+| 114 | `i8x16.sub` | 0x71 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x71 (未作成) | 整数算術 | 4 |
+| 115 | `i8x16.sub_sat_s` | 0x72 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x72 (未作成) | 整数飽和加減 | 1 |
+| 116 | `i8x16.sub_sat_u` | 0x73 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x73 (未作成) | 整数飽和加減 | 2 |
+| 117 | `f64x2.ceil` | 0x74 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x74 (未作成) | 浮動小数点丸め | 1 |
+| 118 | `f64x2.floor` | 0x75 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x75 (未作成) | 浮動小数点丸め | 1 |
+| 119 | `i8x16.min_s` | 0x76 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x76 (未作成) | 整数 min/max | 1 |
+| 120 | `i8x16.min_u` | 0x77 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x77 (未作成) | 整数 min/max | 1 |
+| 121 | `i8x16.max_s` | 0x78 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x78 (未作成) | 整数 min/max | 1 |
+| 122 | `i8x16.max_u` | 0x79 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x79 (未作成) | 整数 min/max | 1 |
+| 123 | `f64x2.trunc` | 0x7a | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7a (未作成) | 浮動小数点丸め | 1 |
+| 124 | `i8x16.avgr_u` | 0x7b | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7b (未作成) | 丸め平均 | 1 |
+| 125 | `i16x8.extadd_pairwise_i8x16_s` | 0x7c | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7c (未作成) | extadd_pairwise | 1 |
+| 126 | `i16x8.extadd_pairwise_i8x16_u` | 0x7d | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7d (未作成) | extadd_pairwise | 1 |
+| 127 | `i32x4.extadd_pairwise_i16x8_s` | 0x7e | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7e (未作成) | extadd_pairwise | 1 |
+| 128 | `i32x4.extadd_pairwise_i16x8_u` | 0x7f | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7f (未作成) | extadd_pairwise | 1 |
+| 129 | `i16x8.abs` | 0x80 (0x80 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x80 (未作成) | 整数 abs/neg | 1 |
+| 130 | `i16x8.neg` | 0x81 (0x81 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x81 (未作成) | 整数 abs/neg | 2 |
+| 131 | `i16x8.q15mulr_sat_s` | 0x82 (0x82 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x82 (未作成) | Q15 | 1 |
+| 132 | `i16x8.all_true` | 0x83 (0x83 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x83 (未作成) | bool/bitmask | 2 |
+| 133 | `i16x8.bitmask` | 0x84 (0x84 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x84 (未作成) | bool/bitmask | 1 |
+| 134 | `i16x8.narrow_i32x4_s` | 0x85 (0x85 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x85 (未作成) | narrow | 1 |
+| 135 | `i16x8.narrow_i32x4_u` | 0x86 (0x86 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x86 (未作成) | narrow | 1 |
+| 136 | `i16x8.extend_low_i8x16_s` | 0x87 (0x87 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x87 (未作成) | extend | 2 |
+| 137 | `i16x8.extend_high_i8x16_s` | 0x88 (0x88 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x88 (未作成) | extend | 1 |
+| 138 | `i16x8.extend_low_i8x16_u` | 0x89 (0x89 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x89 (未作成) | extend | 2 |
+| 139 | `i16x8.extend_high_i8x16_u` | 0x8a (0x8a 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8a (未作成) | extend | 1 |
+| 140 | `i16x8.shl` | 0x8b (0x8b 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8b (未作成) | シフト | 1 |
+| 141 | `i16x8.shr_s` | 0x8c (0x8c 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8c (未作成) | シフト | 2 |
+| 142 | `i16x8.shr_u` | 0x8d (0x8d 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8d (未作成) | シフト | 1 |
+| 143 | `i16x8.add` | 0x8e (0x8e 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8e (未作成) | 整数算術 | 3 |
+| 144 | `i16x8.add_sat_s` | 0x8f (0x8f 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8f (未作成) | 整数飽和加減 | 2 |
+| 145 | `i16x8.add_sat_u` | 0x90 (0x90 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x90 (未作成) | 整数飽和加減 | 1 |
+| 146 | `i16x8.sub` | 0x91 (0x91 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x91 (未作成) | 整数算術 | 2 |
+| 147 | `i16x8.sub_sat_s` | 0x92 (0x92 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x92 (未作成) | 整数飽和加減 | 1 |
+| 148 | `i16x8.sub_sat_u` | 0x93 (0x93 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x93 (未作成) | 整数飽和加減 | 2 |
+| 149 | `f64x2.nearest` | 0x94 (0x94 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x94 (未作成) | 浮動小数点丸め | 1 |
+| 150 | `i16x8.mul` | 0x95 (0x95 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x95 (未作成) | 整数算術 | 2 |
+| 151 | `i16x8.min_s` | 0x96 (0x96 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x96 (未作成) | 整数 min/max | 1 |
+| 152 | `i16x8.min_u` | 0x97 (0x97 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x97 (未作成) | 整数 min/max | 1 |
+| 153 | `i16x8.max_s` | 0x98 (0x98 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x98 (未作成) | 整数 min/max | 1 |
+| 154 | `i16x8.max_u` | 0x99 (0x99 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x99 (未作成) | 整数 min/max | 1 |
+| 155 | `i16x8.avgr_u` | 0x9b (0x9b 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9b (未作成) | 丸め平均 | 1 |
+| 156 | `i16x8.extmul_low_i8x16_s` | 0x9c (0x9c 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9c (未作成) | extmul | 1 |
+| 157 | `i16x8.extmul_high_i8x16_s` | 0x9d (0x9d 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9d (未作成) | extmul | 1 |
+| 158 | `i16x8.extmul_low_i8x16_u` | 0x9e (0x9e 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9e (未作成) | extmul | 1 |
+| 159 | `i16x8.extmul_high_i8x16_u` | 0x9f (0x9f 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9f (未作成) | extmul | 1 |
+| 160 | `i32x4.abs` | 0xa0 (0xa0 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa0 (未作成) | 整数 abs/neg | 1 |
+| 161 | `i32x4.neg` | 0xa1 (0xa1 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa1 (未作成) | 整数 abs/neg | 1 |
+| 162 | `i32x4.all_true` | 0xa3 (0xa3 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa3 (未作成) | bool/bitmask | 2 |
+| 163 | `i32x4.bitmask` | 0xa4 (0xa4 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa4 (未作成) | bool/bitmask | 1 |
+| 164 | `i32x4.extend_low_i16x8_s` | 0xa7 (0xa7 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa7 (未作成) | extend | 2 |
+| 165 | `i32x4.extend_high_i16x8_s` | 0xa8 (0xa8 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa8 (未作成) | extend | 1 |
+| 166 | `i32x4.extend_low_i16x8_u` | 0xa9 (0xa9 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa9 (未作成) | extend | 2 |
+| 167 | `i32x4.extend_high_i16x8_u` | 0xaa (0xaa 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xaa (未作成) | extend | 1 |
+| 168 | `i32x4.shl` | 0xab (0xab 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xab (未作成) | シフト | 1 |
+| 169 | `i32x4.shr_s` | 0xac (0xac 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xac (未作成) | シフト | 2 |
+| 170 | `i32x4.shr_u` | 0xad (0xad 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xad (未作成) | シフト | 1 |
+| 171 | `i32x4.add` | 0xae (0xae 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xae (未作成) | 整数算術 | 5 |
+| 172 | `i32x4.sub` | 0xb1 (0xb1 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb1 (未作成) | 整数算術 | 3 |
+| 173 | `i32x4.mul` | 0xb5 (0xb5 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb5 (未作成) | 整数算術 | 3 |
+| 174 | `i32x4.min_s` | 0xb6 (0xb6 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb6 (未作成) | 整数 min/max | 1 |
+| 175 | `i32x4.min_u` | 0xb7 (0xb7 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb7 (未作成) | 整数 min/max | 1 |
+| 176 | `i32x4.max_s` | 0xb8 (0xb8 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb8 (未作成) | 整数 min/max | 1 |
+| 177 | `i32x4.max_u` | 0xb9 (0xb9 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xb9 (未作成) | 整数 min/max | 1 |
+| 178 | `i32x4.dot_i16x8_s` | 0xba (0xba 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xba (未作成) | dot | 1 |
+| 179 | `i32x4.extmul_low_i16x8_s` | 0xbc (0xbc 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbc (未作成) | extmul | 1 |
+| 180 | `i32x4.extmul_high_i16x8_s` | 0xbd (0xbd 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbd (未作成) | extmul | 1 |
+| 181 | `i32x4.extmul_low_i16x8_u` | 0xbe (0xbe 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbe (未作成) | extmul | 1 |
+| 182 | `i32x4.extmul_high_i16x8_u` | 0xbf (0xbf 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbf (未作成) | extmul | 1 |
+| 183 | `i64x2.abs` | 0xc0 (0xc0 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc0 (未作成) | 整数 abs/neg | 1 |
+| 184 | `i64x2.neg` | 0xc1 (0xc1 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc1 (未作成) | 整数 abs/neg | 1 |
+| 185 | `i64x2.all_true` | 0xc3 (0xc3 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc3 (未作成) | bool/bitmask | 1 |
+| 186 | `i64x2.bitmask` | 0xc4 (0xc4 0x01) | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc4 (未作成) | bool/bitmask | 1 |
+| 187 | `i64x2.extend_low_i32x4_s` | 0xc7 (0xc7 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc7 (未作成) | extend | 1 |
+| 188 | `i64x2.extend_high_i32x4_s` | 0xc8 (0xc8 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc8 (未作成) | extend | 1 |
+| 189 | `i64x2.extend_low_i32x4_u` | 0xc9 (0xc9 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc9 (未作成) | extend | 1 |
+| 190 | `i64x2.extend_high_i32x4_u` | 0xca (0xca 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xca (未作成) | extend | 1 |
+| 191 | `i64x2.shl` | 0xcb (0xcb 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xcb (未作成) | シフト | 1 |
+| 192 | `i64x2.shr_s` | 0xcc (0xcc 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xcc (未作成) | シフト | 1 |
+| 193 | `i64x2.shr_u` | 0xcd (0xcd 0x01) | なし | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xcd (未作成) | シフト | 1 |
+| 194 | `i64x2.add` | 0xce (0xce 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xce (未作成) | 整数算術 | 4 |
+| 195 | `i64x2.sub` | 0xd1 (0xd1 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd1 (未作成) | 整数算術 | 2 |
+| 196 | `i64x2.mul` | 0xd5 (0xd5 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd5 (未作成) | 整数算術 | 2 |
+| 197 | `i64x2.eq` | 0xd6 (0xd6 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd6 (未作成) | 整数比較 | 1 |
+| 198 | `i64x2.ne` | 0xd7 (0xd7 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd7 (未作成) | 整数比較 | 1 |
+| 199 | `i64x2.lt_s` | 0xd8 (0xd8 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd8 (未作成) | 整数比較 | 1 |
+| 200 | `i64x2.gt_s` | 0xd9 (0xd9 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xd9 (未作成) | 整数比較 | 1 |
+| 201 | `i64x2.le_s` | 0xda (0xda 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xda (未作成) | 整数比較 | 1 |
+| 202 | `i64x2.ge_s` | 0xdb (0xdb 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdb (未作成) | 整数比較 | 1 |
+| 203 | `i64x2.extmul_low_i32x4_s` | 0xdc (0xdc 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdc (未作成) | extmul | 1 |
+| 204 | `i64x2.extmul_high_i32x4_s` | 0xdd (0xdd 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdd (未作成) | extmul | 1 |
+| 205 | `i64x2.extmul_low_i32x4_u` | 0xde (0xde 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xde (未作成) | extmul | 1 |
+| 206 | `i64x2.extmul_high_i32x4_u` | 0xdf (0xdf 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdf (未作成) | extmul | 1 |
+| 207 | `f32x4.abs` | 0xe0 (0xe0 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe0 (未作成) | 浮動小数点 abs/neg | 3 |
+| 208 | `f32x4.neg` | 0xe1 (0xe1 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe1 (未作成) | 浮動小数点 abs/neg | 1 |
+| 209 | `f32x4.sqrt` | 0xe3 (0xe3 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe3 (未作成) | sqrt | 1 |
+| 210 | `f32x4.add` | 0xe4 (0xe4 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe4 (未作成) | 浮動小数点算術 | 1 |
+| 211 | `f32x4.sub` | 0xe5 (0xe5 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe5 (未作成) | 浮動小数点算術 | 1 |
+| 212 | `f32x4.mul` | 0xe6 (0xe6 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe6 (未作成) | 浮動小数点算術 | 2 |
+| 213 | `f32x4.div` | 0xe7 (0xe7 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe7 (未作成) | 浮動小数点算術 | 2 |
+| 214 | `f32x4.min` | 0xe8 (0xe8 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe8 (未作成) | 浮動小数点 min/max/pmin/pmax | 3 |
+| 215 | `f32x4.max` | 0xe9 (0xe9 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe9 (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 216 | `f32x4.pmin` | 0xea (0xea 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xea (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 217 | `f32x4.pmax` | 0xeb (0xeb 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xeb (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 218 | `f64x2.abs` | 0xec (0xec 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xec (未作成) | 浮動小数点 abs/neg | 1 |
+| 219 | `f64x2.neg` | 0xed (0xed 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xed (未作成) | 浮動小数点 abs/neg | 1 |
+| 220 | `f64x2.sqrt` | 0xef (0xef 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xef (未作成) | sqrt | 1 |
+| 221 | `f64x2.add` | 0xf0 (0xf0 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf0 (未作成) | 浮動小数点算術 | 2 |
+| 222 | `f64x2.sub` | 0xf1 (0xf1 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf1 (未作成) | 浮動小数点算術 | 2 |
+| 223 | `f64x2.mul` | 0xf2 (0xf2 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf2 (未作成) | 浮動小数点算術 | 2 |
+| 224 | `f64x2.div` | 0xf3 (0xf3 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf3 (未作成) | 浮動小数点算術 | 1 |
+| 225 | `f64x2.min` | 0xf4 (0xf4 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf4 (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 226 | `f64x2.max` | 0xf5 (0xf5 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf5 (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 227 | `f64x2.pmin` | 0xf6 (0xf6 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf6 (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 228 | `f64x2.pmax` | 0xf7 (0xf7 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf7 (未作成) | 浮動小数点 min/max/pmin/pmax | 1 |
+| 229 | `i32x4.trunc_sat_f32x4_s` | 0xf8 (0xf8 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf8 (未作成) | 変換 | 3 |
+| 230 | `i32x4.trunc_sat_f32x4_u` | 0xf9 (0xf9 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xf9 (未作成) | 変換 | 1 |
+| 231 | `f32x4.convert_i32x4_s` | 0xfa (0xfa 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xfa (未作成) | 変換 | 2 |
+| 232 | `f32x4.convert_i32x4_u` | 0xfb (0xfb 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xfb (未作成) | 変換 | 2 |
+| 233 | `i32x4.trunc_sat_f64x2_s_zero` | 0xfc (0xfc 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xfc (未作成) | 変換 | 1 |
+| 234 | `i32x4.trunc_sat_f64x2_u_zero` | 0xfd (0xfd 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xfd (未作成) | 変換 | 1 |
+| 235 | `f64x2.convert_low_i32x4_s` | 0xfe (0xfe 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xfe (未作成) | 変換 | 1 |
+| 236 | `f64x2.convert_low_i32x4_u` | 0xff (0xff 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xff (未作成) | 変換 | 1 |
+
+## 6. S1 の最小縦断（v128.const → v128.xor → i32x4.extract_lane）
+
+対象: `v128.const` (`0xFD 0x0C` + 16B)、`v128.xor` (`0xFD 0x51`)、
+`i32x4.extract_lane` (`0xFD 0x1B` + lane 0..3)。LEB128 subopcode の複数バイト経路
+（例: `0xFD 0x80 0x01`）は S1 で「未対応 subopcode として明示拒否」までを検査する。
+
+作業項目（見積りは 1 人日単位、レビュー・CI 待ちを除く）:
+
+1. **decoder / AST**（0.5–1 日）
+   - `decoder.mbt` に `0xFD => { let sub = self.read_u32(); ... }` を追加（`read_u32` は既存の
+     符号なし LEB128。`0xFC`/`0xFE` と同じ経路）。
+   - `ast.mbt` の `Instr` に最小 3 variant を追加。16 バイト定数は `Bytes` か
+     `Array[Byte]`/`[16]Byte` 相当でビット保持。lane index は 0..3 を検証。
+   - `instr_mnemonic.mbt` に 3 mnemonic を追加（265 → 268。既存の統計キー形式を壊さない）。
+   - 負例: 0xFD 単独/途中終端、`0xFD 0x0C` の 15 バイト、lane 4、未対応 subopcode
+     （例 `0x00` v128.load、`0x80` i16x8.abs、relaxed `0x100`）、2 バイト LEB の境界。
+2. **SSA 型・op・Verifier・dump**（0.5–1 日）
+   - `internal/ssa`: `SType::V128` は既存。`ConstLit` に V128 16 バイト、`OpKind` に
+     `V128Const` / `V128Xor` / `I32x4ExtractLane` を追加。型規則は
+     `V128 -> V128`、`V128, V128 -> V128`、`V128 -> i32`。
+   - `ssa_build.mbt`: strict 経路のホワイトリストに 3 命令を追加。V128 の関数引数・戻り値・
+     local は S1 では「未対応なら明示 TranspileError」に留め、S2 で広げる。
+   - dump に定数 16 バイトを決定的に出す（hex）。
+3. **MoonBit AST / lower / 描画**（1–2 日）
+   - `internal/moon_ast` に `MType::V128` と、`@simd` 呼び出しを表す型付きノードを追加
+     （文字列 Raw 経路は作らない）。
+   - `internal/moon_backend` で 3 命令を lower。`v128.const` は `@simd.i32x4_const`（4×UInt32）で
+     ビット保持、`v128.xor` は `@simd.v128_xor`、`i32x4.extract_lane` は
+     `@simd.i32x4_extract_lane` + `UInt32 -> Int32` のビット再解釈。
+   - 生成パッケージの `moon.pkg` テンプレートに `moonbitlang/core/simd` の import、
+     `options("allow-experimental-packages": ["moonbitlang/core/simd"])`、
+     `warnings = "-alert_experimental"` を追加（`moon check --deny-warn` を通すため）。
+     `constraints.md` §2 の実測を参照。
+4. **E2E / 差分**（1 日）
+   - 手書き Wasm（または wabt 生成）で 3 命令を実行し、Node `v26.15.0` の `WebAssembly` を
+     オラクルに生成コード（native / js / wasm）と比較。期待値は元 Wasm の実行結果から取得。
+   - 生成コードの MoonBit ビルドは `moon build --target native --release` と
+     `--target wasm` の両方で確認。`moon check --deny-warn` も生成パッケージで確認。
+5. **CI / レビュー**（0.5 日）
+   - 既存 CI の必須チェックを弱めず、SIMD 専用の e2e step を追加。
+   - 独立レビューに base/head SHA、対象 3 命令、負例、実測を渡す。
+
+合計見積り: **3.5–5.5 人日**（S1 の実装・テスト・レビュー準備。CI 実行待ちは含まない）。
+S1 の合格条件は「3 命令が decode → SSA strict → 生成パッケージ実行まで通り、
+未対応 subopcode / lane 範囲外 / 切り詰めが明示エラーになり、既存回帰が不変」である。
+
+## 6.1 表の独立照合（自己参照でないこと）
+
+`tools/simd_spec/check_table.py` は同梱 TSV の整合（重複・欠落・Markdown 一致）を検査するが、
+TSV 自身を公式資料と照合はしない。独立照合として S0 レビューでは次の 2 資料から 236 命令を抽出して
+集合比較し、**完全一致**を確認した（レビュー記録 `.local/reviews/simd-s0.md`）:
+- `WebAssembly/simd` `BinarySIMD.md`（commit `a78b98a6899c9e91a13095e560767af6e99d98fd`）
+- `WebAssembly/spec` tag `wg-2.0` の `interpreter/binary/decode.ml`
+また spec tests 58 ファイルは git blob SHA と SHA-256 を公式 tag と照合し 58/58 一致（`spec_test_manifest.tsv`）。
+
+## 7. 未解決事項
+
+1. **Legacy 経路の扱い（確定）**: 既定の `transpile` は Legacy。SIMD 命令（`v128.const`/`v128.xor`/
+   `i32x4.extract_lane`）を含むモジュールを Legacy で transpile した場合は
+   `TranspileError("SIMD requires --ssa=on: ...")` を返す（`--ssa=on` 必須）。
+   v128 **型のみ**（命令なし）の既存挙動は変えない（従来どおり `type:v128` フォールバック / strict でエラー）。
+   SIMD 命令を含む関数が他理由で SSA 不適格な場合も Legacy フォールバックせず `TranspileError`。
+2. **MoonBit ツールチェーンの固定**: CI の `moonbit-community/setup-moonbit` は版を固定していない
+   （Windows は `latest`）。V128 / `core/simd` は実験的 API なので、S1 で最低版を固定し、
+   `allow-experimental-packages` と `-alert_experimental` の扱いを契約化する必要がある。
+3. **V128 定数の IR 表現**: 16 バイト配列 / `(UInt64, UInt64)` / 4×UInt32 のどれにするか。
+   CSE・DCE・dump・Lower の等値性に影響する。S1 で決定する。
+4. **生成パッケージのメモリ表現**: load/store は `FixedArray[Byte]` 前提の API。S3 で
+   既存ランタイムのメモリ表現・境界検査・OOB trap の位置を確認する必要がある。
+5. **validation 層の不在**: SIMD spec には `assert_invalid` 669 / `assert_malformed` 510 がある。
+   現行 decoder は構文解析のみ（Q16）。S6 の合格範囲を「return/trap から」と明示するか、
+   SIMD 用の検証を追加するかを決める。
+6. **Relaxed SIMD の明示拒否**: `0xFD 0x100`–`0x113` を「未対応 subopcode」として拒否し、
+   LEB128 を途中で切らない負例が必要。
+7. **memarg の拡張**: memory64 / multi-memory の memarg は `wg-2.0` の固定幅 SIMD の範囲外。
+   既存 `read_memarg` の u32 align/offset を維持し、範囲外を明示エラーにする。
+8. **v128.globals / v128 local / 型付き select**: 0xFD 表の外側だが SIMD の完全対応に必要。
+   `v128.const` を const expr で使う global 初期化、`select` の v128、関数引数・戻り値・
+   local の V128 を S2/S3 で扱う。
+9. **NaN の自由度**: `f32x4.min/max/pmin/pmax`、`demote/promote`、`nearest` は NaN の
+   ビットパターンが仕様上自由度を持つ。整数 const でビット保持する方針と、差分テストで
+   許容する範囲を S5 で定義する。
+10. **参照系**: Node `v26.15.0` は SIMD を実行できる（S0 の V128 プローブで確認済み）。
+    Wasmtime は未固定。wasm5 の SIMD 対応は未確認で、SIMD のオラクルに使わない。
+11. **性能**: MoonBit の native は SSE2 命令（`paddd`/`pxor`/`movdqu` 等）を生成することを
+    S0 のプローブで確認した。JS backend は BigInt によるエミュレーションで、SIMD 性能は
+    期待できない。wasm backend は `v128`/`v128.const`/`i32x4.add` を実際に生成する。
+    S7/S8 で backend 別に測定する（`constraints.md` §3）。
+
+## 8. 一次資料 URL
+
+- [WebAssembly/spec（tag wg-2.0）](https://github.com/WebAssembly/spec/tree/wg-2.0)
+- [wg-2.0 の test/core/simd](https://github.com/WebAssembly/spec/tree/wg-2.0/test/core/simd)
+- [wg-2.0 の interpreter/binary/decode.ml](https://github.com/WebAssembly/spec/blob/wg-2.0/interpreter/binary/decode.ml)
+- [SIMD proposal の BinarySIMD.md（最終 commit）](https://github.com/WebAssembly/simd/blob/a78b98a6899c9e91a13095e560767af6e99d98fd/proposals/simd/BinarySIMD.md)
+- [W3C WebAssembly Core Specification 2.0](https://www.w3.org/TR/wasm-core-2/)
+- [wabt 1.0.42 release](https://github.com/WebAssembly/wabt/releases/tag/1.0.42)
+- [wasm5（既存オラクル、SIMD 対応は未確認）](https://github.com/moonbitlang/wasm5/tree/1be897d99a4f71c0027eb809883bcf6182076dae)
+- ローカル一次資料: `~/.moon/lib/core/simd/`（MoonBit `moon 0.1.20261207 (454d7df) / moonc v1.0.0-rc2+ca74ebe6d`）、
+  `~/.moon/lib/core/builtin/pkg.generated.mbti`（`V128`）
+
+### 8.1 参照ファイルの SHA-256
+
+| ファイル | SHA-256 |
+|---|---|
+| `proposals/simd/BinarySIMD.md`（simd repo `a78b98a6899c9e91a13095e560767af6e99d98fd`） | `4893054033ab64fe88d9595f9ff438a1c9ff14b68697a04bb9445e9bf6d73cb0` |
+| `interpreter/binary/decode.ml`（spec `wg-2.0`） | `9773379d95e2fe6817ab2362b24023493c3909ec53647c7ce439caf67ccd11a7` |
+| wabt 1.0.42 linux-x64 archive | `84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131` |
+| `tools/simd_spec/upstream_simd_opcodes.tsv` | `daa05445aa39e7b19289ed1d19178fdbc076697db83f5b99e0fc80a2c1e29676` |
+| `tools/simd_spec/spec_test_manifest.tsv` | `5d729a32d8c8dc262974261d52356912c68f65beb14d1fcb1111ad01b4ad8434` |

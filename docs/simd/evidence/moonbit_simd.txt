@@ -1,0 +1,16 @@
+# MoonBit V128 / core-simd probe
+date: 2026-12-14T09:10:16Z
+moon: moon 0.1.20261207 (454d7df 2026-12-07)
+moonc: v1.0.0-rc2+ca74ebe6d (2026-12-04)
+== moon test --target native ==
+Total tests: 2, passed: 2, failed: 0.
+exit=0
+== moon test --target wasm ==
+Total tests: 2, passed: 2, failed: 0.
+exit=0
+== moon test --target wasm-gc ==
+Total tests: 2, passed: 2, failed: 0.
+exit=0
+== moon test --target js ==
+Total tests: 2, passed: 2, failed: 0.
+exit=0
