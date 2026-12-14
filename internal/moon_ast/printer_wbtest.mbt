@@ -1,0 +1,226 @@
+///|
+/// Pretty Printer の whitebox テスト。
+/// 決定性・優先順位・最小括弧・負数・i64・Unit・タプル型・エスケープ・
+/// 1 行シグネチャ（生成フォーマット契約）・golden を固定する。
+
+///|
+/// テスト補助: 出力の `target` 行目（0 始まり）を返す。
+fn test_line_at(s : String, target : Int32) -> String {
+  let sb = StringBuilder()
+  let mut line = 0
+  for i = 0; i < s.length(); i = i + 1 {
+    let c = s.get_char(i).unwrap()
+    if c == '\n' {
+      if line == target {
+        return sb.to_string()
+      }
+      line = line + 1
+    } else if line == target {
+      sb.write_char(c)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// テスト補助: 1 文だけの関数を描画し、本体 1 行目（インデント 2）を返す。
+fn render_stmt(stmt : MStmt) -> String {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [],
+    result: Unit,
+    body: [stmt],
+  }
+  test_line_at(print_func(f), 2)
+}
+
+///|
+/// テスト補助: 式を `Expr` 文として描画する。
+fn render_expr(expr : MExpr) -> String {
+  render_stmt(Expr(expr))
+}
+
+///|
+test "printer: minimal parentheses follow operator precedence" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  let p2 : MExpr = Var("p_2")
+  // 乗算は加減より強く結合する。
+  assert_eq(render_expr(Bin(Mul, Bin(Add, p0, p1), p2)), "  (p_0 + p_1) * p_2")
+  assert_eq(render_expr(Bin(Add, p0, Bin(Mul, p1, p2))), "  p_0 + p_1 * p_2")
+  assert_eq(render_expr(Bin(Mul, p0, Bin(Add, p1, p2))), "  p_0 * (p_1 + p_2)")
+  assert_eq(render_expr(Bin(Sub, p0, Bin(Add, p1, p2))), "  p_0 - (p_1 + p_2)")
+  assert_eq(render_expr(Bin(Mul, p0, Bin(Sub, p1, p2))), "  p_0 * (p_1 - p_2)")
+  // 右子が同一優先順位なら結合方向の曖昧さを避けて保守的に括弧を付ける。
+  assert_eq(render_expr(Bin(Add, p0, Bin(Add, p1, p2))), "  p_0 + (p_1 + p_2)")
+  assert_eq(render_expr(Bin(Sub, p0, Bin(Sub, p1, p2))), "  p_0 - (p_1 - p_2)")
+  // 左子が同一優先順位なら左結合のまま括弧を付けない。
+  assert_eq(render_expr(Bin(Add, Bin(Add, p0, p1), p2)), "  p_0 + p_1 + p_2")
+  assert_eq(render_expr(Bin(Sub, Bin(Sub, p0, p1), p2)), "  p_0 - p_1 - p_2")
+  assert_eq(render_expr(Bin(Mul, Bin(Mul, p0, p1), p2)), "  p_0 * p_1 * p_2")
+  assert_eq(render_expr(Bin(Add, Bin(Mul, p0, p1), p2)), "  p_0 * p_1 + p_2")
+  assert_eq(render_expr(Bin(Sub, Bin(Mul, p0, p1), p2)), "  p_0 * p_1 - p_2")
+  // 入れ子の混在。
+  assert_eq(
+    render_expr(Bin(Add, p0, Bin(Mul, Bin(Add, p1, p2), p2))),
+    "  p_0 + (p_1 + p_2) * p_2",
+  )
+}
+
+///|
+test "printer: negative numeric literals are parenthesized as operands" {
+  // 文頭・return 直下では括弧を付けない。
+  assert_eq(render_stmt(Let("v_0", Lit(MI32(-1)))), "  let v_0 = -1")
+  assert_eq(render_stmt(Return(Some(Lit(MI32(-7))))), "  return -7")
+  // 二項演算のオペランド位置では括弧で包む。
+  assert_eq(render_expr(Bin(Add, Var("p_0"), Lit(MI32(-1)))), "  p_0 + (-1)")
+  assert_eq(render_expr(Bin(Add, Lit(MI32(-1)), Var("p_0"))), "  (-1) + p_0")
+  assert_eq(render_expr(Bin(Mul, Var("p_0"), Lit(MI64(-2L)))), "  p_0 * (-2L)")
+  assert_eq(
+    render_expr(Bin(Sub, Var("p_0"), Bin(Mul, Lit(MI32(-1)), Var("p_1")))),
+    "  p_0 - (-1) * p_1",
+  )
+}
+
+///|
+test "printer: i32 and i64 literals" {
+  assert_eq(render_stmt(Let("v_0", Lit(MI32(0)))), "  let v_0 = 0")
+  assert_eq(render_stmt(Let("v_1", Lit(MI32(42)))), "  let v_1 = 42")
+  assert_eq(render_stmt(Let("v_2", Lit(MI64(42L)))), "  let v_2 = 42L")
+  assert_eq(render_stmt(Let("v_3", Lit(MI64(0L)))), "  let v_3 = 0L")
+  assert_eq(
+    render_stmt(Let("v_4", Lit(MI64(9223372036854775807L)))),
+    "  let v_4 = 9223372036854775807L",
+  )
+  // unit リテラル（Phase 1 の lower では未使用だが型として描画できること）。
+  assert_eq(render_stmt(Let("v_5", Lit(MUnit))), "  let v_5 = ()")
+}
+
+///|
+test "printer: one-line signature, unit return, empty body" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [],
+    result: Unit,
+    body: [Return(None)],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  return\n}\n",
+  )
+  // シグネチャは 1 行で `pub fn f_<digits>(...) -> <ret> {` 形式を保つ
+  // （tools/common/codegen.mbt の parse_chunk_funcs が再パースする）。
+  let sig = test_line_at(print_func(f), 1)
+  assert_eq(sig, "pub fn f_0(rt : @rt.Runtime) -> Unit {")
+  // 空の本体も決定的に描画する。
+  let g : MFunc = { doc: [], name: "f_1", params: [], result: Unit, body: [], }
+  assert_eq(print_func(g), "///|\npub fn f_1(rt : @rt.Runtime) -> Unit {\n}\n")
+}
+
+///|
+test "printer: multi-value tuple type and Float/Double types" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int64)],
+    result: Tuple([Int, Int64]),
+    body: [Return(None)],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> (Int, Int64) {\n  return\n}\n",
+  )
+  let g : MFunc = {
+    doc: [],
+    name: "f_1",
+    params: [("p_0", Float)],
+    result: Double,
+    body: [Return(Some(Var("p_0")))],
+  }
+  assert_eq(
+    print_func(g),
+    "///|\npub fn f_1(rt : @rt.Runtime, p_0 : Float) -> Double {\n  return p_0\n}\n",
+  )
+}
+
+///|
+test "printer: doc comments precede the block marker" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: add", "// from module test"],
+    name: "f_0",
+    params: [],
+    result: Unit,
+    body: [Return(None)],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: add\n// from module test\n///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  return\n}\n",
+  )
+}
+
+///|
+test "printer: abort message and string literal escaping" {
+  assert_eq(
+    render_expr(Abort(Lit(MStr("wasm trap: unreachable")))),
+    "  abort(\"wasm trap: unreachable\")",
+  )
+  // `"` `\` LF TAB CR をエスケープする。
+  assert_eq(
+    render_expr(Abort(Lit(MStr("a\"b\\c\nd\te\rf")))),
+    "  abort(\"a\\\"b\\\\c\\nd\\te\\rf\")",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Lit(MStr("x\"y")))),
+    "  let v_0 = \"x\\\"y\"",
+  )
+}
+
+///|
+/// ルート統合テスト（root `ssa_wbtest.mbt`）の golden と同一の関数。
+/// プリンタ出力の形式をここで凍結する。
+test "printer: golden add/mul function (root integration contract)" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int)],
+    result: Int,
+    body: [
+      Let("v_2", Bin(Add, Var("p_0"), Var("p_1"))),
+      Let("v_3", Lit(MI32(5))),
+      Let("v_4", Bin(Mul, Var("v_2"), Var("v_3"))),
+      Return(Some(Var("v_4"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = p_0 + p_1\n  let v_3 = 5\n  let v_4 = v_2 * v_3\n  return v_4\n}\n",
+  )
+}
+
+///|
+fn build_deterministic_func() -> MFunc {
+  {
+    doc: ["// wasm func #0: f"],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int)],
+    result: Int,
+    body: [
+      Let("v_2", Bin(Add, Var("p_0"), Var("p_1"))),
+      Let("v_3", Lit(MI32(5))),
+      Let("v_4", Bin(Mul, Var("v_2"), Var("v_3"))),
+      Return(Some(Var("v_4"))),
+    ],
+  }
+}
+
+///|
+test "printer: deterministic output" {
+  let a = print_func(build_deterministic_func())
+  let b = print_func(build_deterministic_func())
+  assert_eq(a, b)
+  // 末尾は改行 1 個だけ（余分な空行を出さない）。
+  assert_true(a.has_suffix("}\n"))
+  assert_false(a.has_suffix("\n\n"))
+}

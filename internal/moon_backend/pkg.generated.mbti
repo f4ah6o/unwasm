@@ -1,0 +1,22 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/internal/moon_backend"
+
+import {
+  "f4ah6o/wasm2moon/internal/moon_ast",
+  "f4ah6o/wasm2moon/internal/ssa",
+}
+
+// Values
+pub fn lower_func(String, Array[String], @ssa.Func) -> @moon_ast.MFunc raise LowerError
+
+// Errors
+pub(all) suberror LowerError {
+  LowerError(String)
+}
+pub impl Show for LowerError
+
+// Types and methods
+
+// Type aliases
+
+// Traits
