@@ -111,7 +111,11 @@ fn ssa_test_unsupported_wasm() -> Bytes {
 ///|
 test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let m = decode(ssa_test_add_mul_wasm())
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { mode: SsaOn, strict: true, })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: [],
+  })
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_fallback_reasons, [])
@@ -133,7 +137,7 @@ test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let out2 = transpile_with_ssa(
     decode(ssa_test_add_mul_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, },
+    { mode: SsaOn, strict: true, simplify: [], },
   )
   assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
   assert_eq(out2.ssa_dump, out.ssa_dump)
@@ -145,6 +149,7 @@ test "ssa: unsupported function falls back with recorded reason" {
   let out = transpile_with_ssa(m, ssa_test_cfg(), {
     mode: SsaOn,
     strict: false,
+    simplify: [],
   })
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
@@ -163,7 +168,11 @@ test "ssa: unsupported function falls back with recorded reason" {
 test "ssa: strict mode rejects unsupported instruction" {
   let m = decode(ssa_test_unsupported_wasm())
   try {
-    let _ = transpile_with_ssa(m, ssa_test_cfg(), { mode: SsaOn, strict: true, })
+    let _ = transpile_with_ssa(m, ssa_test_cfg(), {
+      mode: SsaOn,
+      strict: true,
+      simplify: [],
+    })
     assert_true(false)
   } catch {
     e => {
@@ -179,7 +188,11 @@ test "ssa: strict mode rejects unsupported instruction" {
 test "ssa: dead code after return does not force fallback" {
   // () -> i32: const 1, return, const 2, drop (到達不能)
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x0F, 0x41, 2, 0x1A]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { mode: SsaOn, strict: true, })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: [],
+  })
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(out.stats.ssa_fallback_functions, 0)
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -191,7 +204,11 @@ test "ssa: dead code after return does not force fallback" {
 ///|
 test "ssa: unreachable terminator lowers to the wasm trap abort" {
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x00]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { mode: SsaOn, strict: true, })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: [],
+  })
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_eq(
     funcs, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  abort(\"wasm trap: unreachable\")\n}\n",
@@ -204,6 +221,7 @@ test "ssa: unit function and i64 identity function" {
   let unit_out = transpile_with_ssa(unit_m, ssa_test_cfg(), {
     mode: SsaOn,
     strict: true,
+    simplify: [],
   })
   assert_eq(
     ssa_test_find(unit_out.files, "chunk_000/funcs.mbt"),
@@ -213,6 +231,7 @@ test "ssa: unit function and i64 identity function" {
   let i64_out = transpile_with_ssa(i64_m, ssa_test_cfg(), {
     mode: SsaOn,
     strict: true,
+    simplify: [],
   })
   assert_eq(
     ssa_test_find(i64_out.files, "chunk_000/funcs.mbt"),
@@ -236,6 +255,7 @@ test "ssa: legacy default path is unchanged and produces no ssa dump" {
   let off = transpile_with_ssa(m, ssa_test_cfg(), {
     mode: SsaOff,
     strict: true,
+    simplify: [],
   })
   assert_eq(off.stats.ssa_functions, 1)
   assert_eq(
@@ -323,6 +343,7 @@ fn ssa_test_ssa(
   transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     mode: SsaOn,
     strict,
+    simplify: [],
   })
 }
 
@@ -492,7 +513,7 @@ test "ssa: A10 multi-function DCE on/off" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, },
+    { mode: SsaOn, strict: true, simplify: [], },
   )
   assert_eq(on.stats.ssa_functions, 1)
   assert_eq(on.stats.ssa_fallback_functions, 0)
@@ -509,7 +530,7 @@ test "ssa: A10 multi-function DCE on/off" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { mode: SsaOn, strict: true, },
+    { mode: SsaOn, strict: true, simplify: [], },
   )
   assert_eq(off.stats.ssa_functions, 2)
   assert_eq(off.stats.num_dropped_funcs, 0)
@@ -908,7 +929,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, },
+    { mode: SsaOn, strict: true, simplify: [], },
   )
   assert_eq(
     on.ssa_dump,
@@ -917,7 +938,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { mode: SsaOn, strict: true, },
+    { mode: SsaOn, strict: true, simplify: [], },
   )
   let expected = "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n" +
     "  v0 = const 42 : i32\n  yield v0\n\n" +
@@ -956,10 +977,12 @@ test "ssa: D08 generated package is deterministic for SsaOff/SsaOn" {
       let first = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
         mode,
         strict: true,
+        simplify: [],
       })
       let second = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
         mode,
         strict: true,
+        simplify: [],
       })
       assert_true(ssa_test_files_equal(second.files, first.files))
       assert_eq(second.data_bin is None, first.data_bin is None)
@@ -2218,5 +2241,313 @@ test "ssa: B21 f64 instruction keeps falling back" {
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("f64.const@0"))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: 独立 SSA 簡約パス（R01-R05）の root 配線。
+// 規則別の適用/不適用・適用回数・OFF/ON の差分・trap 保存・決定性を固定する。
+// 実行意味論は tools/ssa_e2e の S-* ケース（ON/OFF/engine 3 者比較）が担う。
+// ---------------------------------------------------------------------------
+
+///|
+/// 簡約設定を明示して strict SSA で変換する。
+fn ssa_test_ssa_rules(
+  bytes : Bytes,
+  rules : Array[String],
+  mode : SsaMode,
+) -> TranspileOutput raise TranspileError {
+  transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode,
+    strict: true,
+    simplify: rules,
+  })
+}
+
+///|
+test "ssa: simplify OFF is the default and keeps the legacy transpile unchanged" {
+  assert_eq(SsaOptions::default().simplify, [])
+  let bytes = ssa_test_add_mul_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOff)
+  let on = ssa_test_ssa_rules(bytes, [], SsaOn)
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  assert_eq(off.ssa_dump, on.ssa_dump)
+  assert_eq(off.stats.ssa_simplify_applied, [])
+  assert_eq(off.stats.ssa_simplify_rejected, [])
+  // 既定 SsaOptions（mode legacy）の transpile は従来と完全一致する。
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let default = transpile_with_ssa(
+    ssa_test_decode(bytes),
+    ssa_test_cfg(),
+    SsaOptions::default(),
+  )
+  assert_true(ssa_test_files_equal(legacy.files, default.files))
+  assert_eq(legacy.ssa_dump, default.ssa_dump)
+}
+
+///|
+test "ssa: simplify R01 applies to popcnt of a zero-extended i32" {
+  let bytes = ssa_test_wasm([0x7F], [0x7E], [0], [
+    0x20, 0, 0xAD, 0x7B, 0xA7, 0xAD,
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r01"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r01", 1)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(out.ssa_dump.contains("i32.popcnt"))
+  assert_true(!out.ssa_dump.contains("i64.popcnt"))
+  assert_true(!out.ssa_dump.contains("i32.wrap_i64"))
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("@rt.i32_popcnt"),
+  )
+}
+
+///|
+test "ssa: simplify R01 does not apply to unsigned/signed 64-bit popcnt operands" {
+  // 任意 i64 の popcnt（ゼロ拡張でない）
+  let arbitrary = ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0, 0x7B, 0xA7, 0xAD])
+  let out = ssa_test_ssa_rules(arbitrary, ["r01"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [])
+  assert_eq(out.stats.ssa_simplify_rejected, [
+    ("r01:popcnt-operand-not-zero-extended-i32", 1),
+  ])
+  assert_true(out.ssa_dump.contains("i64.popcnt"))
+  assert_true(out.ssa_dump.contains("i32.wrap_i64"))
+  // 符号拡張版も同じ理由で不適用
+  let signed = ssa_test_wasm([0x7F], [0x7E], [0], [
+    0x20, 0, 0xAC, 0x7B, 0xA7, 0xAD,
+  ])
+  let out_s = ssa_test_ssa_rules(signed, ["r01"], SsaOn)
+  assert_eq(out_s.stats.ssa_simplify_applied, [])
+  assert_eq(
+    ssa_test_op_count(
+      out_s.stats.ssa_simplify_rejected,
+      "r01:popcnt-operand-not-zero-extended-i32",
+    ),
+    1,
+  )
+}
+
+///|
+test "ssa: simplify R02 removes both wrap/extend directions for each use" {
+  let bytes = ssa_test_wasm([0x7F], [0x7E], [0], [
+    0x20, 0, 0xAD, 0xA7, 0xAD, // zext_u; wrap; zext_u
+     0x20, 0, 0xAC, 0xA7, 0xAD, // zext_s; wrap; zext_u
+     0x7C, // add
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r02", 2)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(!out.ssa_dump.contains("i32.wrap_i64"))
+  // 内側の extend は未使用になり DCE で消える（外側の extend は残る）。
+  assert_true(!out.ssa_dump.contains("i64.extend_i32_s"))
+}
+
+///|
+test "ssa: simplify R02 does not apply to an in-width i64 extend" {
+  let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
+    0x20, 0, 0xC2, 0xA7, 0xAD, // i64.extend8_s; wrap; zext_u
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [])
+  assert_eq(out.stats.ssa_simplify_rejected, [("r02:in-width-extend", 1)])
+  assert_true(out.ssa_dump.contains("i32.wrap_i64"))
+  assert_true(out.ssa_dump.contains("i64.extend8_s"))
+}
+
+///|
+test "ssa: simplify R03 duals comparisons and counts nested eqz applications" {
+  // eqz(lt_s) -> ge_s
+  let single = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x48, 0x45, 0xAD,
+  ])
+  let out = ssa_test_ssa_rules(single, ["r03"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r03", 1)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(out.ssa_dump.contains("i32.ge_s"))
+  assert_true(!out.ssa_dump.contains("i32.eqz"))
+  // eqz(eqz(lt_s)) は 2 回適用され元の lt_s に戻る。
+  let twice = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x48, 0x45, 0x45, 0xAD,
+  ])
+  let out2 = ssa_test_ssa_rules(twice, ["r03"], SsaOn)
+  assert_eq(out2.stats.ssa_simplify_applied, [("r03", 2)])
+  assert_true(out2.ssa_dump.contains("i32.lt_s"))
+  assert_true(!out2.ssa_dump.contains("i32.eqz"))
+}
+
+///|
+test "ssa: simplify R03 does not apply to nested eqz without a comparison" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
+    0x20, 0, 0x45, 0x45, 0xAD, // extend_u(eqz(eqz(x)))
+     0x20, 0, 0x20, 1, 0x73, 0x45, 0xAD, // extend_u(eqz(x ^ y))
+     0x7C, // 合成
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r03"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [])
+  assert_eq(
+    ssa_test_op_count(
+      out.stats.ssa_simplify_rejected,
+      "r03:nested-eqz-without-const",
+    ),
+    1,
+  )
+  assert_eq(
+    ssa_test_op_count(
+      out.stats.ssa_simplify_rejected,
+      "r03:xor-without-const-operand",
+    ),
+    1,
+  )
+  assert_true(out.ssa_dump.contains("i32.eqz"))
+}
+
+///|
+test "ssa: simplify R04 drops constant zero-mask shifts and keeps order" {
+  let bytes = ssa_test_wasm([0x7F, 0x7E], [0x7E], [0], [
+    0x20, 0, 0x41, 0x20, 0x74, 0xAD, // i32.shl x, 32
+     0x20, 1, 0x42, 0xC0, 0x00, 0x87, // i64.shr_s z, 64
+     0x7C, // add
+     0x20, 0, 0x41, 0x00, 0x76, 0xAD, // i32.shr_u x, 0
+     0x7C, // add
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r04", 3)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(!out.ssa_dump.contains("i32.shl"))
+  assert_true(!out.ssa_dump.contains("i64.shr_s"))
+  assert_true(!out.ssa_dump.contains("i32.shr_u"))
+  // 左辺の値がそのまま加算へ流れる（定数シフトの追加演算は無い）。
+  assert_true(out.ssa_dump.contains("i64.extend_i32_u v0"))
+}
+
+///|
+test "ssa: simplify R04 removes a redundant and mask on the shift amount" {
+  let bytes = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86, // shl(a, n & 63)
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r04", 1)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(out.ssa_dump.contains("i64.shl v0, v1"))
+  assert_true(!out.ssa_dump.contains("i64.and"))
+}
+
+///|
+test "ssa: simplify R04 records a nonzero constant shift as rejected" {
+  let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
+    0x20, 0, 0x42, 0x01, 0x86, // shl(a, 1L)
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [])
+  assert_eq(out.stats.ssa_simplify_rejected, [("r04:nonzero-constant-shift", 1)])
+  assert_true(out.ssa_dump.contains("i64.shl"))
+}
+
+///|
+test "ssa: simplify R05 removes the redundant wrap/extend of a proven value" {
+  let bytes = ssa_test_wasm([0x7F], [0x7E], [0], [
+    0x20, 0, 0xAD, 0xA7, 0xAD, // zext_u; wrap; zext_u
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r05"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r05", 1)])
+  assert_eq(out.stats.ssa_simplify_rejected, [])
+  assert_true(!out.ssa_dump.contains("i32.wrap_i64"))
+  assert_true(out.ssa_dump.contains("i64.extend_i32_u v0"))
+}
+
+///|
+test "ssa: simplify R05 does not apply when the upper 32 bits are unknown" {
+  let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
+    0x20, 0, 0xA7, 0xAD, // wrap; zext_u
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r05"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [])
+  assert_eq(out.stats.ssa_simplify_rejected, [("r05:upper32-not-proven", 1)])
+  assert_true(out.ssa_dump.contains("i32.wrap_i64"))
+}
+
+///|
+test "ssa: simplify preserves a trapping div in the rewritten chain" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x6D, // i32.div_s（0 除算で trap）
+     0xAD, 0xA7, 0xAD, // extend_u; wrap; zext_u
+  ])
+  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  assert_eq(out.stats.ssa_simplify_applied, [("r02", 1)])
+  assert_true(out.ssa_dump.contains("i32.div_s"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(funcs.contains("@rt.i32_div_s"))
+  // div の効果は消えない（後続の加算・変換が残る）。
+  assert_true(out.ssa_dump.contains("yield v"))
+}
+
+///|
+test "ssa: simplify is available on SsaOff with identical results and stats" {
+  let bytes = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86,
+  ])
+  let off = ssa_test_ssa_rules(bytes, ["r04"], SsaOff)
+  let on = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  assert_eq(off.ssa_dump, on.ssa_dump)
+  assert_eq(off.stats.ssa_simplify_applied, [("r04", 1)])
+  assert_eq(on.stats.ssa_simplify_applied, [("r04", 1)])
+}
+
+///|
+test "ssa: simplify ON differs from OFF only when a rule applies" {
+  // 適用される形（shl(a, n & 63)）: 生成コードと dump が OFF と異なる。
+  let positive = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
+    0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86,
+  ])
+  let off = ssa_test_ssa_rules(positive, [], SsaOn)
+  let on = ssa_test_ssa_rules(positive, ["r04"], SsaOn)
+  assert_true(!ssa_test_files_equal(off.files, on.files))
+  assert_true(off.ssa_dump != on.ssa_dump)
+  // 適用されない形（非ゼロ定数シフト）: 生成コードも dump も OFF と同一。
+  let negative = ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0, 0x42, 0x01, 0x86])
+  let off_neg = ssa_test_ssa_rules(negative, [], SsaOn)
+  let on_neg = ssa_test_ssa_rules(negative, ["r04"], SsaOn)
+  assert_true(ssa_test_files_equal(off_neg.files, on_neg.files))
+  assert_eq(off_neg.ssa_dump, on_neg.ssa_dump)
+  assert_eq(on_neg.stats.ssa_simplify_applied, [])
+}
+
+///|
+test "ssa: simplify stats are sorted per rule and deterministic across runs" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
+    0x20, 0, 0xAD, 0xA7, 0xAD, 0x20, 0, 0xAC, 0xA7, 0xAD, 0x20, 0, 0x20, 1, 0x48,
+    0x45, 0xAD, 0x7C, 0x7C,
+  ])
+  let first = ssa_test_ssa_rules(bytes, ["r02", "r03"], SsaOn)
+  let second = ssa_test_ssa_rules(bytes, ["r03", "r02"], SsaOn)
+  // 入力順に依存せず、キー昇順の規則別件数になる。
+  assert_eq(first.stats.ssa_simplify_applied, [("r02", 2), ("r03", 1)])
+  assert_eq(second.stats.ssa_simplify_applied, first.stats.ssa_simplify_applied)
+  assert_eq(first.stats.ssa_simplify_rejected, [])
+  assert_true(ssa_test_files_equal(first.files, second.files))
+  assert_eq(first.ssa_dump, second.ssa_dump)
+}
+
+///|
+test "ssa: invalid simplify configuration is an explicit error" {
+  let bytes = ssa_test_add_mul_wasm()
+  // 未知の規則名
+  try {
+    let _ = ssa_test_ssa_rules(bytes, ["r99"], SsaOn)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
+  }
+  // Legacy（既定）との併用
+  try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: Legacy,
+      strict: false,
+      simplify: ["r01"],
+    })
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }

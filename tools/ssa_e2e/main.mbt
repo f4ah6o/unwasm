@@ -198,7 +198,7 @@ fn e2e_run_reject(c : E2eCase, o : CaseOutcome, case_dir : String) -> Unit {
   let reject_msg : String? = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict: true, }
+    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict: true, simplify: [], }
     let _ = @w2m.transpile_with_ssa(m, cfg, ssa)
     None
   } catch {
@@ -266,7 +266,7 @@ fn e2e_run_exec(
   let out_res : Result[@w2m.TranspileOutput, String] = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict, }
+    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict, simplify: [], }
     Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
   } catch {
     e => Err("\{e}")
@@ -522,6 +522,21 @@ fn main {
       }
     }
   }
+  // Phase 5: 簡約 ON/OFF/オラクルの 3 者比較ケース
+  let simplify_cases = e2e_simplify_cases()
+  let simplify_outcomes : Array[SimplifyOutcome] = []
+  for c in simplify_cases {
+    let o = e2e_run_simplify_case(c, opts)
+    simplify_outcomes.push(o)
+    if o.passed {
+      println("PASS \{o.id} (\{o.cells_passed}/\{o.cells} cells): \{o.title}")
+    } else {
+      println("FAIL \{o.id}: \{o.title}")
+      for f in o.failures {
+        println("  - \{f}")
+      }
+    }
+  }
   // サマリ
   let mut passed = 0
   let mut cells = 0
@@ -535,17 +550,34 @@ fn main {
     cells_passed += o.cells_passed
     fixtures[o.fixture] = true
   }
-  let failed = outcomes.length() - passed
+  for o in simplify_outcomes {
+    if o.passed {
+      passed += 1
+    }
+    cells += o.cells
+    cells_passed += o.cells_passed
+    fixtures[o.fixture] = true
+  }
+  let total_cases = outcomes.length() + simplify_outcomes.length()
+  let failed = total_cases - passed
+  if simplify_cases.length() > 0 {
+    println(
+      "ssa_e2e simplify: cases=\{simplify_outcomes.length()} " +
+      "applied=[\{e2e_format_reasons(e2e_simplify_applied_totals(simplify_outcomes))}] " +
+      "rejected=[\{e2e_format_reasons(e2e_simplify_rejected_totals(simplify_outcomes))}]",
+    )
+  }
   let (sc_detected, sc_total) = if opts.self_check {
     let r = e2e_self_check(cases, outcomes)
-    println("self_check: \{r.0}/\{r.1} tampered cases detected")
-    r
+    let s = e2e_self_check_simplify(simplify_cases, simplify_outcomes)
+    println("self_check: \{r.0 + s.0}/\{r.1 + s.1} tampered cases detected")
+    (r.0 + s.0, r.1 + s.1)
   } else {
     println("self_check: skipped (use --self-check)")
     (0, 0)
   }
   println(
-    "ssa_e2e: cases=\{outcomes.length()} fixtures=\{fixtures.length()} passed=\{passed} failed=\{failed} cells=\{cells_passed}/\{cells}",
+    "ssa_e2e: cases=\{total_cases} fixtures=\{fixtures.length()} passed=\{passed} failed=\{failed} cells=\{cells_passed}/\{cells}",
   )
   let self_check_ok = if opts.self_check {
     sc_detected == sc_total && sc_total > 0

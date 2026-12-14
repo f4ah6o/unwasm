@@ -172,3 +172,30 @@ fn oracle_classify_runner(
     host_calls,
   }
 }
+
+///|
+/// 複数 variant runner の出力を入力順の結果列へ正規化する。
+/// `OK:` 行はその順で `ok` になり、非ゼロ終了なら trap/harness 分類を
+/// 末尾へ 1 個追加する（trap 後の呼び出しは実行されない）。
+fn oracle_classify_runner_multi(
+  code : Int32,
+  stdout : String,
+  stderr : String,
+) -> Array[OracleResult] {
+  let out : Array[OracleResult] = []
+  let lines = @common.split_lines(stdout)
+  for line in lines {
+    let t = @common.trim_ascii(line)
+    if t.has_prefix("OK:") {
+      out.push({
+        status: "ok",
+        value: t.unsafe_substring(start=3, end=t.length()),
+        host_calls: 0,
+      })
+    }
+  }
+  if code != 0 || out.length() == 0 {
+    out.push(oracle_classify_runner(code, stdout, stderr))
+  }
+  out
+}

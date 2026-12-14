@@ -1,9 +1,14 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3 の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5 の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
 非 strict フォールバック）で transpile し、生成パッケージを実際に native release
 ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
+
+Phase 5 では、独立 SSA 簡約パス（R01-R05）の `S-*` ケースを追加する。各ケースは
+**簡約 ON（規則を明示）・簡約 OFF（規則なし）・Node engine オラクル** の 3 者を
+比較し、規則別の適用回数（`ssa_simplify_applied`）と不適用理由
+（`ssa_simplify_rejected`）を assert する。結果は i64 のまま比較する。
 
 ## 実行
 
@@ -16,8 +21,8 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 
 | オプション | 既定 | 意味 |
 |---|---|---|
-| `--oracle <engine>` | `engine` | 参照オラクル。Phase 1 は Node 標準 WebAssembly API の `engine` のみ（`wasm5` は Phase 2 の拡張） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざんを検出できることを確認する（design §11.5） |
+| `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -29,8 +34,12 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 PASS E01 (6/6 cells): strict add (5 + 7 = 12)
 ...
 PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
-self_check: 55/55 tampered cases detected
-ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
+...
+PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
+...
+ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
+self_check: 244/244 tampered cases detected
+ssa_e2e: cases=69 fixtures=46 passed=69 failed=0 cells=928/928
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -39,10 +48,13 @@ ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
 
 - Phase 2a 時点: `cases=17 fixtures=16 passed=17 failed=0 cells=99/99`、`self_check=33/33`。
 - Phase 3 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=63/63`。
-- 内訳: E01-E20（Phase 1/2a、E10 は 3 変種）+ E21-E31（構造化制御）+ E32-E40（Phase 4 算術）
-  + E25-E27（Phase 3 追加: 状態 join、関数ラベルへの br_if / br_table）。
-  exec ケース 27 件 × 6 セル + strict 拒否 1 件 × 3 セル = 165 セル。
-- work root を空にしてからの実行（生成パッケージの native release ビルド 25 回を含む）で約 11.8 秒。
+- Phase 4 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=136/136`。
+- Phase 5 時点: `cases=69 fixtures=46 passed=69 failed=0 cells=928/928`、`self_check=244/244`。
+  簡約 27 ケースの規則別適用回数は `r01=3, r02=4, r03=7, r04=13, r05=6`、不適用理由は 9 種。
+- 内訳: E01-E40（Phase 1-4、計 42 cases）+ S-*（Phase 5 簡約、27 cases）。
+  簡約ケースは 1 ケース = ON/OFF 各 1 ビルド + variant あたり 4 比較セル。
+- 生成パッケージの native release ビルドは 42（E）+ 54（S の ON/OFF）= 96 回。
+  温まった work root での実行で約 56 秒（E のみは約 12 秒）。
 - 2 回連続実行で stdout が完全一致（決定性確認済み）。
 - 終了コード実測: 成功 0、work root 異常時の失敗 1、`--oracle wasm5` の引数エラー 2。
 - 作業ディレクトリ名は case ID を小文字化する（例 `E10-strict` → `e10_strict`）。
@@ -88,6 +100,47 @@ ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
 - trap ケース E09 は生成 runner が `abort("wasm trap: unreachable")` で
   非ゼロ終了することを確認し、stderr 文言から `trap:unreachable` に分類する。
 
+### Phase 5: 簡約（S-*）ケース
+
+| ID | 規則 / 内容 | 期待 applied | variants |
+|---|---|---|---|
+| S-R01-pos | `wrap_i64(popcnt(zext_u(x)))` → `i32.popcnt(x)` | 1 | 8（popcount 境界） |
+| S-R01-neg | 任意 i64 の popcnt は不適用（`r01:popcnt-operand-not-zero-extended-i32`） | 0 | 4 |
+| S-R01-neg-s | 符号拡張 i32 の popcnt は不適用（同上） | 0 | 6 |
+| S-R02-pos | `wrap(extend_s/u(x))` → x（2 回適用） | 2 | 6 |
+| S-R02-neg | i64→i64 の `extend8_s` は不適用（`r02:in-width-extend`） | 0 | 6 |
+| S-R03-pos-cmp | `eqz(lt_s)` → `ge_s` | 1 | 7 |
+| S-R03-pos-xor | `eqz(xor(x,-1))` → `x == -1` | 1 | 5 |
+| S-R03-pos-double-eqz | `eqz(eqz(lt_s))` → `lt_s`（2 回適用） | 2 | 7 |
+| S-R03-pos-double-xor-i32 | i32 の二重 complement → 元の値 | 1 | 5 |
+| S-R03-pos-double-xor-i64 | i64 の二重 complement → 元の値 | 1 | 5 |
+| S-R03-neg | 定数なしの nested eqz / xor は不適用（2 理由） | 0 | 8 |
+| S-R04-pos-const | 定数シフト量 0/32/64 → 左辺 | 3 | 6 |
+| S-R04-pos-mask-i64 | `shl(a, n & 63)` → `shl(a, n)` | 1 | 7（n=64/65/-1） |
+| S-R04-pos-mask-i32 | `shl(a, n & 31)` → `shl(a, n)` | 1 | 7（n=32/63/64/65/-1） |
+| S-R04-pos-ext | `shl/shr_s/shr_u` × `extend_s/u(wrap(y))` の 6 形 | 6 | 11（0,1,31,32,63,64,65,-1,2^32,i64.min） |
+| S-R04-neg | 非ゼロ定数・`&32` マスク・wrap なし拡張は不適用 | 0 | 6 |
+| S-R05-pos-ext | `extend_u(wrap(extend_u(x)))` → `extend_u(x)` | 1 | 6 |
+| S-R05-pos-and | `extend_u(wrap(x & 0xffffffff))` → 元の値 | 1 | 7 |
+| S-R05-pos-shr | `extend_u(wrap(x >>u 32))` → 元の値 | 1 | 6 |
+| S-R05-pos-popcnt | `extend_u(wrap(popcnt(x)))` → 元の値 | 1 | 5 |
+| S-R05-neg | 任意 i64 は上記 32bit 未証明で不適用 | 0 | 5 |
+| S-R05-neg-const | `i64.const -1` / `2^32` は不適用 | 0 | 1 |
+| S-R01-trap | R01 の入力に `i32.div_s(7,0)` → trap 保存 | 1 | 1 |
+| S-R02-trap | R02 の extend/wrap 鎖の div trap → trap 保存 | 1 | 1 |
+| S-R04-trap | R04 のシフト量の `i64.div_s(7,0)` → trap 保存 | 1 | 1 |
+| S-R05-trap | R05 の証明対象 `extend_u(i32.div_s(7,0))` → trap 保存 | 1 | 1 |
+| S-ALL | 全規則 ON（各規則 1 回・相互作用なし） | 1 each | 8 |
+
+- 適用回数は `SsaOptions.simplify` に指定した規則の `ssa_simplify_applied` を
+  ON 実行で、全規則 0 を OFF 実行で assert する。`S-ALL` だけは 5 規則すべて。
+- 非適用ケースは `ssa_simplify_rejected` の理由キー（`rNN:<reason>`）も ON で assert
+  する（`S-ALL` の rejected は空）。
+- 統計配列の順序は `String::compare`（短い順→文字コード順 = shortlex）で固定する
+  （Map の反復順に依存しない）。
+- 入力境界は 0, 1, 31, 32, 63, 64, 65, -1, i32.min, i64.min, 2^32 と負の左辺を含む。
+  各ケースの variant は同一生成パッケージを runner 内で順に呼ぶ。
+
 ## 実行契約（fixtures §7.1）
 
 1 ケースにつき 1 生成パッケージ・native のみ・1 回実行。手順:
@@ -107,6 +160,12 @@ ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
 7. `_build/native/release/build/runner/runner.exe` を実行し、stdout の
    `OK:` 行または trap 分類を期待値・オラクルと比較する。
 
+Phase 5 の `S-*` ケースは上記の 1-2 に加えて、同じ Wasm を簡約 OFF（`simplify: []`）と
+ON（`simplify: [<規則>]`）の 2 通りで transpile し、それぞれ別ディレクトリへ
+生成パッケージを書き出す（1 ケース 2 ビルド）。variant は runner 内で順に呼び、
+各 variant について ON・OFF・オラクルの status/value を三者一致させる。
+trap variant は runner が途中終了するため 1 ケース 1 variant に限る。
+
 セル（検査単位）:
 
 | セル | 内容 |
@@ -120,6 +179,16 @@ ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
 
 strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照合・生成物なし）。
 
+Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 + 4 × variants セル）:
+
+| セル | 内容 |
+|---|---|
+| `off-ssa-stats` | OFF の SSA 関数数・fallback 0・適用/不適用とも 0 |
+| `on-ssa-stats` | ON の規則別適用回数が期待値と一致（合計も一致） |
+| `off-value` | OFF の variant 結果が静的期待値と一致 |
+| `on-value` | ON の variant 結果が静的期待値と一致 |
+| `differential` | ON = OFF = オラクル（status/value） |
+
 ## オラクル JSON 契約
 
 `tools/roundtrip/oracles.mbt` の `run_node_engine_single` と同じ語彙
@@ -132,7 +201,7 @@ strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照�
 
 - `i32` は unsigned 32-bit ビット、`i64` は `BigInt.asUintN(64, ...)` の 16 桁 hex。
 - trap 分類は `tools/roundtrip` の `classify_mbt_runtime` と同一名。
-- ホスト呼び出し `host_calls` は Phase 1 fixture では常に 0。
+- ホスト呼び出し `host_calls` は現在の fixture では常に 0。
 
 ## 既知の制約
 
@@ -143,8 +212,9 @@ strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照�
   実装されており Windows 用スタブがない。また Phase 1 PR の CI
   (`stable_check.yml`) は Linux/macOS ランナーのみを対象に step を追加する
   （CI 配線は Root が PR で行う）。
-- 生成パッケージのビルドはケースごとに 1 回（合計 10 回）。fixtures §7.1.6 の
-  「1 fixture 1 生成パッケージ」を守るため統合しない（E-OPT は Phase 2）。
+- 生成パッケージのビルドは E ケースが 1 回、S ケースが ON/OFF の 2 回
+  （合計 96 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
+  ON/OFF 以外の統合はしない。
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
   `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外
   共有ディレクトリを指定し、`git status` を汚さないこと。
@@ -159,7 +229,7 @@ strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照�
 cd <repo>   # 例: .worktrees/ssa-impl
 export PATH="$HOME/.moon/bin:$PATH"
 
-# e2e（fixtures E）
+# e2e（fixtures E + Phase 5 S-* の 3 者比較）
 moon run --target native tools/ssa_e2e --target-dir /path/to/shared/.local/build/differential \
   -- --oracle engine --work-root /path/to/shared/.local/ssa_e2e --self-check
 

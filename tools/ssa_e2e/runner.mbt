@@ -146,6 +146,38 @@ fn e2e_runner_source(kind : String, arg_exprs : Array[String]) -> String {
 }
 
 ///|
+/// 複数の引数ベクタを 1 つの runner で順に実行するソースを生成する。
+/// Phase 5 の簡約 ON/OFF 3 者比較で、境界入力ごとに生成パッケージを
+/// 再ビルドしないために使う。各呼び出しは `OK:` 行を 1 本ずつ出力する
+/// （入力順）。trap する呼び出しの後ろには何も出力されないため、
+/// trap を含むケースは 1 variant だけにする（cases 側の契約）。
+fn e2e_runner_source_multi(
+  kind : String,
+  variants : Array[Array[String]],
+) -> String {
+  let helpers = if kind == "i32" {
+    e2e_h32_src()
+  } else if kind == "i64" {
+    e2e_h64_src()
+  } else {
+    ""
+  }
+  let body = StringBuilder()
+  body.write_string("  let m = @boot.Module::new()\n")
+  for args in variants {
+    let call_args = @common.join_strings(args, ", ")
+    if kind == "i32" {
+      body.write_string("  println(\"OK:\" + h32(m.f(" + call_args + ")))\n")
+    } else if kind == "i64" {
+      body.write_string("  println(\"OK:\" + h64(m.f(" + call_args + ")))\n")
+    } else {
+      body.write_string("  m.f()\n  println(\"OK:void\")\n")
+    }
+  }
+  helpers + "fn main {\n" + body.to_string() + "}\n"
+}
+
+///|
 fn e2e_write_package(
   gen_dir : String,
   out : @w2m.TranspileOutput,
@@ -171,11 +203,10 @@ fn e2e_write_package(
 }
 
 ///|
-fn e2e_runner_build(
+fn e2e_runner_build_source(
   gen_dir : String,
   mod_name : String,
-  kind : String,
-  arg_exprs : Array[String],
+  source : String,
   moon_bin : String,
 ) -> Result[Unit, String] {
   let runner_dir = @common.path_join(gen_dir, "runner")
@@ -186,11 +217,7 @@ fn e2e_runner_build(
   if @sys.write_text(@common.path_join(runner_dir, "moon.pkg"), pkg) != 0 {
     return Err("failed to write runner/moon.pkg")
   }
-  if @sys.write_text(
-      @common.path_join(runner_dir, "main.mbt"),
-      e2e_runner_source(kind, arg_exprs),
-    ) !=
-    0 {
+  if @sys.write_text(@common.path_join(runner_dir, "main.mbt"), source) != 0 {
     return Err("failed to write runner/main.mbt")
   }
   let bres = @sys.run_cmd(
@@ -208,6 +235,39 @@ fn e2e_runner_build(
 }
 
 ///|
+fn e2e_runner_build(
+  gen_dir : String,
+  mod_name : String,
+  kind : String,
+  arg_exprs : Array[String],
+  moon_bin : String,
+) -> Result[Unit, String] {
+  e2e_runner_build_source(
+    gen_dir,
+    mod_name,
+    e2e_runner_source(kind, arg_exprs),
+    moon_bin,
+  )
+}
+
+///|
+/// 複数 variant 用の runner をビルドする（Phase 5 簡約 3 者比較）。
+fn e2e_runner_build_multi(
+  gen_dir : String,
+  mod_name : String,
+  kind : String,
+  variants : Array[Array[String]],
+  moon_bin : String,
+) -> Result[Unit, String] {
+  e2e_runner_build_source(
+    gen_dir,
+    mod_name,
+    e2e_runner_source_multi(kind, variants),
+    moon_bin,
+  )
+}
+
+///|
 fn e2e_runner_run(gen_dir : String) -> Result[OracleResult, String] {
   let exe = @common.path_join(
     gen_dir, "_build/native/release/build/runner/runner.exe",
@@ -217,4 +277,20 @@ fn e2e_runner_run(gen_dir : String) -> Result[OracleResult, String] {
   }
   let rres = @sys.run_cmd([exe], gen_dir)
   Ok(oracle_classify_runner(rres.code, rres.stdout, rres.stderr))
+}
+
+///|
+/// 複数 variant 用 runner の実行。出力 `OK:` 行を入力順に集め、
+/// 途中で trap した場合は最後に trap 分類を 1 個追加する。
+fn e2e_runner_run_multi(
+  gen_dir : String,
+) -> Result[Array[OracleResult], String] {
+  let exe = @common.path_join(
+    gen_dir, "_build/native/release/build/runner/runner.exe",
+  )
+  if !@sys.is_file(exe) {
+    return Err("runner binary not found: \{exe}")
+  }
+  let rres = @sys.run_cmd([exe], gen_dir)
+  Ok(oracle_classify_runner_multi(rres.code, rres.stdout, rres.stderr))
 }

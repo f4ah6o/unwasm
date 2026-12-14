@@ -412,6 +412,7 @@ pub(all) enum SsaMode {
 pub(all) struct SsaOptions {
   mode : SsaMode
   strict : Bool
+  simplify : Array[String]
 }
 pub fn SsaOptions::default() -> Self
 
@@ -469,6 +470,8 @@ pub(all) struct TranspileStats {
   ssa_fallback_functions : Int32
   ssa_fallback_reasons : Array[(String, Int32)]
   ssa_op_counts : Array[(String, Int32)]
+  ssa_simplify_applied : Array[(String, Int32)]
+  ssa_simplify_rejected : Array[(String, Int32)]
 }
 
 #derive(Eq, Hash, @debug.Debug)
