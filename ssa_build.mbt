@@ -209,7 +209,10 @@ fn build_ssa_func(
         break
       }
       match instr {
-        Nop => stats.record_op("nop")
+        Nop => {
+          stats.record_op("nop")
+          b.nop()
+        }
         Unreachable => {
           b.unreachable_()
           stats.record_op("unreachable")

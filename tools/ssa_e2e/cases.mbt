@@ -310,5 +310,75 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_reason: None,
       expected_error: None,
     },
+    // E17: Phase 2a select の cond=0（偽値選択）。
+    {
+      id: "E17",
+      fixture: "E17",
+      title: "strict select chooses the second operand for zero cond (9)",
+      bytes: e2e_module([0x7F, 0x7F, 0x7F], [0x7F], [0], [
+        0x20, 0, 0x20, 1, 0x20, 2, 0x1B,
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000007", "i32:0x00000009", "i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000009",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E18: select は両辺を事前評価する（非選択側の div 0 でも trap する）。
+    {
+      id: "E18",
+      fixture: "E18",
+      title: "strict select evaluates both operands (trap in the unused side)",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x41, 1, 0x41, 0, 0x6D, 0x41, 5, 0x20, 0, 0x1B,
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000"],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E19: drop は効果を消さない（div 0 の trap が残る）。
+    {
+      id: "E19",
+      fixture: "E19",
+      title: "strict drop keeps the trapping division",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x20, 0, 0x41, 0, 0x6D, 0x1A, 0x41, 7,
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x0000000a"],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E20: i64 select（非 0 cond）。
+    {
+      id: "E20",
+      fixture: "E20",
+      title: "strict i64 select (first operand for non-zero cond)",
+      bytes: e2e_module([0x7E, 0x7E, 0x7F], [0x7E], [0], [
+        0x20, 0, 0x20, 1, 0x20, 2, 0x1B,
+      ]),
+      mode: Strict,
+      arg_specs: [
+        "i64:0xfffffffffffffff9", "i64:0x0000000000000009", "i32:0x00000001",
+      ],
+      expected_status: "ok",
+      expected_value: "i64:0xfffffffffffffff9",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
   ]
 }
