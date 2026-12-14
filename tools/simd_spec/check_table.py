@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Mechanical checks for docs/simd/inventory.tsv + inventory.md (S0).
+
+Checks:
+  * 236 rows, unique mnemonic/subopcode, exact set equality with the pinned
+    upstream opcode table.
+  * canonical unsigned LEB128 encoding of every subopcode, 20 known holes.
+  * immediate kinds and lane-index widths.
+  * memory effect / trap / alignment consistency.
+  * all implementation-status columns are "未実装" (S0 must not claim support).
+  * every row has a spec-test mapping and a MoonBit API mapping.
+  * spec test file lists are a subset of the pinned manifest.
+  * the Markdown table matches the TSV row-for-row (no drift).
+
+Exit code 0 only if every check passes.
+"""
+
+from __future__ import annotations
+
+import csv
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+DOCS = ROOT / "docs" / "simd"
+INV_TSV = Path(os.environ.get("W2M_INVENTORY_TSV", str(DOCS / "inventory.tsv")))
+INV_MD = Path(os.environ.get("W2M_INVENTORY_MD", str(DOCS / "inventory.md")))
+
+HOLES = {0x9A, 0xA2, 0xA5, 0xA6, 0xAF, 0xB0, 0xB2, 0xB3, 0xB4, 0xBB,
+         0xC2, 0xC5, 0xC6, 0xCF, 0xD0, 0xD2, 0xD3, 0xD4, 0xE2, 0xEE}
+LANE_WIDTH = {"i8x16": 16, "i16x8": 8, "i32x4": 4, "i64x2": 2,
+              "f32x4": 4, "f64x2": 2}
+GROUP_LABELS = {
+    "mem-load", "mem-load-lane", "mem-store", "mem-store-lane", "const", "lane",
+    "bitwise", "bool", "int-cmp", "float-cmp", "int-arith", "int-sat",
+    "int-minmax", "int-avgr", "int-absneg", "int-popcnt", "int-q15", "int-dot",
+    "narrow", "extend", "extmul", "extadd", "shift", "float-arith",
+    "float-sqrt", "float-rounding", "float-minmax", "float-absneg", "conversion",
+}
+EXPECTED_TOTAL = 236
+STATUS_COLUMNS = ["decode", "verify", "ssa", "scalar", "native"]
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL: {msg}")
+    raise SystemExit(1)
+
+
+def read_tsv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def leb128(n: int) -> list[int]:
+    out = []
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return out
+
+
+def main() -> int:
+    errors: list[str] = []
+    rows = read_tsv(INV_TSV)
+    upstream = read_tsv(HERE / "upstream_simd_opcodes.tsv")
+    tests = {r["mnemonic"]: r for r in read_tsv(HERE / "upstream_simd_tests.tsv")}
+    api = {r["mnemonic"]: r for r in read_tsv(HERE / "moonbit_api.tsv")}
+    manifest = read_tsv(HERE / "spec_test_manifest.tsv")
+    manifest_files = {r["file"] for r in manifest}
+
+    if len(rows) != EXPECTED_TOTAL:
+        fail(f"expected {EXPECTED_TOTAL} rows, got {len(rows)}")
+    names = [r["mnemonic"] for r in rows]
+    subs = [int(r["subopcode_dec"]) for r in rows]
+    if len(set(names)) != len(names):
+        fail("duplicate mnemonic")
+    if len(set(subs)) != len(subs):
+        fail("duplicate subopcode")
+    if sorted(subs) != [n for n in range(256) if n not in HOLES]:
+        fail("subopcode set does not match 0x00..0xFF minus the 20 holes")
+    if {n for n in range(256) if n not in subs} != HOLES:
+        fail("hole set mismatch")
+
+    upstream_set = {(int(r["subop_dec"]), r["mnemonic"], r["immediates"])
+                    for r in upstream}
+    row_set = {(int(r["subopcode_dec"]), r["mnemonic"], r["immediates"])
+               for r in rows}
+    missing = upstream_set - row_set
+    extra = row_set - upstream_set
+    if missing:
+        fail(f"missing from inventory: {sorted(missing)[:5]}")
+    if extra:
+        fail(f"extra in inventory: {sorted(extra)[:5]}")
+
+    group_counts: dict[str, int] = {}
+    memory_ops = 0
+    one_byte = two_byte = 0
+    for r in rows:
+        sub = int(r["subopcode_dec"])
+        if r["subopcode_hex"] != f"0x{sub:02x}":
+            fail(f"{r['mnemonic']}: bad hex")
+        want_leb = " ".join(f"0x{b:02x}" for b in leb128(sub))
+        if r["leb128_bytes"] != want_leb:
+            fail(f"{r['mnemonic']}: bad LEB128 {r['leb128_bytes']} != {want_leb}")
+        if sub < 0x80:
+            one_byte += 1
+        else:
+            two_byte += 1
+
+        for col in STATUS_COLUMNS:
+            if r[col] != "未実装":
+                fail(f"{r['mnemonic']}: {col} must be 未実装, got {r[col]}")
+        if "(未作成)" not in r["test_id"]:
+            fail(f"{r['mnemonic']}: test_id must be marked 未作成")
+        if not r["moonbit_api"]:
+            fail(f"{r['mnemonic']}: empty moonbit_api")
+        if r["group"] not in GROUP_LABELS:
+            fail(f"{r['mnemonic']}: unknown group {r['group']}")
+        group_counts[r["group"]] = group_counts.get(r["group"], 0) + 1
+
+        if (r["memory"] != "なし") != (r["trap"] != "なし"):
+            fail(f"{r['mnemonic']}: memory/trap inconsistency")
+        if r["memory"] != "なし":
+            memory_ops += 1
+            if not r["mem_bytes"] or not r["align_max"]:
+                fail(f"{r['mnemonic']}: missing mem_bytes/align_max")
+            mb, am = int(r["mem_bytes"]), int(r["align_max"])
+            if mb < 1 or mb & (mb - 1):
+                fail(f"{r['mnemonic']}: mem_bytes must be a power of two")
+            if am != mb.bit_length() - 1:
+                fail(f"{r['mnemonic']}: align_max != log2(mem_bytes)")
+
+        kind = r["immediate_kind"]
+        if kind == "none":
+            pass
+        elif kind == "memarg":
+            if r["immediates"] != "m:memarg":
+                fail(f"{r['mnemonic']}: memarg immediate mismatch")
+        elif kind == "bytes16":
+            if r["immediates"] != "i:ImmByte[16]":
+                fail(f"{r['mnemonic']}: v128.const immediate mismatch")
+        elif kind == "shuffle16":
+            if r["immediates"] != "s:ImmLaneIdx32[16]":
+                fail(f"{r['mnemonic']}: shuffle immediate mismatch")
+        elif kind.startswith("lane") or kind.startswith("memarg_lane"):
+            m = re.fullmatch(r"(?:memarg_)?lane(\d+)", kind)
+            if not m:
+                fail(f"{r['mnemonic']}: bad immediate_kind {kind}")
+            width = int(m.group(1))
+            if kind.startswith("memarg_lane") and r["memory"] == "なし":
+                fail(f"{r['mnemonic']}: lane memarg without memory effect")
+            if kind.startswith("memarg_lane"):
+                # The immediate is a v128 lane index: 128 / (mem_bytes*8) lanes.
+                if width != 128 // (int(r["mem_bytes"]) * 8):
+                    fail(f"{r['mnemonic']}: lane count {width} != 128/(mem_bytes*8)")
+            else:
+                shape = r["mnemonic"].split(".")[0]
+                if width != LANE_WIDTH[shape]:
+                    fail(f"{r['mnemonic']}: lane width {width} != {LANE_WIDTH[shape]}")
+        else:
+            fail(f"{r['mnemonic']}: unknown immediate_kind {kind}")
+
+        if r["mnemonic"] not in tests:
+            fail(f"{r['mnemonic']}: missing spec test mapping")
+        if r["mnemonic"] not in api:
+            fail(f"{r['mnemonic']}: missing MoonBit API mapping")
+        t = tests[r["mnemonic"]]
+        files = t["files"].split(";") if t["files"] else []
+        if int(r["spec_test_count"]) != int(t["file_count"]) or len(files) != int(t["file_count"]):
+            fail(f"{r['mnemonic']}: spec test count mismatch")
+        unknown = set(files) - manifest_files
+        if unknown:
+            fail(f"{r['mnemonic']}: unknown spec test files {sorted(unknown)[:3]}")
+
+    if sum(group_counts.values()) != EXPECTED_TOTAL:
+        fail("group counts do not sum to 236")
+
+    # ---- Markdown vs TSV ----
+    md = INV_MD.read_text(encoding="utf-8")
+    md_rows = []
+    for line in md.splitlines():
+        if re.match(r"^\| \d+ \| `", line):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) != 16:
+                fail(f"markdown row has {len(cells)} cells: {line[:60]}")
+            md_rows.append(cells)
+    if len(md_rows) != EXPECTED_TOTAL:
+        fail(f"markdown has {len(md_rows)} instruction rows, expected {EXPECTED_TOTAL}")
+    for r, cells in zip(rows, md_rows):
+        sub = int(r["subopcode_dec"])
+        want_sub = (f"0x{sub:02x} ({r['leb128_bytes']})" if sub >= 0x80
+                    else f"0x{sub:02x}")
+        checks = [
+            (cells[0], r["no"]),
+            (cells[1].strip("`"), r["mnemonic"]),
+            (cells[2], want_sub),
+            (cells[3], r["immediates_ja"]),
+            (cells[4], r["inputs"]),
+            (cells[5], r["outputs"]),
+            (cells[6], r["memory"]),
+            (cells[7], r["trap"]),
+            (cells[8], r["decode"]),
+            (cells[9], r["verify"]),
+            (cells[10], r["ssa"]),
+            (cells[11], r["scalar"]),
+            (cells[12], r["native"]),
+            (cells[13], r["test_id"]),
+            (cells[15], r["spec_test_count"]),
+        ]
+        for got, want in checks:
+            if got != want:
+                fail(f"markdown drift for {r['mnemonic']}: {got!r} != {want!r}")
+
+    # ---- summary ----
+    print("S0 SIMD inventory check")
+    print(f"  total commands          : {len(rows)}")
+    print(f"  duplicate mnemonics     : 0")
+    print(f"  duplicate subopcodes    : 0")
+    print(f"  missing vs upstream     : 0")
+    print(f"  extra vs upstream       : 0")
+    print(f"  unused subopcode holes  : {len(HOLES)}")
+    print(f"  LEB128 1-byte / 2-byte  : {one_byte} / {two_byte}")
+    print(f"  memory-effect commands  : {memory_ops}")
+    print(f"  status columns          : all 未実装 (5 columns x {len(rows)})")
+    print(f"  spec tests              : {len(manifest)} files, "
+          f"{sum(int(m['assert_return']) for m in manifest)} assert_return / "
+          f"{sum(int(m['assert_trap']) for m in manifest)} assert_trap")
+    print(f"  markdown rows           : {len(md_rows)} (row-for-row match)")
+    print("  groups                  : " + ", ".join(
+        f"{k}={group_counts[k]}" for k in sorted(group_counts)))
+    print("RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL: unexpected error: {exc}")
+        raise SystemExit(1)
