@@ -36,6 +36,16 @@
 /// `check_bytes(..., width)` を正しい幅で経由すること、rt の `check_bytes` が
 /// 幅込み境界式（`byte_len - width`）で書き込みを持たないことも静的に検査する。
 ///
+/// SIMD S4a の E51 は v128 論理・bitselect・shuffle/swizzle の 7 命令を
+/// data 無しの 1 関数で検証する。既知パターンに適用した結果を extract_lane で
+/// 取り出し、lane ごとに重み 131^(lane+1) を掛けた順序依存の i64 チェックサム
+/// にして engine オラクルと比較する。shuffle は 2 入力から lane 即値
+/// 0/15/16/31 を選び、swizzle は index 0..15 と範囲外 index（API 実測どおり
+/// 0 を返す）、bitselect は `(a&c)|(b&~c)` を 8 ビット境界パターンで固定する。
+/// 生成コードが `@simd.v128_not` / `v128_and_` / `v128_andnot` / `v128_or_` /
+/// `v128_bitselect(a, b, mask)` / `i8x16_shuffle(a, b, i0..i15)` /
+/// `i8x16_swizzle(a, indices)` の形であることも静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -375,6 +385,29 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "v128.load", "v128.const", "i32x4.extract_lane", "i64.extend_i32_u",
       ]
     "E49-partial-lane-store-unchanged" => ["v128.store64_lane", "v128.const"]
+    // E51: SIMD S4a の 7 命令（論理・bitselect・shuffle/swizzle）。各ケースで
+    // 実行される命令とチェックサム畳み込み（local/extract/extend/mul/add）を
+    // 固定する。
+    "E51-logic" =>
+      [
+        "v128.not", "v128.and", "v128.andnot", "v128.or", "v128.const", "i32x4.extract_lane",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E51-bitselect" =>
+      [
+        "v128.bitselect", "v128.const", "i32x4.extract_lane", "local.set", "local.get",
+        "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E51-shuffle" =>
+      [
+        "i8x16.shuffle", "v128.const", "i8x16.extract_lane_u", "local.set", "local.get",
+        "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E51-swizzle" =>
+      [
+        "i8x16.swizzle", "v128.const", "i8x16.extract_lane_u", "local.set", "local.get",
+        "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
     _ => []
   }
 }
@@ -703,6 +736,82 @@ fn e2e_tamper_hex(s : String) -> String {
 }
 
 ///|
+/// E51: 生成コード中の最初の `@simd.<name>(` 呼び出しの引数リスト（括弧内）を
+/// 返す。S4a 7 命令の引数は変数参照と十進リテラルだけなので、最初の `)` が
+/// その呼び出しの終端になる。
+fn e2e_simd_call_args(src : String, name : String) -> String? {
+  let key = "@simd." + name + "("
+  match src.find(key) {
+    None => None
+    Some(start) => {
+      let tail = src.unsafe_substring(
+        start=start + key.length(),
+        end=src.length(),
+      )
+      match tail.find(")") {
+        Some(i) => Some(tail.unsafe_substring(start=0, end=i))
+        None => None
+      }
+    }
+  }
+}
+
+///|
+/// E51: カンマ区切りの引数リストを trim して分割する（空文字列は 1 要素）。
+fn e2e_split_args(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  for i = 0; i < s.length(); i = i + 1 {
+    if s.get_char(i).unwrap() == ',' {
+      out.push(@common.trim_ascii(s.unsafe_substring(start~, end=i)))
+      start = i + 1
+    }
+  }
+  out.push(@common.trim_ascii(s.unsafe_substring(start~, end=s.length())))
+  out
+}
+
+///|
+/// E51: S4a 7 命令の生成コード契約の静的検査。
+/// - logic: `v128_not` / `v128_and_` / `v128_andnot` / `v128_or_` の 4 呼び出し
+/// - bitselect: `v128_bitselect` の引数 3 個（a, b, mask の順）
+/// - shuffle: `i8x16_shuffle` の引数 18 個（a, b + 16 lane）。先頭 4 lane 即値が
+///   0/15/16/31 の順（2 入力の境界選択の固定）
+/// - swizzle: `i8x16_swizzle` の引数 2 個（a, indices）
+fn e2e_e51_generated_ok(id : String, src : String) -> Bool {
+  if id == "E51-logic" {
+    src.contains("@simd.v128_not(") &&
+    src.contains("@simd.v128_and_(") &&
+    src.contains("@simd.v128_andnot(") &&
+    src.contains("@simd.v128_or_(")
+  } else if id == "E51-bitselect" {
+    match e2e_simd_call_args(src, "v128_bitselect") {
+      Some(args) => e2e_split_args(args).length() == 3
+      None => false
+    }
+  } else if id == "E51-shuffle" {
+    match e2e_simd_call_args(src, "i8x16_shuffle") {
+      Some(args) => {
+        let parts = e2e_split_args(args)
+        parts.length() == 18 &&
+        parts[2] == "0" &&
+        parts[3] == "15" &&
+        parts[4] == "16" &&
+        parts[5] == "31"
+      }
+      None => false
+    }
+  } else if id == "E51-swizzle" {
+    match e2e_simd_call_args(src, "i8x16_swizzle") {
+      Some(args) => e2e_split_args(args).length() == 2
+      None => false
+    }
+  } else {
+    true
+  }
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -935,6 +1044,18 @@ fn e2e_run_exec(
       None => o.check(false, "generated rt/memory.mbt not found")
     }
   }
+  // E51: S4a 7 命令の生成コード契約（@simd 呼び出し名・引数数・shuffle lane
+  // 即値 0/15/16/31）の静的検査。
+  if c.id.has_prefix("E51-") {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_e51_generated_ok(c.id, src),
+          "generated @simd calls for " + c.id + " match the S4a contract",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
 }
 
 ///|
@@ -1162,6 +1283,49 @@ fn e2e_self_check(
             "}\n"
           total += 1
           if !e2e_check_bytes_guard_ok(tampered_rt) {
+            detected += 1
+          }
+        }
+        // (i) SIMD S4a: E51 の生成コード検査（呼び出し名・引数数・shuffle lane
+        // 即値）が改ざんを検出できること。
+        if c.id == "E51-logic" {
+          // andnot の呼び出しが欠けた生成コードは不合格。
+          total += 1
+          if !e2e_e51_generated_ok(
+              "E51-logic", "@simd.v128_not(v_0)\n@simd.v128_and_(v_1, v_2)\n@simd.v128_or_(v_3, v_4)",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E51-bitselect" {
+          // 引数 2 個（mask 欠落）の bitselect は不合格。
+          total += 1
+          if !e2e_e51_generated_ok(
+              "E51-bitselect", "@simd.v128_bitselect(v_0, v_1)",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E51-shuffle" {
+          // lane 即値 31 を 32 に改ざんした呼び出しは不合格。
+          total += 1
+          if !e2e_e51_generated_ok(
+              "E51-shuffle", "@simd.i8x16_shuffle(v_0, v_1, 0, 15, 16, 32, 1, 14, 17, 30, 2, 13, 18, 29, 3, 12, 19, 28)",
+            ) {
+            detected += 1
+          }
+          // 引数 17 個（16 lane の欠落）も不合格。
+          total += 1
+          if !e2e_e51_generated_ok(
+              "E51-shuffle", "@simd.i8x16_shuffle(v_0, v_1, 0, 15, 16, 31, 1, 14, 17, 30, 2, 13, 18, 29, 3, 12, 19)",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E51-swizzle" {
+          // 引数 1 個（indices 欠落）の swizzle は不合格。
+          total += 1
+          if !e2e_e51_generated_ok("E51-swizzle", "@simd.i8x16_swizzle(v_0)") {
             detected += 1
           }
         }
