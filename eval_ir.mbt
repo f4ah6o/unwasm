@@ -172,7 +172,15 @@ fn FuncEmitter::read_local(
 }
 
 ///|
+priv enum CountOp {
+  Leading
+  Trailing
+  Population
+}
+
+///|
 priv enum PureExpr {
+  Count64(CountOp, ExprId)
   Reference(ValueId)
   Parameter(Int32)
   Slot(Int32)
@@ -209,6 +217,14 @@ fn FuncEmitter::expr_text(
     Reference(value) => value.name()
     Parameter(idx) => "l_\{idx}"
     Slot(depth) => physical_slot(depth, expected)
+    Count64(op, source) => {
+      let arg = self.expr_text(source, I64)
+      match op {
+        Leading => "(\{arg}).clz()"
+        Trailing => "(\{arg}).ctz()"
+        Population => "(\{arg}).popcnt()"
+      }
+    }
     Inline(text) => text
   }
 }
