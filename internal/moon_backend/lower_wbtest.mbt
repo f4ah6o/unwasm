@@ -28,19 +28,22 @@ fn empty_values() -> Array[@ssa.ValueId] {
 
 ///|
 /// テスト補助: 単一領域（関数本体のみ）・状態なしの手組み Func。
-fn test_func_ex(
+fn test_func_full(
   params : Array[@ssa.SType],
   results : Array[@ssa.SType],
+  locals : Array[@ssa.SType],
   values : Array[@ssa.SType],
   ops : Array[@ssa.Op],
   term : @ssa.Terminator,
   mutable_locals : Array[Int32],
+  local_inits : Array[(Int32, @ssa.ValueId)],
 ) -> @ssa.Func {
   {
     params,
     results,
-    locals: empty_types(),
+    locals,
     mutable_locals,
+    local_inits,
     values,
     body: {
       label: None,
@@ -63,7 +66,7 @@ fn test_func(
   ops : Array[@ssa.Op],
   term : @ssa.Terminator,
 ) -> @ssa.Func {
-  test_func_ex(params, results, values, ops, term, [])
+  test_func_full(params, results, empty_types(), values, ops, term, [], [])
 }
 
 ///|
@@ -268,18 +271,51 @@ test "lower: drops unused pure lets (deterministic DCE)" {
 }
 
 ///|
-test "lower: rejects mutable locals (state threading is phase 2)" {
-  let f = test_func_ex(
+test "lower: mutable local declares let mut and absorbs its zero-init const" {
+  // local 1（非パラメータ）が可変。入口の合成ゼロ初期化 v_1 は
+  // `let mut l_1 : Int = 0` に吸収し、`let v_1 = 0` は出さない。
+  let f = test_func_full(
     [@ssa.I32],
     [@ssa.I32],
     [@ssa.I32],
-    [],
-    @ssa.Return([test_v(0)]),
-    [0],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(1))),
+      test_op(2, @ssa.LocalSet(1, test_v(0))),
+      test_op(3, @ssa.LocalGet(1, test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+    [1],
+    [(1, test_v(1))],
   )
-  let msg = lower_error(f)
-  assert_true(msg.contains("mutable locals"))
-  assert_true(msg.contains("f_0"))
+  let out = lower_printed(f)
+  assert_eq(
+    out, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  l_1 = p_0\n  let v_2 = l_1\n  return v_2\n}\n",
+  )
+  assert_false(out.contains("let v_1 = 0"))
+}
+
+///|
+test "lower: mutable parameter is initialized from the function argument" {
+  // パラメータ 0 が可変: `let mut l_0 : Int = p_0`（ゼロ初期化しない）。
+  let f = test_func_full(
+    [@ssa.I32],
+    [@ssa.I32],
+    empty_types(),
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(42), test_v(1))),
+      test_op(1, @ssa.LocalSet(0, test_v(1))),
+      test_op(2, @ssa.LocalGet(0, test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+    [0],
+    [],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let v_1 = 42\n  l_0 = v_1\n  let v_2 = l_0\n  return v_2\n}\n",
+  )
 }
 
 ///|
@@ -384,6 +420,7 @@ test "lower: rejects non-bare or mismatched function body region" {
     results: [@ssa.I32],
     locals: empty_types(),
     mutable_locals: [],
+    local_inits: [],
     values: [@ssa.I32],
     body: {
       label: None,
@@ -405,6 +442,7 @@ test "lower: rejects non-bare or mismatched function body region" {
     results: [@ssa.I32],
     locals: empty_types(),
     mutable_locals: [],
+    local_inits: [],
     values: [@ssa.I32],
     body: {
       label: None,
@@ -480,24 +518,440 @@ test "lower: rejects param/value-table type mismatch" {
 }
 
 ///|
-test "lower: rejects structural ops with the op name" {
-  let f = test_func(
+/// テスト補助: 空の領域（構造 op の LowerError 検査用）。
+fn test_empty_region(results : Array[@ssa.SType]) -> @ssa.Region {
+  {
+    label: Some({ index: 0, }),
+    params: empty_types(),
+    param_values: empty_values(),
+    results,
+    value_param_count: 0,
+    value_result_count: results.length(),
+    ops: [],
+    term: @ssa.Yield([]),
+  }
+}
+
+///|
+test "lower: rejects phase 2b structural ops with the op name" {
+  // Drop は Phase 2a で lower するため、Block/Loop/If/BrIf が LowerError の対象。
+  let block = test_func(
     [],
     [],
     [],
-    [test_op(0, @ssa.Drop(test_v(0)))],
+    [test_op(0, @ssa.Block([], test_empty_region(empty_types()), []))],
     @ssa.Unreachable,
   )
-  let msg = lower_error(f)
-  assert_true(msg.contains("structural ops"))
-  assert_true(msg.contains("OpKind::Drop"))
-  let g = test_func(
+  let block_msg = lower_error(block)
+  assert_true(block_msg.contains("phase 2b does not lower structural ops"))
+  assert_true(block_msg.contains("OpKind::Block"))
+  let loop_f = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.Loop([], test_empty_region(empty_types()), []))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(loop_f).contains("OpKind::Loop"))
+  let if_f = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.If(
+          test_v(0),
+          [],
+          test_empty_region(empty_types()),
+          test_empty_region(empty_types()),
+          [],
+        ),
+      ),
+    ],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(if_f).contains("OpKind::If"))
+  let br_if = test_func(
     [],
     [],
     [@ssa.I32],
     [test_op(1, @ssa.BrIf(test_v(0), @ssa.Label({ index: 0, }), []))],
     @ssa.Unreachable,
   )
-  let msg2 = lower_error(g)
-  assert_true(msg2.contains("OpKind::BrIf"))
+  assert_true(lower_error(br_if).contains("OpKind::BrIf"))
+}
+
+///|
+test "lower: local.get reads the mutable local through one let per value" {
+  // LocalGet の out は現在の状態値の別名。同じ ValueId を 2 回定義しない。
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0))),
+      test_op(0, @ssa.LocalGet(0, test_v(0))),
+      test_op(1, @ssa.LocalGet(0, test_v(0))),
+    ],
+    @ssa.Return([test_v(0)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut l_0 : Int = 0\n  let v_0 = l_0\n  return v_0\n}\n",
+  )
+}
+
+///|
+test "lower: local.tee assigns the local and defines its result" {
+  let f = test_func_full(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(1))),
+      test_op(2, @ssa.LocalTee(1, test_v(0), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+    [1],
+    [(1, test_v(1))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  l_1 = p_0\n  let v_2 = p_0\n  return v_2\n}\n",
+  )
+  // tee の結果が使われない場合は let を出さない（代入だけ残る）。
+  let unused = test_func_full(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(1))),
+      test_op(2, @ssa.LocalTee(1, test_v(0), test_v(2))),
+    ],
+    @ssa.Return([test_v(0)]),
+    [1],
+    [(1, test_v(1))],
+  )
+  assert_eq(
+    lower_printed(unused),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  l_1 = p_0\n  return p_0\n}\n",
+  )
+}
+
+///|
+test "lower: select becomes a value-returning if expression" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(3, @ssa.Select(test_v(0), test_v(1), test_v(2), test_v(3)))],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : Int) -> Int {\n  let v_3 = if p_0 != 0 { p_1 } else { p_2 }\n  return v_3\n}\n",
+  )
+  // i64 の枝・i64 の結果。
+  let i64_select = test_func(
+    [@ssa.I32, @ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I64, @ssa.I64, @ssa.I64],
+    [test_op(3, @ssa.Select(test_v(0), test_v(1), test_v(2), test_v(3)))],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(i64_select),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64, p_2 : Int64) -> Int64 {\n  let v_3 = if p_0 != 0 { p_1 } else { p_2 }\n  return v_3\n}\n",
+  )
+}
+
+///|
+test "lower: i32/i64 divisions call the legacy runtime helpers" {
+  let div = fn(op : @ssa.BinOp, ty : @ssa.SType) -> String {
+    let f = test_func(
+      [ty, ty],
+      [ty],
+      [ty, ty, ty],
+      [test_op(2, @ssa.Bin(op, test_v(0), test_v(1), test_v(2)))],
+      @ssa.Return([test_v(2)]),
+    )
+    lower_printed(f)
+  }
+  let i32_ty : @ssa.SType = @ssa.I32
+  let i64_ty : @ssa.SType = @ssa.I64
+  assert_true(
+    div(@ssa.I32DivS, i32_ty).contains("let v_2 = @rt.i32_div_s(p_0, p_1)"),
+  )
+  assert_true(
+    div(@ssa.I32DivU, i32_ty).contains("let v_2 = @rt.i32_div_u(p_0, p_1)"),
+  )
+  assert_true(
+    div(@ssa.I64DivS, i64_ty).contains("let v_2 = @rt.i64_div_s(p_0, p_1)"),
+  )
+  assert_true(
+    div(@ssa.I64DivU, i64_ty).contains("let v_2 = @rt.i64_div_u(p_0, p_1)"),
+  )
+}
+
+///|
+test "lower: trapping division is kept even when its result is unused" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(2, @ssa.Bin(@ssa.I32DivS, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.Const(@ssa.I32(7), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = @rt.i32_div_s(p_0, p_1)\n  let v_3 = 7\n  return v_3\n}\n",
+  )
+}
+
+///|
+test "lower: drop emits no code and lets pure definitions be DCE'd" {
+  let pure = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(5), test_v(0))),
+      test_op(1, @ssa.Drop(test_v(0))),
+      test_op(2, @ssa.Const(@ssa.I32(9), test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(pure),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_1 = 9\n  return v_1\n}\n",
+  )
+  // drop は効果を消さない: 除算の結果を drop しても除算自体は残る。
+  let effectful = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(8), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.I32(2), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.I32DivS, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.Drop(test_v(2))),
+      test_op(4, @ssa.Const(@ssa.I32(11), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(effectful),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 8\n  let v_1 = 2\n  let v_2 = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 11\n  return v_3\n}\n",
+  )
+}
+
+///|
+test "lower: immutable local zero-init is a normal const, not let mut" {
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+    [],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 0\n  return v_0\n}\n",
+  )
+}
+
+///|
+test "lower: rejects local access to immutable locals" {
+  // Phase 2a の IR 規約: LocalGet/Set/Tee は可変 local のみ。
+  let get_immutable = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(0, @ssa.LocalGet(0, test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  let msg = lower_error(get_immutable)
+  assert_true(msg.contains("only lowers local.get of mutable locals"))
+  assert_true(msg.contains("local 0"))
+  let set_immutable = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.LocalSet(0, test_v(0)))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(set_immutable).contains(
+      "only lowers local.set of mutable locals",
+    ),
+  )
+}
+
+///|
+test "lower: rejects local index, local type and local_init shape errors" {
+  let bad_index = test_func_full(
+    [@ssa.I32],
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(0, @ssa.LocalSet(3, test_v(0)))],
+    @ssa.Return([]),
+    [3],
+    [(3, test_v(0))],
+  )
+  assert_true(lower_error(bad_index).contains("local index 3 is out of range"))
+  // local.set の値型不一致（local は i32、値は i64）。
+  let bad_type = test_func_full(
+    [],
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0))),
+      test_op(0, @ssa.Const(@ssa.I64(7L), test_v(1))),
+      test_op(1, @ssa.LocalSet(0, test_v(1))),
+    ],
+    @ssa.Return([]),
+    [0],
+    [(0, test_v(0))],
+  )
+  let type_msg = lower_error(bad_type)
+  assert_true(
+    type_msg.contains("local.set value v_1 has type i64, expected i32"),
+  )
+  // 可変な非パラメータ local に合成ゼロ初期化が無い形状は拒否する。
+  let missing_init = test_func_full(
+    [],
+    [],
+    [@ssa.I32],
+    [],
+    [],
+    @ssa.Return([]),
+    [0],
+    [],
+  )
+  assert_true(
+    lower_error(missing_init).contains(
+      "mutable local l_0 has no synthetic zero-init",
+    ),
+  )
+  // local_inits は local idx 昇順。
+  let bad_order = test_func_full(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0))),
+      test_op(-2, @ssa.Const(@ssa.I32(0), test_v(1))),
+    ],
+    @ssa.Return([]),
+    [],
+    [(1, test_v(1)), (0, test_v(0))],
+  )
+  assert_true(
+    lower_error(bad_order).contains("local_inits must be strictly ascending"),
+  )
+}
+
+///|
+test "lower: rejects select with mismatched branch types" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I64, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(1), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.I32(2), test_v(1))),
+      test_op(2, @ssa.Const(@ssa.I64(3L), test_v(2))),
+      test_op(3, @ssa.Select(test_v(0), test_v(1), test_v(2), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  let msg = lower_error(f)
+  assert_true(msg.contains("select else value v_2 has type i64, expected i32"))
+}
+
+///|
+test "lower: phase 2a output is deterministic" {
+  let f = test_func_full(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(2))),
+      test_op(2, @ssa.LocalSet(2, test_v(0))),
+      test_op(3, @ssa.LocalGet(2, test_v(3))),
+      test_op(4, @ssa.Select(test_v(1), test_v(3), test_v(0), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+    [2],
+    [(2, test_v(2))],
+  )
+  let a = lower_printed(f)
+  let b = lower_printed(f)
+  assert_eq(a, b)
+  assert_true(a.contains("let mut l_2 : Int = 0"))
+  assert_true(a.contains("l_2 = p_0"))
+  assert_true(a.contains("let v_3 = l_2"))
+  assert_true(a.contains("let v_4 = if p_1 != 0 { v_3 } else { p_0 }"))
+}
+
+///|
+test "lower: i64 mutable local uses the Int64 zero value" {
+  let f = test_func_full(
+    [],
+    [@ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64],
+    [
+      test_op(-1, @ssa.Const(@ssa.I64(0L), test_v(0))),
+      test_op(0, @ssa.LocalGet(0, test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int64 {\n  let mut l_0 : Int64 = 0L\n  let v_1 = l_0\n  return v_1\n}\n",
+  )
+}
+
+///|
+test "lower: local.get of a value just stored does not redefine it" {
+  // local.set の値と local.get の out が同一 ValueId（状態値の別名）なら、
+  // `let v_1 = l_0` を重複して出さない（1 回だけ定義）。
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0))),
+      test_op(0, @ssa.Const(@ssa.I32(5), test_v(1))),
+      test_op(1, @ssa.LocalSet(0, test_v(1))),
+      test_op(2, @ssa.LocalGet(0, test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut l_0 : Int = 0\n  let v_1 = 5\n  l_0 = v_1\n  return v_1\n}\n",
+  )
 }

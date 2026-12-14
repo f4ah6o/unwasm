@@ -11,6 +11,13 @@ pub(all) enum MBinOp {
   Add
   Mul
   Sub
+  Ne
+}
+
+pub(all) struct MBind {
+  name : String
+  ty : MType
+  expr : MExpr
 }
 
 pub(all) enum MExpr {
@@ -19,8 +26,8 @@ pub(all) enum MExpr {
   Bin(MBinOp, MExpr, MExpr)
   Abort(MExpr)
   Call(MExpr, Array[MExpr])
-  MethodCall(MExpr, String, Array[MExpr])
   If(MExpr, MExpr, MExpr)
+  MethodCall(MExpr, String, Array[MExpr])
   Tuple(Array[MExpr])
   Field(MExpr, String)
   Index(MExpr, MExpr)
@@ -43,6 +50,8 @@ pub(all) enum MLit {
 
 pub(all) enum MStmt {
   Let(String, MExpr)
+  LetMut(Array[MBind])
+  Assign(MExpr, MExpr)
   Expr(MExpr)
   Return(MExpr?)
 }
@@ -54,6 +63,7 @@ pub(all) enum MType {
   Float
   Double
   Tuple(Array[MType])
+  Ref(MType)
 }
 
 // Type aliases
