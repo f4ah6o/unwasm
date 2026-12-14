@@ -676,16 +676,37 @@ fn StackMeta::top() -> StackMeta {
 }
 
 ///|
+/// Immutable references keep branch snapshots independent when a pending
+/// value is materialized or its facts are invalidated.
+priv struct ValueRef {
+  ty : ValType
+  pending : ExprId?
+  meta : StackMeta
+}
+
+///|
+fn FuncEmitter::push_ref(
+  self : FuncEmitter,
+  ty : ValType,
+  pending : PureExpr?,
+  meta : StackMeta,
+) -> Unit {
+  let pending = pending.map(fn(text) { self.record_expr(ty, text) })
+  self.stack.push({ ty, pending, meta, })
+}
+
+///|
 priv struct FuncEmitter {
   m : WasmModule
   plan : ModulePlan
   cur_chunk : Int32
   fn_results : Array[ValType]
   local_types : Array[ValType]
-  sb : StringBuilder
+  mutated_locals : Map[Int32, Bool]
+  expressions : Array[PureExpr]
+  mut region : Array[EvalStmt]
   mut label_counter : Int32
-  stack : Array[(ValType, String?)]
-  stack_facts : Array[StackMeta]
+  stack : Array[ValueRef]
   mut local_facts : Array[ValFact]
   opt_stats : OptStats
   frames : Array[Frame]
@@ -703,71 +724,20 @@ fn FuncEmitter::slot_name(
   vt : ValType,
 ) -> String {
   match vt {
-    I32 | FuncRef | ExternRef | V128 => {
+    I32 | FuncRef | ExternRef | V128 =>
       if depth + 1 > self.max_i32 {
         self.max_i32 = depth + 1
       }
-      "s_i32_" + depth.to_string()
-    }
-    I64 => {
-      if depth + 1 > self.max_i64 {
-        self.max_i64 = depth + 1
-      }
-      "s_i64_" + depth.to_string()
-    }
-    F32 => {
-      if depth + 1 > self.max_f32 {
-        self.max_f32 = depth + 1
-      }
-      "s_f32_" + depth.to_string()
-    }
-    F64 => {
-      if depth + 1 > self.max_f64 {
-        self.max_f64 = depth + 1
-      }
-      "s_f64_" + depth.to_string()
-    }
+    I64 => if depth + 1 > self.max_i64 { self.max_i64 = depth + 1 }
+    F32 => if depth + 1 > self.max_f32 { self.max_f32 = depth + 1 }
+    F64 => if depth + 1 > self.max_f64 { self.max_f64 = depth + 1 }
   }
+  physical_slot(depth, vt)
 }
 
 ///|
 fn FuncEmitter::line(self : FuncEmitter, s : String) -> Unit {
-  self.sb.write_string(s)
-  self.sb.write_char('\n')
-}
-
-///|
-fn is_ident_char_code(c : Int32) -> Bool {
-  (c >= 97 && c <= 122) ||
-  (c >= 65 && c <= 90) ||
-  (c >= 48 && c <= 57) ||
-  c == 95
-}
-
-///|
-fn expr_contains_ident(expr : String, ident : String) -> Bool {
-  let n = expr.length()
-  let m = ident.length()
-  if m == 0 || m > n {
-    return false
-  }
-  for i = 0; i <= n - m; i = i + 1 {
-    let mut matched = true
-    for j = 0; j < m; j = j + 1 {
-      if expr[i + j] != ident[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      let left_ok = i == 0 || !is_ident_char_code(expr[i - 1].to_int())
-      let right_ok = i + m == n || !is_ident_char_code(expr[i + m].to_int())
-      if left_ok && right_ok {
-        return true
-      }
-    }
-  }
-  false
+  self.region.push(Emit(s))
 }
 
 ///|
@@ -785,22 +755,26 @@ fn FuncEmitter::commit_pending_check(
 ///|
 fn FuncEmitter::flush_stack(self : FuncEmitter) -> Unit {
   for i = 0; i < self.stack.length(); i = i + 1 {
-    let (vt, pending) = self.stack[i]
-    let meta = self.stack_facts[i]
+    let { ty: vt, pending, .. } = self.stack[i]
+    let meta = self.stack[i].meta
     match pending {
-      Some(expr) => {
+      Some(id) => {
+        let expr = self.expr_text(id, vt)
         let slot = self.slot_name(i, vt)
         if expr != slot {
           self.line(slot + " = " + expr)
         }
         self.commit_pending_check(meta.pending_check)
-        self.stack[i] = (vt, None)
-        self.stack_facts[i] = {
-          ..meta,
-          bool_expr: None,
-          recover: None,
-          may_trap: false,
-          pending_check: None,
+        self.stack[i] = {
+          ..self.stack[i],
+          pending: None,
+          meta: {
+            ..meta,
+            bool_expr: None,
+            recover: None,
+            may_trap: false,
+            pending_check: None,
+          },
         }
       }
       None =>
@@ -808,12 +782,15 @@ fn FuncEmitter::flush_stack(self : FuncEmitter) -> Unit {
           meta.recover is Some(_) ||
           meta.may_trap ||
           meta.pending_check is Some(_) {
-          self.stack_facts[i] = {
-            ..meta,
-            bool_expr: None,
-            recover: None,
-            may_trap: false,
-            pending_check: None,
+          self.stack[i] = {
+            ..self.stack[i],
+            meta: {
+              ..meta,
+              bool_expr: None,
+              recover: None,
+              may_trap: false,
+              pending_check: None,
+            },
           }
         }
     }
@@ -826,91 +803,29 @@ fn FuncEmitter::flush_stack(self : FuncEmitter) -> Unit {
 /// execute before earlier trapping expressions.
 fn FuncEmitter::flush_trapping_stack(self : FuncEmitter) -> Unit {
   for i = 0; i < self.stack.length(); i = i + 1 {
-    let (vt, pending) = self.stack[i]
-    let meta = self.stack_facts[i]
+    let { ty: vt, pending, .. } = self.stack[i]
+    let meta = self.stack[i].meta
     match pending {
-      Some(expr) if meta.may_trap => {
+      Some(id) if meta.may_trap => {
+        let expr = self.expr_text(id, vt)
         let slot = self.slot_name(i, vt)
         if expr != slot {
           self.line(slot + " = " + expr)
         }
         self.commit_pending_check(meta.pending_check)
-        self.stack[i] = (vt, None)
-        self.stack_facts[i] = {
-          ..meta,
-          bool_expr: None,
-          recover: None,
-          may_trap: false,
-          pending_check: None,
-        }
-      }
-      _ => ()
-    }
-  }
-}
-
-///|
-fn FuncEmitter::flush_stack_ident(
-  self : FuncEmitter,
-  target_ident : String,
-) -> Unit {
-  for i = 0; i < self.stack.length(); i = i + 1 {
-    let (vt, pending) = self.stack[i]
-    let meta = self.stack_facts[i]
-    match pending {
-      Some(expr) => {
-        let rec_mentions = match meta.recover {
-          Some(r) => expr_contains_ident(recover_expr_operand(r), target_ident)
-          None => false
-        }
-        let mentions = expr_contains_ident(expr, target_ident) ||
-          rec_mentions ||
-          (match meta.bool_expr {
-            Some(b) => expr_contains_ident(b, target_ident)
-            None => false
-          })
-        // Also flush any pending trapping expression so it traps in Wasm order
-        // before the upcoming local/global mutation executes.
-        if mentions || meta.may_trap {
-          let slot = self.slot_name(i, vt)
-          if expr != slot {
-            self.line(slot + " = " + expr)
-          }
-          self.commit_pending_check(meta.pending_check)
-          self.stack[i] = (vt, None)
-          self.stack_facts[i] = {
+        self.stack[i] = {
+          ..self.stack[i],
+          pending: None,
+          meta: {
             ..meta,
             bool_expr: None,
             recover: None,
             may_trap: false,
             pending_check: None,
-          }
-        } else {
-          self.opt_stats.stack_flushes_elided += 1
+          },
         }
       }
-      None => {
-        let clear_bool = match meta.bool_expr {
-          Some(b) => expr_contains_ident(b, target_ident)
-          None => false
-        }
-        if clear_bool ||
-          meta.recover is Some(_) ||
-          meta.may_trap ||
-          meta.pending_check is Some(_) {
-          self.stack_facts[i] = {
-            ..meta,
-            bool_expr: if clear_bool {
-              None
-            } else {
-              meta.bool_expr
-            },
-            recover: None,
-            may_trap: false,
-            pending_check: None,
-          }
-        }
-      }
+      _ => ()
     }
   }
 }
@@ -927,9 +842,9 @@ fn FuncEmitter::push_val_recover(
   may_trap~ : Bool = false,
   pending_check~ : (Int32, Int32, Int32)? = None,
 ) -> Unit {
-  if expr.length() <= 240 {
-    self.stack.push((vt, Some(expr)))
-    self.stack_facts.push({
+  // Only total expressions may be deferred beyond their instruction.
+  if !may_trap && expr.length() <= 240 {
+    self.push_ref(vt, Some(Inline(expr)), {
       fact,
       pred,
       local_origin,
@@ -939,14 +854,11 @@ fn FuncEmitter::push_val_recover(
       pending_check,
     })
   } else {
-    // Materializing into a slot evaluates `expr` now; drop `rec` so later
-    // passes never re-expand the original expression past subsequent mutations.
-    let depth = self.stack.length()
-    let slot = self.slot_name(depth, vt)
-    self.line(slot + " = " + expr)
+    // Bind once in the current region. Only the immutable name can be
+    // substituted into later expressions; joins still use stack slots.
+    let value = self.bind_value(vt, expr)
     self.commit_pending_check(pending_check)
-    self.stack.push((vt, None))
-    self.stack_facts.push({
+    self.push_ref(value.ty, Some(Reference(value)), {
       fact,
       pred,
       local_origin,
@@ -990,9 +902,9 @@ fn FuncEmitter::push_val_bool(
 ) -> Unit {
   let expr = "@rt.b2i(" + cmp_expr + ")"
   let fact = FI32(I32Fact::from_u_range(0UL, 1UL))
-  if expr.length() <= 240 {
-    self.stack.push((I32, Some(expr)))
-    self.stack_facts.push({
+  // Only total expressions may be deferred beyond their instruction.
+  if !may_trap && expr.length() <= 240 {
+    self.push_ref(I32, Some(Inline(expr)), {
       fact,
       pred,
       local_origin: None,
@@ -1002,11 +914,8 @@ fn FuncEmitter::push_val_bool(
       pending_check: None,
     })
   } else {
-    let depth = self.stack.length()
-    let slot = self.slot_name(depth, I32)
-    self.line(slot + " = " + expr)
-    self.stack.push((I32, None))
-    self.stack_facts.push({
+    let value = self.bind_value(I32, expr)
+    self.push_ref(value.ty, Some(Reference(value)), {
       fact,
       pred,
       local_origin: None,
@@ -1038,8 +947,7 @@ fn FuncEmitter::push_mat_fact(
   let depth = self.stack.length()
   let slot = self.slot_name(depth, vt)
   self.line(slot + " = " + expr)
-  self.stack.push((vt, None))
-  self.stack_facts.push({
+  self.push_ref(vt, None, {
     fact,
     pred: None,
     local_origin: None,
@@ -1066,11 +974,10 @@ fn FuncEmitter::pop_slot_meta(
   if self.stack.length() == 0 {
     raise TranspileError("virtual stack underflow")
   }
-  let (vt, pending) = self.stack.pop().unwrap()
-  let meta = self.stack_facts.pop().unwrap()
+  let { ty: vt, pending, meta, } = self.stack.pop().unwrap()
   let depth = self.stack.length()
   let expr = match pending {
-    Some(e) => e
+    Some(e) => self.expr_text(e, vt)
     None => self.slot_name(depth, vt)
   }
   (expr, vt, meta)
@@ -1110,9 +1017,11 @@ fn pred_mentions_local(p : Pred, idx : Int32) -> Bool {
 
 ///|
 fn FuncEmitter::clear_stack_local_refs(self : FuncEmitter, idx : Int32) -> Unit {
-  let ident = "l_\{idx}"
-  for i = 0; i < self.stack_facts.length(); i = i + 1 {
-    let meta = self.stack_facts[i]
+  for i = 0; i < self.stack.length(); i = i + 1 {
+    let meta = self.stack[i].meta
+    if self.stack[i].pending is Some(_) {
+      self.opt_stats.stack_flushes_elided += 1
+    }
     let new_pred = match meta.pred {
       Some(p) => if pred_mentions_local(p, idx) { None } else { Some(p) }
       None => None
@@ -1121,20 +1030,9 @@ fn FuncEmitter::clear_stack_local_refs(self : FuncEmitter, idx : Int32) -> Unit 
       Some(l) => if l == idx { None } else { Some(l) }
       None => None
     }
-    let new_re = match meta.recover {
-      Some(r) =>
-        if expr_contains_ident(recover_expr_operand(r), ident) {
-          None
-        } else {
-          Some(r)
-        }
-      None => None
-    }
-    self.stack_facts[i] = {
-      ..meta,
-      pred: new_pred,
-      local_origin: new_loc,
-      recover: new_re,
+    self.stack[i] = {
+      ..self.stack[i],
+      meta: { ..meta, pred: new_pred, local_origin: new_loc, },
     }
   }
 }
@@ -1168,11 +1066,12 @@ fn FuncEmitter::try_emit_pure_if_branch(
     plan: self.plan,
     cur_chunk: self.cur_chunk,
     fn_results: self.fn_results,
+    mutated_locals: self.mutated_locals,
     local_types: self.local_types,
-    sb: StringBuilder(),
+    expressions: [],
+    region: [],
     label_counter: self.label_counter,
     stack: [],
-    stack_facts: [],
     local_facts: locals,
     opt_stats: OptStats::new(),
     frames: [],
@@ -1183,9 +1082,7 @@ fn FuncEmitter::try_emit_pure_if_branch(
     max_f64: 0,
   }
   sub.emit_instrs(body)
-  if sub.is_unreachable ||
-    sub.sb.to_string().length() > 0 ||
-    sub.stack.length() != 1 {
+  if sub.is_unreachable || !sub.region.is_empty() || sub.stack.length() != 1 {
     return None
   }
   let (expr, _, meta) = sub.pop_slot_meta()
@@ -1222,25 +1119,13 @@ fn FuncEmitter::emit_branch(
     target.has_br_target = true
   }
   let arity_types = if target.is_loop { target.params } else { target.results }
-  let arity = arity_types.length()
-  if arity > 0 {
-    let cur_h = self.stack.length()
-    if cur_h < arity {
-      raise TranspileError("stack underflow on branch")
+  let src_base = self.transfer_base(arity_types)
+  if !arity_types.is_empty() && src_base != target.base_height {
+    for i, vt in arity_types {
+      let _ = self.slot_name(src_base + i, vt)
+      let _ = self.slot_name(target.base_height + i, vt)
     }
-    let src_base = cur_h - arity
-    if src_base != target.base_height {
-      for i = 0; i < arity; i = i + 1 {
-        let vt = arity_types[i]
-        let src = self.slot_name(src_base + i, vt)
-        self.line("let _br_\{i} = \{src}")
-      }
-      for i = 0; i < arity; i = i + 1 {
-        let vt = arity_types[i]
-        let dst = self.slot_name(target.base_height + i, vt)
-        self.line("\{dst} = _br_\{i}")
-      }
-    }
+    self.region.push(ParallelCopy(src_base, target.base_height, arity_types))
   }
   if target.is_loop {
     self.line("continue \{target.label}~")
@@ -1250,7 +1135,34 @@ fn FuncEmitter::emit_branch(
 }
 
 ///|
-fn FuncEmitter::emit_return_stmt(self : FuncEmitter) -> Unit {
+/// Branches can discard intervening values, but must not consume values
+/// below their region's entry height. Check before naming physical slots.
+fn FuncEmitter::transfer_base(
+  self : FuncEmitter,
+  types : Array[ValType],
+) -> Int32 raise TranspileError {
+  let base = self.stack.length() - types.length()
+  let floor = if self.frames.is_empty() {
+    0
+  } else {
+    self.frames[self.frames.length() - 1].base_height
+  }
+  if base < floor {
+    raise TranspileError("stack underflow at control transfer")
+  }
+  for i, ty in types {
+    if self.stack[base + i].ty != ty {
+      raise TranspileError("control transfer type mismatch at operand \{i}")
+    }
+  }
+  base
+}
+
+///|
+fn FuncEmitter::emit_return_stmt(
+  self : FuncEmitter,
+) -> Unit raise TranspileError {
+  let _ = self.transfer_base(self.fn_results)
   self.flush_stack()
   let n = self.fn_results.length()
   if n == 0 {
@@ -1347,21 +1259,10 @@ fn FuncEmitter::emit_mem_load(
     true
   }
   let method_name = if is_checked { checked_method } else { unchecked_method }
-  let load_expr = "rt.mem.\{method_name}(\{addr})"
-  let load_may_trap = ameta.may_trap || is_checked
-  let pending_check = match orig_local {
-    Some(lidx) => Some((lidx, ma.offset, width))
-    None => None
+  self.snapshot_read(out_vt, Load(method_name, addr), result_fact)
+  if orig_local is Some(idx) {
+    self.commit_pending_check(Some((idx, ma.offset, width)))
   }
-  self.push_val_full(
-    out_vt,
-    load_expr,
-    result_fact,
-    None,
-    None,
-    may_trap=load_may_trap,
-    pending_check~,
-  )
 }
 
 ///|
@@ -1597,12 +1498,18 @@ fn FuncEmitter::emit_instrs(
   self : FuncEmitter,
   instrs : Array[Instr],
 ) -> Unit raise TranspileError {
+  let parent = self.region
+  self.region = []
   for instr in instrs {
     if self.is_unreachable {
-      return
+      break
     }
     self.emit_instr(instr)
   }
+  if !self.region.is_empty() {
+    parent.push(Region(self.region))
+  }
+  self.region = parent
 }
 
 ///|
@@ -1619,7 +1526,7 @@ fn FuncEmitter::emit_instr(
     Block(bt, body) => {
       self.flush_stack()
       let (params, results) = self.block_sig(bt)
-      let base = self.stack.length() - params.length()
+      let base = self.transfer_base(params)
       let lbl = self.next_label("b")
       let pre_locals = self.local_facts.copy()
       self.frames.push({
@@ -1635,6 +1542,7 @@ fn FuncEmitter::emit_instr(
       if !self.is_unreachable {
         self.flush_stack()
         // Ensure results sit at base..base+results.length()-1
+        let _ = self.transfer_base(results)
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1660,18 +1568,16 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
-        let _ = self.stack_facts.pop()
       }
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
-        self.stack.push((r, None))
-        self.stack_facts.push(StackMeta::top())
+        self.push_ref(r, None, StackMeta::top())
       }
     }
     Loop(bt, body) => {
       self.flush_stack()
       let (params, results) = self.block_sig(bt)
-      let base = self.stack.length() - params.length()
+      let base = self.transfer_base(params)
       let lbl = self.next_label("l")
       let modified : Map[Int32, Bool] = Map([])
       collect_modified_locals(body, modified)
@@ -1689,6 +1595,7 @@ fn FuncEmitter::emit_instr(
       self.emit_instrs(body)
       if !self.is_unreachable {
         self.flush_stack()
+        let _ = self.transfer_base(results)
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1710,12 +1617,10 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
-        let _ = self.stack_facts.pop()
       }
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
-        self.stack.push((r, None))
-        self.stack_facts.push(StackMeta::top())
+        self.push_ref(r, None, StackMeta::top())
       }
     }
     If(bt, then_body, else_body) => {
@@ -1780,10 +1685,9 @@ fn FuncEmitter::emit_instr(
           _ => self.opt_stats.recover_rejected += 1
         }
       }
-      let base = self.stack.length() - params.length()
+      let base = self.transfer_base(params)
       let lbl = self.next_label("i")
       let saved_stack = self.stack.copy()
-      let saved_stack_facts = self.stack_facts.copy()
       let pre_locals = self.local_facts.copy()
       self.frames.push({
         label: lbl,
@@ -1801,6 +1705,7 @@ fn FuncEmitter::emit_instr(
       let then_locals = self.local_facts.copy()
       if !then_unreach {
         self.flush_stack()
+        let _ = self.transfer_base(results)
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1822,12 +1727,8 @@ fn FuncEmitter::emit_instr(
       if else_body.length() > 0 {
         self.line("} else {")
         self.stack.clear()
-        self.stack_facts.clear()
         for item in saved_stack {
           self.stack.push(item)
-        }
-        for sf in saved_stack_facts {
-          self.stack_facts.push(sf)
         }
         self.is_unreachable = false
         self.emit_instrs(else_body)
@@ -1835,6 +1736,7 @@ fn FuncEmitter::emit_instr(
         else_locals = self.local_facts.copy()
         if !else_unreach {
           self.flush_stack()
+          let _ = self.transfer_base(results)
           let cur_h = self.stack.length()
           let arity = results.length()
           if arity > 0 && cur_h - arity != base {
@@ -1869,12 +1771,10 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
-        let _ = self.stack_facts.pop()
       }
       for r in results {
         let _ = self.slot_name(self.stack.length(), r)
-        self.stack.push((r, None))
-        self.stack_facts.push(StackMeta::top())
+        self.push_ref(r, None, StackMeta::top())
       }
     }
     Br(depth) => {
@@ -1976,70 +1876,41 @@ fn FuncEmitter::emit_instr(
       self.line("ignore(\{v})")
       self.commit_pending_check(vmeta.pending_check)
     }
-    Select(_) => {
-      let (c, _, cmeta) = self.pop_slot_meta()
-      let (v2, vt, f2meta) = self.pop_slot_meta()
-      let (v1, _, f1meta) = self.pop_slot_meta()
-      // Flush any deeper trapping expressions in Wasm order before v1, v2, c.
-      self.flush_trapping_stack()
-      // Wasm `select` evaluates v1, v2, then c eagerly.
-      // Materialize non-atomic or potentially trapping operands in Wasm order
-      // so traps and effects in v1, v2, and c are always preserved even when
-      // f1.join(f2) collapses to a single constant.
-      let ev1 = if is_trivially_pure_atom(v1) && !f1meta.may_trap {
-        v1
-      } else {
-        let name = self.next_label("sel1")
-        self.line("let \{name} = \{v1}")
-        self.commit_pending_check(f1meta.pending_check)
-        name
+    Select(annotation) => {
+      let (c, ct, cm) = self.pop_slot_meta()
+      let (rhs, rt, rm) = self.pop_slot_meta()
+      let (lhs, lt, lm) = self.pop_slot_meta()
+      if ct != I32 || lt != rt || (annotation is Some(ts) && ts != [lt]) {
+        raise TranspileError("select operand type mismatch")
       }
-      let ev2 = if is_trivially_pure_atom(v2) && !f2meta.may_trap {
-        v2
-      } else {
-        let name = self.next_label("sel2")
-        self.line("let \{name} = \{v2}")
-        self.commit_pending_check(f2meta.pending_check)
-        name
-      }
-      let cond_code = if !cmeta.may_trap {
-        match cmeta.bool_expr {
-          Some(b) => {
-            self.opt_stats.b2i_elided += 1
-            b
-          }
-          None =>
-            if is_trivially_pure_atom(c) {
-              "\{c} != 0"
-            } else {
-              let name = self.next_label("selc")
-              self.line("let \{name} = \{c}")
-              "\{name} != 0"
-            }
+      let first = self.select_operand(lt, lhs, lm)
+      let second = self.select_operand(rt, rhs, rm)
+      let cond : EvalCondition = match cm.bool_expr {
+        Some(code) if !cm.may_trap => {
+          self.opt_stats.b2i_elided += 1
+          Predicate(code)
         }
-      } else {
-        let name = self.next_label("selc")
-        self.line("let \{name} = \{c}")
-        self.commit_pending_check(cmeta.pending_check)
-        "\{name} != 0"
+        _ => Nonzero(self.select_operand(ct, c, cm))
       }
-      self.push_val_full(
-        vt,
-        "(if \{cond_code} { \{ev1} } else { \{ev2} })",
-        f1meta.fact.join(f2meta.fact),
-        None,
-        None,
-        may_trap=false,
-      )
+      let id : ValueId = { index: self.label_counter, ty: lt, }
+      self.label_counter += 1
+      self.region.push(Choose(id, first, second, cond))
+      self.push_ref(id.ty, Some(Reference(id)), {
+        ..StackMeta::top(),
+        fact: lm.fact.join(rm.fact),
+      })
     }
     LocalGet(idx) => {
       let vt = self.local_types[idx]
       let fact = self.local_facts[idx]
-      self.push_val_full(vt, "l_\{idx}", fact, None, Some(idx))
+      self.push_ref(vt, Some(self.read_local(idx, vt)), {
+        ..StackMeta::top(),
+        fact,
+        local_origin: Some(idx),
+      })
     }
     LocalSet(idx) => {
       let (v, _, vmeta) = self.pop_slot_meta()
-      self.flush_stack_ident("l_\{idx}")
       self.line("l_\{idx} = \{v}")
       self.commit_pending_check(vmeta.pending_check)
       self.local_facts[idx] = vmeta.fact
@@ -2047,7 +1918,6 @@ fn FuncEmitter::emit_instr(
     }
     LocalTee(idx) => {
       let (v, vt, vmeta) = self.pop_slot_meta()
-      self.flush_stack_ident("l_\{idx}")
       self.line("l_\{idx} = \{v}")
       self.commit_pending_check(vmeta.pending_check)
       self.local_facts[idx] = vmeta.fact
@@ -2056,8 +1926,7 @@ fn FuncEmitter::emit_instr(
       // in `l_<idx>`, and re-expanding the original expression (e.g. `rt.g_0`)
       // after a later `global.set` would read the mutated state instead of the
       // saved local value.
-      self.stack.push((vt, Some("l_\{idx}")))
-      self.stack_facts.push({
+      self.push_ref(vt, Some(self.read_local(idx, vt)), {
         fact: vmeta.fact,
         pred: None,
         local_origin: Some(idx),
@@ -2069,17 +1938,16 @@ fn FuncEmitter::emit_instr(
     }
     GlobalGet(idx) => {
       let vt = self.plan.global_types[idx]
-      self.push_val(vt, "rt.g_\{idx}")
+      self.snapshot_read(vt, Global(idx), Top)
     }
     GlobalSet(idx) => {
       let (v, _, vmeta) = self.pop_slot_meta()
-      self.flush_stack_ident("rt.g_\{idx}")
       self.line("rt.g_\{idx} = \{v}")
       self.commit_pending_check(vmeta.pending_check)
     }
     TableGet(tidx) => {
       let (i, _) = self.pop_slot()
-      self.push_val(FuncRef, "rt.table_get(\{tidx}, \{i})", may_trap=true)
+      self.snapshot_read(FuncRef, Table(tidx, i), Top)
     }
     TableSet(tidx) => {
       let (v, _) = self.pop_slot()
@@ -2087,7 +1955,7 @@ fn FuncEmitter::emit_instr(
       self.flush_stack()
       self.line("rt.table_set(\{tidx}, \{i}, \{v})")
     }
-    TableSize(tidx) => self.push_val(I32, "rt.table_size(\{tidx})")
+    TableSize(tidx) => self.snapshot_read(I32, TableLength(tidx), Top)
     TableGrow(tidx) => {
       let (n, _) = self.pop_slot()
       let (init_v, _) = self.pop_slot()
@@ -2236,7 +2104,7 @@ fn FuncEmitter::emit_instr(
       self.emit_mem_store(ma, 2, "store_16", "store_16_unchecked", true)
     I64Store32(ma) =>
       self.emit_mem_store(ma, 4, "store_i32", "store_i32_unchecked", true)
-    MemorySize(_) => self.push_val(I32, "rt.mem.size()")
+    MemorySize(_) => self.snapshot_read(I32, Pages, Top)
     MemoryGrow(_) => {
       let (d, _) = self.pop_slot()
       self.flush_stack()
@@ -2893,7 +2761,7 @@ fn FuncEmitter::emit_instr(
 
     // i64 numeric
     I64Clz => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I64)
       self.push_val_recover(
         I64,
         "@rt.i64_clz(\{a})",
@@ -2901,7 +2769,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I64Clz(a))
+          Some(I64Clz(operand))
         } else {
           None
         },
@@ -2909,7 +2777,7 @@ fn FuncEmitter::emit_instr(
       )
     }
     I64Ctz => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I64)
       self.push_val_recover(
         I64,
         "@rt.i64_ctz(\{a})",
@@ -2917,7 +2785,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I64Ctz(a))
+          Some(I64Ctz(operand))
         } else {
           None
         },
@@ -2925,7 +2793,7 @@ fn FuncEmitter::emit_instr(
       )
     }
     I64Popcnt => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I64)
       self.push_val_recover(
         I64,
         "@rt.i64_popcnt(\{a})",
@@ -2933,7 +2801,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I64Popcnt(a))
+          Some(I64Popcnt(operand))
         } else {
           None
         },
@@ -3079,6 +2947,7 @@ fn FuncEmitter::emit_instr(
           None =>
             match bmeta.recover {
               Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+                let s = self.expr_text(s, I32)
                 self.opt_stats.recover_candidates += 1
                 self.opt_stats.recover_r04_applied += 1
                 ("(\{a} << (\{s} & 63))", ameta.may_trap)
@@ -3089,6 +2958,7 @@ fn FuncEmitter::emit_instr(
       } else {
         match bmeta.recover {
           Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+            let s = self.expr_text(s, I32)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r04_applied += 1
             ("(\{a} << (\{s} & 63))", true)
@@ -3123,6 +2993,7 @@ fn FuncEmitter::emit_instr(
           None =>
             match bmeta.recover {
               Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+                let s = self.expr_text(s, I32)
                 self.opt_stats.recover_candidates += 1
                 self.opt_stats.recover_r04_applied += 1
                 ("(\{a} >> (\{s} & 63))", ameta.may_trap)
@@ -3133,6 +3004,7 @@ fn FuncEmitter::emit_instr(
       } else {
         match bmeta.recover {
           Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+            let s = self.expr_text(s, I32)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r04_applied += 1
             ("(\{a} >> (\{s} & 63))", true)
@@ -3170,6 +3042,7 @@ fn FuncEmitter::emit_instr(
           None =>
             match bmeta.recover {
               Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+                let s = self.expr_text(s, I32)
                 self.opt_stats.recover_candidates += 1
                 self.opt_stats.recover_r04_applied += 1
                 (
@@ -3187,6 +3060,7 @@ fn FuncEmitter::emit_instr(
       } else {
         match bmeta.recover {
           Some(I64ExtendI32S(s)) | Some(I64ExtendI32U(s)) if self.plan.enable_recover => {
+            let s = self.expr_text(s, I32)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r04_applied += 1
             (
@@ -3258,12 +3132,13 @@ fn FuncEmitter::emit_instr(
 
     // Conversions
     I32WrapI64 => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I64)
       let af = ameta.fact
       let out_fact = FI32(I32Fact::wrap_i64(af.i64_or_top()))
       if self.plan.enable_recover {
         match ameta.recover {
           Some(I64Clz(x)) => {
+            let x = self.expr_text(x, I64)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r01_applied += 1
             self.push_val_full(
@@ -3277,6 +3152,7 @@ fn FuncEmitter::emit_instr(
             return
           }
           Some(I64Ctz(x)) => {
+            let x = self.expr_text(x, I64)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r01_applied += 1
             self.push_val_full(
@@ -3290,6 +3166,7 @@ fn FuncEmitter::emit_instr(
             return
           }
           Some(I64Popcnt(x)) => {
+            let x = self.expr_text(x, I64)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r01_applied += 1
             self.push_val_full(
@@ -3303,6 +3180,7 @@ fn FuncEmitter::emit_instr(
             return
           }
           Some(I64ExtendI32S(x)) | Some(I64ExtendI32U(x)) => {
+            let x = self.expr_text(x, I32)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r02_applied += 1
             self.push_val_full(
@@ -3325,7 +3203,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I32WrapI64(a, af))
+          Some(I32WrapI64(operand, af))
         } else {
           None
         },
@@ -3345,7 +3223,7 @@ fn FuncEmitter::emit_instr(
     I32TruncF64U =>
       self.emit_un_trapping(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a})" })
     I64ExtendI32S => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I32)
       self.push_val_recover(
         I64,
         "\{a}.to_int64()",
@@ -3353,7 +3231,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I64ExtendI32S(a))
+          Some(I64ExtendI32S(operand))
         } else {
           None
         },
@@ -3361,11 +3239,12 @@ fn FuncEmitter::emit_instr(
       )
     }
     I64ExtendI32U => {
-      let (a, _, ameta) = self.pop_slot_meta()
+      let (a, operand, ameta) = self.pop_operand(I32)
       let out_fact = FI64(I64Fact::extend_i32_u(ameta.fact.i32_or_top()))
       if self.plan.enable_recover {
         match ameta.recover {
           Some(I32WrapI64(orig, orig_fact)) => {
+            let orig = self.expr_text(orig, I64)
             self.opt_stats.recover_candidates += 1
             if i64_fact_upper32_zero(orig_fact) {
               self.opt_stats.recover_r05_applied += 1
@@ -3392,7 +3271,7 @@ fn FuncEmitter::emit_instr(
         None,
         None,
         if self.plan.enable_recover {
-          Some(I64ExtendI32U(a))
+          Some(I64ExtendI32U(operand))
         } else {
           None
         },
@@ -3599,11 +3478,12 @@ fn emit_defined_function(
     plan,
     cur_chunk: fp.chunk_id,
     fn_results: ft.results,
+    mutated_locals,
     local_types,
-    sb: StringBuilder(capacity=256),
+    expressions: [],
+    region: [],
     label_counter: 0,
     stack: [],
-    stack_facts: [],
     local_facts,
     opt_stats,
     frames: [],
@@ -3614,7 +3494,13 @@ fn emit_defined_function(
     max_f64: 0,
   }
 
-  fe.emit_instrs(body.body)
+  fe.emit_instrs(
+    if plan.enable_opt {
+      sink_loop_stores(m, body.body)
+    } else {
+      body.body
+    },
+  )
   if !fe.is_unreachable {
     fe.emit_return_stmt()
   }
@@ -3661,7 +3547,7 @@ fn emit_defined_function(
     out.write_string("  let mut s_f64_\{i} : Double = 0.0\n")
   }
 
-  out.write_string(fe.sb.to_string())
+  render_region(out, fe.region)
   if fe.is_unreachable && ft.results.length() > 0 {
     out.write_string("  abort(\"unreachable\")\n")
   }

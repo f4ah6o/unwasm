@@ -438,7 +438,9 @@ test "spec compliance: keyword escaping, mem_addr, table_maxs, drop eval, f32_co
   assert_true(boot_mod.contains("pub fn Module::w_and("))
   assert_true(boot_mod.contains("pub fn Module::w__("))
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
-  assert_true(funcs.contains("ignore(@rt.i32_div_s("))
+  // The division executes at its definition, before drop consumes the binding.
+  assert_true(funcs.contains("let value_0 = @rt.i32_div_s("))
+  assert_true(funcs.contains("ignore(value_0)"))
   assert_true(funcs.contains("@rt.mem_addr("))
   assert_true(funcs.contains("@rt.f32_convert_i64_s("))
   let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
@@ -730,7 +732,7 @@ test "opt: loop-modified locals are soundly invalidated before loop body" {
   assert_eq(out.stats.opt_mem_bce_elided, 0)
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
   assert_true(!funcs.contains("load_i32_unchecked"))
-  assert_true(funcs.contains("rt.mem.load_i32(l_1)"))
+  assert_true(funcs.contains("rt.mem.load_i32(value_"))
 }
 
 ///|
@@ -831,8 +833,8 @@ test "opt: local.set invalidates dominated checked_end while loop-invariant poin
   )
   assert_eq(out.stats.opt_mem_dom_bce_elided, 1)
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
-  assert_true(funcs.contains("rt.mem.load_i32_unchecked((l_0 + 4))"))
-  assert_true(funcs.contains("rt.mem.load_i32(l_0)"))
+  assert_true(funcs.contains("rt.mem.load_i32_unchecked((value_"))
+  assert_true(funcs.contains("rt.mem.load_i32(value_"))
 }
 
 ///|
@@ -951,7 +953,7 @@ test "opt: b2i elision in if/br_if/select and constant shift inlining" {
 }
 
 ///|
-test "opt: selective flush_stack_ident protects aliased local and elides unrelated flush" {
+test "opt: local snapshot protects aliased local and elides unrelated flush" {
   // (param i32, i32) -> i32:
   // push l_1 (unrelated), push l_0 (will be mutated), set l_0 = 99, return (l_1 + old_l_0)
   let type_sec = [1, 0x60, 2, 0x7F, 0x7F, 1, 0x7F]
@@ -961,7 +963,7 @@ test "opt: selective flush_stack_ident protects aliased local and elides unrelat
     0, 0x20, 1, // push l_1
      0x20, 0, // push l_0
      0x41, 99, 0x21, 0, // l_0 = 99
-     0x6A, // i32.add (must use saved s_i32_1, NOT mutated l_0!)
+     0x6A, // i32.add (must use saved value_0, NOT mutated l_0!)
      0x0B,
   ]
   let code_sec : Array[Int32] = [1, f0.length()]
@@ -979,10 +981,10 @@ test "opt: selective flush_stack_ident protects aliased local and elides unrelat
     m,
     @wasm2moon.TranspileConfig::default("test/sel_flush"),
   )
-  assert_eq(out.stats.opt_stack_flushes_elided, 1)
+  assert_eq(out.stats.opt_stack_flushes_elided, 2)
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
-  assert_true(funcs.contains("s_i32_1 = l_0"))
-  assert_true(funcs.contains("(l_1 + s_i32_1)"))
+  assert_true(funcs.contains("let value_0 = l_0"))
+  assert_true(funcs.contains("(l_1 + value_0)"))
 }
 
 ///|
@@ -1271,7 +1273,7 @@ test "soundness: local.tee drops RecoverExpr so global.set does not corrupt save
   )
   assert_eq(out.stats.opt_recover_r02_applied, 0)
   let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
-  assert_true(c0.contains("l_0.to_int()"))
+  assert_true(c0.contains("value_1.to_int()"))
 }
 
 ///|

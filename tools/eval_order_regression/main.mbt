@@ -259,6 +259,60 @@ fn build_regression_cases() -> Array[RegressionCase] {
       forbid_host_ping: false,
       require_recover_r02_r03: false,
     },
+    {
+      name: "snapshot_local",
+      wasm_bytes: make_i32_module(
+        [0x41, 7, 0x21, 0, 0x20, 0, 0x41, 4, 0x21, 0, 0x20, 0, 0x6b],
+        locals=[1, 1, 0x7f],
+      ),
+      calls: 1,
+      expected: "ok:3",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      require_recover_r02_r03: false,
+    },
+    {
+      name: "snapshot_load",
+      wasm_bytes: make_i32_module(
+        [
+          0x41, 0, 0x28, 2, 0, 0x41, 0, 0x41, 9, 0x36, 2, 0, 0x41, 0, 0x28, 2, 0,
+          0x6b,
+        ],
+        has_memory=true,
+      ),
+      calls: 1,
+      expected: "ok:-9",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      require_recover_r02_r03: false,
+    },
+    {
+      name: "br_if_fallthrough",
+      wasm_bytes: make_i32_module(
+        [0x02, 0x7f, 0x41, 8, 0x41, 0, 0x0d, 0, 0x41, 3, 0x6b, 0x0b],
+        locals=[1, 1, 0x7f],
+      ),
+      calls: 1,
+      expected: "ok:5",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      require_recover_r02_r03: false,
+    },
+    {
+      name: "loop_br_if",
+      wasm_bytes: make_i32_module(
+        [
+          0x03, 0x40, 0x20, 0, 0x41, 1, 0x6a, 0x22, 0, 0x41, 3, 0x48, 0x0d, 0, 0x0b,
+          0x20, 0,
+        ],
+        locals=[1, 1, 0x7f],
+      ),
+      calls: 1,
+      expected: "ok:3",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      require_recover_r02_r03: false,
+    },
     // 9. normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
     //    Safe R02 and R03 MUST still fire in recover mode.
@@ -298,6 +352,21 @@ fn run_node_oracle(
   } else {
     ""
   }
+  // W2M_WASM5_ORACLE must be an absolute path to the native oracle.
+  let verify =
+    #|import { execFileSync } from 'node:child_process';
+    #|const oracle = process.env.W2M_WASM5_ORACLE;
+    #|if (oracle) {
+    #|  const args = [process.argv[2], 'f', process.argv[3]];
+    #|  if (imports.env) args.push('--host-ping');
+    #|  const result = JSON.parse(execFileSync(oracle, args, {encoding: 'utf8'}));
+    #|  const expected = process.argv[4].split('|')[0];
+    #|  const actual = result.status === 'ok'
+    #|    ? 'ok:' + result.value.split(',').map(x => Number(BigInt.asIntN(32, BigInt(x.replace(/^i32:/, ''))))).join(',')
+    #|    : result.value;
+    #|  if (result.status !== expected.split(':')[0] || actual !== expected || result.host_calls !== hostCount)
+    #|    throw new Error('wasm5 mismatch: ' + JSON.stringify(result));
+    #|}
   let script = "import { readFileSync } from 'node:fs';\n" +
     "const bytes = readFileSync(\"" +
     wasm_path +
@@ -317,9 +386,13 @@ fn run_node_oracle(
     "  else if (/out of bounds/i.test(msg)) console.log('trap:out_of_bounds');\n" +
     "  else if (/unreachable/i.test(msg)) console.log('trap:unreachable');\n" +
     "  else console.log('trap:other:' + msg);\n" +
-    "}\n"
+    "}\n" +
+    verify
   let _ = @sys.write_text(js_path, script)
-  let res = @sys.run_cmd(["node", js_path], work_dir)
+  let res = @sys.run_cmd(
+    ["node", js_path, wasm_path, c.calls.to_string(), c.expected],
+    work_dir,
+  )
   if res.code != 0 {
     return "oracle_error:rc=\{res.code}:\{res.stderr}"
   }

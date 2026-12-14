@@ -2,18 +2,15 @@
 /// Single-basic-block typed expression metadata carried alongside virtual stack
 /// slots for safe, local expression recovery (R01-R05).
 ///
-/// Invariant: every `String` operand stored inside `RecoverExpr` is already
-/// evaluated or is a pure local/literal expression that does not depend on any
-/// mutable state mutated after it was pushed. Whenever a stack flush,
-/// side-effecting instruction, or control-flow boundary occurs, `RecoverExpr`
-/// metadata on affected slots is cleared.
+/// Operand IDs belong to this function's append-only expression pool.
+/// Mutations cannot change earlier operands: mutable reads are snapshots.
 priv enum RecoverExpr {
-  I64Clz(String)
-  I64Ctz(String)
-  I64Popcnt(String)
-  I64ExtendI32S(String)
-  I64ExtendI32U(String)
-  I32WrapI64(String, ValFact)
+  I64Clz(ExprId)
+  I64Ctz(ExprId)
+  I64Popcnt(ExprId)
+  I64ExtendI32S(ExprId)
+  I64ExtendI32U(ExprId)
+  I32WrapI64(ExprId, ValFact)
 }
 
 ///|
@@ -26,21 +23,6 @@ fn i64_fact_upper32_zero(fact : ValFact) -> Bool {
       f.umax <= 0xffffffffUL ||
       (f.known_zero & 0xffffffff00000000UL) == 0xffffffff00000000UL
     _ => false
-  }
-}
-
-///|
-/// Returns the underlying operand expression stored in `RecoverExpr` so callers
-/// can check token-boundary identifier references (avoiding `l_1` vs `l_10`
-/// substring collisions).
-fn recover_expr_operand(expr : RecoverExpr) -> String {
-  match expr {
-    I64Clz(s)
-    | I64Ctz(s)
-    | I64Popcnt(s)
-    | I64ExtendI32S(s)
-    | I64ExtendI32U(s)
-    | I32WrapI64(s, _) => s
   }
 }
 
