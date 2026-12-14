@@ -53,6 +53,12 @@ S3B_MNEMONICS = {
 S3_MNEMONICS = S3A_MNEMONICS | S3B_MNEMONICS
 S3_STATUS = {m: ("S3", "S3", "S3", "未実装", "S3") for m in S3_MNEMONICS}
 S3_STATUS.update(S2_STATUS)
+S4A_MNEMONICS = {
+    "i8x16.shuffle", "i8x16.swizzle", "v128.not", "v128.and", "v128.andnot",
+    "v128.or", "v128.bitselect",
+}
+S4_STATUS = {m: ("S4", "S4", "S4", "未実装", "S4") for m in S4A_MNEMONICS}
+S4_STATUS.update(S3_STATUS)
 
 BASE_SHA = "c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b"
 BASE_LABEL = "Phase 4 マージ後の main"
@@ -381,12 +387,12 @@ def main() -> int:
             "outputs": info["outputs"],
             "memory": info["memory"],
             "trap": info["trap"],
-            "decode": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[0],
-            "verify": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[1],
-            "ssa": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
-            "scalar": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
-            "native": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
-            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)")))),
+            "decode": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[0],
+            "verify": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[1],
+            "ssa": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
+            "scalar": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
+            "native": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else ("E51 (実装済み・実行比較)" if mnemonic in S4A_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"))))),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -468,12 +474,12 @@ def main() -> int:
         )
     md_table = "\n".join(md_rows)
 
-    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS)
+    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS | S4A_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S3 注記と命令表・§4/§6.3 を正とする。**
-> **S3 完了時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 命令 + S3 の 22 命令）。
+> **S4a 時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4a の 7）。
 > 残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
@@ -623,7 +629,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2/S3 で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22 / SIMD メモリ 22）を実装。残り {len(rows) - implemented} 件は
+- 実装状態: S1/S2/S3/S4a で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22 / SIMD メモリ 22 / 論理・bitselect・shuffle/swizzle 7）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 47 命令は E41/E42/E43/E48/E49 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
@@ -661,7 +667,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
   lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
 - 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
 - `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
-- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1`/`S2`/`S3` は実装・実行確認済み、
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1`/`S2`/`S3`/`S4` は実装・実行確認済み、
   他は未実装（Legacy の scalar 経路は SIMD を明示エラーにするため `scalar` は未実装のまま）。
 - `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
 
@@ -748,6 +754,14 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
   `StoreLane`（addr と vec の 2 入力、lane 即値）で、`@simd.v128_load*_lane` / `store*_lane` へ lower。
 - 検証: e2e E48（16B load/store）と E49（20 命令の拡張/splat/zero/lane、幅ごとの境界、部分 lane store 不変、
   未使用 trap 保持、addr→vec 順）。wbtest A64-A68。Legacy は 22 命令すべて明示エラー。
+
+## 6.4 S4a（v128 論理・bitselect・shuffle/swizzle 7 命令）
+
+- `v128.not` / `v128.and` / `v128.andnot` / `v128.or` / `v128.bitselect`（(a&mask)|(b&~mask)）、
+  `i8x16.shuffle`（16 lane 即値 0..31）、`i8x16.swizzle`（index >= 16 は 0）。
+- IR は pure（may_trap=false、movable）。DCE で未使用なら削除される。dump/生成は
+  `@simd.v128_not` / `v128_and_` / `v128_andnot` / `v128_or_` / `v128_bitselect` / `i8x16_shuffle` / `i8x16_swizzle`。
+- 検証: e2e E51（4 cases、順序依存チェックサム）、wbtest A71-A73。Legacy は 7 命令を明示エラー。
 
 ## 7. 未解決事項
 

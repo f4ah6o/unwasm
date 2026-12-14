@@ -63,6 +63,12 @@ S3B_EXPECTED_MNEMONICS = {
     "v128.store8_lane", "v128.store16_lane", "v128.store32_lane", "v128.store64_lane",
 }
 S3_EXPECTED_MNEMONICS = S2_EXPECTED_MNEMONICS | S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS
+S4A_EXPECTED_MNEMONICS = {
+    "i8x16.shuffle", "i8x16.swizzle", "v128.not", "v128.and", "v128.andnot",
+    "v128.or", "v128.bitselect",
+}
+S4_EXPECTED_MNEMONICS = S3_EXPECTED_MNEMONICS | S4A_EXPECTED_MNEMONICS
+S4_EXPECTED = {m: {"decode": ("S4" if m in S4A_EXPECTED_MNEMONICS else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "verify": ("S4" if m in S4A_EXPECTED_MNEMONICS else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "ssa": ("S4" if m in S4A_EXPECTED_MNEMONICS else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "scalar": "未実装", "native": ("S4" if m in S4A_EXPECTED_MNEMONICS else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))} for m in S4_EXPECTED_MNEMONICS}
 S3_EXPECTED = {m: {"decode": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "verify": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "ssa": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "scalar": "未実装", "native": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))} for m in S3_EXPECTED_MNEMONICS}
 S2_EXPECTED = {m: {"decode": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "verify": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "ssa": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "scalar": "未実装", "native": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")} for m in S2_EXPECTED_MNEMONICS}
 S1_EXPECTED = {m: {"decode": "S1", "verify": "S1", "ssa": "S1", "scalar": "未実装", "native": "S1"} for m in S1_EXPECTED_MNEMONICS}
@@ -138,8 +144,8 @@ def main() -> int:
             two_byte += 1
 
         for col in STATUS_COLUMNS:
-            s3 = S3_EXPECTED.get(r['mnemonic'])
-            expected = s3[col] if s3 else "未実装"
+            s4 = S4_EXPECTED.get(r['mnemonic'])
+            expected = s4[col] if s4 else "未実装"
             if r[col] != expected:
                 fail(f"{r['mnemonic']}: {col} must be {expected}, got {r[col]}")
         if r["mnemonic"] in S1_EXPECTED_MNEMONICS:
@@ -154,6 +160,9 @@ def main() -> int:
         elif r["mnemonic"] in S3B_EXPECTED_MNEMONICS:
             if "E49" not in r["test_id"]:
                 fail(f"{r['mnemonic']}: S3b test_id must reference E49, got {r['test_id']}")
+        elif r["mnemonic"] in S4A_EXPECTED_MNEMONICS:
+            if "E51" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S4a test_id must reference E51, got {r['test_id']}")
         elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:
@@ -265,8 +274,8 @@ def main() -> int:
     print(f"  unused subopcode holes  : {len(HOLES)}")
     print(f"  LEB128 1-byte / 2-byte  : {one_byte} / {two_byte}")
     print(f"  memory-effect commands  : {memory_ops}")
-    impl = sum(1 for r in rows if r["mnemonic"] in S3_EXPECTED_MNEMONICS)
-    print(f"  status columns          : {impl} implemented (S1/S2/S3) / {len(rows) - impl} 未実装")
+    impl = sum(1 for r in rows if r["mnemonic"] in S4_EXPECTED_MNEMONICS)
+    print(f"  status columns          : {impl} implemented (S1-S4) / {len(rows) - impl} 未実装")
     print(f"  spec tests              : {len(manifest)} files, "
           f"{sum(int(m['assert_return']) for m in manifest)} assert_return / "
           f"{sum(int(m['assert_trap']) for m in manifest)} assert_trap")
