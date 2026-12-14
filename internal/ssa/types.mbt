@@ -37,6 +37,9 @@ pub(all) enum ConstLit {
   I64(Int64)
   F32Bits(Int32)
   F64Bits(Int64)
+  // SIMD v128 定数（S1）。リトルエンディアン 2 ワードでビット保持する:
+  // 第 1 引数 = 先頭 8 バイト、第 2 引数 = 後半 8 バイト。
+  V128(Int64, Int64)
 }
 
 ///|
@@ -81,6 +84,8 @@ pub(all) enum BinOp {
   I64ShrU
   I64Rotl
   I64Rotr
+  // SIMD（S1）: v128, v128 -> v128。
+  V128Xor
 }
 
 ///|
@@ -119,7 +124,16 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     | I64ShrU
     | I64Rotl
     | I64Rotr => false
+    // SIMD（S1）: 純粋（trap なし）。
+    V128Xor => false
   }
+}
+
+///|
+/// SIMD lane 命令の lane 種別（S1 は i32x4.extract_lane のみ）。
+#derive(Eq, Debug)
+pub(all) enum V128LaneKind {
+  I32x4
 }
 
 ///|
@@ -218,6 +232,8 @@ pub(all) enum OpKind {
   LocalTee(Int32, ValueId, ValueId) // local_idx, value -> 出力 1
   Select(ValueId, ValueId, ValueId, ValueId) // cond, a, b -> 出力 1（両辺は評価済み）
   Drop(ValueId) // 効果は消さない（Phase 2a で Builder が発行）
+  // SIMD（S1）: kind, lane, 入力 -> 出力 1。
+  ExtractLane(V128LaneKind, Int32, ValueId, ValueId)
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -371,7 +387,8 @@ fn op_effect(kind : OpKind) -> Effect {
     | Drop(_)
     | LocalGet(_, _)
     | Un(_, _, _)
-    | Cmp(_, _, _, _) => pure
+    | Cmp(_, _, _, _)
+    | ExtractLane(_, _, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     Bin(op, _, _, _) =>
       if op.may_trap() {

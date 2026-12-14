@@ -425,6 +425,13 @@ pub(all) enum Instr {
   I64AtomicRmw8CmpxchgU(MemArg)
   I64AtomicRmw16CmpxchgU(MemArg)
   I64AtomicRmw32CmpxchgU(MemArg)
+
+  // SIMD (0xFD)。S1 は最小縦断の 3 命令のみ（v128.const → v128.xor →
+  // i32x4.extract_lane）。`V128Const` の 2 引数はリトルエンディアンの 2 ワードで、
+  // w0 = 16 バイトの先頭 8 バイト、w1 = 後半 8 バイト（ビット保持）。
+  V128Const(Int64, Int64)
+  V128Xor
+  I32x4ExtractLane(Int32) // lane 0..3
 }
 
 ///|

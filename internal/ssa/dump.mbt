@@ -53,6 +53,8 @@ fn dump_lit(lit : ConstLit) -> String {
     I64(v) => "\{v}L"
     F32Bits(v) => "0x" + hex_u32(v)
     F64Bits(v) => "0x" + hex_u64(v)
+    // 128bit 値を 32 桁の hex で表す（w1 = 上位 8 バイトを先、w0 = 下位 8 バイトを後）。
+    V128(w0, w1) => "0x" + hex_u64(w1) + hex_u64(w0)
   }
 }
 
@@ -89,6 +91,14 @@ fn dump_bin(op : BinOp) -> String {
     I64ShrU => "i64.shr_u"
     I64Rotl => "i64.rotl"
     I64Rotr => "i64.rotr"
+    V128Xor => "v128.xor"
+  }
+}
+
+///|
+fn dump_lane_kind(kind : V128LaneKind) -> String {
+  match kind {
+    I32x4 => "i32x4"
   }
 }
 
@@ -256,7 +266,11 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       // 合成ゼロ初期化（pos<0）は `init` 行として dump(f) が先に描画する。
       if op.pos >= 0 {
         self.indent(depth)
-        self.sb.write_string("\{dump_value(out)} = const \{dump_lit(lit)} : ")
+        let what = match lit {
+          V128(_, _) => "v128.const"
+          _ => "const"
+        }
+        self.sb.write_string("\{dump_value(out)} = \{what} \{dump_lit(lit)} : ")
         self.sb.write_string(dump_type(self.f.values[out.index]))
         self.sb.write_char('\n')
       }
@@ -311,6 +325,14 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
     Drop(v) => {
       self.indent(depth)
       self.sb.write_string("op pos=\{op.pos} drop \{dump_value(v)}\n")
+    }
+    ExtractLane(kind, lane, input, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{dump_lane_kind(kind)}.extract_lane \{lane} \{dump_value(input)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
     }
     BrIf(cond, target, args) => {
       self.indent(depth)

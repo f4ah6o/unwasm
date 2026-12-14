@@ -3328,6 +3328,21 @@ fn FuncEmitter::emit_instr(
       self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_s(\{a})" })
     I64TruncSatF64U =>
       self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_u(\{a})" })
+
+    // SIMD は SSA strict 専用（S1）。Legacy 経路では値を黙って落とさず
+    // 明示エラーにする（既定 Legacy で誤生成しないための境界）。
+    V128Const(_, _) =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: v128.const is not supported by the legacy emitter",
+      )
+    V128Xor =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: v128.xor is not supported by the legacy emitter",
+      )
+    I32x4ExtractLane(_) =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: i32x4.extract_lane is not supported by the legacy emitter",
+      )
   }
 }
 

@@ -768,3 +768,110 @@ test "printer phase 4: deterministic rendering" {
   assert_true(a.has_suffix("}\n"))
   assert_false(a.has_suffix("\n\n"))
 }
+
+///|
+/// SIMD S1: `V128` 型は builtin の型名をそのまま描画する。
+test "printer: V128 type name" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", V128)],
+    result: V128,
+    body: [Return(Some(Var("p_0")))],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  // `let mut` の型注釈でも `V128` を描画できる。
+  assert_eq(
+    render_stmt(
+      LetMut([{ name: "l_0", ty: V128, expr: Lit(V128Bits(0L, 0L)), }]),
+    ),
+    "  let mut l_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)",
+  )
+}
+
+///|
+/// SIMD S1: `v128.const` の 16 バイトは `@simd.i32x4_const` の 4 個の
+/// UInt32 lane へ LE 順（w0=bits[31:0], w1=bits[63:32], w2=bits[95:64],
+/// w3=bits[127:96]）で分解し、小文字 16 進 8 桁で決定論的に描画する。
+test "printer: v128.const renders four little-endian UInt32 lanes" {
+  assert_eq(
+    render_stmt(Let("v_0", Lit(V128Bits(0L, 0L)))),
+    "  let v_0 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)",
+  )
+  assert_eq(
+    render_stmt(
+      Let("v_1", Lit(V128Bits(0x0123456789abcdefL, 0xfedcba9876543210L))),
+    ),
+    "  let v_1 = @simd.i32x4_const(0x89abcdef, 0x01234567, 0x76543210, 0xfedcba98)",
+  )
+  // 符号付き Int64 の全ビット 1 でも下位 32bit を符号に影響されず取り出す。
+  assert_eq(
+    render_stmt(Let("v_2", Lit(V128Bits(-1L, 0L)))),
+    "  let v_2 = @simd.i32x4_const(0xffffffff, 0xffffffff, 0x00000000, 0x00000000)",
+  )
+  // 負の hi ワード（最上位ビットセット）とゼロの混在。
+  assert_eq(
+    render_stmt(Let("v_3", Lit(V128Bits(0L, -1L)))),
+    "  let v_3 = @simd.i32x4_const(0x00000000, 0x00000000, 0xffffffff, 0xffffffff)",
+  )
+  // 上位桁のゼロ埋め。
+  assert_eq(
+    render_stmt(Let("v_4", Lit(V128Bits(0x0000000fL, 0x00000001L)))),
+    "  let v_4 = @simd.i32x4_const(0x0000000f, 0x00000000, 0x00000001, 0x00000000)",
+  )
+  // Int64 の最上位ビットのみが立つ lo（算術シフトでも w1 が正しく取れる）。
+  assert_eq(
+    render_stmt(Let("v_5", Lit(V128Bits(-9223372036854775808L, 0L)))),
+    "  let v_5 = @simd.i32x4_const(0x00000000, 0x80000000, 0x00000000, 0x00000000)",
+  )
+}
+
+///|
+/// SIMD S1: `v128.xor` は中置演算子ではなく `@simd.v128_xor` の呼び出しとして
+/// 原子的に描画する。`i32x4.extract_lane` は lane 即値つき呼び出し + UInt32 →
+/// Int のビット再解釈 `reinterpret_as_int()` で描画する。
+test "printer: v128.xor and i32x4.extract_lane render as simd calls" {
+  let v0 : MExpr = Var("v_0")
+  let v1 : MExpr = Var("v_1")
+  assert_eq(
+    render_stmt(Let("v_2", Bin(V128Xor, v0, v1))),
+    "  let v_2 = @simd.v128_xor(v_0, v_1)",
+  )
+  // extract の引数に xor を直接入れても括弧は不要（呼び出しは原子式）。
+  assert_eq(
+    render_expr(SimdExtract(Bin(V128Xor, v0, v1), 3)),
+    "  @simd.i32x4_extract_lane(@simd.v128_xor(v_0, v_1), 3).reinterpret_as_int()",
+  )
+  // extract の結果は原子式として算術のオペランドに置ける。
+  assert_eq(
+    render_expr(Bin(Add, SimdExtract(v0, 0), Lit(MI32(1)))),
+    "  @simd.i32x4_extract_lane(v_0, 0).reinterpret_as_int() + 1",
+  )
+  assert_eq(
+    render_expr(Bin(Sub, Lit(MI32(1)), SimdExtract(v0, 2))),
+    "  1 - @simd.i32x4_extract_lane(v_0, 2).reinterpret_as_int()",
+  )
+  // xor のオペランドが複合式（値返し if）でも呼び出し引数内なら括弧は不要。
+  assert_eq(
+    render_expr(Bin(V128Xor, If(Bin(Ne, Var("p_0"), Lit(MI32(0))), v0, v1), v0)),
+    "  @simd.v128_xor(if p_0 != 0 { v_0 } else { v_1 }, v_0)",
+  )
+  // 左結合の xor の入れ子は引数としてそのまま渡す。
+  assert_eq(
+    render_expr(Bin(V128Xor, Bin(V128Xor, v0, v1), v0)),
+    "  @simd.v128_xor(@simd.v128_xor(v_0, v_1), v_0)",
+  )
+  // lane 0..3 を即値で描画する（範囲検査は lower の契約）。
+  for lane in [0, 1, 2, 3] {
+    assert_eq(
+      render_expr(SimdExtract(v0, lane)),
+      "  @simd.i32x4_extract_lane(v_0, \{lane}).reinterpret_as_int()",
+    )
+  }
+  // 同一 AST から常に同一文字列（決定性）。
+  let expr : MExpr = SimdExtract(Bin(V128Xor, v0, v1), 1)
+  assert_eq(render_expr(expr), render_expr(expr))
+}

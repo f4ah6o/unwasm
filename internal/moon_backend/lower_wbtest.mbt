@@ -2278,3 +2278,198 @@ test "lower phase 4: un/cmp forms are deterministic" {
   assert_true(a.has_suffix("}\n"))
   assert_false(a.has_suffix("\n\n"))
 }
+
+///|
+/// SIMD S1: `v128.const` 2 個 → `v128.xor` → `i32x4.extract_lane 3` → return。
+fn simd_s1_func() -> @ssa.Func {
+  test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.Const(
+          @ssa.V128(0x0123456789abcdefL, 0xfedcba9876543210L),
+          test_v(0),
+        ),
+      ),
+      test_op(
+        1,
+        @ssa.Const(
+          @ssa.V128(0x0000000100000002L, 0x0000000300000004L),
+          test_v(1),
+        ),
+      ),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.ExtractLane(@ssa.I32x4, 3, test_v(2), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+}
+
+///|
+/// SIMD S1: const 2 個（LE 2 ワード）→ xor → extract の生成 golden。
+/// 定数は `@simd.i32x4_const(w0, w1, w2, w3)` の LE 32bit lane へ分解される。
+test "lower simd s1: v128.const / v128.xor / i32x4.extract_lane golden" {
+  assert_eq(
+    lower_printed(simd_s1_func()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = @simd.i32x4_const(0x89abcdef, 0x01234567, 0x76543210, 0xfedcba98)\n  let v_1 = @simd.i32x4_const(0x00000002, 0x00000001, 0x00000004, 0x00000003)\n  let v_2 = @simd.v128_xor(v_0, v_1)\n  let v_3 = @simd.i32x4_extract_lane(v_2, 3).reinterpret_as_int()\n  return v_3\n}\n",
+  )
+  // 決定性（同一 IR から常に同一文字列）。
+  assert_eq(lower_printed(simd_s1_func()), lower_printed(simd_s1_func()))
+}
+
+///|
+/// SIMD S1: 未使用の v128 値は純粋演算として DCE され、後続の i32 値だけが残る。
+test "lower simd s1: unused v128 const/xor/extract are dropped" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.V128(1L, 2L), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.V128(3L, 4L), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(2), test_v(3))),
+      test_op(4, @ssa.Const(@ssa.I32(7), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_4 = 7\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S1: lane は 0..3 の即値。範囲外は LowerError（黙って描画しない）。
+test "lower simd s1: extract_lane rejects lane out of range" {
+  let make = fn(lane : Int32) -> @ssa.Func {
+    test_func(
+      [],
+      [@ssa.I32],
+      [@ssa.V128, @ssa.I32],
+      [
+        test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+        test_op(1, @ssa.ExtractLane(@ssa.I32x4, lane, test_v(0), test_v(1))),
+      ],
+      @ssa.Return([test_v(1)]),
+    )
+  }
+  let msg4 = lower_error(make(4))
+  assert_true(msg4.contains("i32x4.extract_lane lane 4 is out of range 0..3"))
+  let msg_neg = lower_error(make(-1))
+  assert_true(
+    msg_neg.contains("i32x4.extract_lane lane -1 is out of range 0..3"),
+  )
+  // lane 0..3 は lower できる。
+  for lane in [0, 1, 2, 3] {
+    let printed = lower_printed(make(lane))
+    assert_true(
+      printed.contains(
+        "let v_1 = @simd.i32x4_extract_lane(v_0, \{lane}).reinterpret_as_int()",
+      ),
+    )
+  }
+}
+
+///|
+/// SIMD S1: 入力・出力の型不一致は LowerError。
+test "lower simd s1: extract_lane type errors are LowerError" {
+  // 入力が v128 でない。
+  let bad_input = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(1), test_v(0))),
+      test_op(1, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(0), test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_input).contains(
+      "i32x4.extract_lane input v_0 has type i32, expected v128",
+    ),
+  )
+  // 出力が i32 でない。
+  let bad_output = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+      test_op(1, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(0), test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_output).contains(
+      "i32x4.extract_lane output v_1 has type v128, expected i32",
+    ),
+  )
+}
+
+///|
+/// SIMD S1: v128.xor は両辺 v128・出力 v128。不一致は LowerError。
+test "lower simd s1: v128.xor type errors are LowerError" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(1), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.V128(0L, 0L), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(0), test_v(1), test_v(2))),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(f).contains("bin lhs v_0 has type i32, expected v128"),
+  )
+}
+
+///|
+/// SIMD S1: v128 は関数境界（引数・戻り・local）ではまだ lower できない。
+test "lower simd s1: v128 function boundary is LowerError" {
+  // 引数
+  let as_param = test_func(
+    [@ssa.V128],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Const(@ssa.I32(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(as_param).contains("phase 4 does not lower v128 typed param 0"),
+  )
+  // 戻り
+  let as_result = test_func(
+    [],
+    [@ssa.V128],
+    [@ssa.V128],
+    [test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_true(
+    lower_error(as_result).contains(
+      "phase 4 does not lower v128 typed result 0",
+    ),
+  )
+}
+
+///|
+/// SIMD S1: v128 定数の出力型が v128 でなければ LowerError。
+test "lower simd s1: v128 const output type mismatch" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(0, @ssa.Const(@ssa.V128(1L, 2L), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_true(
+    lower_error(f).contains("const output v_0 has type i32, expected v128"),
+  )
+}

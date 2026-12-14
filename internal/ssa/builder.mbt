@@ -85,6 +85,15 @@ fn bin_types(op : BinOp) -> (SType, SType) {
     | I64ShrU
     | I64Rotl
     | I64Rotr => (I64, I64)
+    V128Xor => (V128, V128)
+  }
+}
+
+///|
+/// lane 命令の (入力型, 出力型, lane 数)（S1 は i32x4.extract_lane のみ）。
+fn lane_kind_shape(kind : V128LaneKind) -> (SType, SType, Int32) {
+  match kind {
+    I32x4 => (V128, I32, 4)
   }
 }
 
@@ -603,6 +612,44 @@ pub fn Builder::bin_div(self : Builder, op : BinOp) -> Unit raise BuildError {
       "bin_div expects a division or remainder BinOp",
     )
   }
+}
+
+///|
+/// `v128.const`: 16 バイトの定数をリトルエンディアン 2 ワードでビット保持する
+/// （w0 = 先頭 8 バイト、w1 = 後半 8 バイト）。
+pub fn Builder::const_v128(
+  self : Builder,
+  w0 : Int64,
+  w1 : Int64,
+) -> Unit raise BuildError {
+  self.check_open()
+  let out = self.fresh(V128)
+  self.push_op(self.advance(), Const(ConstLit::V128(w0, w1), out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD lane 命令（S1 は `i32x4.extract_lane`）。スタックから v128 を消費し、
+/// i32 を push する。lane は 0..3。範囲外は E_SSA_BUILD_TYPE_MISMATCH
+/// （decode 側でも同じ範囲を拒否する。手組み IR 用の二重防御）。
+pub fn Builder::extract_lane(
+  self : Builder,
+  kind : V128LaneKind,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let (input_ty, output_ty, lane_count) = lane_kind_shape(kind)
+  if lane < 0 || lane >= lane_count {
+    raise build_err(
+      TypeMismatch,
+      "extract_lane lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  let input = self.pop_typed(input_ty)
+  let out = self.fresh(output_ty)
+  self.push_op(pos, ExtractLane(kind, lane, input, out))
+  self.stack.push(out)
 }
 
 ///|
