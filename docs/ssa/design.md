@@ -151,8 +151,8 @@ pub(all) enum OpKind {
   Bin(BinOp, ValueId, ValueId, ValueId)           // Phase 1: I32Add/I32Mul、Phase 2a: I32DivS/U, I64DivS/U
   // Phase 1 は型のみ（構造検査用）。Builder の構築 API と lower は Phase 2/3
   // 以降の Phase で追加（variant を増やす。文字列・catch-all の抜け道は不可）
-  Un(UnOp, ValueId, ValueId)                      // clz/ctz/popcnt/extend/wrap 等
-  Cmp(CmpOp, ValueId, ValueId, ValueId)           // 結果 I32(0/1)
+  Un(UnOp, ValueId, ValueId)                      // Phase 4: clz/ctz/popcnt/eqz/wrap/extend（16 種）
+  Cmp(CmpOp, ValueId, ValueId, ValueId)           // Phase 4: eq/ne/lt_s..ge_u（20 種。結果は常に I32）
   Select(ValueId, ValueId, ValueId, ValueId)      // Phase 2a: cond, a, b -> out（両辺は評価済み = ANF）
   Drop(ValueId)                                   // Phase 2a: 効果は消さない（lower は no-op。値の定義は残す）
   LocalGet(Int32, ValueId)                        // Phase 2a: 可変 local の現在値取得（不変 param は直接利用）
@@ -171,6 +171,11 @@ pub(all) enum OpKind {
 }
 ```
 
+- Phase 4 の enum（`pub(all)`）: `BinOp` 30 種（i32/i64 の add/sub/mul/div_s/div_u/rem_s/rem_u/and/or/xor/
+  shl/shr_s/shr_u/rotl/rotr）、`UnOp` 16 種（i32/i64 の clz/ctz/popcnt/eqz、i32.wrap_i64、
+  i32/i64 の extend8_s/16_s（i64 は 32_s）、i64.extend_i32_s/u）、`CmpOp` 20 種
+  （i32/i64 の eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u）。`BinOp::may_trap` は div/rem 8 種のみ true。
+  型遷移は Builder/Verifier 共有の表で決める（bin: 同型→同型 15 種ずつ、un: `un_types`、cmp: オペランド同型→I32）。
 - 出力は常に新しい `ValueId`。定義元は関数引数・領域引数・演算結果のいずれか 1 つ。
 - `Block`/`Loop`/`If` の出力数 = 領域 results 数。状態出力は Builder の状態写像更新に使う（後続の `LocalGet` は状態値ではなく SSA 値で表される）。
 - `ConstLit` は `I32(Int)`/`I64(Int64)`/`F32Bits(Int)`/`F64Bits(Int64)`。**浮動小数点定数はビットで保持**し、十進文字列化しない。
@@ -225,6 +230,7 @@ fn op_effect(kind : OpKind) -> Effect
 - 「移動可能（movable）」の定義: `may_trap == false` かつ読み書き・呼び出し・再入・同期・制御の
   全フラグが false。それ以外は元命令順の単一順序に固定する（`nan` はビット保持・定数折り畳みの
   制約であり、順序制約には含めない）。
+- `div_s/div_u/rem_s/rem_u` は `may_trap = true`（rem はゼロ除算のみ trap、`rem_s(MIN, -1) = 0` は trap しない）。
 - この定義は `inventory.md` の effects 語彙（`pure/trap/mem-r/.../nan`）と対応する。
 - 「範囲解析で trap しないと確認できた」場合の trap 削除は、前提（ValFact 健全性）と反例テスト・差分・独立レビューを伴う独立パスとしてのみ行う（Phase 9/10）。
 - 未知の効果は全フラグ保守的 true。
@@ -318,7 +324,9 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
     local 添字は関数の local 数内。不変 local への `LocalSet`/`LocalTee`、`local_inits` に無い
     可変 local の `LocalGet` はエラー。
 15. `Select` の cond は i32、a/b は同型、out はその型。`Drop` の入力は任意の型。
-    `Bin(div)` の両オペランドと結果は同型で、`may_trap = true`。
+    `Bin` は両オペランドと結果が同型（i32 または i64）。`Un` は `un_types` の遷移どおりで、
+    出力は遷移表の型。`Cmp` は両オペランドが同型（i32 または i64）で結果は常に I32。
+    `Bin(div/rem)` は `may_trap = true` で効果順序の対象。
 16. 領域は必ず 1 つの終端を持ち、`Func.body` の `params=[]`・`results=Func.results`・
     `value_param_count=0`・`value_result_count=Func.results.length()`・`param_values=[]`
     （§4.1 の関数本体例外）。
@@ -369,6 +377,7 @@ Verifier は「IR 内部の構造的整合性」を検査するものであり�
 ```moonbit
 pub(all) enum MType {
   Unit
+  Bool
   Int; Int64; Float; Double
   Tuple(Array[MType])
   Ref(MType)              // 将来（参照型・table 要素）
@@ -392,6 +401,8 @@ pub(all) enum MExpr {
   If(MExpr, MExpr, MExpr)               // 値返し if
   Tuple(Array[MExpr])
   Cast(MExpr, MType)                    // to_int() 等の明示変換
+  Un(MUnOp, MExpr)                      // Phase 4: clz/ctz/popcnt/eqz/wrap/extend
+  Cmp(MCmpOp, MExpr, MExpr)             // Phase 4: 比較（Bool。i32 化は @rt.b2i）
   Break(String, MExpr?)                 // ラベル付き break（値返し可）
   Continue(String)
   Abort(MExpr)                          // 診断文字列は呼び出し側で構築
@@ -420,6 +431,9 @@ pub(all) struct MFunc {
 }
 ```
 
+- Phase 4 の `MUnOp` 16 種・`MCmpOp` 20 種は IR の `UnOp`/`CmpOp` と同名。`MBinOp` は
+  Add/Sub/Mul/Div/Rem/And/Or/Xor/Shl/ShrS/**ShrU32/ShrU64**/Ne を持つ（unsigned 右シフトは幅で分割し、
+  `reinterpret_as_uint` 系の式へ描画）。
 - 演算は必ず構造化ノードで表現する。文字列式・生テキストノード（`Raw(String)` 等）を追加しない。
 - 診断文字列・識別子・モジュール外枠・ランタイム本体テンプレートは文字列でよいが、関数本体の演算は AST 経由に限る。
 
@@ -460,6 +474,11 @@ func params=[i32, i32] results=[i32] locals=[]
 
 - `region` 行は深さ +1 のインデントで、`params`/`results` は「型 : 値 ID」を並べる
   （関数本体領域は `label=fn`）。
+- Phase 4 の値行形式（`pos` は表示しない）: `  v<out> = i32.sub v<a>, v<b> : i32` /
+  `  v<out> = i32.clz v<a> : i32` / `  v<out> = i32.lt_s v<a>, v<b> : i32` /
+  `  v<out> = i32.wrap_i64 v<a> : i32` / `  v<out> = i64.extend_i32_u v<a> : i64`。
+  mnemonic は wasm 表記（`i32.rem_s` 等）だが、root の fallback 理由キーは `instr_mnemonic` の表記
+  （`i32.extend8s` 等）を使う既知の差がある（stats キー契約は別変更で揃える）。
 - Phase 2a の行形式:
   `  init l<idx> -> v<out> : <ty>` /
   `  op pos=<n> local.get l<idx> -> v<out> : <ty>` /
@@ -535,7 +554,7 @@ pub fn transpile_with_ssa(
 ### 9.2 関数適格性とフォールバック
 
 - 関数適格性は §5.9 の `ssa_eligibility_reason`（シグネチャ型 `i32`/`i64` のみ・結果個数 ≤1・可変 local なし・
-  命令ホワイトリスト `nop`/`unreachable`/`return`/`local.get`（パラメータのみ）/`i32.const`/`i32.add`/`i32.mul`）で判定し、
+  命令ホワイトリストは Phase ごとに拡張される（Phase 4 時点: 構造制御 + local/select/drop + i32/i64 全算術・比較・変換 + i64.const）で判定し、
   `SsaOff`/`SsaOn` では「明示的に不適格な関数だけ」Legacy 出力へ切り替える。
 - 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由にフォールバックしない（実行不能コードは意味論に影響しない）。
 - フォールバック理由キーは `"<mnemonic>@<instr_index>"`（深さ優先の命令位置）。`ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
@@ -606,6 +625,17 @@ pub fn transpile_with_ssa(
   `multi-value-result` フォールバックを維持（コード生成はタプル対応済み・Phase 7 で解放検討）。
 - テスト: internal/ssa 163、moon_ast/printer 20・lower 70、root SSA 61、e2e 32 cases/189 cells/self-check 63。
 - 送り: 構造制御をまたぐ最適化（Phase 9-11）、多値関数結果の解放（codegen 追随後）。
+
+### 12.3 Phase 4（i32/i64 全算術）
+
+- 対象: i32/i64 の add/sub/mul/div_s/div_u/rem_s/rem_u/and/or/xor/shl/shr_s/shr_u/rotl/rotr（30）、
+  clz/ctz/popcnt/eqz/wrap/extend（16）、比較 20、`i64.const`。計 65 命令。
+- IR/AST/Verifier/dump/lower に上記を追加。`rem_s(MIN,-1)=0`（trap しない）・`div_s(MIN,-1)` trap・
+  シフト量 mod 幅を rt ヘルパと Legacy 意味で保証。
+- root: 65 命令をホワイトリスト化し、未対応命令の代表を `f32.const` に変更。
+- テスト: internal/ssa 196、moon_ast 27、moon_backend 86、root SSA 78、e2e 42 cases/290 cells/self-check 136。
+- 既知の差: stats/fallback キーは `instr_mnemonic` 表記（`i32.extend8s`）、dump は wasm 表記（`i32.extend8_s`）。
+  統一は stats キー契約の変更として別 PR で行う。
 
 ## 13. 未決事項
 

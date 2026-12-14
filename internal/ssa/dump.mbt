@@ -60,11 +60,85 @@ fn dump_lit(lit : ConstLit) -> String {
 fn dump_bin(op : BinOp) -> String {
   match op {
     I32Add => "i32.add"
+    I32Sub => "i32.sub"
     I32Mul => "i32.mul"
     I32DivS => "i32.div_s"
     I32DivU => "i32.div_u"
+    I32RemS => "i32.rem_s"
+    I32RemU => "i32.rem_u"
+    I32And => "i32.and"
+    I32Or => "i32.or"
+    I32Xor => "i32.xor"
+    I32Shl => "i32.shl"
+    I32ShrS => "i32.shr_s"
+    I32ShrU => "i32.shr_u"
+    I32Rotl => "i32.rotl"
+    I32Rotr => "i32.rotr"
+    I64Add => "i64.add"
+    I64Sub => "i64.sub"
+    I64Mul => "i64.mul"
     I64DivS => "i64.div_s"
     I64DivU => "i64.div_u"
+    I64RemS => "i64.rem_s"
+    I64RemU => "i64.rem_u"
+    I64And => "i64.and"
+    I64Or => "i64.or"
+    I64Xor => "i64.xor"
+    I64Shl => "i64.shl"
+    I64ShrS => "i64.shr_s"
+    I64ShrU => "i64.shr_u"
+    I64Rotl => "i64.rotl"
+    I64Rotr => "i64.rotr"
+  }
+}
+
+///|
+/// 単項演算の wasm mnemonic（Phase 4。dump 追加行の `vN = <mnemonic> vM` 部分）。
+fn dump_un(op : UnOp) -> String {
+  match op {
+    I32Clz => "i32.clz"
+    I32Ctz => "i32.ctz"
+    I32Popcnt => "i32.popcnt"
+    I32Eqz => "i32.eqz"
+    I64Clz => "i64.clz"
+    I64Ctz => "i64.ctz"
+    I64Popcnt => "i64.popcnt"
+    I64Eqz => "i64.eqz"
+    I32WrapI64 => "i32.wrap_i64"
+    I32Extend8S => "i32.extend8_s"
+    I32Extend16S => "i32.extend16_s"
+    I64Extend8S => "i64.extend8_s"
+    I64Extend16S => "i64.extend16_s"
+    I64Extend32S => "i64.extend32_s"
+    I64ExtendI32S => "i64.extend_i32_s"
+    I64ExtendI32U => "i64.extend_i32_u"
+  }
+}
+
+///|
+/// 比較演算の wasm mnemonic（Phase 4）。
+fn dump_cmp(op : CmpOp) -> String {
+  match op {
+    I32Eq => "i32.eq"
+    I32Ne => "i32.ne"
+    I32LtS => "i32.lt_s"
+    I32LtU => "i32.lt_u"
+    I32GtS => "i32.gt_s"
+    I32GtU => "i32.gt_u"
+    I32LeS => "i32.le_s"
+    I32LeU => "i32.le_u"
+    I32GeS => "i32.ge_s"
+    I32GeU => "i32.ge_u"
+    I64Eq => "i64.eq"
+    I64Ne => "i64.ne"
+    I64LtS => "i64.lt_s"
+    I64LtU => "i64.lt_u"
+    I64GtS => "i64.gt_s"
+    I64GtU => "i64.gt_u"
+    I64LeS => "i64.le_s"
+    I64LeU => "i64.le_u"
+    I64GeS => "i64.ge_s"
+    I64GeU => "i64.ge_u"
   }
 }
 
@@ -190,6 +264,22 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.indent(depth)
       self.sb.write_string(
         "\{dump_value(out)} = \{dump_bin(binop)} \{dump_value(lhs)}, \{dump_value(rhs)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Un(unop, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{dump_un(unop)} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Cmp(cmpop, lhs, rhs, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{dump_cmp(cmpop)} \{dump_value(lhs)}, \{dump_value(rhs)} : ",
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')

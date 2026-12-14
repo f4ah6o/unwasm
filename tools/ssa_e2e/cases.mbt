@@ -1,13 +1,14 @@
 ///|
 /// fixtures E（docs/ssa/fixtures.md §7.2）の定義。
 ///
-/// Phase 2a の実装範囲（design.md §9, §12, §15）に合わせた現在の区分:
+/// Phase 4 の実装範囲（design.md §9, §12, §15 と phase4-plan）に合わせた区分:
 /// - E01-E03, E06-E09: strict SSA で生成し native 実行（ssa_functions=1/fallback=0）。
-/// - E04/E05: i64.const は Phase 2/4 送りのため、非 strict フォールバック
-///   （Legacy 生成）で native 実行し、意味論とビット保持をオラクルと比較する。
-/// - E10: strict 拒否（TranspileError・生成物なし）と非 strict フォールバック
-///   （Legacy 生成で 7%2=1）の 2 変種。i32.div_s は Phase 2a で SSA 対応になった
-///   ため、未対応命令の代表を `i32.rem_s` に変更した。
+/// - E04/E05: i64.const は Phase 4 で lower 対象になったため strict SSA で
+///   生成・実行し、ビット保持をオラクルと比較する（Phase 2a/3 は fallback だった）。
+/// - E10: Phase 4 で i32.rem_s が SSA 対象になったため strict 実行
+///   （7 % 2 = 1）。未対応命令の代表は `f32.const`（i32 シグネチャのまま
+///   デコード可能な float 命令）へ差し替え、strict 拒否と非 strict フォールバックの
+///   2 変種を維持する。
 /// - E09: unreachable の trap 分類（exit 非ゼロ + stderr 文言 + オラクル一致）。
 /// - E11-E16: Phase 2a（local.set/tee、select、drop、除算の正常・ゼロ除算 trap、
 ///   i64 除算）を strict SSA で生成・実行する。
@@ -19,6 +20,11 @@
 ///   if の後で読む state join（plan §7 の最重要リスク）を native 実行で確認する。
 /// - E26/E27: 追加ケース。関数ラベルへの `br_if` / `br_table`（条件付き return。
 ///   design §6.4 の正常系）を native 実行で確認する。
+/// - E32-E40: Phase 4（i32/i64 の全算術）。i64.const identity、i64 add/mul、
+///   i32/i64 の div/rem 境界、シフト量 32/64 の mod 幅、clz/ctz/popcnt、
+///   extend/wrap、符号比較、rotl/rotr を strict SSA で実行し、engine オラクルと
+///   全セル一致することを確認する。期待値は Wasm 仕様から計算した固定値
+///   （実行時に engine オラクルとも突き合わせる）。
 
 ///|
 enum CaseMode {
@@ -99,34 +105,34 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_reason: None,
       expected_error: None,
     },
-    // E04: A11 の i64.const 5（Phase 2 ゲーティング → Legacy 生成で実行）
+    // E04: A11 の i64.const 5（Phase 4 で strict SSA の lower 対象になった）
     {
       id: "E04",
       fixture: "E04",
-      title: "i64.const 5 via fallback (lower bits)",
+      title: "strict i64.const 5",
       bytes: e2e_module([], [0x7E], [0], [0x42, 5]),
-      mode: Fallback,
+      mode: Strict,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x0000000000000005",
-      expected_ssa_functions: 0,
-      expected_fallback: 1,
-      expected_reason: Some("i64.const@0"),
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
       expected_error: None,
     },
-    // E05: A12 の i64.const -1（bit 0xFFFF...F の保持）
+    // E05: A12 の i64.const -1（bit 0xFFFF...F の保持。strict SSA で実行）
     {
       id: "E05",
       fixture: "E05",
-      title: "i64.const -1 via fallback (all bits set)",
+      title: "strict i64.const -1 (all bits set)",
       bytes: e2e_module([], [0x7E], [0], [0x42, 0x7F]),
-      mode: Fallback,
+      mode: Strict,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0xffffffffffffffff",
-      expected_ssa_functions: 0,
-      expected_fallback: 1,
-      expected_reason: Some("i64.const@0"),
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
       expected_error: None,
     },
     // E06: A06 の 0 引数・0 戻り（OK:void）
@@ -191,12 +197,31 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_reason: None,
       expected_error: None,
     },
-    // E10 (strict 変種): rem_s は未対応命令。strict は TranspileError。
+    // E10 (strict 変種): Phase 4 で rem_s が SSA 対象になった。f() = 7 % 2 = 1。
+    {
+      id: "E10",
+      fixture: "E10",
+      title: "strict i32.rem_s (7 % 2 = 1)",
+      bytes: e2e_module([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000001",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E10 (strict 拒否変種): 未対応命令の代表は f32.const（Phase 4 の
+    // ホワイトリスト外。i32 シグネチャなので型ゲートの type:f32 にはならない）。
+    // f() = { f32.const 0; drop; 1 } は f32.const@0 で不適格。
     {
       id: "E10-strict",
       fixture: "E10",
-      title: "strict rejects rem_s (no generated output)",
-      bytes: e2e_module([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F]),
+      title: "strict rejects f32.const (no generated output)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x00, 0x00, 0x00, 0x00, 0x1A, 0x41, 1,
+      ]),
       mode: StrictReject,
       arg_specs: [],
       expected_status: "error",
@@ -204,21 +229,23 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_ssa_functions: 0,
       expected_fallback: 0,
       expected_reason: None,
-      expected_error: Some("i32.rem_s@2"),
+      expected_error: Some("f32.const@0"),
     },
-    // E10 (fallback 変種): 非 strict は Legacy 生成。f() = 7 % 2 = 1。
+    // E10 (fallback 変種): 非 strict は Legacy 生成。f32.const を drop して 1 を返す。
     {
       id: "E10-fallback",
       fixture: "E10",
-      title: "non-strict fallback executes legacy rem_s (7 % 2 = 1)",
-      bytes: e2e_module([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F]),
+      title: "non-strict fallback executes legacy f32.const (1)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x00, 0x00, 0x00, 0x00, 0x1A, 0x41, 1,
+      ]),
       mode: Fallback,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i32:0x00000001",
       expected_ssa_functions: 0,
       expected_fallback: 1,
-      expected_reason: Some("i32.rem_s@2"),
+      expected_reason: Some("f32.const@0"),
       expected_error: None,
     },
     // E11: Phase 2a local.set + local.get。f(x) は local 1 経由の identity。
@@ -662,6 +689,206 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: ["i32:0x00000000", "i32:0x00000005"],
       expected_status: "ok",
       expected_value: "i32:0x00000005",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // -----------------------------------------------------------------
+    // Phase 4（E32-E40）: i32/i64 の全算術。
+    // 期待値は Wasm 仕様から計算した固定値。実行時に engine オラクルと
+    // 別セルで突き合わせる（oracle-expectation / differential）。
+    // -----------------------------------------------------------------
+    // E32: i64.const identity（全ビット 1 = -1）。f() = i64.const -1。
+    {
+      id: "E32",
+      fixture: "E32",
+      title: "strict i64.const -1 identity (all bits set)",
+      bytes: e2e_module([], [0x7E], [0], [0x42, 0x7F]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xffffffffffffffff",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E33: i64 add/mul の幅境界。f(a, b) = (a + b) * a。
+    // a = i64.max、b = 1 → a + b = i64.min、min * max = 0x8000000000000000。
+    {
+      id: "E33",
+      fixture: "E33",
+      title: "strict i64 add/mul wraparound (0x8000000000000000)",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0, 0x20, 1, 0x7C, // a + b
+         0x20, 0, 0x7E, // * a
+      ]),
+      mode: Strict,
+      arg_specs: ["i64:0x7fffffffffffffff", "i64:0x0000000000000001"],
+      expected_status: "ok",
+      expected_value: "i64:0x8000000000000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E34: i32 div/rem の境界。f(a, b) = a / 1 + a % b。
+    // a = i32.min、b = -1 → div_s(min, 1) = min、rem_s(min, -1) = 0（trap しない）。
+    // div_s(min, -1) は trap（integer overflow）であり、runner の trap 分類が
+    // Node engine と一致しない（oracle.mbt の注記）ため e2e では比較しない。
+    {
+      id: "E34",
+      fixture: "E34",
+      title: "strict i32 div/rem MIN boundaries (rem MIN/-1 = 0)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x20, 0, 0x41, 1, 0x6D, // a / 1（i32.div_s）
+         0x20, 0, 0x20, 1, 0x6F, // a % b（i32.rem_s）
+         0x6A, // add
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x80000000", "i32:0xffffffff"],
+      expected_status: "ok",
+      expected_value: "i32:0x80000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E35: i64 div/rem の幅境界（符号あり・符号なし）。
+    // f(a, b) = a/b signed + a%b signed + a/b unsigned + a%b unsigned。
+    // a = -1、b = 2 → 0 + (-1) + 0x7FFFFFFFFFFFFFFF + 1 = 0x7FFFFFFFFFFFFFFF。
+    {
+      id: "E35",
+      fixture: "E35",
+      title: "strict i64 signed/unsigned div/rem boundaries",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0, 0x20, 1, 0x7F, // i64.div_s
+         0x20, 0, 0x20, 1, 0x81, 0x7C, // i64.rem_s + add
+         0x20, 0, 0x20, 1, 0x80, 0x7C, // i64.div_u + add
+         0x20, 0, 0x20, 1, 0x82, 0x7C, // i64.rem_u + add
+      ]),
+      mode: Strict,
+      arg_specs: ["i64:0xffffffffffffffff", "i64:0x0000000000000002"],
+      expected_status: "ok",
+      expected_value: "i64:0x7fffffffffffffff",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E36: シフト量の mod 幅。f(x, n) = i32.shl(x, n) + i64.shl(i64(x), n + n)。
+    // n = 32: i32.shl は 32 & 31 = 0（identity）、i64.shl は n + n = 64 で
+    // 64 & 63 = 0（identity）。x = 0x12345678 → 2 * x = 0x2468ACF0。
+    {
+      id: "E36",
+      fixture: "E36",
+      title: "strict shift counts mask to the operand width (32/64)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0, 0x20, 1, 0x74, 0xAD, // i32.shl(x, n) ; i64.extend_i32_u
+         0x20, 0, 0xAD, // i64.extend_i32_u(x)
+         0x20, 1, 0x20, 1, 0x6A, 0xAD, // i64.extend_i32_u(n + n)
+         0x86, // i64.shl
+         0x7C, // i64.add
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x12345678", "i32:0x00000020"],
+      expected_status: "ok",
+      expected_value: "i64:0x000000002468acf0",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E37: clz/ctz/popcnt。f(a) = clz(a) + ctz(a) + popcnt(a)。
+    // a = 0x00010001 → clz = 15、ctz = 0、popcnt = 2 → 17。
+    {
+      id: "E37",
+      fixture: "E37",
+      title: "strict i32 clz/ctz/popcnt (15 + 0 + 2 = 17)",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x20, 0, 0x67, // clz
+         0x20, 0, 0x68, 0x6A, // ctz + add
+         0x20, 0, 0x69, 0x6A, // popcnt + add
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00010001"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000011",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E38: extend/wrap の連鎖。f(a) = i64.extend_i32_s(a)
+    //   + i64.extend_i32_u(a) + extend_i32_u(i32.extend8_s(a))
+    //   + extend_i32_u(i32.extend16_s(a)) + i64.extend8_s(i64(a))
+    //   + i64.extend16_s(i64(a)) + i64.extend32_s(i64(a))
+    //   + extend_i32_u(i32.wrap_i64(i64.extend_i32_s(a)))。
+    // a = 0xFFFFFF80（-128）→ 0x00000003FFFFFC00（Node engine で確認済み）。
+    {
+      id: "E38",
+      fixture: "E38",
+      title: "strict i32/i64 extend and wrap chains (0x3fffffc00)",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0, 0xAC, // i64.extend_i32_s
+         0x20, 0, 0xAD, 0x7C, // extend_i32_u + add
+         0x20, 0, 0xC0, 0xAD, 0x7C, // i32.extend8_s ; extend_u ; add
+         0x20, 0, 0xC1, 0xAD, 0x7C, // i32.extend16_s ; extend_u ; add
+         0x20, 0, 0xAD, 0xC2, 0x7C, // extend_u ; i64.extend8_s ; add
+         0x20, 0, 0xAD, 0xC3, 0x7C, // extend_u ; i64.extend16_s ; add
+         0x20, 0, 0xAD, 0xC4, 0x7C, // extend_u ; i64.extend32_s ; add
+         0x20, 0, 0xAC, 0xA7, 0xAD, 0x7C, // extend_s ; wrap_i64 ; extend_u ; add
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0xffffff80"],
+      expected_status: "ok",
+      expected_value: "i64:0x00000003fffffc00",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E39: 符号比較。f(a, b) = lt_s*1 + lt_u*2 + gt_s*4 + gt_u*8 + le_s*16 + ge_s*32。
+    // a = -1、b = 0 → lt_s = 1、lt_u = 0、gt_s = 0、gt_u = 1、le_s = 1、ge_s = 0
+    // → 1 + 8 + 16 = 25 = 0x19。符号あり/なしで結果が分岐することを確認する。
+    {
+      id: "E39",
+      fixture: "E39",
+      title: "strict signed vs unsigned i32 comparisons (25)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x20, 0, 0x20, 1, 0x48, 0x41, 1, 0x6C, // lt_s * 1
+         0x20, 0, 0x20, 1, 0x49, 0x41, 2, 0x6C, 0x6A, // lt_u * 2 + add
+         0x20, 0, 0x20, 1, 0x4A, 0x41, 4, 0x6C, 0x6A, // gt_s * 4 + add
+         0x20, 0, 0x20, 1, 0x4B, 0x41, 8, 0x6C, 0x6A, // gt_u * 8 + add
+         0x20, 0, 0x20, 1, 0x4C, 0x41, 16, 0x6C, 0x6A, // le_s * 16 + add
+         0x20, 0, 0x20, 1, 0x4E, 0x41, 32, 0x6C, 0x6A, // ge_s * 32 + add
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0xffffffff", "i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000019",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E40: rotl/rotr。f(a, n) = i64.rotl(a, n) + i64.rotr(a, n)。
+    // a = 0x0123456789ABCDEF、n = 8 →
+    // rotl = 0x23456789ABCDEF01、rotr = 0xEF0123456789ABCD、
+    // 和 = 0x12468ACF13579ACE（Node engine で確認済み）。
+    {
+      id: "E40",
+      fixture: "E40",
+      title: "strict i64 rotl/rotr by 8 (0x12468acf13579ace)",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0, 0x20, 1, 0x89, // i64.rotl
+         0x20, 0, 0x20, 1, 0x8A, 0x7C, // i64.rotr + add
+      ]),
+      mode: Strict,
+      arg_specs: ["i64:0x0123456789abcdef", "i64:0x0000000000000008"],
+      expected_status: "ok",
+      expected_value: "i64:0x12468acf13579ace",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

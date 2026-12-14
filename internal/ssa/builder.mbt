@@ -51,11 +51,82 @@ fn zero_lit(ty : SType) -> ConstLit? {
 }
 
 ///|
-/// 二項演算の (オペランド型, 結果型)。除算も結果は 1 値。
+/// 二項演算の (オペランド型, 結果型)。Phase 4 の全 30 種を幅別に分類する
+/// （design §4.3）。除算・剰余も結果は 1 値。
 fn bin_types(op : BinOp) -> (SType, SType) {
   match op {
-    I32Add | I32Mul | I32DivS | I32DivU => (I32, I32)
-    I64DivS | I64DivU => (I64, I64)
+    I32Add
+    | I32Sub
+    | I32Mul
+    | I32DivS
+    | I32DivU
+    | I32RemS
+    | I32RemU
+    | I32And
+    | I32Or
+    | I32Xor
+    | I32Shl
+    | I32ShrS
+    | I32ShrU
+    | I32Rotl
+    | I32Rotr => (I32, I32)
+    I64Add
+    | I64Sub
+    | I64Mul
+    | I64DivS
+    | I64DivU
+    | I64RemS
+    | I64RemU
+    | I64And
+    | I64Or
+    | I64Xor
+    | I64Shl
+    | I64ShrS
+    | I64ShrU
+    | I64Rotl
+    | I64Rotr => (I64, I64)
+  }
+}
+
+///|
+/// 単項演算の (オペランド型, 結果型)。型遷移の唯一の情報源（design §4.3）。
+/// 幅変換（`I32WrapI64` / `I64ExtendI32S/U`）と `I64Eqz` の結果 I32 が例外。
+fn un_types(op : UnOp) -> (SType, SType) {
+  match op {
+    I32Clz | I32Ctz | I32Popcnt | I32Eqz => (I32, I32)
+    I64Clz | I64Ctz | I64Popcnt => (I64, I64)
+    I64Eqz => (I64, I32)
+    I32WrapI64 => (I64, I32)
+    I32Extend8S | I32Extend16S => (I32, I32)
+    I64Extend8S | I64Extend16S | I64Extend32S => (I64, I64)
+    I64ExtendI32S | I64ExtendI32U => (I32, I64)
+  }
+}
+
+///|
+/// 比較演算のオペランド型。結果は常に I32（design §4.3）。
+fn cmp_operand_type(op : CmpOp) -> SType {
+  match op {
+    I32Eq
+    | I32Ne
+    | I32LtS
+    | I32LtU
+    | I32GtS
+    | I32GtU
+    | I32LeS
+    | I32LeU
+    | I32GeS
+    | I32GeU => I32
+    I64Eq
+    | I64Ne
+    | I64LtS
+    | I64LtU
+    | I64GtS
+    | I64GtU
+    | I64LeS
+    | I64LeU
+    | I64GeS
+    | I64GeU => I64
   }
 }
 
@@ -481,6 +552,9 @@ pub fn Builder::drop(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
+/// Phase 4 の二項演算（i32/i64 の算術・論理・シフト・回転・除算・剰余）。
+/// オペランド型・結果型は `bin_types` が決める（型不一致は E_SSA_BUILD_TYPE_MISMATCH）。
+/// div/rem は may_trap として Verifier が順序固定する（効果は `BinOp::may_trap`）。
 pub fn Builder::bin(self : Builder, op : BinOp) -> Unit raise BuildError {
   self.check_open()
   let (operand_ty, result_ty) = bin_types(op)
@@ -492,13 +566,42 @@ pub fn Builder::bin(self : Builder, op : BinOp) -> Unit raise BuildError {
 }
 
 ///|
-/// 除算専用の `bin`。IR 上は `Bin(BinOp::I32DivS…, …)` として表現し、
-/// 結果 1 値・may_trap（ゼロ除算 / MIN ÷ -1）として Verifier が順序固定する。
+/// Phase 4 の単項演算（clz/ctz/popcnt/eqz/wrap/符号拡張）。
+/// 入力型・結果型は `un_types` が決める（例: `I64Eqz: i64 -> i32`）。
+pub fn Builder::un(self : Builder, op : UnOp) -> Unit raise BuildError {
+  self.check_open()
+  let (operand_ty, result_ty) = un_types(op)
+  let v = self.pop_typed(operand_ty)
+  let out = self.fresh(result_ty)
+  self.push_op(self.advance(), Un(op, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// Phase 4 の比較演算（i32/i64 の eq/ne/lt/gt/le/ge の符号・ゼロ拡張比較）。
+/// 両オペランドは同じ幅（`cmp_operand_type`）で、結果は常に i32（0/1）。
+pub fn Builder::cmp(self : Builder, op : CmpOp) -> Unit raise BuildError {
+  self.check_open()
+  let operand_ty = cmp_operand_type(op)
+  let rhs = self.pop_typed(operand_ty)
+  let lhs = self.pop_typed(operand_ty)
+  let out = self.fresh(I32)
+  self.push_op(self.advance(), Cmp(op, lhs, rhs, out))
+  self.stack.push(out)
+}
+
+///|
+/// 除算・剰余専用の `bin`（後方互換 API）。IR 上は `Bin(BinOp::I32DivS…, …)`
+/// として表現し、結果 1 値・may_trap（ゼロ除算 / MIN ÷ -1）として Verifier が
+/// 順序固定する。div/rem 以外を渡すと E_SSA_BUILD_TYPE_MISMATCH。
 pub fn Builder::bin_div(self : Builder, op : BinOp) -> Unit raise BuildError {
-  match op {
-    I32DivS | I32DivU | I64DivS | I64DivU => self.bin(op)
-    I32Add | I32Mul =>
-      raise build_err(TypeMismatch, "bin_div expects a division BinOp")
+  if op.may_trap() {
+    self.bin(op)
+  } else {
+    raise build_err(
+      TypeMismatch,
+      "bin_div expects a division or remainder BinOp",
+    )
   }
 }
 

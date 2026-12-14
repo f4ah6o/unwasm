@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v4 総数 **112**（A26 / B18 / C24 / P5 / D8 / E31）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 22、Phase 2/4 送り = 3（A11/A12 = i64.const、B03 = Builder の block/br 構築）。決定は §9。
+- v5 総数 **138**（A40 / B21 / C24 / P5 / D8 / E40）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -125,13 +125,13 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 | 分類 | 件数 | 内訳 |
 |---|---|---|
-| A Wasm 入力の正常系 | 26 | A01-A26（A11/A12 は Phase 2 ゲーティングの正常入力） |
-| B Builder 負例・モード判定 | 18 | B01-B18（B05 は (a) 成功/(b) underflow、B06-B13 はモード・適格性、B14-B18 は Phase 3） |
+| A Wasm 入力の正常系 | 40 | A01-A40 |
+| B Builder 負例・モード判定 | 21 | B01-B21（B05 は (a) 成功/(b) underflow、B06-B21 はモード・適格性） |
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 31 | E01-E31（E10 は strict/fallback の 2 variant） |
-| **合計** | **112** | Phase 1 68 / Phase 2a 19 / Phase 3 22 / Phase 2・4 送り 3（§8） |
+| E e2e（実行） | 40 | E01-E40（E10 は 3 variant） |
+| **合計** | **138** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -153,8 +153,8 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A08 | `unreachable` 後の未到達コード破棄 | —→i32 | `[0x00, 0x00, 0x41, 0x01, 0x0b]` | ops=[] / `Terminator::Unreachable`。後続 `i32.const 1` は構築しない | D05 golden、E09（trap） | 1（§15-4 で確定） |
 | A09 | 到達不能ブロック（`return` 後の Wasm `block`） | —→i32 | `[0x00, 0x41, 0x01, 0x0f, 0x02, 0x7f, 0x41, 0x02, 0x0b, 0x0b]` | ops=[Const(v0,1)] / `Return([v0])`。`return` で事前判定の走査を打ち切るため `block` は不適格理由にならず、IR にも現れない（design §5.5/§15-4） | IR assert（Block op 0 個）、strict SSA 成功 | 1 |
 | A10 | 複数関数 + DCE 対象 | ()→i32 と (i32)→i32 | 特殊（下記） | DCE on: func #0 のみ / off: func #0,#1 昇順 | IR assert、D06、生成物に f_1 が無いこと | 1 |
-| A11 | `i64.const`（正の小値） | —→i64 | `[0x00, 0x42, 0x05, 0x0b]` | Phase 1 は不適格（ホワイトリスト外）。非 strict は理由 `i64.const@0` で Legacy フォールバック、strict は TranspileError。Phase 2/4 で IR assert に切替 | B 系と同じモード検査。E04 は非 strict 実行 | 2 ゲーティング |
-| A12 | `i64.const`（-1、符号・ビット保持） | —→i64 | `[0x00, 0x42, 0x7f, 0x0b]` | Phase 1 は不適格（A11 と同じ）。i64 定数のビット保持は Phase 4 の golden で固定 | E05（非 strict 実行で OK:i64:0xffffffffffffffff） | 2 ゲーティング |
+| A11 | `i64.const`（正の小値） | —→i64 | `[0x00, 0x42, 0x05, 0x0b]` | Phase 4: `Const(I64 5)` / `Yield([v0])`。dump `v0 = const 5 : i64`、生成 `5L` | IR assert + E04 strict 実行 | 4 |
+| A12 | `i64.const`（-1、符号・ビット保持） | —→i64 | `[0x00, 0x42, 0x7f, 0x0b]` | Phase 4: `Const(I64 -1)`。生成 `-1L`、MIN も保持 | golden + E05 strict 実行（`OK:i64:0xffffffffffffffff`） | 4 |
 | A13 | `local.set` + `local.get`（状態反映） | (i32,i32)→i32, local 1 i32 | `get0, set1, get1` | 可変 local の状態写像・`init l1` 行・`let mut l_1` | Root wbtest + E11 | 2a |
 | A14 | `local.tee` | (i32,i32)→i32, local 1 i32 | `get0, tee1, ...` | tee は状態更新 + 新 ValueId 出力 | dump golden | 2a |
 | A15 | `select`（両辺評価済み） | (i32,i32,i32)→i32 | `get0, get1, get2, select` | `Select(cond,a,b,out)`、生成は if 式 | E13 | 2a |
@@ -169,6 +169,20 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A24 | 多値ブロック結果 | —→(i32,i64) | block で 2 値返し | 多値 block + タプル lower（関数結果 >1 はフォールバック） | E26 | 3 |
 | A25 | 早期 return + 到達不能 | (i32)→i32 | if 内 return + 後続 | 任意領域 Return、到達不能伝播 | E27 | 3 |
 | A26 | 状態 join（if 両枝で local.set） | (i32)→i32 | if 両枝＋join | If out の状態部分で写像更新 | E28 | 3 |
+| A27 | i32 二項算術（add/sub/mul/and/or/xor） | (i32,i32)→i32 | 各 op | Builder/Verifier/dump/生成式 | 4 |
+| A28 | i32/i64 div/rem（MIN 境界） | (i32,i32)→i32 等 | div_s/u, rem_s/u | trap ガード・`rem_s(MIN,-1)=0` | 4 |
+| A29 | i32/i64 比較（signed/unsigned） | 同型→i32 | eq/ne/lt_s..ge_u | `@rt.b2i(<cmp>)`、unsigned は reinterpret | 4 |
+| A30 | シフト/回転（量 32/64） | (i32,i32)→i32 等 | shl/shr_s/shr_u/rotl/rotr | rt ヘルパ、量 mod 幅 | 4 |
+| A31 | clz/ctz/popcnt/eqz | 同型→i32 | 全 8 種 | rt ヘルパ / `!= 0` | 4 |
+| A32 | wrap / extend_i32 | i64→i32 / i32→i64 | wrap_i64, extend_i32_s/u | `to_int()`/`to_int64()`/uint64 経由 | 4 |
+| A33 | 符号拡張 extend8/16/32_s | i32/i64→同型 | 5 種 | rt ヘルパ、ビット保持 | 4 |
+| A34 | i64.const（全ビット） | —→i64 | `-1`, MIN, MAX | `L` 接尾辞・負値括弧規則 | 4 |
+| A35 | div/rem の符号・切り捨て | (i32,i32)→i32 | 負値の組合せ | Legacy と同一結果 | 4 |
+| A36 | シフト量 0/幅/幅+1 | (i64,i64)→i64 | shl 等 | mod 64 の確認 | 4 |
+| A37 | 比較結果の 0/1 マスク | (i64,i64)→i32 | lt_u 等 | 0/1 を返す | 4 |
+| A38 | 二項演算の統計件数 | 複数 op | `ssa_op_counts` | op 名と件数 | 4 |
+| A39 | i64 算術のラップ | (i64,i64)→i64 | add/mul | 2^64 ラップ | 4 |
+| A40 | 算術 + 構造制御の混在 | block 内で div | `block` + div | 効果順序・trap | 4 |
 
 A10 の特殊形:
 
@@ -190,7 +204,7 @@ B-1 は `ssa_build` が `Err(BuildError)` を返すこと（panic・無限ルー
 | ID | 目的 | params→results | body 配列 | 期待結果 | Phase |
 |---|---|---|---|---|---|
 | B01 | スタック不足 | —→i32 | `[0x00, 0x6a, 0x0b]` | `E_SSA_BUILD_STACK_UNDERFLOW`（pos=0） | 1 |
-| B02 | 型不一致（2 変種） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x42, 0x02, 0x6a, 0x0b]` (b) `[0x00, 0x42, 0x01, 0x0b]` | どちらも `E_SSA_BUILD_TYPE_MISMATCH`（(a) は add の i32/i64、(b) は暗黙 Yield の i64→i32） | 1 |
+| B02 | 型不一致（2 変種） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x42, 0x02, 0x6a, 0x0b]` (b) `[0x00, 0x42, 0x01, 0x0b]` | (a)(b) とも Builder の `E_SSA_BUILD_TYPE_MISMATCH`（Phase 4 で i64.const が Builder 到達可能になったため、事前判定ではなく Builder 負例） | 4 |
 | B03 | 分岐深さ範囲外 | —→i32 | `[0x00, 0x02, 0x40, 0x0c, 0x02, 0x0b, 0x41, 0x2a, 0x0b]` | `E_SSA_BUILD_BAD_BRANCH`（block 1 段 + 関数ラベル 1 段の有効深さ 1 に対し `br 2`） | 2 |
 | B04 | 非パラメータ `local.get`（Phase 1 適格性で不適格） | —→i32 | `[0x00, 0x20, 0x05, 0x0b]` | Phase 1 は事前判定で不適格: 非 strict は理由 `local.get@0`（命令位置は 0 始まり）でフォールバック、strict は TranspileError。Builder の `E_SSA_BUILD_BAD_LOCAL` は Phase 2 以降 | 1（適格性として） |
 | B05 | return arity（(a) 余剰スタックは仕様どおり破棄、(b) underflow） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x41, 0x02, 0x0f, 0x0b]` (b) `[0x00, 0x0f, 0x0b]` | (a) 成功: トップの `2` を返す（`return` は余剰スタックを破棄してよい）。(b) `E_SSA_BUILD_RET_ARITY`（文言に `underflow` を含む） | 1 |
@@ -201,9 +215,9 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 
 | ID | 目的 | 入力 | 設定 | 期待結果 | Phase |
 |---|---|---|---|---|---|
-| B06 | 未対応命令（`i32.rem_s`）→ 関数単位フォールバック | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6f, 0x0b]` | `SsaOptions{ mode: SsaOn }`（非 strict） | `transpile` 成功。`ssa_functions=0`, `ssa_fallback_functions=1`, `ssa_fallback_reasons` に `i32.rem_s@2` が 1。生成ファイルは Legacy と全一致 | 2a |
-| B07 | strict モードで不適格関数はエラー（フォールバック禁止） | B06 と同一 | `SsaOptions{ mode: SsaOn, strict: true }` | `TranspileError` を raise。メッセージに `strict SSA`・`i32.rem_s@2` を含む（`E_SSA_*` 接頭辞は Verifier エラー専用）。出力パッケージは書かれない | 2a |
-| B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（rem_s のみ） | `SsaOptions{ mode: SsaOn }` | `ssa_fallback_reasons` は `i32.rem_s@2` のみ（`i32.rem_s` は報告しない）。理由マップの件数 1 | 1 |
+| B06 | 未対応命令（`f32.const`）→ 関数単位フォールバック | params —→i32, body に `f32.const`（rem は Phase 4 で対応済み） | `SsaOptions{ mode: SsaOn }`（非 strict） | `transpile` 成功。`ssa_functions=0`, `ssa_fallback_functions=1`, `ssa_fallback_reasons` に `f32.const@<dfs idx>` が 1。生成ファイルは Legacy と全一致 | 4 |
+| B07 | strict モードで不適格関数はエラー（フォールバック禁止） | B06 と同一 | `SsaOptions{ mode: SsaOn, strict: true }` | `TranspileError` を raise。メッセージに `strict SSA`・`f32.const@<dfs idx>` を含む（`E_SSA_*` 接頭辞は Verifier エラー専用）。出力パッケージは書かれない | 4 |
+| B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（rem_s のみ） | `SsaOptions{ mode: SsaOn }` | `ssa_fallback_reasons` は最初の 1 個（`f32.const@<idx>`）のみ。理由マップの件数 1 | 4 |
 | B09 | 可変 local を含む関数（Phase 2a で SSA 適格） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`, fallback 0。dump に `init l1 -> ...`/`local.set`/`local.get`、生成コードに `let mut l_1`。strict も成功 | 2a |
 | B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
 | B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
@@ -211,9 +225,12 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 | B13 | 可変 local の適格性（型） | 宣言 local f32 を含む関数 | `SsaOptions{ mode: SsaOn }` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError（lower の対応型は i32/i64 のみ） | 2a |
 | B14 | 構造命令 `block` は Phase 3 で SSA 適格 | block を含む関数 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、fallback 0。block の構造 dump/生成コードが出力される | 3 |
 | B15 | 同上 strict も成功 | 同上 | `SsaOptions{ mode: SsaOn, strict: true }` | 成功（TranspileError にならない） | 3 |
-| B16 | 構造命令 + 未対応命令の混在 | block 内に `i32.rem_s` | `SsaOptions{ mode: SsaOn }` | 理由 `i32.rem_s@<dfs index>` で関数単位フォールバック | 3 |
-| B17 | 多値関数結果はゲート継続 | 結果 2 値の関数 | `SsaOptions{ mode: SsaOn }` | 理由 `multi-value-result` でフォールバック（lower はタプル対応済みだが codegen 再パース未対応） | 3 |
-| B18 | ブロック型が f32 の関数 | block (result f32) | `SsaOptions{ mode: SsaOn }` | 理由 `type:f32` でフォールバック（lower の対応型は i32/i64） | 3 |
+| B16 | 構造命令 + 未対応命令の混在 | block 内に `f32.const` | `SsaOptions{ mode: SsaOn }` | 理由 `f32.const@<dfs index>` で関数単位フォールバック | 4 |
+| B17 | 多値関数結果はゲート継続 | 結果 2 値の関数 | `SsaOptions{ mode: SsaOn }` | 理由 `multi-value-result` でフォールバック（lower はタプル対応済みだが codegen 再パース未対応。Phase 7 で解放検討） | 4 |
+| B18 | 到達不能な float 命令は理由にしない | `return` 後の `f32.const` | `SsaOptions{ mode: SsaOn }` | 走査打ち切りにより SSA 適格（Phase 4 の適格性規則） | 4 |
+| B19 | i64.const の適格化（Phase 4） | —→i64 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、dump/生成 `5L` 等 | 4 |
+| B20 | float 命令のフォールバック継続 | body に `f32.const` | `SsaOptions{ mode: SsaOn }` | 理由 `f32.const@<idx>` で Legacy フォールバック | 4 |
+| B21 | メモリ命令のフォールバック継続 | body に `i32.load` | `SsaOptions{ mode: SsaOn }` | 理由 `i32.load@<idx>`（Phase 7 まで） | 4 |
 
 - B06/B07/B08 は B06 の出力差分（Legacy と全一致）が「フォールバック時に意味論を変えない」ことの検査。`ssa_fallback_reasons` のキー形式は §9-5。
 - strict の CLI 経路 `--ssa=on --ssa-strict` は現行 `cmd/main/main.mbt` が `try/catch` で `error:` を印字しても **exit 0** で終わるため、非ゼロ終了の実装が必須（§9-3）。fixture は wbtest の `TranspileError` 検査を主、CLI の非ゼロ終了を従とする。
@@ -403,6 +420,15 @@ func params=[] results=[i32] locals=[]
 | E29 | 関数ラベルへの br_if（条件付き return） | A25 変種 | i32:1/0 | 両方の経路 | 3 |
 | E30 | br_table で block+function 混在 | A22 変種 | i32:... | `OK:i32:...` | 3 |
 | E31 | 同上（関数ラベル側） | — | — | `OK:i32:...` | 3 |
+| E32 | i64.const identity（全ビット） | A34 | `i64:-1` | `OK:i64:0xffffffffffffffff` | 4 |
+| E33 | i64 add/mul のラップ | A39 | i64 境界値 | `OK:i64:...`（2^64 ラップ） | 4 |
+| E34 | i32 div/rem MIN 境界 | A28 | MIN/1, MIN/-1 等 | `OK:i32:...`（rem は 0） | 4 |
+| E35 | i64 div/rem 境界（符号付き/なし） | A28/A35 | 高位ビット入力 | `OK:i64:...` | 4 |
+| E36 | シフト量 32/64 の mod 幅 | A30/A36 | n=32,64 | `OK:i*:...` | 4 |
+| E37 | clz/ctz/popcnt | A31 | 0x00010001 | `OK:i32:0x00000011`（17） | 4 |
+| E38 | extend/wrap 連鎖 | A32/A33 | 境界値 | `OK:i32:...` | 4 |
+| E39 | 符号比較（signed/unsigned 差） | A29 | MIN 系 | 期待値一致 | 4 |
+| E40 | rotl/rotr | A30 | パターン値 | `OK:i64:0x12468acf13579ace` | 4 |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -426,10 +452,11 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 |---|---|---|
 | Phase 1 に置く | 68 | A01-A10 / B01,B02,B04-B12 / C01-C24 / P01-P05 / D01-D08 / E01-E10 |
 | Phase 2a に置く | 19 | A13-A18 / B13-B15 / E11-E20 |
-| Phase 3 に置く | 22 | A19-A26 / B16-B18 / E21-E31 |
+| Phase 3 に置く | 23 | A19-A26 / B03 / B16-B18 / E21-E31 |
+| Phase 4 に置く | 28 | A11,A12,A27-A40 / B19-B21 / E32-E40 |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 22 + 3 = **112**（A26 / B18 / C24 / P5 / D8 / E31）。
+- 合計: 68 + 19 + 23 + 28 = **138**（A40 / B21 / C24 / P5 / D8 / E40）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

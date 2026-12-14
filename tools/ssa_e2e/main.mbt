@@ -1,7 +1,7 @@
 ///|
-/// tools/ssa_e2e: Structured SSA Phase 1/2a の e2e 差分テスト。
+/// tools/ssa_e2e: Structured SSA Phase 1/2a/3/4 の e2e 差分テスト。
 ///
-/// fixtures E01-E16（docs/ssa/fixtures.md §7.2、E11-E16 は Phase 2a）の手書き Wasm を
+/// fixtures E01-E16 / E17-E31 / E32-E40（docs/ssa/fixtures.md §7.2）の手書き Wasm を
 ///   decode → strict/fallback で transpile → 生成パッケージ書き出し →
 ///   runner パッケージ生成 → `moon build --target native --release runner` →
 ///   実行 → 期待値比較
@@ -9,7 +9,8 @@
 /// runner 出力と完全一致することを確認する（fixtures §7.1.5）。
 ///
 /// `--self-check` は「期待値を 1 ビット改ざんした比較が必ず不一致になること」と
-/// 「runner 出力を改ざんするとオラクル比較が不一致になること」を検査し、
+/// 「runner 出力を改ざんするとオラクル比較が不一致になること」に加え、
+/// Phase 4 で「統計期待値・op 名期待値の改ざん」も検出できることを検査し、
 /// 比較器そのものの有効性を確認する（design §11.5）。
 ///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
@@ -106,6 +107,8 @@ struct CaseOutcome {
   mut actual : OracleResult?
   mut oracle : OracleResult?
   mut reject_message : String?
+  /// strict/fallback 変換の統計（self-check の統計期待値改ざん検出用）。
+  mut stats : @w2m.TranspileStats?
 }
 
 ///|
@@ -128,6 +131,65 @@ fn e2e_reason_present(list : Array[(String, Int32)], key : String) -> Bool {
     }
   }
   false
+}
+
+///|
+/// 統計（ssa_functions / fallback 数 / fallback 理由）がケースの期待値と
+/// 一致するか。self-check が「期待値の 1 ビット改ざん」を検出できることの
+/// 検査にも同じ関数を使う。
+fn e2e_stats_match(stats : @w2m.TranspileStats, c : E2eCase) -> Bool {
+  let reason_ok = match c.expected_reason {
+    Some(key) => e2e_reason_present(stats.ssa_fallback_reasons, key)
+    None => stats.ssa_fallback_reasons.length() == 0
+  }
+  stats.ssa_functions == c.expected_ssa_functions &&
+  stats.ssa_fallback_functions == c.expected_fallback &&
+  reason_ok
+}
+
+///|
+/// Phase 4 の各ケースで `ssa_op_counts` に載るべき op 名（plan §4:
+/// 統計に新 op 名が載ることを assert する）。空配列は「特に断言しない」。
+fn e2e_expected_ops(id : String) -> Array[String] {
+  match id {
+    "E04" | "E05" | "E32" => ["i64.const"]
+    "E10" => ["i32.rem_s"]
+    "E33" => ["i64.add", "i64.mul"]
+    "E34" => ["i32.div_s", "i32.rem_s", "i32.add"]
+    "E35" => ["i64.div_s", "i64.rem_s", "i64.div_u", "i64.rem_u"]
+    "E36" => ["i32.shl", "i64.shl", "i64.extend_i32_u"]
+    "E37" => ["i32.clz", "i32.ctz", "i32.popcnt"]
+    "E38" =>
+      [
+        "i64.extend_i32_s", "i64.extend_i32_u", "i32.extend8s", "i32.extend16s",
+        "i64.extend8s", "i64.extend16s", "i64.extend32s", "i32.wrap_i64",
+      ]
+    "E39" =>
+      ["i32.lt_s", "i32.lt_u", "i32.gt_s", "i32.gt_u", "i32.le_s", "i32.ge_s"]
+    "E40" => ["i64.rotl", "i64.rotr"]
+    _ => []
+  }
+}
+
+///|
+/// 期待 op 名がすべて `ssa_op_counts` に件数 > 0 で現れるか。
+fn e2e_ops_match(
+  stats : @w2m.TranspileStats,
+  expected_ops : Array[String],
+) -> Bool {
+  for op in expected_ops {
+    let mut found = false
+    for pair in stats.ssa_op_counts {
+      let (k, n) = pair
+      if k == op && n > 0 {
+        found = true
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -216,20 +278,21 @@ fn e2e_run_exec(
       return
     }
   }
-  let reason_ok = match c.expected_reason {
-    Some(key) => e2e_reason_present(out.stats.ssa_fallback_reasons, key)
-    None => out.stats.ssa_fallback_reasons.length() == 0
-  }
+  o.stats = Some(out.stats)
   let expected_reason_text = match c.expected_reason {
     Some(r) => r
     None => "-"
   }
   o.check(
-    out.stats.ssa_functions == c.expected_ssa_functions &&
-    out.stats.ssa_fallback_functions == c.expected_fallback &&
-    reason_ok,
+    e2e_stats_match(out.stats, c),
     "ssa-stats expected=(\{c.expected_ssa_functions}/\{c.expected_fallback}/\{expected_reason_text}) " +
     "actual=(\{out.stats.ssa_functions}/\{out.stats.ssa_fallback_functions}/[\{e2e_format_reasons(out.stats.ssa_fallback_reasons)}])",
+  )
+  let expected_ops = e2e_expected_ops(c.id)
+  o.check(
+    e2e_ops_match(out.stats, expected_ops),
+    "ssa-op-counts expected=[\{@common.join_strings(expected_ops, ",")}] " +
+    "actual=[\{e2e_format_reasons(out.stats.ssa_op_counts)}]",
   )
   // 3. 生成パッケージを書き出す
   match e2e_write_package(case_dir, out) {
@@ -293,6 +356,7 @@ fn e2e_run_case(c : E2eCase, opts : E2eOptions) -> CaseOutcome {
     actual: None,
     oracle: None,
     reject_message: None,
+    stats: None,
   }
   let case_dir = @common.path_join(opts.work_root, e2e_sanitize(c.id))
   let _ = @sys.remove_dir_all(case_dir)
@@ -393,6 +457,33 @@ fn e2e_self_check(
             }
           }
           _ => ()
+        }
+        // (d) Phase 4: 統計期待値の改ざん（fallback 数を +1）を検出できること。
+        match o.stats {
+          Some(stats) => {
+            total += 1
+            let tampered_stats : @w2m.TranspileStats = {
+              ..stats,
+              ssa_fallback_functions: stats.ssa_fallback_functions + 1,
+            }
+            if !e2e_stats_match(tampered_stats, c) {
+              detected += 1
+            }
+            // (e) 期待 op 名の改ざん（存在しない op 名の追加）を検出できること。
+            let expected_ops = e2e_expected_ops(c.id)
+            if expected_ops.length() > 0 {
+              total += 1
+              let tampered_ops : Array[String] = []
+              for op in expected_ops {
+                tampered_ops.push(op)
+              }
+              tampered_ops.push("tampered.op")
+              if !e2e_ops_match(stats, tampered_ops) {
+                detected += 1
+              }
+            }
+          }
+          None => ()
         }
       }
     }

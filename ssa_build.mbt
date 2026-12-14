@@ -1,9 +1,10 @@
 ///|
-/// Phase 1/2a/3 の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
+/// Phase 1/2a/3/4 の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
 ///
-/// 契約: docs/ssa/design.md。Phase 3 ホワイトリストは Phase 2a の命令に
-/// 構造化制御（`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` /
-/// `br_table`）を加えたもの。`else`/`end` は Wasm AST ではブロック本体の
+/// 契約: docs/ssa/design.md。Phase 4 ホワイトリストは Phase 3 の構造化制御
+/// （`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `br_table`）に
+/// i32/i64 の全算術・論理・比較・計数・シフト・回転・拡張・ラップ・除算・剰余と
+/// `i64.const` を加えたもの。`else`/`end` は Wasm AST ではブロック本体の
 /// 区切りとして現れ、SSI では `else_`/`end_*` に対応する。
 /// 可変 local は Phase 2a から SSA 対象（状態写像は internal/ssa の Builder が持つ）。
 ///
@@ -99,32 +100,114 @@ fn ssa_stype_name(t : @ssa.SType) -> String {
 }
 
 ///|
-/// Phase 3 で SSI 構築できる命令の wasm mnemonic（構造命令を除く）。
+/// Phase 4 の leaf 演算（二項・単項・比較）。`BinOp`/`UnOp`/`CmpOp` への
+/// 写像を 1 か所に集約し、適格性ホワイトリストと構築時の配線がずれない
+/// ようにする（どちらもこの関数を使う）。
+priv enum SsaLeaf {
+  Bin(@ssa.BinOp)
+  Un(@ssa.UnOp)
+  Cmp(@ssa.CmpOp)
+}
+
+///|
+/// Phase 4 の leaf 演算を SSI の演算へ写す。対象外は None。
+fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
+  match instr {
+    // i32 二項（Phase 1/2a の add/mul/div を含む全 15 命令）
+    I32Add => Some(Bin(@ssa.I32Add))
+    I32Sub => Some(Bin(@ssa.I32Sub))
+    I32Mul => Some(Bin(@ssa.I32Mul))
+    I32DivS => Some(Bin(@ssa.I32DivS))
+    I32DivU => Some(Bin(@ssa.I32DivU))
+    I32RemS => Some(Bin(@ssa.I32RemS))
+    I32RemU => Some(Bin(@ssa.I32RemU))
+    I32And => Some(Bin(@ssa.I32And))
+    I32Or => Some(Bin(@ssa.I32Or))
+    I32Xor => Some(Bin(@ssa.I32Xor))
+    I32Shl => Some(Bin(@ssa.I32Shl))
+    I32ShrS => Some(Bin(@ssa.I32ShrS))
+    I32ShrU => Some(Bin(@ssa.I32ShrU))
+    I32Rotl => Some(Bin(@ssa.I32Rotl))
+    I32Rotr => Some(Bin(@ssa.I32Rotr))
+    // i64 二項（全 15 命令）
+    I64Add => Some(Bin(@ssa.I64Add))
+    I64Sub => Some(Bin(@ssa.I64Sub))
+    I64Mul => Some(Bin(@ssa.I64Mul))
+    I64DivS => Some(Bin(@ssa.I64DivS))
+    I64DivU => Some(Bin(@ssa.I64DivU))
+    I64RemS => Some(Bin(@ssa.I64RemS))
+    I64RemU => Some(Bin(@ssa.I64RemU))
+    I64And => Some(Bin(@ssa.I64And))
+    I64Or => Some(Bin(@ssa.I64Or))
+    I64Xor => Some(Bin(@ssa.I64Xor))
+    I64Shl => Some(Bin(@ssa.I64Shl))
+    I64ShrS => Some(Bin(@ssa.I64ShrS))
+    I64ShrU => Some(Bin(@ssa.I64ShrU))
+    I64Rotl => Some(Bin(@ssa.I64Rotl))
+    I64Rotr => Some(Bin(@ssa.I64Rotr))
+    // i32 単項（計数・eqz・拡張・ラップ）
+    I32Clz => Some(Un(@ssa.I32Clz))
+    I32Ctz => Some(Un(@ssa.I32Ctz))
+    I32Popcnt => Some(Un(@ssa.I32Popcnt))
+    I32Eqz => Some(Un(@ssa.I32Eqz))
+    I32WrapI64 => Some(Un(@ssa.I32WrapI64))
+    I32Extend8S => Some(Un(@ssa.I32Extend8S))
+    I32Extend16S => Some(Un(@ssa.I32Extend16S))
+    // i64 単項（計数・eqz・拡張）
+    I64Clz => Some(Un(@ssa.I64Clz))
+    I64Ctz => Some(Un(@ssa.I64Ctz))
+    I64Popcnt => Some(Un(@ssa.I64Popcnt))
+    I64Eqz => Some(Un(@ssa.I64Eqz))
+    I64Extend8S => Some(Un(@ssa.I64Extend8S))
+    I64Extend16S => Some(Un(@ssa.I64Extend16S))
+    I64Extend32S => Some(Un(@ssa.I64Extend32S))
+    I64ExtendI32S => Some(Un(@ssa.I64ExtendI32S))
+    I64ExtendI32U => Some(Un(@ssa.I64ExtendI32U))
+    // i32 比較（結果は i32 の 0/1）
+    I32Eq => Some(Cmp(@ssa.I32Eq))
+    I32Ne => Some(Cmp(@ssa.I32Ne))
+    I32LtS => Some(Cmp(@ssa.I32LtS))
+    I32LtU => Some(Cmp(@ssa.I32LtU))
+    I32GtS => Some(Cmp(@ssa.I32GtS))
+    I32GtU => Some(Cmp(@ssa.I32GtU))
+    I32LeS => Some(Cmp(@ssa.I32LeS))
+    I32LeU => Some(Cmp(@ssa.I32LeU))
+    I32GeS => Some(Cmp(@ssa.I32GeS))
+    I32GeU => Some(Cmp(@ssa.I32GeU))
+    // i64 比較（結果は i32 の 0/1）
+    I64Eq => Some(Cmp(@ssa.I64Eq))
+    I64Ne => Some(Cmp(@ssa.I64Ne))
+    I64LtS => Some(Cmp(@ssa.I64LtS))
+    I64LtU => Some(Cmp(@ssa.I64LtU))
+    I64GtS => Some(Cmp(@ssa.I64GtS))
+    I64GtU => Some(Cmp(@ssa.I64GtU))
+    I64LeS => Some(Cmp(@ssa.I64LeS))
+    I64LeU => Some(Cmp(@ssa.I64LeU))
+    I64GeS => Some(Cmp(@ssa.I64GeS))
+    I64GeU => Some(Cmp(@ssa.I64GeU))
+    _ => None
+  }
+}
+
+///|
+/// Phase 4 で SSI 構築できる命令か（構造命令と `br` 系は除く）。
 /// `local.get` / `local.set` / `local.tee` は全 local（可変・不変）を許すが、
 /// 範囲外の local 添字は不正 Wasm なので事前判定で不適格にする。
 /// `select` は typed select（`Select(Some(types))`）も同じ演算として扱う
 /// （型は Builder がオペランドから解決して検査する）。
 /// 構造命令（`Block`/`Loop`/`If`/`Br`/`BrIf`/`BrTable`）は適格性走査の
 /// 到達性判定と一緒に扱うため、この関数には含めない。
-fn ssa_phase3_mnemonic(instr : Instr, num_locals : Int32) -> String? {
+fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
   let local_ok = fn(idx : Int32) { idx >= 0 && idx < num_locals }
   match instr {
-    Nop => Some("nop")
-    Unreachable => Some("unreachable")
-    Return => Some("return")
-    LocalGet(idx) => if local_ok(idx) { Some("local.get") } else { None }
-    LocalSet(idx) => if local_ok(idx) { Some("local.set") } else { None }
-    LocalTee(idx) => if local_ok(idx) { Some("local.tee") } else { None }
-    Select(_) => Some("select")
-    Drop => Some("drop")
-    I32Const(_) => Some("i32.const")
-    I32Add => Some("i32.add")
-    I32Mul => Some("i32.mul")
-    I32DivS => Some("i32.div_s")
-    I32DivU => Some("i32.div_u")
-    I64DivS => Some("i64.div_s")
-    I64DivU => Some("i64.div_u")
-    _ => None
+    Nop | Unreachable | Return | Select(_) | Drop => true
+    LocalGet(idx) | LocalSet(idx) | LocalTee(idx) => local_ok(idx)
+    I32Const(_) | I64Const(_) => true
+    _ =>
+      match SsaLeaf::of(instr) {
+        Some(_) => true
+        None => false
+      }
   }
 }
 
@@ -161,7 +244,7 @@ fn ssa_blocktype_shape(
 }
 
 ///|
-/// Phase 3 の lower が扱える値型か。宣言 local 型と同じく i32/i64 のみを
+/// 現行 lower が扱える値型か。宣言 local 型と同じく i32/i64 のみを
 /// 許可する（内部の型付き SSA は全 SType を表現できるが、生成コードの
 /// 表現が決まるまでは安全側で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
 fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
@@ -296,9 +379,8 @@ fn SsaScan::scan_instrs(
       Unreachable => reachable = false
       Return => reachable = false
       _ =>
-        match ssa_phase3_mnemonic(instr, num_locals) {
-          Some(_) => ()
-          None => self.set_reason(instr_mnemonic(instr) + "@" + idx.to_string())
+        if !ssa_instruction_supported(instr, num_locals) {
+          self.set_reason(instr_mnemonic(instr) + "@" + idx.to_string())
         }
     }
   }
@@ -377,11 +459,12 @@ fn SsaScan::scan_if(
 }
 
 ///|
-/// Phase 3 の関数適格性を判定し、不適格なら理由キーを返す（設計 §9.2）。
+/// Phase 4 の関数適格性を判定し、不適格なら理由キーを返す（設計 §9.2）。
 ///
 /// 検査順は (a) シグネチャ型、(b) 結果個数、(c) local 宣言型、
 /// (d) 命令ホワイトリストと構造命令のブロック型。
-/// Phase 2a の `mutable-local` 拒否・Phase 2a の構造命令ゲートは撤廃した。
+/// Phase 4 では i32/i64 の全算術と `i64.const` をホワイトリストへ加え、
+/// Phase 2a の `mutable-local` 拒否・Phase 2a/3 の命令ゲートは撤廃した。
 /// 理由キーは `"type:<name>"` / `"multi-value-result"` /
 /// `"<mnemonic>@<instr_index>"`。
 /// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
@@ -462,6 +545,35 @@ fn ssa_blocktype_build(
 }
 
 ///|
+/// Phase 4 の leaf 演算（二項・単項・比較）を Builder へ配線する。
+/// leaf 演算なら true、対象外（構造・制御・local・定数など）なら false を返す。
+/// 統計キーは wasm mnemonic（例 `i32.sub`, `i64.clz`, `i32.lt_s`）。
+fn ssa_emit_leaf(
+  b : @ssa.Builder,
+  instr : Instr,
+  stats : SsaBuildStats,
+) -> Bool raise @ssa.BuildError {
+  match SsaLeaf::of(instr) {
+    Some(Bin(op)) => {
+      b.bin(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(Un(op)) => {
+      b.un(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(Cmp(op)) => {
+      b.cmp(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    None => false
+  }
+}
+
+///|
 /// 関数本体の命令列を深さ優先で構築する。
 ///
 /// 現在の領域が到達不能になったら（`is_terminated()`）その領域の残り命令は
@@ -476,110 +588,93 @@ fn ssa_build_instrs(
     if b.is_terminated() {
       break
     }
-    match instr {
-      Block(bt, body) => {
-        let (params, results) = ssa_blocktype_build(m, bt)
-        b.block(params, results)
-        stats.record_op("block")
-        ssa_build_instrs(m, b, body, stats)
-        b.end_block()
-      }
-      Loop(bt, body) => {
-        let (params, results) = ssa_blocktype_build(m, bt)
-        b.loop_(params, results)
-        stats.record_op("loop")
-        ssa_build_instrs(m, b, body, stats)
-        b.end_loop()
-      }
-      If(bt, then_b, else_b) => {
-        let (params, results) = ssa_blocktype_build(m, bt)
-        b.if_(params, results)
-        stats.record_op("if")
-        ssa_build_instrs(m, b, then_b, stats)
-        b.else_()
-        ssa_build_instrs(m, b, else_b, stats)
-        b.end_if()
-      }
-      Br(depth) => {
-        b.br(depth)
-        stats.record_op("br")
-      }
-      BrIf(depth) => {
-        b.br_if(depth)
-        stats.record_op("br_if")
-      }
-      BrTable(targets, default) => {
-        // Builder の API は default を先頭にした深さ列を取る（設計 §4.2 の
-        // BrTable は「先頭が default」）。
-        let depths : Array[Int32] = [default]
-        for t in targets {
-          depths.push(t)
+    if !ssa_emit_leaf(b, instr, stats) {
+      match instr {
+        Block(bt, body) => {
+          let (params, results) = ssa_blocktype_build(m, bt)
+          b.block(params, results)
+          stats.record_op("block")
+          ssa_build_instrs(m, b, body, stats)
+          b.end_block()
         }
-        b.br_table(depths)
-        stats.record_op("br_table")
+        Loop(bt, body) => {
+          let (params, results) = ssa_blocktype_build(m, bt)
+          b.loop_(params, results)
+          stats.record_op("loop")
+          ssa_build_instrs(m, b, body, stats)
+          b.end_loop()
+        }
+        If(bt, then_b, else_b) => {
+          let (params, results) = ssa_blocktype_build(m, bt)
+          b.if_(params, results)
+          stats.record_op("if")
+          ssa_build_instrs(m, b, then_b, stats)
+          b.else_()
+          ssa_build_instrs(m, b, else_b, stats)
+          b.end_if()
+        }
+        Br(depth) => {
+          b.br(depth)
+          stats.record_op("br")
+        }
+        BrIf(depth) => {
+          b.br_if(depth)
+          stats.record_op("br_if")
+        }
+        BrTable(targets, default) => {
+          // Builder の API は default を先頭にした深さ列を取る（設計 §4.2 の
+          // BrTable は「先頭が default」）。
+          let depths : Array[Int32] = [default]
+          for t in targets {
+            depths.push(t)
+          }
+          b.br_table(depths)
+          stats.record_op("br_table")
+        }
+        Nop => {
+          stats.record_op("nop")
+          b.nop()
+        }
+        Unreachable => {
+          b.unreachable_()
+          stats.record_op("unreachable")
+        }
+        Return => {
+          b.return_()
+          stats.record_op("return")
+        }
+        LocalGet(idx) => {
+          b.local_get(idx)
+          stats.record_op("local.get")
+        }
+        LocalSet(idx) => {
+          b.local_set(idx)
+          stats.record_op("local.set")
+        }
+        LocalTee(idx) => {
+          b.local_tee(idx)
+          stats.record_op("local.tee")
+        }
+        Select(_) => {
+          // typed select の注釈は Builder がオペランド型から再検査する。
+          b.select()
+          stats.record_op("select")
+        }
+        Drop => {
+          b.drop()
+          stats.record_op("drop")
+        }
+        I32Const(v) => {
+          b.const_i32(v.to_int())
+          stats.record_op("i32.const")
+        }
+        I64Const(v) => {
+          b.const_i64(v)
+          stats.record_op("i64.const")
+        }
+        _ =>
+          abort("internal error: unsupported instruction reached SSA builder")
       }
-      Nop => {
-        stats.record_op("nop")
-        b.nop()
-      }
-      Unreachable => {
-        b.unreachable_()
-        stats.record_op("unreachable")
-      }
-      Return => {
-        b.return_()
-        stats.record_op("return")
-      }
-      LocalGet(idx) => {
-        b.local_get(idx)
-        stats.record_op("local.get")
-      }
-      LocalSet(idx) => {
-        b.local_set(idx)
-        stats.record_op("local.set")
-      }
-      LocalTee(idx) => {
-        b.local_tee(idx)
-        stats.record_op("local.tee")
-      }
-      Select(_) => {
-        // typed select の注釈は Builder がオペランド型から再検査する。
-        b.select()
-        stats.record_op("select")
-      }
-      Drop => {
-        b.drop()
-        stats.record_op("drop")
-      }
-      I32Const(v) => {
-        b.const_i32(v.to_int())
-        stats.record_op("i32.const")
-      }
-      I32Add => {
-        b.bin(@ssa.I32Add)
-        stats.record_op("i32.add")
-      }
-      I32Mul => {
-        b.bin(@ssa.I32Mul)
-        stats.record_op("i32.mul")
-      }
-      I32DivS => {
-        b.bin_div(@ssa.I32DivS)
-        stats.record_op("i32.div_s")
-      }
-      I32DivU => {
-        b.bin_div(@ssa.I32DivU)
-        stats.record_op("i32.div_u")
-      }
-      I64DivS => {
-        b.bin_div(@ssa.I64DivS)
-        stats.record_op("i64.div_s")
-      }
-      I64DivU => {
-        b.bin_div(@ssa.I64DivU)
-        stats.record_op("i64.div_u")
-      }
-      _ => abort("internal error: unsupported instruction reached SSA builder")
     }
   }
 }

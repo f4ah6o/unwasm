@@ -246,7 +246,7 @@ fn check_arg_types(
     check_value_type(ctx.fname, ctx.f, arg, expected[i], "\{what} argument")
     if !is_lowerable_type(expected[i]) {
       raise LowerError(
-        "\{what}: argument \{i} type \{ssa_type_name(expected[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+        "\{what}: argument \{i} type \{ssa_type_name(expected[i])} is not lowerable in phase 4 (in \{ctx.fname})",
       )
     }
   }
@@ -269,7 +269,7 @@ fn check_out_types(
     check_value_type(ctx.fname, ctx.f, out, results[i], "\{what} output")
     if !is_lowerable_type(results[i]) {
       raise LowerError(
-        "\{what}: output \{i} type \{ssa_type_name(results[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+        "\{what}: output \{i} type \{ssa_type_name(results[i])} is not lowerable in phase 4 (in \{ctx.fname})",
       )
     }
   }
@@ -411,14 +411,14 @@ fn validate_region(
     check_value_type(ctx.fname, ctx.f, pv, region.params[i], "region param")
     if !is_lowerable_type(region.params[i]) {
       raise LowerError(
-        "region param \{i} type \{ssa_type_name(region.params[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+        "region param \{i} type \{ssa_type_name(region.params[i])} is not lowerable in phase 4 (in \{ctx.fname})",
       )
     }
   }
   for ty in region.results {
     if !is_lowerable_type(ty) {
       raise LowerError(
-        "region result type \{ssa_type_name(ty)} is not lowerable in phase 3 (\{region_shape(region)}) in \{ctx.fname}",
+        "region result type \{ssa_type_name(ty)} is not lowerable in phase 4 (\{region_shape(region)}) in \{ctx.fname}",
       )
     }
   }
@@ -470,6 +470,22 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, lhs, lhs_ty, "bin lhs")
       check_value_type(ctx.fname, ctx.f, rhs, rhs_ty, "bin rhs")
       check_value_type(ctx.fname, ctx.f, out, out_ty, "bin result")
+    }
+    @ssa.Un(unop, input, out) => {
+      check_value_id(input, ctx.n_values, "un input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "un result in \{ctx.fname}")
+      let (in_ty, out_ty) = un_operand_types(unop)
+      check_value_type(ctx.fname, ctx.f, input, in_ty, "un input")
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "un result")
+    }
+    @ssa.Cmp(cmpop, lhs, rhs, out) => {
+      check_value_id(lhs, ctx.n_values, "cmp lhs in \{ctx.fname}")
+      check_value_id(rhs, ctx.n_values, "cmp rhs in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "cmp result in \{ctx.fname}")
+      let (lhs_ty, rhs_ty, out_ty) = cmp_operand_types(cmpop)
+      check_value_type(ctx.fname, ctx.f, lhs, lhs_ty, "cmp lhs")
+      check_value_type(ctx.fname, ctx.f, rhs, rhs_ty, "cmp rhs")
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "cmp result")
     }
     @ssa.LocalGet(idx, out) => {
       check_local_index(ctx.fname, idx, ctx.n_locals)
@@ -852,9 +868,20 @@ fn analyze_op(
   match op.kind {
     @ssa.Const(_, _) => ()
     @ssa.Bin(binop, lhs, rhs, out) =>
-      if bin_is_div(binop) || ctx.needed[out.index] {
+      if bin_may_trap(binop) || ctx.needed[out.index] {
         ctx.mark_needed(lhs, "bin lhs")
         ctx.mark_needed(rhs, "bin rhs")
+      }
+    // Phase 4: 単項・比較は trap しない純粋演算。結果が使われる場合だけ
+    // オペランドを実体化する（未使用なら式ごと落とす）。
+    @ssa.Un(_, input, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(input, "un input")
+      }
+    @ssa.Cmp(_, lhs, rhs, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(lhs, "cmp lhs")
+        ctx.mark_needed(rhs, "cmp rhs")
       }
     @ssa.LocalGet(idx, out) =>
       // LocalGet の out は現在の状態値の別名。合成 init 値（slot 吸収）の場合だけ

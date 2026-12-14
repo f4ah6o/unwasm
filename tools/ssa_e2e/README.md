@@ -1,6 +1,6 @@
 # tools/ssa_e2e — Structured SSA Phase 1/2a/3 の e2e 差分テスト
 
-`docs/ssa/fixtures.md` §7 の E01-E20（Phase 1/2a）と E21-E31（Phase 3: 構造化制御）を
+`docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
 非 strict フォールバック）で transpile し、生成パッケージを実際に native release
 ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
@@ -30,7 +30,7 @@ PASS E01 (6/6 cells): strict add (5 + 7 = 12)
 ...
 PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
 self_check: 55/55 tampered cases detected
-ssa_e2e: cases=32 fixtures=31 passed=32 failed=0 cells=189/189
+ssa_e2e: cases=42 fixtures=40 passed=42 failed=0 cells=290/290
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -38,8 +38,8 @@ ssa_e2e: cases=32 fixtures=31 passed=32 failed=0 cells=189/189
 ### 実測（2026-12-14, Linux, moon 0.1.20261207）
 
 - Phase 2a 時点: `cases=17 fixtures=16 passed=17 failed=0 cells=99/99`、`self_check=33/33`。
-- Phase 3 時点: `cases=32 fixtures=31 passed=32 failed=0 cells=189/189`、`self_check=63/63`。
-- Phase 3 の内訳: E01-E20（Phase 1/2a、E10 は 2 変種）+ E21-E31（Phase 3 構造化制御）
+- Phase 3 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=63/63`。
+- 内訳: E01-E20（Phase 1/2a、E10 は 3 変種）+ E21-E31（構造化制御）+ E32-E40（Phase 4 算術）
   + E25-E27（Phase 3 追加: 状態 join、関数ラベルへの br_if / br_table）。
   exec ケース 27 件 × 6 セル + strict 拒否 1 件 × 3 セル = 165 セル。
 - work root を空にしてからの実行（生成パッケージの native release ビルド 25 回を含む）で約 11.8 秒。
