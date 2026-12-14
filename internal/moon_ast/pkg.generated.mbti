@@ -68,7 +68,12 @@ pub(all) enum MExpr {
   Index(MExpr, MExpr)
   Break(String, MExpr?)
   Continue(String)
-  SimdExtract(MExpr, Int32)
+  SimdExtract(MLaneExtractKind, MExpr, Int32)
+  SimdReplace(MLaneKind, MExpr, MExpr, Int32)
+  SimdSplat(MLaneKind, MExpr)
+  SimdBitmask(MLaneKind, MExpr)
+  SimdAllTrue(MLaneKind, MExpr)
+  SimdAnyTrue(MExpr)
 }
 
 pub(all) struct MFunc {
@@ -77,6 +82,22 @@ pub(all) struct MFunc {
   params : Array[(String, MType)]
   result : MType
   body : Array[MStmt]
+}
+
+pub(all) enum MLaneExtractKind {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
+  I32x4
+  I64x2
+}
+
+pub(all) enum MLaneKind {
+  I8x16
+  I16x8
+  I32x4
+  I64x2
 }
 
 pub(all) enum MLit {

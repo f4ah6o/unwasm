@@ -137,6 +137,31 @@ pub(all) enum MCmpOp {
 }
 
 ///|
+/// SIMD の整数 lane 幅（S2）。`replace_lane` / `splat` / `bitmask` /
+/// `all_true` は signed/unsigned の区別が無いため、この幅だけで形状を持つ。
+/// extract の signed/unsigned は `MLaneExtractKind` で区別する。
+pub(all) enum MLaneKind {
+  I8x16
+  I16x8
+  I32x4
+  I64x2
+}
+
+///|
+/// `extract_lane` の形状（幅 + 符号扱い）。wasm は同じ幅に
+/// `i8x16.extract_lane_s` / `i8x16.extract_lane_u` の 2 命令を持つため、
+/// 幅と符号を別の variant で持つ（文字列で符号を切り替えない）。
+/// `I32x4` / `I64x2` は符号無しの 1 命令だけなので variant も 1 個。
+pub(all) enum MLaneExtractKind {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
+  I32x4
+  I64x2
+}
+
+///|
 /// 式。演算は構造化ノードのみで表現する（`Raw(String)` 等の文字列式は禁止）。
 ///
 /// - Phase 1: `Lit` / `Var` / `Bin` / `Abort`。
@@ -148,6 +173,9 @@ pub(all) enum MCmpOp {
 ///   `MethodCall` は将来のメソッド呼び出し用（Printer は実装済み。lower は未使用）。
 /// - Phase 4: `Un`（計数・eqz・幅変換・符号拡張）と `Cmp`（比較。結果は Bool）。
 ///   比較結果を i32 0/1 として使う lower は `@rt.b2i(...)` 呼び出しで包む。
+/// - SIMD S1/S2: `SimdExtract` / `SimdReplace` / `SimdSplat` / `SimdBitmask` /
+///   `SimdAllTrue` / `SimdAnyTrue`。形状は `MLaneKind` / `MLaneExtractKind`、
+///   lane 即値は `Int32` で保持し、`@simd.*` 呼び出しとして描画する。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
@@ -163,10 +191,28 @@ pub(all) enum MExpr {
   Index(MExpr, MExpr) // 配列・メモリアクセス
   Break(String, MExpr?) // ラベル付き break。値返しは Wasm の多値ブロック結果用
   Continue(String) // ラベル付き continue
-  // wasm `i32x4.extract_lane`。入力 v128 と lane 即値 (0..3) を構造で保持する。
-  // 描画は `@simd.i32x4_extract_lane(v, lane).reinterpret_as_int()` で、
-  // ライブラリの戻り値 `UInt32` を i32 のビット表現へ再解釈する。
-  SimdExtract(MExpr, Int32)
+  // SIMD S2: 整数 lane 命令。形状と lane 即値を構造で保持し、文字列演算の
+  // 組み立ては行わない。
+  //
+  // extract: 入力 v128 と lane 即値を保持する。描画は
+  // `@simd.i8x16_extract_lane_s(v, lane).reinterpret_as_int()` 等で、
+  // ライブラリの `UInt32`（i64x2 は `UInt64`）戻り値を i32/i64 の
+  // ビット表現へ再解釈する。
+  SimdExtract(MLaneExtractKind, MExpr, Int32)
+  // replace: v128 とスカラー（i32/i64）と lane 即値。描画は
+  // `@simd.i8x16_replace_lane(v, x.reinterpret_as_uint(), lane)` 等。
+  SimdReplace(MLaneKind, MExpr, MExpr, Int32)
+  // splat: スカラー（i32/i64）を全 lane へ複製する。描画は
+  // `@simd.i8x16_splat(x.to_byte())` / i32x4 は `.reinterpret_as_uint()` 等。
+  SimdSplat(MLaneKind, MExpr)
+  // bitmask: 各 lane の MSB を集約した i32 を返す。描画は
+  // `@simd.i8x16_bitmask(v)`（戻り値 Int32 = Int をそのまま使う）。
+  SimdBitmask(MLaneKind, MExpr)
+  // all_true: 全 lane 非ゼロ。結果は Bool で、i32 化は lower が
+  // 既存の `@rt.b2i(...)` 経路で行う（`eqz` / `Cmp` と同じ）。
+  SimdAllTrue(MLaneKind, MExpr)
+  // v128.any_true: いずれかのビットが非ゼロ。結果は Bool（all_true と同じ）。
+  SimdAnyTrue(MExpr)
 }
 
 ///|
@@ -535,6 +581,115 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
 }
 
 ///|
+/// lane 幅の wasm 命令接頭辞（`i8x16` 等）。
+fn lane_kind_str(kind : MLaneKind) -> String {
+  match kind {
+    I8x16 => "i8x16"
+    I16x8 => "i16x8"
+    I32x4 => "i32x4"
+    I64x2 => "i64x2"
+  }
+}
+
+///|
+/// lane 幅ごとの lane 数（S2 の整数 lane は 16/8/4/2）。
+fn lane_kind_count(kind : MLaneKind) -> Int32 {
+  match kind {
+    I8x16 => 16
+    I16x8 => 8
+    I32x4 => 4
+    I64x2 => 2
+  }
+}
+
+///|
+/// extract 形状の (API 名, lane 数, i64 を返すか)。API 名は
+/// `@simd.<name>(v, lane)` の `<name>` 部分。
+fn extract_kind_info(kind : MLaneExtractKind) -> (String, Int32, Bool) {
+  match kind {
+    I8x16S => ("i8x16_extract_lane_s", 16, false)
+    I8x16U => ("i8x16_extract_lane_u", 16, false)
+    I16x8S => ("i16x8_extract_lane_s", 8, false)
+    I16x8U => ("i16x8_extract_lane_u", 8, false)
+    I32x4 => ("i32x4_extract_lane", 4, false)
+    I64x2 => ("i64x2_extract_lane", 2, true)
+  }
+}
+
+///|
+/// lane 即値の範囲検査。lower は事前に LowerError を返す契約だが、AST を
+/// 直接組み立てるテストや将来の経路が不正なコードを黙って出さないよう、
+/// Printer でも範囲外は明示的に失敗させる。
+fn check_lane_range(lane : Int32, count : Int32, what : String) -> Unit {
+  if lane < 0 || lane >= count {
+    abort("moon_ast: \{what} lane \{lane} is out of range 0..\{count - 1}")
+  }
+}
+
+///|
+/// extract_lane の描画。戻り値の `UInt32` / `UInt64` を i32 / i64 の
+/// ビット表現へ再解釈する（i8x16/i16x8 の `_s` はライブラリが符号拡張した
+/// ビットを返すため、reinterpret で wasm の i32 結果になる）。
+fn simd_extract_str(
+  kind : MLaneExtractKind,
+  value : MExpr,
+  lane : Int32,
+) -> String {
+  let (api, count, is_i64) = extract_kind_info(kind)
+  check_lane_range(lane, count, api)
+  "@simd." +
+  api +
+  "(" +
+  expr_str(value, 0, false) +
+  ", " +
+  lane.to_string() +
+  ")" +
+  (if is_i64 { ".reinterpret_as_int64()" } else { ".reinterpret_as_int()" })
+}
+
+///|
+/// replace_lane の描画。i8x16/i16x8/i32x4 の replacement は `UInt32`
+/// （i32 からのビット再解釈）、i64x2 は `UInt64`（i64 からのビット再解釈）。
+fn simd_replace_str(
+  kind : MLaneKind,
+  value : MExpr,
+  replacement : MExpr,
+  lane : Int32,
+) -> String {
+  check_lane_range(
+    lane,
+    lane_kind_count(kind),
+    lane_kind_str(kind) + ".replace_lane",
+  )
+  let repl = match kind {
+    I64x2 => recv_str(replacement) + ".reinterpret_as_uint64()"
+    _ => recv_str(replacement) + ".reinterpret_as_uint()"
+  }
+  "@simd." +
+  lane_kind_str(kind) +
+  "_replace_lane(" +
+  expr_str(value, 0, false) +
+  ", " +
+  repl +
+  ", " +
+  lane.to_string() +
+  ")"
+}
+
+///|
+/// splat の描画。i8x16 は `Byte`、i16x8 は `UInt16` を要求するため
+/// スカラーの下位ビットへ切り詰め、i32x4/i64x2 はビット再解釈する。
+fn simd_splat_str(kind : MLaneKind, value : MExpr) -> String {
+  let arg = match kind {
+    I8x16 => recv_str(value) + ".to_byte()"
+    I16x8 => recv_str(value) + ".to_uint16()"
+    I32x4 => recv_str(value) + ".reinterpret_as_uint()"
+    I64x2 => recv_str(value) + ".reinterpret_as_uint64()"
+  }
+  "@simd." + lane_kind_str(kind) + "_splat(" + arg + ")"
+}
+
+///|
 /// 子式の描画。必要最小限の括弧だけを付ける（契約 §7.3）。
 ///
 /// 規則:
@@ -682,16 +837,31 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       }
       "continue " + label_str(lbl)
     }
-    // i32x4.extract_lane は lane 即値つきの関数呼び出しとして描画し、
-    // ライブラリの `UInt32` 戻り値を i32 のビット表現へ再解釈する。
-    // 呼び出しは原子的な式なので外側の括弧は付けない。
-    // lane の妥当性（0..3）は lower が LowerError で保証する（AST の契約）。
-    SimdExtract(value, lane) =>
-      "@simd.i32x4_extract_lane(" +
+    // SIMD S2 の整数 lane 命令はすべて `@simd.*` の関数呼び出しとして描画する
+    // （原子的な式なので外側の括弧は付けない）。lane の妥当性は lower が
+    // LowerError で保証し、Printer も範囲外では abort する。
+    SimdExtract(kind, value, lane) => simd_extract_str(kind, value, lane)
+    SimdReplace(kind, value, replacement, lane) =>
+      simd_replace_str(kind, value, replacement, lane)
+    SimdSplat(kind, value) => simd_splat_str(kind, value)
+    // bitmask は Int32（MoonBit の `Int` と同じ 32bit 符号付き）をそのまま
+    // 返すため、再解釈や型変換を付けない。
+    SimdBitmask(kind, value) =>
+      "@simd." +
+      lane_kind_str(kind) +
+      "_bitmask(" +
       expr_str(value, 0, false) +
-      ", " +
-      lane.to_string() +
-      ").reinterpret_as_int()"
+      ")"
+    // all_true / any_true は Bool 式。i32 0/1 への変換は lower が
+    // `@rt.b2i(...)` で行う（eqz / Cmp と同じ経路）。
+    SimdAllTrue(kind, value) =>
+      "@simd." +
+      lane_kind_str(kind) +
+      "_all_true(" +
+      expr_str(value, 0, false) +
+      ")"
+    SimdAnyTrue(value) =>
+      "@simd.v128_any_true(" + expr_str(value, 0, false) + ")"
   }
 }
 

@@ -773,26 +773,77 @@ fn lower_op(
         true
       }
     @ssa.Drop(_) => true
-    // SIMD S1: `@simd.i32x4_extract_lane(v, lane).reinterpret_as_int()`。
-    // 純粋演算なので未使用なら値を落とす（入力も要求しない）。
-    @ssa.ExtractLane(kind, lane, input, out) =>
+    // SIMD S1/S2: `@simd.<shape>_extract_lane_(s|u)(v, lane)` を i32/i64 の
+    // ビット表現へ再解釈する。純粋演算なので未使用なら値を落とす
+    // （入力も要求しない）。
+    @ssa.ExtractLane(kind, lane, input, out) => {
       if ctx.needed[out.index] {
-        let expr : @moon_ast.MExpr = match kind {
-          @ssa.I32x4 =>
-            @moon_ast.SimdExtract(
-              use_expr(
-                ctx,
-                input,
-                "\{v128_lane_kind_name(kind)}.extract_lane input",
-              ),
-              lane,
-            )
-        }
+        let expr : @moon_ast.MExpr = @moon_ast.SimdExtract(
+          lower_extract_kind(kind),
+          use_expr(ctx, input, "\{v128_extract_mnemonic(kind)} input"),
+          lane,
+        )
         emit_let(ctx, out_stmts, out, expr)
-        true
-      } else {
-        true
       }
+      true
+    }
+    // SIMD S2: replace_lane は v128 とスカラーから新しい v128 を作る。
+    @ssa.ReplaceLane(kind, lane, vec, scalar, out) => {
+      if ctx.needed[out.index] {
+        let name = v128_lane_kind_name(kind) + ".replace_lane"
+        let expr : @moon_ast.MExpr = @moon_ast.SimdReplace(
+          lower_lane_kind(kind),
+          use_expr(ctx, vec, "\{name} vector"),
+          use_expr(ctx, scalar, "\{name} scalar"),
+          lane,
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    // SIMD S2: splat はスカラーを全 lane へ複製する。
+    @ssa.Splat(kind, scalar, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.SimdSplat(
+          lower_lane_kind(kind),
+          use_expr(ctx, scalar, "\{v128_lane_kind_name(kind)}.splat scalar"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    // SIMD S2: bitmask は Int32 をそのまま i32 として返す。
+    @ssa.Bitmask(kind, input, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.SimdBitmask(
+          lower_lane_kind(kind),
+          use_expr(ctx, input, "\{v128_lane_kind_name(kind)}.bitmask input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    // SIMD S2: all_true / any_true は Bool を返すため、既存の Bool→i32 経路
+    // `@rt.b2i(...)` で i32 0/1 にする（eqz / Cmp と同じ）。
+    @ssa.AllTrue(kind, input, out) => {
+      if ctx.needed[out.index] {
+        let raw : @moon_ast.MExpr = @moon_ast.SimdAllTrue(
+          lower_lane_kind(kind),
+          use_expr(ctx, input, "\{v128_lane_kind_name(kind)}.all_true input"),
+        )
+        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
+      }
+      true
+    }
+    @ssa.AnyTrue(input, out) => {
+      if ctx.needed[out.index] {
+        let raw : @moon_ast.MExpr = @moon_ast.SimdAnyTrue(
+          use_expr(ctx, input, "v128.any_true input"),
+        )
+        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
+      }
+      true
+    }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,
@@ -883,14 +934,17 @@ fn lower_body_region(
 ///|
 /// SSI Func → 型付き MoonBit AST。
 ///
-/// # 対応範囲（Phase 1-4）
-/// - 対応型: `i32` / `i64`（関数 params/results、mutable local、領域 params/results、
-///   分岐引数、`Cmp` の結果）。それ以外は LowerError。
+/// # 対応範囲（Phase 1-4 / SIMD S2）
+/// - 対応型: `i32` / `i64` / `v128`（関数 params/results、mutable local、
+///   領域 params/results、分岐引数、`Cmp` の結果）。`v128` は MoonBit builtin の
+///   `V128` へ lower する（S2）。それ以外（f32/f64/ref）は LowerError。
 /// - 対応命令: `const`（i32/i64）/ 全 i32/i64 二項算術（add/sub/mul/div/rem/
 ///   and/or/xor/shl/shr/rot）/ 単項（clz/ctz/popcnt/eqz/wrap/extend 系）/
 ///   全 i32/i64 比較 / `local.get/set/tee` / `select` / `drop` /
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
-///   `return` / `yield` / `unreachable`。
+///   `return` / `yield` / `unreachable` /
+///   SIMD: `v128.const` / `v128.xor` / `v128.any_true` / 整数 lane 23 命令
+///   （i8x16・i16x8・i32x4・i64x2 の extract/replace/splat/bitmask/all_true）。
 /// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の
 ///   多値 block/loop/if を運搬できる。
 ///

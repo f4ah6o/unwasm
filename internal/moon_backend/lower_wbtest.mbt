@@ -191,7 +191,7 @@ test "lower: unreachable lowers to the wasm trap abort" {
 }
 
 ///|
-test "lower: rejects Float/Double/ref/v128 typed values" {
+test "lower: rejects Float/Double/ref typed values" {
   let f32_param = test_func(
     [@ssa.F32],
     [@ssa.F32],
@@ -214,8 +214,8 @@ test "lower: rejects Float/Double/ref/v128 typed values" {
   )
   let ref_msg = lower_error(ref_param)
   assert_true(ref_msg.contains("funcref typed param 0"))
-  let v128_param = test_func([@ssa.V128], [], [@ssa.V128], [], @ssa.Unreachable)
-  assert_true(lower_error(v128_param).contains("v128 typed param 0"))
+  // v128 は S2 で lower 可能（param/return/local/select）。ここでは
+  // 参照型が引き続き LowerError であることだけを固定する。
   let externref_result = test_func(
     [],
     [@ssa.ExternRef],
@@ -2431,31 +2431,143 @@ test "lower simd s1: v128.xor type errors are LowerError" {
 }
 
 ///|
-/// SIMD S1: v128 は関数境界（引数・戻り・local）ではまだ lower できない。
-test "lower simd s1: v128 function boundary is LowerError" {
-  // 引数
-  let as_param = test_func(
+/// SIMD S2: v128 は関数境界（引数・戻り値）で lower できる。
+test "lower simd s2: v128 param and return" {
+  let identity = test_func(
     [@ssa.V128],
-    [@ssa.I32],
-    [@ssa.V128, @ssa.I32],
-    [test_op(0, @ssa.Const(@ssa.I32(0), test_v(1)))],
-    @ssa.Return([test_v(1)]),
-  )
-  assert_true(
-    lower_error(as_param).contains("phase 4 does not lower v128 typed param 0"),
-  )
-  // 戻り
-  let as_result = test_func(
+    [@ssa.V128],
+    [@ssa.V128],
     [],
-    [@ssa.V128],
-    [@ssa.V128],
-    [test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(0)))],
     @ssa.Return([test_v(0)]),
   )
-  assert_true(
-    lower_error(as_result).contains(
-      "phase 4 does not lower v128 typed result 0",
-    ),
+  assert_eq(
+    lower_printed(identity),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  // v128 と i32 の混在シグネチャ（param の順序・型名を固定）。
+  let mixed = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.I32],
+    [],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(mixed),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> Int {\n  return p_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: 可変 v128 local は先頭で `let mut l_0 : V128 = @simd.i32x4_const(...)`
+/// にゼロ初期化され、local.set / local.get が slot 経由で lower される。
+test "lower simd s2: mutable v128 local zero-init / set / get" {
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+      test_op(
+        0,
+        @ssa.Const(
+          @ssa.V128(0x0123456789abcdefL, 0xfedcba9876543210L),
+          test_v(1),
+        ),
+      ),
+      test_op(1, @ssa.LocalSet(0, test_v(1))),
+      test_op(2, @ssa.LocalGet(0, test_v(2))),
+      test_op(3, @ssa.ExtractLane(@ssa.I32x4, 2, test_v(2), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let mut l_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  let v_1 = @simd.i32x4_const(0x89abcdef, 0x01234567, 0x76543210, 0xfedcba98)\n" +
+    "  l_0 = v_1\n" +
+    "  let v_2 = l_0\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 2).reinterpret_as_int()\n" +
+    "  return v_3\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: 不変 v128 local（書き込みの無い local）はゼロ初期化 Const を
+/// 通常の let として実体化する（`let mut` にはしない）。
+test "lower simd s2: immutable v128 local zero-init is a plain let" {
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+      test_op(0, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(0), test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+    [],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  let v_1 = @simd.i32x4_extract_lane(v_0, 0).reinterpret_as_int()\n" +
+    "  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: v128 の local.tee は slot 更新 + 結果値の別名を出す。
+test "lower simd s2: v128 local.tee updates the slot and yields the value" {
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+      test_op(0, @ssa.Const(@ssa.V128(-1L, 0L), test_v(1))),
+      test_op(1, @ssa.LocalTee(0, test_v(1), test_v(2))),
+      test_op(2, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(2), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let mut l_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  let v_1 = @simd.i32x4_const(0xffffffff, 0xffffffff, 0x00000000, 0x00000000)\n" +
+    "  l_0 = v_1\n" +
+    "  let v_2 = v_1\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 0).reinterpret_as_int()\n" +
+    "  return v_3\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: select の v128 オペランドは値返し if として型付きで lower される
+/// （typed select の注釈は不要）。
+test "lower simd s2: select on v128 operands" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.I32, @ssa.V128],
+    [test_op(0, @ssa.Select(test_v(2), test_v(0), test_v(1), test_v(3)))],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n" +
+    "  let v_3 = if p_2 != 0 { p_0 } else { p_1 }\n" +
+    "  return v_3\n}\n",
   )
 }
 
@@ -2471,5 +2583,426 @@ test "lower simd s1: v128 const output type mismatch" {
   )
   assert_true(
     lower_error(f).contains("const output v_0 has type i32, expected v128"),
+  )
+}
+
+///|
+/// SIMD S2: extract 1 個だけの関数（形状・lane 指定）。
+fn simd_extract_func(kind : @ssa.V128LaneKind, lane : Int32) -> @ssa.Func {
+  let out_ty = kind.extract_result_type()
+  test_func(
+    [@ssa.V128],
+    [out_ty],
+    [@ssa.V128, out_ty],
+    [test_op(0, @ssa.ExtractLane(kind, lane, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+}
+
+///|
+/// SIMD S2: replace 1 個だけの関数（v128 とスカラーを引数に取る）。
+fn simd_replace_func(kind : @ssa.V128LaneKind, lane : Int32) -> @ssa.Func {
+  let scalar_ty = kind.scalar_type()
+  test_func(
+    [@ssa.V128, scalar_ty],
+    [@ssa.V128],
+    [@ssa.V128, scalar_ty, @ssa.V128],
+    [test_op(0, @ssa.ReplaceLane(kind, lane, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+}
+
+///|
+/// SIMD S2: splat 1 個だけの関数（スカラー引数）。
+fn simd_splat_func(kind : @ssa.V128LaneKind) -> @ssa.Func {
+  let scalar_ty = kind.scalar_type()
+  test_func(
+    [scalar_ty],
+    [@ssa.V128],
+    [scalar_ty, @ssa.V128],
+    [test_op(0, @ssa.Splat(kind, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+}
+
+///|
+/// SIMD S2: v128 引数 1 個を取る単項 lane 演算の関数（bitmask/all_true/
+/// any_true）。
+fn simd_v128_unary_func(
+  build : (@ssa.ValueId, @ssa.ValueId) -> @ssa.OpKind,
+) -> @ssa.Func {
+  test_func(
+    [@ssa.V128],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.I32],
+    [test_op(0, build(test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+}
+
+///|
+/// SIMD S2: extract の 6 shape の生成 golden。API 名（_s/_u）・lane 順・
+/// 戻り値の再解釈（i32/i64）を shape ごとに固定する。
+test "lower simd s2: extract lane golden for all shapes" {
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I8x16S, 0)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i8x16_extract_lane_s(p_0, 0).reinterpret_as_int()\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I8x16U, 15)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i8x16_extract_lane_u(p_0, 15).reinterpret_as_int()\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I16x8S, 0)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i16x8_extract_lane_s(p_0, 0).reinterpret_as_int()\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I16x8U, 7)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i16x8_extract_lane_u(p_0, 7).reinterpret_as_int()\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I32x4, 2)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i32x4_extract_lane(p_0, 2).reinterpret_as_int()\n  return v_1\n}\n",
+  )
+  // i64x2 は Int64 戻り + reinterpret_as_int64。
+  assert_eq(
+    lower_printed(simd_extract_func(@ssa.I64x2, 1)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int64 {\n  let v_1 = @simd.i64x2_extract_lane(p_0, 1).reinterpret_as_int64()\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: replace の 4 幅の生成 golden。スカラー型（i32/i64）と
+/// ビット再解釈（reinterpret_as_uint / reinterpret_as_uint64）を固定する。
+test "lower simd s2: replace lane golden for all widths" {
+  assert_eq(
+    lower_printed(simd_replace_func(@ssa.I8x16U, 4)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  let v_2 = @simd.i8x16_replace_lane(p_0, p_1.reinterpret_as_uint(), 4)\n  return v_2\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_replace_func(@ssa.I16x8U, 7)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  let v_2 = @simd.i16x8_replace_lane(p_0, p_1.reinterpret_as_uint(), 7)\n  return v_2\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_replace_func(@ssa.I32x4, 3)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  let v_2 = @simd.i32x4_replace_lane(p_0, p_1.reinterpret_as_uint(), 3)\n  return v_2\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_replace_func(@ssa.I64x2, 1)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int64) -> V128 {\n  let v_2 = @simd.i64x2_replace_lane(p_0, p_1.reinterpret_as_uint64(), 1)\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: splat の 4 幅の生成 golden。i8x16=Byte / i16x8=UInt16 /
+/// i32x4=UInt32 / i64x2=UInt64 への引数適合を固定する。
+test "lower simd s2: splat golden for all widths" {
+  assert_eq(
+    lower_printed(simd_splat_func(@ssa.I8x16U)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.i8x16_splat(p_0.to_byte())\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_splat_func(@ssa.I16x8U)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.i16x8_splat(p_0.to_uint16())\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_splat_func(@ssa.I32x4)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.i32x4_splat(p_0.reinterpret_as_uint())\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_splat_func(@ssa.I64x2)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64) -> V128 {\n  let v_1 = @simd.i64x2_splat(p_0.reinterpret_as_uint64())\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: bitmask の 4 幅と、all_true / any_true の Bool→b2i 経路の golden。
+test "lower simd s2: bitmask and bool lane ops golden" {
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.Bitmask(@ssa.I8x16U, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i8x16_bitmask(p_0)\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.Bitmask(@ssa.I16x8U, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i16x8_bitmask(p_0)\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.Bitmask(@ssa.I32x4, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i32x4_bitmask(p_0)\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.Bitmask(@ssa.I64x2, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @simd.i64x2_bitmask(p_0)\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.AllTrue(@ssa.I8x16U, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @rt.b2i(@simd.i8x16_all_true(p_0))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.AllTrue(@ssa.I16x8U, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @rt.b2i(@simd.i16x8_all_true(p_0))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.AllTrue(@ssa.I32x4, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @rt.b2i(@simd.i32x4_all_true(p_0))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(
+      simd_v128_unary_func(fn(a, b) { @ssa.AllTrue(@ssa.I64x2, a, b) }),
+    ),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @rt.b2i(@simd.i64x2_all_true(p_0))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(simd_v128_unary_func(fn(a, b) { @ssa.AnyTrue(a, b) })),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = @rt.b2i(@simd.v128_any_true(p_0))\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: 未使用の lane 演算は純粋演算として DCE され、必要な値だけが残る。
+test "lower simd s2: unused lane ops are dropped" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.V128(1L, 2L), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.I32(1), test_v(1))),
+      test_op(
+        2,
+        @ssa.ReplaceLane(@ssa.I32x4, 0, test_v(0), test_v(1), test_v(2)),
+      ),
+      test_op(3, @ssa.Splat(@ssa.I32x4, test_v(1), test_v(3))),
+      test_op(4, @ssa.Bitmask(@ssa.I32x4, test_v(0), test_v(4))),
+      test_op(5, @ssa.AnyTrue(test_v(0), test_v(5))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = @simd.i32x4_const(0x00000001, 0x00000000, 0x00000002, 0x00000000)\n  let v_4 = @simd.i32x4_bitmask(v_0)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: lane 範囲外は LowerError。extract/replace の全 shape を検査する。
+test "lower simd s2: lane range errors for every shape" {
+  // (shape, 不正 lane, 最大 lane)
+  let cases : Array[(@ssa.V128LaneKind, Int32, Int32)] = [
+    (@ssa.I8x16S, 16, 15),
+    (@ssa.I8x16U, -1, 15),
+    (@ssa.I16x8S, 8, 7),
+    (@ssa.I16x8U, -1, 7),
+    (@ssa.I32x4, 4, 3),
+    (@ssa.I32x4, -1, 3),
+    (@ssa.I64x2, 2, 1),
+    (@ssa.I64x2, -1, 1),
+  ]
+  for entry in cases {
+    let (kind, bad, max_lane) = entry
+    let mnemonic = kind.extract_mnemonic()
+    let msg = lower_error(simd_extract_func(kind, bad))
+    assert_true(
+      msg.contains("\{mnemonic} lane \{bad} is out of range 0..\{max_lane}"),
+    )
+  }
+  // replace も同じ範囲規則。
+  let replace_msg = lower_error(simd_replace_func(@ssa.I8x16U, 16))
+  assert_true(
+    replace_msg.contains("i8x16.replace_lane lane 16 is out of range 0..15"),
+  )
+  let replace_i64_msg = lower_error(simd_replace_func(@ssa.I64x2, -1))
+  assert_true(
+    replace_i64_msg.contains("i64x2.replace_lane lane -1 is out of range 0..1"),
+  )
+}
+
+///|
+/// SIMD S2: lane 命令の型不一致は LowerError（黙って別型へ変換しない）。
+test "lower simd s2: lane op type errors are LowerError" {
+  // replace のスカラー型（i8x16 は i32 期待に i64 を渡す）。
+  let bad_replace = test_func(
+    [@ssa.V128, @ssa.I64],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I64, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.ReplaceLane(@ssa.I8x16U, 0, test_v(0), test_v(1), test_v(2)),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bad_replace).contains(
+      "i8x16.replace_lane scalar v_1 has type i64, expected i32",
+    ),
+  )
+  // splat のスカラー型（i64x2 は i64 期待に i32 を渡す）。
+  let bad_splat = test_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128],
+    [test_op(0, @ssa.Splat(@ssa.I64x2, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_splat).contains(
+      "i64x2.splat scalar v_0 has type i32, expected i64",
+    ),
+  )
+  // bitmask の出力は i32。
+  let bad_bitmask = test_func(
+    [@ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.Bitmask(@ssa.I8x16U, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_bitmask).contains(
+      "i8x16.bitmask output v_1 has type v128, expected i32",
+    ),
+  )
+  // all_true の入力は v128。
+  let bad_all_true = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.AllTrue(@ssa.I8x16U, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_all_true).contains(
+      "i8x16.all_true input v_0 has type i32, expected v128",
+    ),
+  )
+  // any_true の出力は i32。
+  let bad_any_true = test_func(
+    [@ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.AnyTrue(test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_any_true).contains(
+      "v128.any_true output v_1 has type v128, expected i32",
+    ),
+  )
+}
+
+///|
+/// SIMD S2: 構造化制御の v128 値結果は、型付き結果 slot
+/// （`let mut rs_0_0 : V128 = @simd.i32x4_const(0,0,0,0)`）で運搬される。
+test "lower simd s2: if with v128 results uses a typed result slot" {
+  let then_r = phase3_region(
+    None,
+    [],
+    [],
+    [@ssa.V128],
+    0,
+    1,
+    [test_op(1, @ssa.Const(@ssa.V128(1L, 0L), test_v(2)))],
+    @ssa.Yield([test_v(2)]),
+  )
+  let else_r = phase3_region(
+    None,
+    [],
+    [],
+    [@ssa.V128],
+    0,
+    1,
+    [test_op(2, @ssa.Const(@ssa.V128(0L, 2L), test_v(3)))],
+    @ssa.Yield([test_v(3)]),
+  )
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.If(test_v(0), [], then_r, else_r, [test_v(1)]))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n" +
+    "  let mut rs_0_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  if p_0 != 0 {\n" +
+    "    let v_2 = @simd.i32x4_const(0x00000001, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "    rs_0_0 = v_2\n" +
+    "  } else {\n" +
+    "    let v_3 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000002, 0x00000000)\n" +
+    "    rs_0_0 = v_3\n" +
+    "  }\n" +
+    "  let v_1 = rs_0_0\n" +
+    "  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S2: v128 可変 local の合成ゼロ初期化は 16 バイト全ゼロだけを許す。
+/// 非ゼロの初期値は LowerError（黙って別の zero-init を出さない）。
+test "lower simd s2: v128 mutable local init must be all-zero" {
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.V128(1L, 0L), test_v(0))),
+      test_op(0, @ssa.LocalGet(0, test_v(1))),
+      test_op(1, @ssa.Const(@ssa.I32(0), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_true(
+    lower_error(f).contains(
+      "synthetic init for local l_0 must be a zero literal",
+    ),
+  )
+}
+
+///|
+/// SIMD S2: v128 の可変パラメータは `let mut l_0 : V128 = p_0` で slot 化され、
+/// local.set / local.get が slot 経由で lower される（合成 zero-init は無い）。
+test "lower simd s2: mutable v128 parameter becomes a slot" {
+  let f = test_func_full(
+    [@ssa.V128],
+    [@ssa.I32],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(0, @ssa.LocalSet(0, test_v(0))),
+      test_op(1, @ssa.LocalGet(0, test_v(1))),
+      test_op(2, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(1), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+    [0],
+    [],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n" +
+    "  let mut l_0 : V128 = p_0\n" +
+    "  l_0 = p_0\n" +
+    "  let v_1 = l_0\n" +
+    "  let v_2 = @simd.i32x4_extract_lane(v_1, 0).reinterpret_as_int()\n" +
+    "  return v_2\n}\n",
   )
 }

@@ -526,40 +526,74 @@ fn validate_op(
     }
     @ssa.Drop(value) =>
       check_value_id(value, ctx.n_values, "drop value in \{ctx.fname}")
-    // SIMD S1: v128 入力 → i32 出力。lane は 0..3 の即値（範囲外は LowerError）。
+    // SIMD S1/S2: v128 入力 → i32（i64x2 は i64）出力。lane は 0..n-1 の
+    // 即値（範囲外は LowerError）。
     @ssa.ExtractLane(kind, lane, input, out) => {
       let (in_ty, out_ty, n_lanes) = v128_lane_shape(kind)
-      let name = v128_lane_kind_name(kind)
-      check_value_id(
-        input,
-        ctx.n_values,
-        "\{name}.extract_lane input in \{ctx.fname}",
-      )
-      check_value_id(
-        out,
-        ctx.n_values,
-        "\{name}.extract_lane output in \{ctx.fname}",
-      )
-      check_value_type(
-        ctx.fname,
-        ctx.f,
-        input,
-        in_ty,
-        "\{name}.extract_lane input",
-      )
-      check_value_type(
-        ctx.fname,
-        ctx.f,
-        out,
-        out_ty,
-        "\{name}.extract_lane output",
-      )
-      let _ = lower_type(ctx.fname, "\{name}.extract_lane output", out_ty)
+      let name = v128_extract_mnemonic(kind)
+      check_value_id(input, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, input, in_ty, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", out_ty)
       if lane < 0 || lane >= n_lanes {
         raise LowerError(
-          "\{name}.extract_lane lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
+          "\{name} lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
         )
       }
+    }
+    // SIMD S2: replace_lane は (v128, scalar) -> v128。scalar は i64x2 のみ
+    // i64、他は i32（@ssa の scalar_type が唯一の情報源）。
+    @ssa.ReplaceLane(kind, lane, vec, scalar, out) => {
+      let (vec_ty, _, n_lanes) = v128_lane_shape(kind)
+      let name = v128_lane_kind_name(kind) + ".replace_lane"
+      let scalar_ty = kind.scalar_type()
+      check_value_id(vec, ctx.n_values, "\{name} vector in \{ctx.fname}")
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, vec, vec_ty, "\{name} vector")
+      check_value_type(ctx.fname, ctx.f, scalar, scalar_ty, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, vec_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", vec_ty)
+      if lane < 0 || lane >= n_lanes {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
+        )
+      }
+    }
+    // SIMD S2: splat は scalar -> v128。
+    @ssa.Splat(kind, scalar, out) => {
+      let name = v128_lane_kind_name(kind) + ".splat"
+      let scalar_ty = kind.scalar_type()
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, scalar, scalar_ty, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    // SIMD S2: bitmask / all_true / any_true は v128 -> i32。
+    @ssa.Bitmask(kind, input, out) => {
+      let name = v128_lane_kind_name(kind) + ".bitmask"
+      check_value_id(input, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, input, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, I32, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", I32)
+    }
+    @ssa.AllTrue(kind, input, out) => {
+      let name = v128_lane_kind_name(kind) + ".all_true"
+      check_value_id(input, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, input, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, I32, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", I32)
+    }
+    @ssa.AnyTrue(input, out) => {
+      check_value_id(input, ctx.n_values, "v128.any_true input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "v128.any_true output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, input, V128, "v128.any_true input")
+      check_value_type(ctx.fname, ctx.f, out, I32, "v128.any_true output")
+      let _ = lower_type(ctx.fname, "v128.any_true output", I32)
     }
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
@@ -943,13 +977,32 @@ fn analyze_op(
         ctx.mark_needed(else_v, "select else value")
       }
     @ssa.Drop(_) => ()
-    // SIMD S1: 未使用なら純粋演算として落とす（入力も要求しない）。
+    // SIMD S1/S2: 未使用なら純粋演算として落とす（入力も要求しない）。
     @ssa.ExtractLane(kind, _, input, out) =>
       if ctx.needed[out.index] {
-        ctx.mark_needed(
-          input,
-          "\{v128_lane_kind_name(kind)}.extract_lane input",
-        )
+        ctx.mark_needed(input, "\{v128_extract_mnemonic(kind)} input")
+      }
+    @ssa.ReplaceLane(kind, _, vec, scalar, out) =>
+      if ctx.needed[out.index] {
+        let name = v128_lane_kind_name(kind) + ".replace_lane"
+        ctx.mark_needed(vec, "\{name} vector")
+        ctx.mark_needed(scalar, "\{name} scalar")
+      }
+    @ssa.Splat(kind, scalar, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(scalar, "\{v128_lane_kind_name(kind)}.splat scalar")
+      }
+    @ssa.Bitmask(kind, input, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(input, "\{v128_lane_kind_name(kind)}.bitmask input")
+      }
+    @ssa.AllTrue(kind, input, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(input, "\{v128_lane_kind_name(kind)}.all_true input")
+      }
+    @ssa.AnyTrue(input, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(input, "v128.any_true input")
       }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")

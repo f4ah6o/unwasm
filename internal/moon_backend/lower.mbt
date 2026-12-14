@@ -13,6 +13,17 @@
 ///   それ以外（div/rem/シフト/回転/計数/符号拡張）は `@rt.*` ヘルパ呼び出し、
 ///   比較は `@rt.b2i(<比較>)` で i32 化する。
 ///
+/// SIMD S2 の範囲（v128 の受け渡しと整数 lane 命令）:
+/// - 型: `v128` を `MType::V128` へ lower する（関数引数/戻り値、local、
+///   領域値、select）。未対応型（f32/f64/ref）は LowerError。
+/// - 定数/ビット演算: `v128.const` は LE 2 ワードのビット保持、`v128.xor` は
+///   `@simd.v128_xor` 呼び出し。f32/f64 の SIMD 命令は IR に現れない。
+/// - 整数 lane 23 命令: extract（i8x16/i16x8 の s/u、i32x4、i64x2）/
+///   replace / splat / bitmask / all_true / any_true。extract は戻り値の
+///   UInt32/UInt64 を i32/i64 へ再解釈し、all_true/any_true は Bool を
+///   既存の `@rt.b2i(...)` 経路で i32 化する。lane 範囲外は LowerError。
+/// - v128 global は S2 対象外（SSA IR に global op が無い。Phase 7 で扱う）。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -289,9 +300,10 @@ fn LowerCtx::state_local(self : LowerCtx, pos : Int32) -> Int32 {
 }
 
 ///|
-/// SSI 型 → MoonBit 型。Phase 4 の対象は `i32` / `i64` のみ（`Bool` は
-/// 比較・eqz の中間表現で、SSI の値型には現れない）。
-/// それ以外は LowerError（黙って Int 等へ変換しない）。
+/// SSI 型 → MoonBit 型。Phase 4 の対象は `i32` / `i64`、S2 で `v128`
+/// （MoonBit builtin の `V128`）を追加する（`Bool` は比較・eqz の中間表現で、
+/// SSI の値型には現れない）。それ以外は LowerError（黙って Int 等へ
+/// 変換しない）。
 fn lower_type(
   fname : String,
   what : String,
@@ -300,18 +312,19 @@ fn lower_type(
   match ty {
     I32 => @moon_ast.Int
     I64 => @moon_ast.Int64
+    V128 => @moon_ast.V128
     other =>
       raise LowerError(
-        "phase 4 does not lower \{ssa_type_name(other)} typed \{what} (in \{fname})",
+        "does not lower \{ssa_type_name(other)} typed \{what} (in \{fname})",
       )
   }
 }
 
 ///|
-/// lower 可能な型か（i32/i64 のみ）。
+/// lower 可能な型か（i32/i64 と S2 の v128）。
 fn is_lowerable_type(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 => true
+    I32 | I64 | V128 => true
     _ => false
   }
 }
@@ -449,12 +462,11 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
 }
 
 ///|
-/// SIMD lane 命令の lane 種別 → (入力型, 出力型, lane 数)。
-/// lower/検証の唯一の情報源（S1 は `i32x4.extract_lane` のみ）。
+/// SIMD extract_lane の (入力型, 出力型, lane 数)。S2 は 6 shape
+/// （i8x16/i16x8 の S/U と i32x4/i64x2）を扱う。型規則は @ssa の
+/// `extract_result_type` / `lane_count` を唯一の情報源とする。
 fn v128_lane_shape(kind : @ssa.V128LaneKind) -> (@ssa.SType, @ssa.SType, Int32) {
-  match kind {
-    I32x4 => (V128, I32, 4)
-  }
+  (V128, kind.extract_result_type(), kind.lane_count())
 }
 
 ///|
@@ -485,10 +497,40 @@ fn cmp_operand_types(op : @ssa.CmpOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
 }
 
 ///|
-/// 診断用の lane 種別名（wasm の命令接頭辞と同じ小文字表記）。
+/// 診断用の lane 幅名（wasm の命令接頭辞と同じ小文字表記。S/U は区別しない）。
 fn v128_lane_kind_name(kind : @ssa.V128LaneKind) -> String {
+  kind.shape_name()
+}
+
+///|
+/// 診断用の extract_lane mnemonic（`_s` / `_u` を区別する）。
+fn v128_extract_mnemonic(kind : @ssa.V128LaneKind) -> String {
+  kind.extract_mnemonic()
+}
+
+///|
+/// @ssa の lane 種別 → @moon_ast の lane 幅。extract 以外の lane 命令は
+/// S/U の区別が無いため、幅だけを AST へ渡す（decode は i8x16/i16x8 に
+/// ついて U を正準に発行するが、S が来ても同じ幅として扱う）。
+fn lower_lane_kind(kind : @ssa.V128LaneKind) -> @moon_ast.MLaneKind {
   match kind {
-    I32x4 => "i32x4"
+    I8x16S | I8x16U => @moon_ast.I8x16
+    I16x8S | I16x8U => @moon_ast.I16x8
+    I32x4 => @moon_ast.I32x4
+    I64x2 => @moon_ast.I64x2
+  }
+}
+
+///|
+/// @ssa の lane 種別 → @moon_ast の extract 形状（S/U を保存する）。
+fn lower_extract_kind(kind : @ssa.V128LaneKind) -> @moon_ast.MLaneExtractKind {
+  match kind {
+    I8x16S => @moon_ast.I8x16S
+    I8x16U => @moon_ast.I8x16U
+    I16x8S => @moon_ast.I16x8S
+    I16x8U => @moon_ast.I16x8U
+    I32x4 => @moon_ast.I32x4
+    I64x2 => @moon_ast.I64x2
   }
 }
 
@@ -724,6 +766,8 @@ fn local_type_at(f : @ssa.Func, param_count : Int32, idx : Int32) -> @ssa.SType 
 
 ///|
 /// 可変 local / 結果 slot の型別ゼロ値リテラル（design §4.4）。
+/// v128 のゼロ値は 16 バイト全ゼロで、Printer が
+/// `@simd.i32x4_const(0, 0, 0, 0)` へ描画する（`V128Bits(0L, 0L)`）。
 fn zero_lit(
   fname : String,
   what : String,
@@ -732,9 +776,10 @@ fn zero_lit(
   match ty {
     I32 => @moon_ast.MI32(0)
     I64 => @moon_ast.MI64(0L)
+    V128 => @moon_ast.V128Bits(0L, 0L)
     other =>
       raise LowerError(
-        "phase 4 does not lower \{what} of type \{ssa_type_name(other)} (in \{fname})",
+        "does not lower \{what} of type \{ssa_type_name(other)} (in \{fname})",
       )
   }
 }
@@ -763,6 +808,7 @@ fn const_lit_type(lit : @ssa.ConstLit) -> @ssa.SType {
 fn lower_zero_lit_ok(lit : @ssa.ConstLit) -> Bool {
   match lit {
     I32(0) | I64(0L) | F32Bits(0) | F64Bits(0) => true
+    V128(0L, 0L) => true
     _ => false
   }
 }

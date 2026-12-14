@@ -842,16 +842,16 @@ test "printer: v128.xor and i32x4.extract_lane render as simd calls" {
   )
   // extract の引数に xor を直接入れても括弧は不要（呼び出しは原子式）。
   assert_eq(
-    render_expr(SimdExtract(Bin(V128Xor, v0, v1), 3)),
+    render_expr(SimdExtract(I32x4, Bin(V128Xor, v0, v1), 3)),
     "  @simd.i32x4_extract_lane(@simd.v128_xor(v_0, v_1), 3).reinterpret_as_int()",
   )
   // extract の結果は原子式として算術のオペランドに置ける。
   assert_eq(
-    render_expr(Bin(Add, SimdExtract(v0, 0), Lit(MI32(1)))),
+    render_expr(Bin(Add, SimdExtract(I32x4, v0, 0), Lit(MI32(1)))),
     "  @simd.i32x4_extract_lane(v_0, 0).reinterpret_as_int() + 1",
   )
   assert_eq(
-    render_expr(Bin(Sub, Lit(MI32(1)), SimdExtract(v0, 2))),
+    render_expr(Bin(Sub, Lit(MI32(1)), SimdExtract(I32x4, v0, 2))),
     "  1 - @simd.i32x4_extract_lane(v_0, 2).reinterpret_as_int()",
   )
   // xor のオペランドが複合式（値返し if）でも呼び出し引数内なら括弧は不要。
@@ -867,11 +867,152 @@ test "printer: v128.xor and i32x4.extract_lane render as simd calls" {
   // lane 0..3 を即値で描画する（範囲検査は lower の契約）。
   for lane in [0, 1, 2, 3] {
     assert_eq(
-      render_expr(SimdExtract(v0, lane)),
+      render_expr(SimdExtract(I32x4, v0, lane)),
       "  @simd.i32x4_extract_lane(v_0, \{lane}).reinterpret_as_int()",
     )
   }
   // 同一 AST から常に同一文字列（決定性）。
-  let expr : MExpr = SimdExtract(Bin(V128Xor, v0, v1), 1)
+  let expr : MExpr = SimdExtract(I32x4, Bin(V128Xor, v0, v1), 1)
   assert_eq(render_expr(expr), render_expr(expr))
+}
+
+///|
+/// SIMD S2: extract の 6 形状（i8x16_s/u, i16x8_s/u, i32x4, i64x2）が、
+/// 形状ごとの実 API 名と戻り値の再解釈（UInt32→Int / UInt64→Int64）で
+/// 描画されることを固定する。
+test "printer: extract_lane shapes render the signed/unsigned API and result type" {
+  let v : MExpr = Var("v_0")
+  assert_eq(
+    render_expr(SimdExtract(I8x16S, v, 3)),
+    "  @simd.i8x16_extract_lane_s(v_0, 3).reinterpret_as_int()",
+  )
+  assert_eq(
+    render_expr(SimdExtract(I8x16U, v, 15)),
+    "  @simd.i8x16_extract_lane_u(v_0, 15).reinterpret_as_int()",
+  )
+  assert_eq(
+    render_expr(SimdExtract(I16x8S, v, 0)),
+    "  @simd.i16x8_extract_lane_s(v_0, 0).reinterpret_as_int()",
+  )
+  assert_eq(
+    render_expr(SimdExtract(I16x8U, v, 7)),
+    "  @simd.i16x8_extract_lane_u(v_0, 7).reinterpret_as_int()",
+  )
+  assert_eq(
+    render_expr(SimdExtract(I32x4, v, 2)),
+    "  @simd.i32x4_extract_lane(v_0, 2).reinterpret_as_int()",
+  )
+  // i64x2 だけは UInt64 → Int64 の再解釈。
+  assert_eq(
+    render_expr(SimdExtract(I64x2, v, 1)),
+    "  @simd.i64x2_extract_lane(v_0, 1).reinterpret_as_int64()",
+  )
+}
+
+///|
+/// SIMD S2: replace_lane は i32 系を `reinterpret_as_uint`、i64x2 を
+/// `reinterpret_as_uint64` でビット再解釈して渡す（API の引数型に一致）。
+test "printer: replace_lane reinterprets the replacement to UInt32/UInt64" {
+  let v : MExpr = Var("v_0")
+  let x : MExpr = Var("p_1")
+  assert_eq(
+    render_expr(SimdReplace(I8x16, v, x, 4)),
+    "  @simd.i8x16_replace_lane(v_0, p_1.reinterpret_as_uint(), 4)",
+  )
+  assert_eq(
+    render_expr(SimdReplace(I16x8, v, x, 7)),
+    "  @simd.i16x8_replace_lane(v_0, p_1.reinterpret_as_uint(), 7)",
+  )
+  assert_eq(
+    render_expr(SimdReplace(I32x4, v, x, 3)),
+    "  @simd.i32x4_replace_lane(v_0, p_1.reinterpret_as_uint(), 3)",
+  )
+  let y : MExpr = Var("p_2")
+  assert_eq(
+    render_expr(SimdReplace(I64x2, v, y, 1)),
+    "  @simd.i64x2_replace_lane(v_0, p_2.reinterpret_as_uint64(), 1)",
+  )
+  // 数値リテラルはメソッドレシーバとして括弧で包む（`5.reinterpret...` の
+  // 解釈揺れを避ける）。
+  assert_eq(
+    render_expr(SimdReplace(I32x4, v, Lit(MI32(5)), 0)),
+    "  @simd.i32x4_replace_lane(v_0, (5).reinterpret_as_uint(), 0)",
+  )
+}
+
+///|
+/// SIMD S2: splat は lane 幅の引数型（Byte / UInt16 / UInt32 / UInt64）へ
+/// 切り詰め・ビット再解釈してから渡す。
+test "printer: splat converts the scalar to the lane argument type" {
+  let x : MExpr = Var("p_0")
+  let y : MExpr = Var("p_1")
+  assert_eq(
+    render_expr(SimdSplat(I8x16, x)),
+    "  @simd.i8x16_splat(p_0.to_byte())",
+  )
+  assert_eq(
+    render_expr(SimdSplat(I16x8, x)),
+    "  @simd.i16x8_splat(p_0.to_uint16())",
+  )
+  assert_eq(
+    render_expr(SimdSplat(I32x4, x)),
+    "  @simd.i32x4_splat(p_0.reinterpret_as_uint())",
+  )
+  assert_eq(
+    render_expr(SimdSplat(I64x2, y)),
+    "  @simd.i64x2_splat(p_1.reinterpret_as_uint64())",
+  )
+}
+
+///|
+/// SIMD S2: bitmask は Int32（= Int）をそのまま返し、all_true / any_true は
+/// Bool 式として描画する。Bool→i32 は lower が `@rt.b2i` で行う。
+test "printer: bitmask / all_true / any_true render as simd calls" {
+  let v : MExpr = Var("v_0")
+  assert_eq(render_expr(SimdBitmask(I8x16, v)), "  @simd.i8x16_bitmask(v_0)")
+  assert_eq(render_expr(SimdBitmask(I16x8, v)), "  @simd.i16x8_bitmask(v_0)")
+  assert_eq(render_expr(SimdBitmask(I32x4, v)), "  @simd.i32x4_bitmask(v_0)")
+  assert_eq(render_expr(SimdBitmask(I64x2, v)), "  @simd.i64x2_bitmask(v_0)")
+  assert_eq(render_expr(SimdAllTrue(I8x16, v)), "  @simd.i8x16_all_true(v_0)")
+  assert_eq(render_expr(SimdAllTrue(I16x8, v)), "  @simd.i16x8_all_true(v_0)")
+  assert_eq(render_expr(SimdAllTrue(I32x4, v)), "  @simd.i32x4_all_true(v_0)")
+  assert_eq(render_expr(SimdAllTrue(I64x2, v)), "  @simd.i64x2_all_true(v_0)")
+  assert_eq(render_expr(SimdAnyTrue(v)), "  @simd.v128_any_true(v_0)")
+  // Bool 式は `@rt.b2i(...)` の引数としてそのまま置ける（lower の生成形）。
+  assert_eq(
+    render_expr(Call(Var("@rt.b2i"), [SimdAnyTrue(v)])),
+    "  @rt.b2i(@simd.v128_any_true(v_0))",
+  )
+  assert_eq(
+    render_expr(Call(Var("@rt.b2i"), [SimdAllTrue(I8x16, v)])),
+    "  @rt.b2i(@simd.i8x16_all_true(v_0))",
+  )
+}
+
+///|
+/// SIMD S2: lane 演算の結果をオペランドに置く場合も、呼び出しは原子式として
+/// 括弧なしで描画される（bitmask は Int として算術に参加できる）。
+test "printer: lane results are atomic operands" {
+  let v : MExpr = Var("v_0")
+  assert_eq(
+    render_expr(Bin(Add, SimdBitmask(I8x16, v), Lit(MI32(1)))),
+    "  @simd.i8x16_bitmask(v_0) + 1",
+  )
+  assert_eq(
+    render_expr(SimdSplat(I32x4, SimdBitmask(I16x8, v))),
+    "  @simd.i32x4_splat(@simd.i16x8_bitmask(v_0).reinterpret_as_uint())",
+  )
+  // v128 の select（値返し if）を splat の入力にはできないが、
+  // replace の v128 オペランドには置ける（lower の select 経路と同じ形）。
+  assert_eq(
+    render_expr(
+      SimdReplace(
+        I32x4,
+        If(Bin(Ne, Var("p_0"), Lit(MI32(0))), v, Var("v_1")),
+        Var("p_1"),
+        2,
+      ),
+    ),
+    "  @simd.i32x4_replace_lane(if p_0 != 0 { v_0 } else { v_1 }, p_1.reinterpret_as_uint(), 2)",
+  )
 }
