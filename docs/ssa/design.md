@@ -547,6 +547,9 @@ pub fn transpile_with_ssa(
   （不明オプションや変換エラーはエラー表示して exit 0、`--recover`+`--no-opt` も exit 0）。
   `--ssa=off|on` または `--ssa-strict` を明示した場合のみ非ゼロ終了にする。
   成功時のサマリ行には `ssa_funcs` / `ssa_fallbacks` を加算する（既存フィールドは不変）。
+- **簡約設定（Phase 5）**: `SsaOptions.simplify : Array[String]`（空 = OFF）と CLI `--ssa-simplify <none|all|r01,r02,...>`。
+  既定 OFF。`--ssa=off|on` 以外との併用・未知規則は明示エラー。`TranspileStats` に `ssa_simplify_applied` /
+  `ssa_simplify_rejected : Array[(String, Int32)]` を加算（shortlex 順・決定論的）。
 - **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
   `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
   利用者にはソース非互換）。加算は `.mbti` 差分で確認し、PR 本文に記録する。
@@ -636,6 +639,19 @@ pub fn transpile_with_ssa(
 - テスト: internal/ssa 196、moon_ast 27、moon_backend 86、root SSA 78、e2e 42 cases/290 cells/self-check 136。
 - 既知の差: stats/fallback キーは `instr_mnemonic` 表記（`i32.extend8s`）、dump は wasm 表記（`i32.extend8_s`）。
   統一は stats キー契約の変更として別 PR で行う。
+
+### 12.4 Phase 5（R01-R05 簡約規則）
+
+- 新規 `internal/ssa_pass`: `PassConfig`（R01-R05 個別）、`simplify(Func, config) -> SimplifyResult`、
+  決定論・適用回数/拒否理由・パス後 Verifier。**新規 value/op を生成しない**（既存 op の差し替え/同型値への置換のみ）。
+- 規則: R01 `popcnt(zext32)`、R02 `wrap(extend)`、R03 eqz 双対/二重補元、R04 シフト量（定数・マスク・wrap）、
+  R05 上位32ゼロの `extend_u(wrap(x))`。適用条件・不適用理由・根拠補題を各規則に明記。
+- 証明: `internal/lemmas/p5` に 15 補題、`moon prove` 27 goals（CI ratchet 27）。未証明（R03②の bitwise、
+  R04②の and マスク、R05 構文 witness の含意）は未証明と明記。
+- Root: `SsaOptions.simplify` / `--ssa-simplify` / 統計。既定 OFF で従来とバイト一致。ON は e2e の
+  ON/OFF/oracle 3 者比較（69 cases / 928 cells / self-check 244）で検証。
+- 送り: R01 clz/ctz（新規定数合成が必要）、R03 単発 `xor(x,-1)`（not op 不在）、R04 非ゼロ定数シフト
+  （Phase 9 の定数/代数簡約）、値 ID compaction（独立パス）。
 
 ## 13. 未決事項
 

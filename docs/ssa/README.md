@@ -9,7 +9,7 @@ wasm2moon の全対応演算を「構造化制御を保持した型付き SSA」
 | [design.md](design.md) | アーキテクチャ契約: パイプライン、SSI 型、構築規則、効果モデル、Verifier、MoonBit AST/Pretty Printer、モード/統計、Phase 1-4 範囲、Root 判断（§15） |
 | [inventory.md](inventory.md) / [inventory.tsv](inventory.tsv) | 全 265 Wasm 命令の棚卸し（実装位置・最適化/復元規則への関与・既存テスト・エフェクト・Phase・未分類 0）と既知の制約/疑義 |
 | [legacy-paths.md](legacy-paths.md) | 旧文字列出力経路の完全棚卸し（A=移行対象 39 / B=存置 23 / C=テキスト契約 5）と Phase 14 再導入防止策 |
-| [fixtures.md](fixtures.md) | 正常・負例 fixture 目録（138 件: A/B/C/P/D/E。Phase 1-4 を反映） |
+| [fixtures.md](fixtures.md) | 正常・負例 fixture 目録（165 件: A/B/C/P/D/E/S。Phase 1-5 を反映） |
 | [baseline.md](baseline.md) | 開始 SHA のテスト基準値と性能基準値（実測） |
 | [perf.md](perf.md) | 性能測定の規約（6 指標・比較対象・ノイズ対策・判定手順） |
 | [audit/legacy_paths_audit.sh](audit/legacy_paths_audit.sh) | legacy-paths の定量値の再計算スクリプト（読み取り専用） |
