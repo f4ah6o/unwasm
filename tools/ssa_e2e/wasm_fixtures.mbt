@@ -161,6 +161,76 @@ fn e2e_module_funcs(
 }
 
 ///|
+/// Phase 7-memory-1: 1 memory（32-bit、non-shared）付きのモジュール。
+/// `min_pages` は memory の最小ページ数（0 = 0 ページ）。`max_pages` が
+/// `Some` なら Wasm の max も付ける。`data` は active data segment の
+/// `(offset, bytes)` 列で、空なら 11 セクションを出さない。
+/// 関数は `e2e_module` と同じく func 0 = 型 0、export "f" = func 0。
+fn e2e_module_mem(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  min_pages : Int32,
+  max_pages : Int32?,
+  data : Array[(Int32, Array[Int32])],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  // memory section: count=1、flags 0x00（min のみ）または 0x01（min+max）。
+  let mem_sec : Array[Int32] = [1]
+  match max_pages {
+    Some(mx) => {
+      mem_sec.push(0x01)
+      mem_sec.append(e2e_uleb(min_pages))
+      mem_sec.append(e2e_uleb(mx))
+    }
+    None => {
+      mem_sec.push(0x00)
+      mem_sec.append(e2e_uleb(min_pages))
+    }
+  }
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(e2e_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, 0]),
+    (5, mem_sec),
+    // export "f" = func 0 と "memory" = memory 0。memory の export は E47 の
+    // 部分 store 不変検査（Node が trap 後に同じインスタンスのメモリを読む）に使う。
+    (
+      7,
+      [
+        2, 1, 0x66, 0x00, 0x00, 6, 0x6D, 0x65, 0x6D, 0x6F, 0x72, 0x79, 0x02, 0x00,
+      ],
+    ),
+    (10, code_payload),
+  ]
+  if data.length() > 0 {
+    let data_payload : Array[Int32] = [data.length()]
+    for entry in data {
+      let (offset, bytes) = entry
+      // flags 0 = active memory 0。offset は i32.const の式（end で終端）。
+      data_payload.append([0x00, 0x41])
+      data_payload.append(e2e_sleb64(offset.to_int64()))
+      data_payload.push(0x0B)
+      data_payload.append(e2e_uleb(bytes.length()))
+      data_payload.append(bytes)
+    }
+    sections.push((11, data_payload))
+  }
+  e2e_sections(sections)
+}
+
+///|
 /// 16 進文字列を Int にする（`0x` prefix なし）。arg spec の変換用。
 fn e2e_parse_hex(s : String) -> Int32 {
   let mut v = 0

@@ -149,6 +149,87 @@ fn oracle_run_engine(
 }
 
 ///|
+/// E47: Node engine で **trap 後** のメモリを読む独立検査（部分 store 不変）。
+/// `WebAssembly.Instance` は trap 後も残るため、同じインスタンスの
+/// `memory.buffer` を読み、「OOB store が 1 バイトも書かなかった」ことを
+/// Wasm 意味論として確認できる。戻り値は `[addr, addr+len)` の hex。
+///
+/// 生成コード（runner）側は Runtime の trap が `abort`（プロセス終了）で
+/// 捕捉できないため、trap 後のメモリを同一プロセスで観測できない。E47 では
+/// この Node 検査と、生成された `rt/memory.mbt` の checked wrapper が
+/// 境界検査を書き込みより先に行うことの静的検査を組み合わせる。
+fn oracle_run_engine_mem_after_trap(
+  wasm_path : String,
+  export_name : String,
+  mem_addr : Int32,
+  mem_len : Int32,
+  work_dir : String,
+) -> Result[String, String] {
+  let js_path = @common.path_join(work_dir, "engine_oracle_mem.mjs")
+  let script = "import { readFileSync } from 'node:fs';\n" +
+    "const bytes = readFileSync(" +
+    Json::string(wasm_path).stringify() +
+    ");\n" +
+    "let trapped = false;\n" +
+    "let trap = '';\n" +
+    "let hex = '';\n" +
+    "try {\n" +
+    "  const mod = new WebAssembly.Module(bytes);\n" +
+    "  const inst = new WebAssembly.Instance(mod, {});\n" +
+    "  const fn = inst.exports[" +
+    Json::string(export_name).stringify() +
+    "];\n" +
+    "  try { fn(); } catch (e) {\n" +
+    "    trapped = true;\n" +
+    "    trap = String(e && e.message ? e.message : e);\n" +
+    "  }\n" +
+    "  const mem = new Uint8Array(inst.exports.memory.buffer, " +
+    mem_addr.to_string() +
+    ", " +
+    mem_len.to_string() +
+    ");\n" +
+    "  for (const b of mem) hex += b.toString(16).padStart(2, '0');\n" +
+    "} catch (e) {\n" +
+    "  console.log(JSON.stringify({ error: String(e) }));\n" +
+    "  process.exit(0);\n" +
+    "}\n" +
+    "console.log(JSON.stringify({ trapped, trap, mem: hex }));\n"
+  if @sys.write_text(js_path, script) != 0 {
+    return Err("failed to write node post-trap memory oracle script")
+  }
+  let res = @sys.run_cmd(["node", js_path], work_dir)
+  if res.code != 0 {
+    return Err(
+      "node post-trap memory oracle exited rc=\{res.code}: \{res.stderr}",
+    )
+  }
+  let j = @json.parse(@common.trim_ascii(res.stdout)) catch {
+    e => return Err("post-trap memory oracle JSON parse error: \{e}")
+  }
+  match j {
+    Object(obj) => {
+      match obj.get("error") {
+        Some(String(e)) => return Err("post-trap memory oracle: \{e}")
+        _ => ()
+      }
+      let trapped = match obj.get("trapped") {
+        Some(True) => true
+        Some(False) => false
+        _ => false
+      }
+      if !trapped {
+        return Err("expected the wasm to trap before reading memory")
+      }
+      match obj.get("mem") {
+        Some(String(hex)) => Ok(hex)
+        _ => Err("missing mem in post-trap memory oracle JSON")
+      }
+    }
+    _ => Err("post-trap memory oracle JSON must be an object")
+  }
+}
+
+///|
 /// 生成パッケージ runner の実行結果を oracle と同じ語彙へ正規化する。
 /// 分類名は tools/roundtrip の `classify_mbt_runtime` と同一（fixtures §7.1.4）。
 /// 除算 trap は Runtime ヘルパの文言（`wasm trap: <op>`）で分類する。ゼロ除算と
