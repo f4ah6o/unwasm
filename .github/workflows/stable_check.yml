@@ -55,16 +55,15 @@ jobs:
       - name: Prove optimization guards
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y z3
-          # Pin the solver path/version and raise the per-goal limit (the toolchain default is 5s;
-          # two Phase 5 lemmas need more on the apt Z3 version). See tools/prove/why3-ci.conf.in.
-          Z3_VERSION=$(z3 --version | awk '{print $3}')
-          sed -e "s|@Z3_PATH@|$(command -v z3)|g" \
-              -e "s|@Z3_VERSION@|${Z3_VERSION}|g" \
-              -e "s|@MOON_HOME@|${HOME}/.moon|g" \
-            tools/prove/why3-ci.conf.in > "$RUNNER_TEMP/why3-ci.conf"
-          result=$(moon prove --why3-config "$RUNNER_TEMP/why3-ci.conf" 2>&1) || { echo "$result"; exit 1; }
+          # Pin the SMT solver to the same build used locally: PyPI z3-solver 5.5.0.0
+          # (manylinux x86_64 wheel sha256 fd14a8733748c4e5a6f8aa458ab592753436c97ee0900a17bcfd6f618bc7d060;
+          # the bundled z3 binary is byte-identical to the local one, sha256 da6ff4e0...).
+          # The Ubuntu apt Z3 (4.13.3) times out on two R04 wrap lemmas even with a longer limit.
+          python3 -m venv "$RUNNER_TEMP/z3env"
+          "$RUNNER_TEMP/z3env/bin/pip" install -q z3-solver==5.5.0.0
+          export PATH="$RUNNER_TEMP/z3env/bin:$PATH"
+          z3 --version
+          result=$(moon prove 2>&1) || { echo "$result"; exit 1; }
           echo "$result"
           # Ratchet: require at least 27 proved goals
           # (div_guard 1 + lemmas 11 + lemmas/p5 15).
