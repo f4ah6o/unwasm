@@ -36,21 +36,54 @@ fn build_err(kind : BuildErrorKind, msg : String) -> BuildError {
 }
 
 ///|
-/// Phase 1 の単純 Builder: 単一領域（関数本体）・状態運搬なし。
+/// 型のゼロ値リテラル（可変 local の関数入口初期化。design §4.4）。
+/// 参照型は `ConstLit` で表現できないため Phase 2a 対象外（None）。
+fn zero_lit(ty : SType) -> ConstLit? {
+  match ty {
+    I32 => Some(ConstLit::I32(0))
+    I64 => Some(ConstLit::I64(0L))
+    F32 => Some(ConstLit::F32Bits(0))
+    F64 => Some(ConstLit::F64Bits(0))
+    V128 | FuncRef | ExternRef => None
+  }
+}
+
+///|
+/// 二項演算の (オペランド型, 結果型)。除算も結果は 1 値。
+fn bin_types(op : BinOp) -> (SType, SType) {
+  match op {
+    I32Add | I32Mul | I32DivS | I32DivU => (I32, I32)
+    I64DivS | I64DivU => (I64, I64)
+  }
+}
+
+///|
+/// Phase 1/2a の単一領域（関数本体）Builder。
 /// 構造（Block/Loop/If）の構築 API は Phase 2/3（design §15-1）。
 ///
 /// `pos` は命令列の通し位置に相当する。Phase 1 の Root は `Nop` を Builder に
 /// 通知しないため、`Nop` を含む関数では命令位置がずれ得る（平坦 Phase 1 の
 /// IR では pos は dump に出ず、効果演算も無いため観測差はない）。
+///
+/// Phase 2a の状態モデル（design §4.4）:
+/// - 可変 local は `state[local_idx]` に現在の ValueId を持つ。
+/// - 可変な非パラメータ local は関数入口で合成ゼロ初期化 `Const` を持ち、
+///   `local_inits` に (local_idx, value) として記録する。合成 `Const` の pos は
+///   `-1, -2, …`（`local_inits` の昇順）で、実命令の pos（0 以降）より小さい。
+/// - 不変の非パラメータ local も、最初の `local.get` でゼロ値 `Const` を合成し、
+///   `local_inits` に記録する（静的 IR には定義点が必要なため）。
 pub(all) struct Builder {
   params : Array[SType]
   results : Array[SType]
   locals : Array[SType]
+  mutable_locals : Array[Int32]
   values : Array[SType]
   mut stack : Array[ValueId]
   mut ops : Array[Op]
   mut term : Terminator?
   mut next_pos : Int32
+  mut state : Array[ValueId] // local_idx -> 現在値（未初期化は index=-1）
+  mut init_values : Array[(Int32, ValueId)] // (local_idx, 合成ゼロ値)
 }
 
 ///|
@@ -59,20 +92,62 @@ pub fn Builder::new(
   results : Array[SType],
   locals : Array[SType],
 ) -> Builder {
+  Builder::new_with_mutable_locals(params, results, locals, [])
+}
+
+///|
+/// 書き込みのある local（`mutable_locals`。パラメータ含む）を受け取る
+/// Phase 2a のコンストラクタ。`mutable_locals` は昇順・一意を要求し、
+/// `finish` が検査する。
+pub fn Builder::new_with_mutable_locals(
+  params : Array[SType],
+  results : Array[SType],
+  locals : Array[SType],
+  mutable_locals : Array[Int32],
+) -> Builder {
   let values : Array[SType] = []
   for p in params {
     values.push(p)
   }
-  {
+  let num_locals = params.length() + locals.length()
+  let state : Array[ValueId] = []
+  for i = 0; i < num_locals; i = i + 1 {
+    state.push({ index: -1, })
+  }
+  for i = 0; i < params.length(); i = i + 1 {
+    state[i] = { index: i, }
+  }
+  let b : Builder = {
     params,
     results,
     locals,
+    mutable_locals,
     values,
     stack: [],
     ops: [],
     term: None,
     next_pos: 0,
+    state,
+    init_values: [],
   }
+  // 可変な非パラメータ local のゼロ初期化 Const（関数入口の合成演算）。
+  for idx in mutable_locals {
+    if idx >= params.length() && idx < num_locals {
+      match b.local_type(idx) {
+        Some(ty) =>
+          match zero_lit(ty) {
+            Some(_) => {
+              let out = b.fresh(ty)
+              b.state[idx] = out
+              b.init_values.push((idx, out))
+            }
+            None => () // 参照型等。finish で BadLocal として表面化する。
+          }
+        None => ()
+      }
+    }
+  }
+  b
 }
 
 ///|
@@ -80,6 +155,64 @@ fn Builder::fresh(self : Builder, ty : SType) -> ValueId {
   let id : ValueId = { index: self.values.length(), }
   self.values.push(ty)
   id
+}
+
+///|
+fn Builder::local_type(self : Builder, idx : Int32) -> SType? {
+  if idx < 0 {
+    return None
+  }
+  let p = self.params.length()
+  if idx < p {
+    Some(self.params[idx])
+  } else if idx - p < self.locals.length() {
+    Some(self.locals[idx - p])
+  } else {
+    None
+  }
+}
+
+///|
+fn Builder::is_mutable_local(self : Builder, idx : Int32) -> Bool {
+  for i in self.mutable_locals {
+    if i == idx {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn Builder::init_value_for(self : Builder, idx : Int32) -> ValueId? {
+  for pair in self.init_values {
+    if pair.0 == idx {
+      return Some(pair.1)
+    }
+  }
+  None
+}
+
+///|
+/// 不変な非パラメータ local のゼロ値を合成し、関数入口の init として記録する。
+fn Builder::materialize_zero(
+  self : Builder,
+  idx : Int32,
+  ty : SType,
+  what : String,
+) -> ValueId raise BuildError {
+  match zero_lit(ty) {
+    Some(_) => {
+      let out = self.fresh(ty)
+      self.state[idx] = out
+      self.init_values.push((idx, out))
+      out
+    }
+    None =>
+      raise build_err(
+        BadLocal,
+        "\{what}: local \{idx} type \{type_name(ty)} has no zero value in phase 2a",
+      )
+  }
 }
 
 ///|
@@ -103,6 +236,14 @@ fn Builder::check_open(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
+fn Builder::pop(self : Builder) -> ValueId raise BuildError {
+  match self.stack.pop() {
+    Some(id) => id
+    None => raise build_err(StackUnderflow, "operand stack underflow")
+  }
+}
+
+///|
 fn Builder::pop_typed(
   self : Builder,
   expected : SType,
@@ -115,6 +256,56 @@ fn Builder::pop_typed(
         id
       }
     None => raise build_err(StackUnderflow, "operand stack underflow")
+  }
+}
+
+///|
+/// `local.set`/`local.tee` の対象が書き込み可能（mutable_locals）であることを検査し、
+/// 宣言型を返す。範囲外・不変 local は E_SSA_BUILD_BAD_LOCAL。
+fn Builder::require_mutable_local(
+  self : Builder,
+  idx : Int32,
+  what : String,
+) -> SType raise BuildError {
+  match self.local_type(idx) {
+    Some(ty) =>
+      if self.is_mutable_local(idx) {
+        ty
+      } else {
+        raise build_err(
+          BadLocal,
+          "\{what} of immutable local \{idx} is not allowed (mutable_locals only)",
+        )
+      }
+    None =>
+      raise build_err(
+        BadLocal,
+        "\{what} index \{idx} out of range (locals = \{self.params.length() + self.locals.length()})",
+      )
+  }
+}
+
+///|
+/// 呼び出し側が型を渡した場合の宣言型との一致検査（ty は省略可）。
+fn Builder::check_given_type(
+  self : Builder,
+  idx : Int32,
+  ty : SType?,
+  what : String,
+) -> Unit raise BuildError {
+  match ty {
+    Some(given) =>
+      match self.local_type(idx) {
+        Some(actual) =>
+          if given != actual {
+            raise build_err(
+              TypeMismatch,
+              "\{what}: given type \{type_name(given)} != declared local type \{type_name(actual)} (local \{idx})",
+            )
+          }
+        None => ()
+      }
+    None => ()
   }
 }
 
@@ -135,11 +326,16 @@ pub fn Builder::const_i64(self : Builder, v : Int64) -> Unit raise BuildError {
 }
 
 ///|
-/// パラメータの `local.get` は関数引数の ValueId をそのまま使う（演算を生成しない）。
-/// Phase 1 は不変パラメータのみ。非パラメータ・範囲外は E_SSA_BUILD_BAD_LOCAL。
+/// `local.get`（Phase 2a は全 local 対応）。
+///
+/// - 不変パラメータ: 関数引数の ValueId を push（演算を生成しない。Phase 1 と同じ）。
+/// - 可変 local（パラメータ含む）: `LocalGet(idx, out)` を発行し、out は
+///   現在の状態値の別名（新しい ValueId ではない）を push。
+/// - 不変の非パラメータ local: 関数入口のゼロ値 Const（`local_inits`）を push。
+///   LocalGet op は発行しない（plan §1.1）。
 pub fn Builder::local_get(self : Builder, idx : Int32) -> Unit raise BuildError {
   self.check_open()
-  let _ = self.advance()
+  let pos = self.advance()
   let num_params = self.params.length()
   let num_locals = num_params + self.locals.length()
   if idx < 0 || idx >= num_locals {
@@ -148,27 +344,141 @@ pub fn Builder::local_get(self : Builder, idx : Int32) -> Unit raise BuildError 
       "local.get index \{idx} out of range (locals = \{num_locals})",
     )
   }
-  if idx >= num_params {
+  if idx < num_params && !self.is_mutable_local(idx) {
+    // 不変パラメータ: 関数引数値（Phase 1 と同じ）。
+    self.stack.push(self.state[idx])
+    return
+  }
+  if self.is_mutable_local(idx) {
+    let state = self.state[idx]
+    if state.index < 0 {
+      raise build_err(
+        BadLocal,
+        "local.get index \{idx}: mutable local has no initial state",
+      )
+    }
+    self.push_op(pos, LocalGet(idx, state))
+    self.stack.push(state)
+    return
+  }
+  // 不変の非パラメータ local: ゼロ値 Const を関数入口に合成する。
+  match self.local_type(idx) {
+    Some(ty) =>
+      match self.init_value_for(idx) {
+        Some(out) => self.stack.push(out)
+        None => {
+          let out = self.materialize_zero(idx, ty, "local.get")
+          self.stack.push(out)
+        }
+      }
+    None =>
+      raise build_err(
+        BadLocal,
+        "local.get index \{idx} out of range (locals = \{num_locals})",
+      )
+  }
+}
+
+///|
+/// `local.set`: スタックから値を消費し、`LocalSet(idx, v)` を発行する（出力なし）。
+/// `state[idx]` を v に更新する。`ty` は省略可（宣言型と一致検査）。
+pub fn Builder::local_set(
+  self : Builder,
+  idx : Int32,
+  ty? : SType,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let local_ty = self.require_mutable_local(idx, "local.set")
+  self.check_given_type(idx, ty, "local.set")
+  let v = self.pop_typed(local_ty)
+  self.push_op(pos, LocalSet(idx, v))
+  self.state[idx] = v
+}
+
+///|
+/// `local.tee`: スタックから値を消費し、`LocalTee(idx, v, out)` を発行する
+/// （out は新規 ValueId、スタックには out を push）。`state[idx]` は v に更新する
+/// （plan §1.1: out = value、state = value）。
+pub fn Builder::local_tee(
+  self : Builder,
+  idx : Int32,
+  ty? : SType,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let local_ty = self.require_mutable_local(idx, "local.tee")
+  self.check_given_type(idx, ty, "local.tee")
+  let v = self.pop_typed(local_ty)
+  let out = self.fresh(local_ty)
+  self.push_op(pos, LocalTee(idx, v, out))
+  self.state[idx] = v
+  self.stack.push(out)
+}
+
+///|
+/// `select`: スタック（a, b, cond の順）から cond（i32）・b・a を pop し、
+/// `Select(cond, a, b, out)` を発行する。両辺は評価済みの値（遅延評価しない）。
+/// `ty` は省略可（a/b の型から解決。指定時は一致検査）。
+pub fn Builder::select(self : Builder, ty? : SType) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let cond = self.pop_typed(I32)
+  let b = self.pop()
+  let a = self.pop()
+  let a_ty = self.values[a.index]
+  let b_ty = self.values[b.index]
+  if a_ty != b_ty {
     raise build_err(
-      BadLocal,
-      "local.get of a non-parameter local is not supported in phase 1 (index \{idx})",
+      TypeMismatch,
+      "select branches have different types: \{type_name(a_ty)} and \{type_name(b_ty)}",
     )
   }
-  self.stack.push({ index: idx, })
+  match ty {
+    Some(given) =>
+      if given != a_ty {
+        raise build_err(
+          TypeMismatch,
+          "select result type \{type_name(given)} != branch type \{type_name(a_ty)}",
+        )
+      }
+    None => ()
+  }
+  let out = self.fresh(a_ty)
+  self.push_op(pos, Select(cond, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// `drop`: スタックから 1 値消費し、`Drop(v)` を発行する（出力なし）。
+/// 値の定義演算は消さない（効果・trap はそのまま残る）。
+pub fn Builder::drop(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop()
+  self.push_op(pos, Drop(v))
 }
 
 ///|
 pub fn Builder::bin(self : Builder, op : BinOp) -> Unit raise BuildError {
   self.check_open()
-  let (lhs_ty, rhs_ty, out_ty) = match op {
-    I32Add => (SType::I32, SType::I32, SType::I32)
-    I32Mul => (SType::I32, SType::I32, SType::I32)
-  }
-  let rhs = self.pop_typed(rhs_ty)
-  let lhs = self.pop_typed(lhs_ty)
-  let out = self.fresh(out_ty)
+  let (operand_ty, result_ty) = bin_types(op)
+  let rhs = self.pop_typed(operand_ty)
+  let lhs = self.pop_typed(operand_ty)
+  let out = self.fresh(result_ty)
   self.push_op(self.advance(), Bin(op, lhs, rhs, out))
   self.stack.push(out)
+}
+
+///|
+/// 除算専用の `bin`。IR 上は `Bin(BinOp::I32DivS…, …)` として表現し、
+/// 結果 1 値・may_trap（ゼロ除算 / MIN ÷ -1）として Verifier が順序固定する。
+pub fn Builder::bin_div(self : Builder, op : BinOp) -> Unit raise BuildError {
+  match op {
+    I32DivS | I32DivU | I64DivS | I64DivU => self.bin(op)
+    I32Add | I32Mul =>
+      raise build_err(TypeMismatch, "bin_div expects a division BinOp")
+  }
 }
 
 ///|
@@ -224,16 +534,72 @@ pub fn Builder::is_terminated(self : Builder) -> Bool {
 }
 
 ///|
+/// `mutable_locals` の昇順・一意・範囲を検査する（Verifier と同じ規則の前倒し）。
+fn Builder::check_mutable_locals(self : Builder) -> Unit raise BuildError {
+  let num_locals = self.params.length() + self.locals.length()
+  let mut prev = -1
+  for idx in self.mutable_locals {
+    if idx <= prev {
+      raise build_err(
+        BadLocal,
+        "mutable_locals must be strictly increasing and unique (index \{idx})",
+      )
+    }
+    prev = idx
+    if idx < 0 || idx >= num_locals {
+      raise build_err(
+        BadLocal,
+        "mutable local index \{idx} out of range (locals = \{num_locals})",
+      )
+    }
+  }
+}
+
+///|
 /// 単一領域（関数本体）の Func を確定する。
 /// 本体領域は params=[] / results=Func.results（状態を含めない。design 改訂 P1-03）。
+/// 可変 local の合成ゼロ初期化 `Const` は pos=-1,-2,… で body の ops 先頭に入る。
+/// 平坦関数（可変 local も宣言ローカルも無い）の IR は Phase 1 と同一になる。
 pub fn Builder::finish(self : Builder) -> Func raise BuildError {
   match self.term {
-    Some(term) =>
+    Some(term) => {
+      self.check_mutable_locals()
+      // 可変な非パラメータ local は必ずゼロ初期化を持つ。
+      for idx in self.mutable_locals {
+        if idx >= self.params.length() && self.init_value_for(idx) is None {
+          raise build_err(
+            BadLocal,
+            "mutable local \{idx} cannot be zero-initialized in phase 2a",
+          )
+        }
+      }
+      let inits = self.init_values.copy()
+      inits.sort_by(fn(a, b) { a.0.compare(b.0) })
+      let ops : Array[Op] = []
+      let mut k : Int32 = 0
+      for pair in inits {
+        let idx = pair.0
+        let out = pair.1
+        let ty = self.values[out.index]
+        match zero_lit(ty) {
+          Some(lit) => ops.push({ pos: -1 - k, kind: Const(lit, out), })
+          None =>
+            raise build_err(
+              BadLocal,
+              "local \{idx}: unsupported zero init type \{type_name(ty)}",
+            )
+        }
+        k = k + 1
+      }
+      for op in self.ops {
+        ops.push(op)
+      }
       {
         params: self.params,
         results: self.results,
         locals: self.locals,
-        mutable_locals: [],
+        mutable_locals: self.mutable_locals,
+        local_inits: inits,
         values: self.values,
         body: {
           label: None,
@@ -242,10 +608,11 @@ pub fn Builder::finish(self : Builder) -> Func raise BuildError {
           results: self.results,
           value_param_count: 0,
           value_result_count: self.results.length(),
-          ops: self.ops,
+          ops,
           term,
         },
       }
+    }
     None => raise build_err(MissingTerminator, "missing terminator")
   }
 }

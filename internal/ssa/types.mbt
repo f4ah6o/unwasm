@@ -40,10 +40,16 @@ pub(all) enum ConstLit {
 }
 
 ///|
+/// 二項演算。Phase 1 の `I32Add`/`I32Mul` に、Phase 2a の除算
+/// （ゼロ除算・`MIN / -1` で trap し得る。結果は 1 値）を加算する。
 #derive(Eq, Debug)
 pub(all) enum BinOp {
   I32Add
   I32Mul
+  I32DivS
+  I32DivU
+  I64DivS
+  I64DivU
 }
 
 ///|
@@ -66,14 +72,20 @@ pub(all) struct Op {
 
 ///|
 /// 演算種別。Phase 1 で構築するのは `Const`/`Bin` のみ。
+/// Phase 2a で `LocalGet`/`LocalSet`/`LocalTee`/`Select` を加算する
+/// （状態写像は §4.4。`Drop` は Phase 1 から型のみ先行定義していた）。
 /// 構造 variant は Verifier 検査と手組み IR 用に型のみ先行定義する
 /// （Builder の構造構築 API は Phase 2/3。design §15-1）。
 pub(all) enum OpKind {
-  // Phase 1（Builder が構築する）
+  // Phase 1/2a（Builder が構築する）
   Const(ConstLit, ValueId) // 出力 1
   Bin(BinOp, ValueId, ValueId, ValueId) // lhs, rhs -> 出力 1
+  LocalGet(Int32, ValueId) // local_idx, 現在の状態値の別名（新規 ValueId ではない）
+  LocalSet(Int32, ValueId) // local_idx, value -> 出力なし（状態更新）
+  LocalTee(Int32, ValueId, ValueId) // local_idx, value -> 出力 1
+  Select(ValueId, ValueId, ValueId, ValueId) // cond, a, b -> 出力 1（両辺は評価済み）
+  Drop(ValueId) // 効果は消さない（Phase 2a で Builder が発行）
   // 構造（Phase 1 は型と Verifier 検査のみ）
-  Drop(ValueId) // 効果は消さない
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId]) // cond, 入口引数, then, else, 出力
@@ -117,8 +129,46 @@ pub(all) struct Func {
   results : Array[SType]
   locals : Array[SType] // パラメータ以外の宣言ローカル（型のみ）
   mutable_locals : Array[Int32] // 書き込みのある local 添字（昇順・一意）
+  // 非パラメータ local の合成ゼロ初期化値（昇順・一意）。
+  // 対象 = 全 mutable 非パラメータ local（必須）+ アクセスされた不変非パラメータ local。
+  // 各値は `body.ops` 先頭の pos<0 の合成 `Const` が定義する（dump では `init` 行）。
+  local_inits : Array[(Int32, ValueId)]
   values : Array[SType] // ValueId.index -> 型
   body : Region
+}
+
+///|
+/// 関数内の local 個数（パラメータ + 宣言ローカル）。
+pub fn Func::local_count(self : Func) -> Int32 {
+  self.params.length() + self.locals.length()
+}
+
+///|
+/// local 添字 → 型。パラメータを先、宣言ローカルを後に並べた Wasm の local 添字空間。
+/// 範囲外は None。
+pub fn Func::local_type(self : Func, idx : Int32) -> SType? {
+  if idx < 0 {
+    return None
+  }
+  let p = self.params.length()
+  if idx < p {
+    Some(self.params[idx])
+  } else if idx - p < self.locals.length() {
+    Some(self.locals[idx - p])
+  } else {
+    None
+  }
+}
+
+///|
+/// 書き込みのある local（`mutable_locals`）か。
+pub fn Func::is_mutable_local(self : Func, idx : Int32) -> Bool {
+  for i in self.mutable_locals {
+    if i == idx {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -128,6 +178,9 @@ pub(all) struct Effect {
   may_trap : Bool
   reads_memory : Bool
   writes_memory : Bool
+  // local 状態の更新（Phase 2a）。値の観測可能性はないが、状態写像の
+  // データフローを壊さないため元命令順に固定する（design §4.5/§6.2 追記）。
+  writes_local : Bool
   reads_global : Bool
   writes_global : Bool
   reads_table : Bool
@@ -141,12 +194,14 @@ pub(all) struct Effect {
 
 ///|
 /// エフェクト順序の固定対象か（design §6.2 改訂）。
-/// may_trap / メモリ・グローバル・テーブル読み書き / 呼び出し / ホスト再入 /
-/// 同期 / 制御 のいずれかを持つ演算は元命令順の単一順序に固定する。
+/// may_trap / local・メモリ・グローバル・テーブル書き込み（読み書き）/
+/// 呼び出し / ホスト再入 / 同期 / 制御 のいずれかを持つ演算は
+/// 元命令順の単一順序に固定する。
 fn Effect::orders_ops(self : Effect) -> Bool {
   self.may_trap ||
   self.reads_memory ||
   self.writes_memory ||
+  self.writes_local ||
   self.reads_global ||
   self.writes_global ||
   self.reads_table ||
@@ -158,12 +213,15 @@ fn Effect::orders_ops(self : Effect) -> Bool {
 }
 
 ///|
-/// 演算のエフェクト分類（design §4.5）。Phase 1 の演算はすべて純粋・非 trap。
+/// 演算のエフェクト分類（design §4.5）。
+/// Phase 2a の Select/Drop/LocalGet は移動可能（純粋）、除算は may_trap、
+/// LocalSet/LocalTee は状態更新として順序固定対象（writes_local）。
 fn op_effect(kind : OpKind) -> Effect {
   let pure = {
     may_trap: false,
     reads_memory: false,
     writes_memory: false,
+    writes_local: false,
     reads_global: false,
     writes_global: false,
     reads_table: false,
@@ -175,7 +233,14 @@ fn op_effect(kind : OpKind) -> Effect {
     nan: false,
   }
   match kind {
-    Const(_, _) | Bin(_, _, _, _) | Drop(_) => pure
+    Const(_, _) | Select(_, _, _, _) | Drop(_) | LocalGet(_, _) => pure
+    Bin(op, _, _, _) =>
+      match op {
+        I32DivS | I32DivU | I64DivS | I64DivU => { ..pure, may_trap: true, }
+        I32Add | I32Mul => pure
+      }
+    // 状態更新は元命令順に固定する（movable ではない）。
+    LocalSet(_, _) | LocalTee(_, _, _) => { ..pure, writes_local: true, }
     // 構造化制御は control エフェクトを持つ（design §6.2 改訂）。
     // 構成順の検査なので、内部領域の演算はこの演算の後（DFS）に続く。
     Block(_, _, _) | Loop(_, _, _) | If(_, _, _, _, _) | BrIf(_, _, _) =>

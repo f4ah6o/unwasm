@@ -230,3 +230,54 @@ test "dump br_if and drop structural op lines" {
   assert_true(text.contains("op pos=2 br_if cond=v1 target=L0 args=[v1]"))
   assert_true(text.contains("op pos=3 drop v1"))
 }
+
+///|
+/// Phase 2a: 合成ゼロ初期化は `init` 行、local 系は `op pos=` 行。
+test "dump mutable local golden: init, local.get/set and tee lines" {
+  let b = Builder::new_with_mutable_locals([I32], [I32], [I32], [1])
+  b.local_get(0)
+  b.local_get(1)
+  b.bin(I32Add)
+  b.local_tee(1)
+  b.const_i32(3)
+  b.const_i32(0)
+  b.select()
+  b.drop()
+  b.local_get(1)
+  b.fallthrough()
+  let text = dump(b.finish())
+  assert_eq(
+    text,
+    "func params=[i32] results=[i32] locals=[i32]\n" +
+    "  v0: param : i32\n" +
+    "  init l1 -> v1 : i32\n" +
+    "  op pos=1 local.get l1 -> v1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  op pos=3 local.tee l1 v2 -> v3\n" +
+    "  v4 = const 3 : i32\n" +
+    "  v5 = const 0 : i32\n" +
+    "  op pos=6 select v5, v3, v4 -> v6 : i32\n" +
+    "  op pos=7 drop v6\n" +
+    "  op pos=8 local.get l1 -> v2 : i32\n" +
+    "  yield v2\n",
+  )
+}
+
+///|
+/// 除算は既存の平坦 Bin 行（`v<out> = <op> v<a>, v<b> : <ty>`）に乗る。
+test "dump division uses the frozen flat bin line" {
+  let b = Builder::new([], [I32], [])
+  b.const_i32(7)
+  b.const_i32(2)
+  b.bin(I32DivS)
+  b.fallthrough()
+  let text = dump(b.finish())
+  assert_eq(
+    text,
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 7 : i32\n" +
+    "  v1 = const 2 : i32\n" +
+    "  v2 = i32.div_s v0, v1 : i32\n" +
+    "  yield v2\n",
+  )
+}

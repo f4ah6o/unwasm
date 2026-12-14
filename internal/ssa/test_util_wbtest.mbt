@@ -51,7 +51,15 @@ fn t_func(
   values : Array[SType],
   body : Region,
 ) -> Func {
-  { params, results, locals: [], mutable_locals: [], values, body, }
+  {
+    params,
+    results,
+    locals: [],
+    mutable_locals: [],
+    local_inits: [],
+    values,
+    body,
+  }
 }
 
 ///|
@@ -62,7 +70,34 @@ fn t_func_mut(
   values : Array[SType],
   body : Region,
 ) -> Func {
-  { params, results, locals: [], mutable_locals, values, body, }
+  {
+    params,
+    results,
+    locals: [],
+    mutable_locals,
+    local_inits: [],
+    values,
+    body,
+  }
+}
+
+///|
+/// 宣言ローカル・状態初期化を持つ Func（Phase 2a の手組み IR 用）。
+fn t_func_full(
+  params : Array[SType],
+  results : Array[SType],
+  locals : Array[SType],
+  mutable_locals : Array[Int32],
+  local_inits : Array[(Int32, ValueId)],
+  values : Array[SType],
+  body : Region,
+) -> Func {
+  { params, results, locals, mutable_locals, local_inits, values, body, }
+}
+
+///|
+fn t_init(idx : Int32, v : ValueId) -> (Int32, ValueId) {
+  (idx, v)
 }
 
 ///|
