@@ -13,9 +13,22 @@
 ///   それ以外（div/rem/シフト/回転/計数/符号拡張）は `@rt.*` ヘルパ呼び出し、
 ///   比較は `@rt.b2i(<比較>)` で i32 化する。
 ///
+/// Phase 6 の範囲（f32/f64 の全 64 命令）:
+/// - 定数: `f32.const` / `f64.const` をビット保持の `MF32Bits` / `MF64Bits`
+///   へ lower する（十進小数を経由しない）。
+/// - 二項 14 / 単項 14 / 比較 12 / 変換 22: IR の float op を 1 対 1 で
+///   `MBinOp` / `MUnOp` / `MCmpOp` へ写す。式形は Legacy と同じ
+///   （`@rt.f32_min` 等の rt ヘルパ、`Float::from_double(...)`、`.to_double()`、
+///   reinterpret）。比較は Bool を `@rt.b2i(...)` で i32 化する。
+/// - trunc 変換 8 種は `@rt.i32_trunc_f64_s(...)` 等が NaN・範囲外で明示 trap
+///   する。`UnOp::may_trap()` が true の単項は、結果が未使用でも文を残す
+///   （Bin の div/rem と同じ DCE 規則）。
+/// - f32→`Float`、f64→`Double`。params/results/local/select/構造制御の
+///   slot は既存経路でそのまま運搬でき、zero 初期化は +0.0。
+///
 /// SIMD S2 の範囲（v128 の受け渡しと整数 lane 命令）:
 /// - 型: `v128` を `MType::V128` へ lower する（関数引数/戻り値、local、
-///   領域値、select）。未対応型（f32/f64/ref）は LowerError。
+///   領域値、select）。未対応型（ref）は LowerError。
 /// - 定数/ビット演算: `v128.const` は LE 2 ワードのビット保持、`v128.xor` は
 ///   `@simd.v128_xor` 呼び出し。f32/f64 の SIMD 命令は IR に現れない。
 /// - 整数 lane 23 命令: extract（i8x16/i16x8 の s/u、i32x4、i64x2）/
@@ -312,6 +325,8 @@ fn lower_type(
   match ty {
     I32 => @moon_ast.Int
     I64 => @moon_ast.Int64
+    F32 => @moon_ast.Float
+    F64 => @moon_ast.Double
     V128 => @moon_ast.V128
     other =>
       raise LowerError(
@@ -321,10 +336,10 @@ fn lower_type(
 }
 
 ///|
-/// lower 可能な型か（i32/i64 と S2 の v128）。
+/// lower 可能な型か（i32/i64、Phase 6 の f32/f64、S2 の v128）。
 fn is_lowerable_type(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 | V128 => true
+    I32 | I64 | F32 | F64 | V128 => true
     _ => false
   }
 }
@@ -408,6 +423,13 @@ fn bin_may_trap(op : @ssa.BinOp) -> Bool {
 }
 
 ///|
+/// 単項演算が trap し得るか（Phase 6 の trunc 変換 8 種のみ）。
+/// lower は trap し得る単項の結果が未使用でも文を残す（Bin と同じ）。
+fn un_may_trap(op : @ssa.UnOp) -> Bool {
+  op.may_trap()
+}
+
+///|
 /// 二項演算のオペランド型と結果型（lower/検証の唯一の情報源）。
 fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
   match op {
@@ -441,6 +463,11 @@ fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
     | I64ShrU
     | I64Rotl
     | I64Rotr => (I64, I64, I64)
+    // Phase 6: float 二項（f32 は Float、f64 は Double）。
+    F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign =>
+      (F32, F32, F32)
+    F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign =>
+      (F64, F64, F64)
     // SIMD S1: v128 ^ v128 -> v128（ビット演算。trap しない）。
     V128Xor => (V128, V128, V128)
   }
@@ -458,6 +485,28 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
     I32Extend8S | I32Extend16S => (I32, I32)
     I64Extend8S | I64Extend16S | I64Extend32S => (I64, I64)
     I64ExtendI32S | I64ExtendI32U => (I32, I64)
+    // Phase 6: f32/f64 の単項算術。
+    F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt =>
+      (F32, F32)
+    F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt =>
+      (F64, F64)
+    // Phase 6: 整数 → float 変換。
+    F32ConvertI32S | F32ConvertI32U => (I32, F32)
+    F32ConvertI64S | F32ConvertI64U => (I64, F32)
+    F64ConvertI32S | F64ConvertI32U => (I32, F64)
+    F64ConvertI64S | F64ConvertI64U => (I64, F64)
+    // Phase 6: float → 整数の trunc（may_trap）。
+    I32TruncF32S | I32TruncF32U => (F32, I32)
+    I32TruncF64S | I32TruncF64U => (F64, I32)
+    I64TruncF32S | I64TruncF32U => (F32, I64)
+    I64TruncF64S | I64TruncF64U => (F64, I64)
+    // Phase 6: 幅変換とビット再解釈。
+    F32DemoteF64 => (F64, F32)
+    F64PromoteF32 => (F32, F64)
+    I32ReinterpretF32 => (F32, I32)
+    I64ReinterpretF64 => (F64, I64)
+    F32ReinterpretI32 => (I32, F32)
+    F64ReinterpretI64 => (I64, F64)
   }
 }
 
@@ -493,6 +542,9 @@ fn cmp_operand_types(op : @ssa.CmpOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
     | I64LeU
     | I64GeS
     | I64GeU => (I64, I64, I32)
+    // Phase 6: float 比較。結果は i32 0/1。
+    F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge => (F32, F32, I32)
+    F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge => (F64, F64, I32)
   }
 }
 
@@ -583,6 +635,22 @@ fn lower_bin_expr(
     I64ShrU => rt_call("@rt.i64_shr_u", [lhs, rhs])
     I64Rotl => rt_call("@rt.i64_rotl", [lhs, rhs])
     I64Rotr => rt_call("@rt.i64_rotr", [lhs, rhs])
+    // Phase 6: float 二項。AST も幅付き variant で 1 対 1 に対応する
+    // （加減乗除は中置式、min/max/copysign は Printer が rt 呼び出しへ描画）。
+    F32Add => @moon_ast.Bin(@moon_ast.F32Add, lhs, rhs)
+    F32Sub => @moon_ast.Bin(@moon_ast.F32Sub, lhs, rhs)
+    F32Mul => @moon_ast.Bin(@moon_ast.F32Mul, lhs, rhs)
+    F32Div => @moon_ast.Bin(@moon_ast.F32Div, lhs, rhs)
+    F32Min => @moon_ast.Bin(@moon_ast.F32Min, lhs, rhs)
+    F32Max => @moon_ast.Bin(@moon_ast.F32Max, lhs, rhs)
+    F32Copysign => @moon_ast.Bin(@moon_ast.F32Copysign, lhs, rhs)
+    F64Add => @moon_ast.Bin(@moon_ast.F64Add, lhs, rhs)
+    F64Sub => @moon_ast.Bin(@moon_ast.F64Sub, lhs, rhs)
+    F64Mul => @moon_ast.Bin(@moon_ast.F64Mul, lhs, rhs)
+    F64Div => @moon_ast.Bin(@moon_ast.F64Div, lhs, rhs)
+    F64Min => @moon_ast.Bin(@moon_ast.F64Min, lhs, rhs)
+    F64Max => @moon_ast.Bin(@moon_ast.F64Max, lhs, rhs)
+    F64Copysign => @moon_ast.Bin(@moon_ast.F64Copysign, lhs, rhs)
     // SIMD S1: 構造化ノード。Printer が `@simd.v128_xor(l, r)` へ描画する。
     V128Xor => @moon_ast.Bin(@moon_ast.V128Xor, lhs, rhs)
   }
@@ -609,6 +677,46 @@ fn lower_un_expr(op : @ssa.UnOp, operand : @moon_ast.MExpr) -> @moon_ast.MExpr {
     I64Extend32S => @moon_ast.I64Extend32S
     I64ExtendI32S => @moon_ast.I64ExtendI32S
     I64ExtendI32U => @moon_ast.I64ExtendI32U
+    // Phase 6: float 単項（算術 14）。
+    F32Abs => @moon_ast.F32Abs
+    F32Neg => @moon_ast.F32Neg
+    F32Ceil => @moon_ast.F32Ceil
+    F32Floor => @moon_ast.F32Floor
+    F32Trunc => @moon_ast.F32Trunc
+    F32Nearest => @moon_ast.F32Nearest
+    F32Sqrt => @moon_ast.F32Sqrt
+    F64Abs => @moon_ast.F64Abs
+    F64Neg => @moon_ast.F64Neg
+    F64Ceil => @moon_ast.F64Ceil
+    F64Floor => @moon_ast.F64Floor
+    F64Trunc => @moon_ast.F64Trunc
+    F64Nearest => @moon_ast.F64Nearest
+    F64Sqrt => @moon_ast.F64Sqrt
+    // Phase 6: 整数 → float 変換。
+    F32ConvertI32S => @moon_ast.F32ConvertI32S
+    F32ConvertI32U => @moon_ast.F32ConvertI32U
+    F32ConvertI64S => @moon_ast.F32ConvertI64S
+    F32ConvertI64U => @moon_ast.F32ConvertI64U
+    F64ConvertI32S => @moon_ast.F64ConvertI32S
+    F64ConvertI32U => @moon_ast.F64ConvertI32U
+    F64ConvertI64S => @moon_ast.F64ConvertI64S
+    F64ConvertI64U => @moon_ast.F64ConvertI64U
+    // Phase 6: float → 整数 trunc（may_trap は lower_op が扱う）。
+    I32TruncF32S => @moon_ast.I32TruncF32S
+    I32TruncF32U => @moon_ast.I32TruncF32U
+    I32TruncF64S => @moon_ast.I32TruncF64S
+    I32TruncF64U => @moon_ast.I32TruncF64U
+    I64TruncF32S => @moon_ast.I64TruncF32S
+    I64TruncF32U => @moon_ast.I64TruncF32U
+    I64TruncF64S => @moon_ast.I64TruncF64S
+    I64TruncF64U => @moon_ast.I64TruncF64U
+    // Phase 6: 幅変換・ビット再解釈。
+    F32DemoteF64 => @moon_ast.F32DemoteF64
+    F64PromoteF32 => @moon_ast.F64PromoteF32
+    I32ReinterpretF32 => @moon_ast.I32ReinterpretF32
+    I64ReinterpretF64 => @moon_ast.I64ReinterpretF64
+    F32ReinterpretI32 => @moon_ast.F32ReinterpretI32
+    F64ReinterpretI64 => @moon_ast.F64ReinterpretI64
   }
   @moon_ast.Un(unop, operand)
 }
@@ -651,28 +759,32 @@ fn lower_cmp_expr(
     I64LeU => @moon_ast.I64LeU
     I64GeS => @moon_ast.I64GeS
     I64GeU => @moon_ast.I64GeU
+    // Phase 6: float 比較（IEEE 準拠。Bool → i32 は呼び出し側で b2i）。
+    F32Eq => @moon_ast.F32Eq
+    F32Ne => @moon_ast.F32Ne
+    F32Lt => @moon_ast.F32Lt
+    F32Gt => @moon_ast.F32Gt
+    F32Le => @moon_ast.F32Le
+    F32Ge => @moon_ast.F32Ge
+    F64Eq => @moon_ast.F64Eq
+    F64Ne => @moon_ast.F64Ne
+    F64Lt => @moon_ast.F64Lt
+    F64Gt => @moon_ast.F64Gt
+    F64Le => @moon_ast.F64Le
+    F64Ge => @moon_ast.F64Ge
   }
   @moon_ast.Cmp(cmpop, lhs, rhs)
 }
 
 ///|
-/// lower する定数。f32/f64 はビット保持リテラルを追加してから対応する
+/// lower する定数。f32/f64 はビット保持リテラルへ写す
 /// （十進小数へ変換してビットを失う経路は作らない。契約 §7.3）。
-fn lower_const(
-  fname : String,
-  lit : @ssa.ConstLit,
-) -> @moon_ast.MLit raise LowerError {
+fn lower_const(lit : @ssa.ConstLit) -> @moon_ast.MLit {
   match lit {
     I32(v) => @moon_ast.MI32(v)
     I64(v) => @moon_ast.MI64(v)
-    F32Bits(bits) =>
-      raise LowerError(
-        "phase 4 does not lower f32 constants (F32Bits(\{bits}) in \{fname})",
-      )
-    F64Bits(bits) =>
-      raise LowerError(
-        "phase 4 does not lower f64 constants (F64Bits(\{bits}) in \{fname})",
-      )
+    F32Bits(bits) => @moon_ast.MF32Bits(bits)
+    F64Bits(bits) => @moon_ast.MF64Bits(bits)
     // SIMD S1: 16 バイトを LE 2 ワードのままビット保持する。
     V128(w0, w1) => @moon_ast.MLit::V128Bits(w0, w1)
   }
@@ -768,6 +880,8 @@ fn local_type_at(f : @ssa.Func, param_count : Int32, idx : Int32) -> @ssa.SType 
 /// 可変 local / 結果 slot の型別ゼロ値リテラル（design §4.4）。
 /// v128 のゼロ値は 16 バイト全ゼロで、Printer が
 /// `@simd.i32x4_const(0, 0, 0, 0)` へ描画する（`V128Bits(0L, 0L)`）。
+/// f32/f64 のゼロ値は wasm の local 初期値と同じ **+0.0** のビット
+/// （`0x00000000` / `0x0000000000000000`）で、-0.0 ではない。
 fn zero_lit(
   fname : String,
   what : String,
@@ -776,6 +890,8 @@ fn zero_lit(
   match ty {
     I32 => @moon_ast.MI32(0)
     I64 => @moon_ast.MI64(0L)
+    F32 => @moon_ast.MF32Bits(0)
+    F64 => @moon_ast.MF64Bits(0L)
     V128 => @moon_ast.V128Bits(0L, 0L)
     other =>
       raise LowerError(

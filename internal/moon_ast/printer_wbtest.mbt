@@ -3,6 +3,7 @@
 /// 決定性・優先順位・最小括弧・負数・i64・Unit・タプル型・エスケープ・
 /// 1 行シグネチャ（生成フォーマット契約）・golden を固定する。
 /// Phase 2a で `let mut` / 代入 / 値返し if / 呼び出し式 / 比較演算子を追加。
+/// Phase 6 で f32/f64 のビット保持リテラル・二項・単項・比較・変換の golden を追加。
 
 ///|
 /// テスト補助: 出力の `target` 行目（0 始まり）を返す。
@@ -1014,5 +1015,263 @@ test "printer: lane results are atomic operands" {
       ),
     ),
     "  @simd.i32x4_replace_lane(if p_0 != 0 { v_0 } else { v_1 }, p_1.reinterpret_as_uint(), 2)",
+  )
+}
+
+///|
+/// Phase 6: f32/f64 定数はビット復元で描画する。NaN payload・-0.0・非正規化数
+/// を失わないよう、浮動小数点の十進リテラルへ変換しない（design §7.3）。
+/// f32 は Legacy `F32Const` と同じ `Float::reinterpret_from_int(<bits>)`、
+/// f64 は Legacy `F64Const` と同じ `(<bits>L).reinterpret_as_double()`。
+test "printer: float literals restore bits (NaN payload and -0.0)" {
+  // +0.0 / 1.0 / -0.0 / qNaN (payload 0x1) の f32 ビット。
+  assert_eq(
+    render_stmt(Let("v_0", Lit(MF32Bits(0)))),
+    "  let v_0 = Float::reinterpret_from_int(0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_1", Lit(MF32Bits(1065353216)))),
+    "  let v_1 = Float::reinterpret_from_int(1065353216)",
+  )
+  assert_eq(
+    render_stmt(Let("v_2", Lit(MF32Bits(-2147483648)))),
+    "  let v_2 = Float::reinterpret_from_int(-2147483648)",
+  )
+  assert_eq(
+    render_stmt(Let("v_3", Lit(MF32Bits(2143289345)))),
+    "  let v_3 = Float::reinterpret_from_int(2143289345)",
+  )
+  // +0.0 / -0.0 / qNaN (payload 0x1) の f64 ビット。
+  assert_eq(
+    render_stmt(Let("v_4", Lit(MF64Bits(0L)))),
+    "  let v_4 = (0L).reinterpret_as_double()",
+  )
+  assert_eq(
+    render_stmt(Let("v_5", Lit(MF64Bits(-9223372036854775808L)))),
+    "  let v_5 = (-9223372036854775808L).reinterpret_as_double()",
+  )
+  assert_eq(
+    render_stmt(Let("v_6", Lit(MF64Bits(9221120237041090561L)))),
+    "  let v_6 = (9221120237041090561L).reinterpret_as_double()",
+  )
+  // 定数は 2 回描画しても同一（決定性）。
+  let lit = Lit(MF64Bits(4607182418800017408L))
+  assert_eq(render_expr(lit), render_expr(lit))
+}
+
+///|
+/// Phase 6: f32/f64 の二項算術は Legacy と同じ中置式・rt ヘルパ呼び出しで描画する。
+test "printer: float binary arithmetic and rt helpers" {
+  let a : MExpr = Var("p_0")
+  let b : MExpr = Var("p_1")
+  assert_eq(render_expr(Bin(F32Add, a, b)), "  (p_0 + p_1)")
+  assert_eq(render_expr(Bin(F32Sub, a, b)), "  (p_0 - p_1)")
+  assert_eq(render_expr(Bin(F32Mul, a, b)), "  (p_0 * p_1)")
+  assert_eq(render_expr(Bin(F32Div, a, b)), "  (p_0 / p_1)")
+  assert_eq(render_expr(Bin(F64Add, a, b)), "  (p_0 + p_1)")
+  assert_eq(render_expr(Bin(F64Sub, a, b)), "  (p_0 - p_1)")
+  assert_eq(render_expr(Bin(F64Mul, a, b)), "  (p_0 * p_1)")
+  assert_eq(render_expr(Bin(F64Div, a, b)), "  (p_0 / p_1)")
+  // min/max/copysign は wasm の NaN・符号付きゼロ規則を持つ rt ヘルパ。
+  assert_eq(render_expr(Bin(F32Min, a, b)), "  @rt.f32_min(p_0, p_1)")
+  assert_eq(render_expr(Bin(F32Max, a, b)), "  @rt.f32_max(p_0, p_1)")
+  assert_eq(render_expr(Bin(F32Copysign, a, b)), "  @rt.f32_copysign(p_0, p_1)")
+  assert_eq(render_expr(Bin(F64Min, a, b)), "  @rt.f64_min(p_0, p_1)")
+  assert_eq(render_expr(Bin(F64Max, a, b)), "  @rt.f64_max(p_0, p_1)")
+  assert_eq(render_expr(Bin(F64Copysign, a, b)), "  @rt.f64_copysign(p_0, p_1)")
+}
+
+///|
+/// Phase 6: float 二項式の優先順位・最小括弧は整数と同じ表に従う。
+test "printer: float binary precedence and parentheses" {
+  let a : MExpr = Var("p_0")
+  let b : MExpr = Var("p_1")
+  let c : MExpr = Var("p_2")
+  assert_eq(
+    render_expr(Bin(F32Mul, Bin(F32Add, a, b), c)),
+    "  ((p_0 + p_1) * p_2)",
+  )
+  assert_eq(
+    render_expr(Bin(F32Sub, a, Bin(F32Add, b, c))),
+    "  (p_0 - (p_1 + p_2))",
+  )
+  assert_eq(
+    render_expr(Bin(F64Add, a, Bin(F64Add, b, c))),
+    "  (p_0 + (p_1 + p_2))",
+  )
+  // 定数は原子式としてそのままオペランドに置ける。
+  assert_eq(
+    render_expr(Bin(F32Mul, Lit(MF32Bits(1065353216)), a)),
+    "  (Float::reinterpret_from_int(1065353216) * p_0)",
+  )
+  // rt ヘルパ呼び出しは原子式（外側の括弧を付けない）。
+  assert_eq(
+    render_expr(Bin(F32Mul, Bin(F32Min, a, b), c)),
+    "  (@rt.f32_min(p_0, p_1) * p_2)",
+  )
+}
+
+///|
+/// Phase 6: f32/f64 の単項算術。ceil/floor/trunc は f32 だけ f64 経由
+/// （Legacy と同じ）。sqrt は受容式を括弧で包んでメソッド連鎖にする。
+test "printer: float unary arithmetic matches the legacy forms" {
+  let a : MExpr = Var("p_0")
+  assert_eq(render_expr(Un(F32Abs, a)), "  @rt.f32_abs(p_0)")
+  assert_eq(render_expr(Un(F32Neg, a)), "  @rt.f32_neg(p_0)")
+  assert_eq(render_expr(Un(F32Nearest, a)), "  @rt.f32_nearest(p_0)")
+  assert_eq(
+    render_expr(Un(F32Ceil, a)),
+    "  Float::from_double(@rt.f64_ceil(p_0.to_double()))",
+  )
+  assert_eq(
+    render_expr(Un(F32Floor, a)),
+    "  Float::from_double(@rt.f64_floor(p_0.to_double()))",
+  )
+  assert_eq(
+    render_expr(Un(F32Trunc, a)),
+    "  Float::from_double(@rt.f64_trunc(p_0.to_double()))",
+  )
+  assert_eq(render_expr(Un(F32Sqrt, a)), "  p_0.sqrt()")
+  assert_eq(render_expr(Un(F64Abs, a)), "  @rt.f64_abs(p_0)")
+  assert_eq(render_expr(Un(F64Neg, a)), "  @rt.f64_neg(p_0)")
+  assert_eq(render_expr(Un(F64Nearest, a)), "  @rt.f64_nearest(p_0)")
+  assert_eq(render_expr(Un(F64Ceil, a)), "  @rt.f64_ceil(p_0)")
+  assert_eq(render_expr(Un(F64Floor, a)), "  @rt.f64_floor(p_0)")
+  assert_eq(render_expr(Un(F64Trunc, a)), "  @rt.f64_trunc(p_0)")
+  assert_eq(render_expr(Un(F64Sqrt, a)), "  p_0.sqrt()")
+  // 複合式のレシーバは括弧で包む（`(p_0 + p_1).sqrt()`）。
+  assert_eq(
+    render_expr(Un(F32Sqrt, Bin(F32Add, a, Var("p_1")))),
+    "  (p_0 + p_1).sqrt()",
+  )
+  assert_eq(
+    render_expr(Un(F64Ceil, Bin(F64Mul, a, Var("p_1")))),
+    "  @rt.f64_ceil((p_0 * p_1))",
+  )
+}
+
+///|
+/// Phase 6: 整数→float 変換（ties-to-even）と float→整数 trunc（trap は rt）。
+/// Legacy と同じヘルパ名・メソッド名を使う。
+test "printer: float conversions and trunc" {
+  let a : MExpr = Var("p_0")
+  assert_eq(render_expr(Un(F32ConvertI32S, a)), "  Float::from_int(p_0)")
+  assert_eq(render_expr(Un(F32ConvertI32U, a)), "  @rt.f32_convert_i32_u(p_0)")
+  assert_eq(render_expr(Un(F32ConvertI64S, a)), "  @rt.f32_convert_i64_s(p_0)")
+  assert_eq(render_expr(Un(F32ConvertI64U, a)), "  @rt.f32_convert_i64_u(p_0)")
+  assert_eq(render_expr(Un(F64ConvertI32S, a)), "  p_0.to_double()")
+  assert_eq(render_expr(Un(F64ConvertI32U, a)), "  @rt.f64_convert_i32_u(p_0)")
+  assert_eq(render_expr(Un(F64ConvertI64S, a)), "  p_0.to_double()")
+  assert_eq(render_expr(Un(F64ConvertI64U, a)), "  @rt.f64_convert_i64_u(p_0)")
+  assert_eq(
+    render_expr(Un(I32TruncF32S, a)),
+    "  @rt.i32_trunc_f64_s(p_0.to_double())",
+  )
+  assert_eq(
+    render_expr(Un(I32TruncF32U, a)),
+    "  @rt.i32_trunc_f64_u(p_0.to_double())",
+  )
+  assert_eq(render_expr(Un(I32TruncF64S, a)), "  @rt.i32_trunc_f64_s(p_0)")
+  assert_eq(render_expr(Un(I32TruncF64U, a)), "  @rt.i32_trunc_f64_u(p_0)")
+  assert_eq(
+    render_expr(Un(I64TruncF32S, a)),
+    "  @rt.i64_trunc_f64_s(p_0.to_double())",
+  )
+  assert_eq(
+    render_expr(Un(I64TruncF32U, a)),
+    "  @rt.i64_trunc_f64_u(p_0.to_double())",
+  )
+  assert_eq(render_expr(Un(I64TruncF64S, a)), "  @rt.i64_trunc_f64_s(p_0)")
+  assert_eq(render_expr(Un(I64TruncF64U, a)), "  @rt.i64_trunc_f64_u(p_0)")
+  // promote/demote と reinterpret（幅不変のビット再解釈）。
+  assert_eq(render_expr(Un(F32DemoteF64, a)), "  Float::from_double(p_0)")
+  assert_eq(render_expr(Un(F64PromoteF32, a)), "  p_0.to_double()")
+  assert_eq(render_expr(Un(I32ReinterpretF32, a)), "  p_0.reinterpret_as_int()")
+  assert_eq(
+    render_expr(Un(I64ReinterpretF64, a)),
+    "  p_0.reinterpret_as_int64()",
+  )
+  assert_eq(
+    render_expr(Un(F32ReinterpretI32, a)),
+    "  Float::reinterpret_from_int(p_0)",
+  )
+  assert_eq(
+    render_expr(Un(F64ReinterpretI64, a)),
+    "  p_0.reinterpret_as_double()",
+  )
+  // 複合式のレシーバ。
+  assert_eq(
+    render_expr(Un(I32ReinterpretF32, Un(F64PromoteF32, a))),
+    "  p_0.to_double().reinterpret_as_int()",
+  )
+}
+
+///|
+/// Phase 6: float 比較は IEEE 準拠の中置式（Bool）。i32 0/1 化は lower が
+/// `@rt.b2i(...)` で行う（Legacy と同じ経路）。
+test "printer: float comparisons and b2i wrapping" {
+  let a : MExpr = Var("p_0")
+  let b : MExpr = Var("p_1")
+  assert_eq(render_expr(Cmp(F32Eq, a, b)), "  p_0 == p_1")
+  assert_eq(render_expr(Cmp(F32Ne, a, b)), "  p_0 != p_1")
+  assert_eq(render_expr(Cmp(F32Lt, a, b)), "  p_0 < p_1")
+  assert_eq(render_expr(Cmp(F32Gt, a, b)), "  p_0 > p_1")
+  assert_eq(render_expr(Cmp(F32Le, a, b)), "  p_0 <= p_1")
+  assert_eq(render_expr(Cmp(F32Ge, a, b)), "  p_0 >= p_1")
+  assert_eq(render_expr(Cmp(F64Eq, a, b)), "  p_0 == p_1")
+  assert_eq(render_expr(Cmp(F64Ne, a, b)), "  p_0 != p_1")
+  assert_eq(render_expr(Cmp(F64Lt, a, b)), "  p_0 < p_1")
+  assert_eq(render_expr(Cmp(F64Gt, a, b)), "  p_0 > p_1")
+  assert_eq(render_expr(Cmp(F64Le, a, b)), "  p_0 <= p_1")
+  assert_eq(render_expr(Cmp(F64Ge, a, b)), "  p_0 >= p_1")
+  assert_eq(
+    render_expr(Call(Var("@rt.b2i"), [Cmp(F32Lt, a, b)])),
+    "  @rt.b2i(p_0 < p_1)",
+  )
+  // 比較オペランドの二項式は保守的に括弧で包む（整数比較と同じ）。
+  assert_eq(
+    render_expr(Cmp(F64Lt, Bin(F64Add, a, b), Var("p_2"))),
+    "  (p_0 + p_1) < p_2",
+  )
+}
+
+///|
+/// Phase 6: float 関数全体の golden。シグネチャは Legacy と同一の
+/// `pub fn f_0(rt : @rt.Runtime, p_0 : Float, ...)` 形式を保つ。
+test "printer: float function golden" {
+  let add : MFunc = {
+    doc: ["// wasm func #0: add"],
+    name: "f_0",
+    params: [("p_0", Float), ("p_1", Float)],
+    result: Float,
+    body: [
+      Let("v_2", Bin(F32Add, Var("p_0"), Var("p_1"))),
+      Return(Some(Var("v_2"))),
+    ],
+  }
+  assert_eq(
+    print_func(add),
+    "// wasm func #0: add\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Float, p_1 : Float) -> Float {\n  let v_2 = (p_0 + p_1)\n  return v_2\n}\n",
+  )
+  let mixed : MFunc = {
+    doc: [],
+    name: "f_1",
+    params: [("p_0", Double), ("p_1", Int)],
+    result: Int,
+    body: [
+      Let(
+        "v_2",
+        Call(Var("@rt.b2i"), [
+          Cmp(F64Lt, Var("p_0"), Un(F64ConvertI32S, Var("p_1"))),
+        ]),
+      ),
+      Let("v_3", Un(I32TruncF32S, Un(F32DemoteF64, Var("p_0")))),
+      Let("v_4", Bin(F32Mul, Var("v_3"), Lit(MF32Bits(0)))),
+      Return(Some(Var("v_2"))),
+    ],
+  }
+  assert_eq(
+    print_func(mixed),
+    "///|\npub fn f_1(rt : @rt.Runtime, p_0 : Double, p_1 : Int) -> Int {\n  let v_2 = @rt.b2i(p_0 < p_1.to_double())\n  let v_3 = @rt.i32_trunc_f64_s(Float::from_double(p_0).to_double())\n  let v_4 = (v_3 * Float::reinterpret_from_int(0))\n  return v_2\n}\n",
   )
 }

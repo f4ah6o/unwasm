@@ -21,6 +21,20 @@ pub(all) enum MBinOp {
   ShrS
   ShrU32
   ShrU64
+  F32Add
+  F32Sub
+  F32Mul
+  F32Div
+  F32Min
+  F32Max
+  F32Copysign
+  F64Add
+  F64Sub
+  F64Mul
+  F64Div
+  F64Min
+  F64Max
+  F64Copysign
   V128Xor
 }
 
@@ -51,6 +65,18 @@ pub(all) enum MCmpOp {
   I64LeU
   I64GeS
   I64GeU
+  F32Eq
+  F32Ne
+  F32Lt
+  F32Gt
+  F32Le
+  F32Ge
+  F64Eq
+  F64Ne
+  F64Lt
+  F64Gt
+  F64Le
+  F64Ge
 }
 
 pub(all) enum MExpr {
@@ -105,6 +131,8 @@ pub(all) enum MLit {
   MI64(Int64)
   MStr(String)
   MUnit
+  MF32Bits(Int32)
+  MF64Bits(Int64)
   V128Bits(Int64, Int64)
 }
 
@@ -149,6 +177,42 @@ pub(all) enum MUnOp {
   I64Extend32S
   I64ExtendI32S
   I64ExtendI32U
+  F32Abs
+  F32Neg
+  F32Ceil
+  F32Floor
+  F32Trunc
+  F32Nearest
+  F32Sqrt
+  F64Abs
+  F64Neg
+  F64Ceil
+  F64Floor
+  F64Trunc
+  F64Nearest
+  F64Sqrt
+  F32ConvertI32S
+  F32ConvertI32U
+  F32ConvertI64S
+  F32ConvertI64U
+  F64ConvertI32S
+  F64ConvertI32U
+  F64ConvertI64S
+  F64ConvertI64U
+  I32TruncF32S
+  I32TruncF32U
+  I32TruncF64S
+  I32TruncF64U
+  I64TruncF32S
+  I64TruncF32U
+  I64TruncF64S
+  I64TruncF64U
+  F32DemoteF64
+  F64PromoteF32
+  I32ReinterpretF32
+  I64ReinterpretF64
+  F32ReinterpretI32
+  F64ReinterpretI64
 }
 
 // Type aliases

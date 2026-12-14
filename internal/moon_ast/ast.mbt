@@ -29,13 +29,19 @@ pub(all) enum MType {
 /// - `MStr` は診断文字列（`abort` のメッセージ等）専用。演算コードを文字列で
 ///   合成する用途には使わない。
 /// - `MUnit` は `()`。
-/// 浮動小数点のビット保持リテラル（`F32Bits`/`F64Bits`）は Phase 4 で追加する
-/// （design §7.3。十進小数へ変換してビットを失わないこと）。
+/// - `MF32Bits` / `MF64Bits` は浮動小数点定数を **ビット** で保持する
+///   （Phase 6。design §7.3）。描画は `Float::reinterpret_from_int(<bits>)` /
+///   `(<bits>L).reinterpret_as_double()` のビット復元で行い、十進小数へ変換
+///   しない（NaN payload・-0.0 を失わない）。`<bits>` は整数リテラルであり、
+///   浮動小数点値の十進表記ではない。
 pub(all) enum MLit {
   MI32(Int32)
   MI64(Int64)
   MStr(String)
   MUnit
+  // wasm `f32.const` / `f64.const`。Int32/Int64 のビット列をそのまま保持する。
+  MF32Bits(Int32)
+  MF64Bits(Int64)
   // wasm `v128.const` の 16 バイトを、リトルエンディアンの 2 個の 64bit
   // ワード `(lo, hi)` でビット保持する。描画は `@simd.i32x4_const` の
   // 4 個の UInt32 lane へ分解する（16B をそのまま保持し、NaN payload 等も
@@ -58,6 +64,15 @@ pub(all) enum MLit {
 /// 幅付きノードである。論理右シフトは「符号なし整数への再解釈 + シフト +
 /// 再解釈」が必要で、MoonBit の `>>` 1 演算子では表せないため、i32/i64 で
 /// 描画形が異なることを variant 名で明示する（下位ビットのマスクも含む）。
+///
+/// Phase 6 で float の二項命令を追加した。整数の `Add`/`Mul` 等は整数専用で
+/// あり流用しない（型の取り違えを variant 名で防ぐ）。f32/f64 は MoonBit の
+/// `Float`/`Double` で同じ中置演算子を使うが、lower の 1 対 1 対応と
+/// 診断のために幅付き variant を持つ:
+/// - `F32Add`/`F64Add` 等は Legacy `emit_bin` と同じ外側括弧付きの中置式
+///   `(a + b)`（Legacy との式文字列一致のため。整数の最小括弧規則とは異なる）
+/// - `F32Min`/`F32Max`/`F32Copysign` 等は `@rt.f32_*` 呼び出し（NaN・符号
+///   付きゼロの wasm 意味論を持つヘルパ）
 pub(all) enum MBinOp {
   Add
   Mul
@@ -72,6 +87,22 @@ pub(all) enum MBinOp {
   ShrS
   ShrU32
   ShrU64
+  // Phase 6: f32 の二項演算
+  F32Add
+  F32Sub
+  F32Mul
+  F32Div
+  F32Min
+  F32Max
+  F32Copysign
+  // Phase 6: f64 の二項演算
+  F64Add
+  F64Sub
+  F64Mul
+  F64Div
+  F64Min
+  F64Max
+  F64Copysign
   // v128 のビット XOR。MoonBit に v128 の中置演算子は無いため、Printer は
   // `@simd.v128_xor(l, r)` の関数呼び出しとして描画する（bin_body_str で
   // 個別に描画し、`bin_str` は使わない）。
@@ -87,6 +118,18 @@ pub(all) enum MBinOp {
 /// - `Wrap`/`ExtendI32S` は `to_int()` / `to_int64()`、`ExtendI32U` は
 ///   `reinterpret_as_uint().to_uint64().reinterpret_as_int64()` の連鎖
 ///   （Legacy の `I32WrapI64` / `I64ExtendI32S` / `I64ExtendI32U` と同じ）。
+///
+/// Phase 6 の float 命令も Legacy `emitter_func.mbt` の各 arm と同じ式形で
+/// 描画する（設計 §7.3）:
+/// - abs/neg/nearest は `@rt.f32_*` / `@rt.f64_*`（ビット演算・ties-to-even）
+/// - ceil/floor/trunc は f32 のみ `Float::from_double(@rt.f64_*(a.to_double()))`
+///   （f64 は `@rt.f64_*` を直接呼ぶ）。wasm の «整数へ丸める» 意味論を rt が持つ。
+/// - sqrt は `a.sqrt()`、promote/demote は `.to_double()` /
+///   `Float::from_double(...)`、reinterpret はビット復元/再解釈。
+/// - 整数→float の convert は `Float::from_int(a)` / `a.to_double()` /
+///   `@rt.f32_convert_i64_u(a)` 等（u64→f32 の丸めは rt ヘルパ）。
+/// - float→整数の trunc は `@rt.i32_trunc_f64_s(a.to_double())` 等
+///   （NaN・範囲外は rt が明示 trap する。IR の may_trap を保つ）。
 pub(all) enum MUnOp {
   I32Clz
   I32Ctz
@@ -104,6 +147,48 @@ pub(all) enum MUnOp {
   I64Extend32S
   I64ExtendI32S
   I64ExtendI32U
+  // Phase 6: f32 の単項算術
+  F32Abs
+  F32Neg
+  F32Ceil
+  F32Floor
+  F32Trunc
+  F32Nearest
+  F32Sqrt
+  // Phase 6: f64 の単項算術
+  F64Abs
+  F64Neg
+  F64Ceil
+  F64Floor
+  F64Trunc
+  F64Nearest
+  F64Sqrt
+  // Phase 6: 整数 → float 変換（丸めは ties-to-even）
+  F32ConvertI32S
+  F32ConvertI32U
+  F32ConvertI64S
+  F32ConvertI64U
+  F64ConvertI32S
+  F64ConvertI32U
+  F64ConvertI64S
+  F64ConvertI64U
+  // Phase 6: float → 整数の trunc 変換（NaN・範囲外は trap）
+  I32TruncF32S
+  I32TruncF32U
+  I32TruncF64S
+  I32TruncF64U
+  I64TruncF32S
+  I64TruncF32U
+  I64TruncF64S
+  I64TruncF64U
+  // Phase 6: 幅変換（demote/promote）
+  F32DemoteF64
+  F64PromoteF32
+  // Phase 6: ビット再解釈（幅不変）
+  I32ReinterpretF32
+  I64ReinterpretF64
+  F32ReinterpretI32
+  F64ReinterpretI64
 }
 
 ///|
@@ -113,6 +198,11 @@ pub(all) enum MUnOp {
 /// variant 名は SSI の `CmpOp` と一致させ、幅と符号の区別を variant 名で持つ
 /// （unsigned 比較の描画が `reinterpret_as_uint()` / `reinterpret_as_uint64()`
 /// で異なるため、Printer は variant 名から幅を決める）。
+///
+/// Phase 6 で float 比較（eq/ne/lt/gt/le/ge）を追加した。MoonBit の
+/// `Float`/`Double` の比較は IEEE 754 準拠（NaN との eq/lt/... は false、
+/// ne は true）なので、Legacy と同じ `a < b` 形で描画し、i32 化は lower が
+/// `@rt.b2i(...)` で行う。
 pub(all) enum MCmpOp {
   I32Eq
   I32Ne
@@ -134,6 +224,20 @@ pub(all) enum MCmpOp {
   I64LeU
   I64GeS
   I64GeU
+  // Phase 6: f32 比較
+  F32Eq
+  F32Ne
+  F32Lt
+  F32Gt
+  F32Le
+  F32Ge
+  // Phase 6: f64 比較
+  F64Eq
+  F64Ne
+  F64Lt
+  F64Gt
+  F64Le
+  F64Ge
 }
 
 ///|
@@ -311,6 +415,13 @@ fn lit_str(lit : MLit) -> String {
     MI64(v) => v.to_string() + "L"
     MStr(s) => "\"" + escape_str(s) + "\""
     MUnit => "()"
+    // 浮動小数点定数はビット復元で描画する（design §7.3）。
+    // - f32: Legacy `F32Const` と同じ `Float::reinterpret_from_int(<bits>)`
+    // - f64: Legacy `F64Const` と同じ `(<bits>L).reinterpret_as_double()`
+    // `<bits>` は整数リテラル（10 進表記）であり、浮動小数点の十進表記では
+    // ない。NaN payload・-0.0・非正規化数もそのまま復元される。
+    MF32Bits(bits) => "Float::reinterpret_from_int(" + bits.to_string() + ")"
+    MF64Bits(bits) => "(" + bits.to_string() + "L).reinterpret_as_double()"
     V128Bits(lo, hi) => v128_lit_str(lo, hi)
   }
 }
@@ -360,15 +471,19 @@ fn v128_lit_str(lo : Int64, hi : Int64) -> String {
 /// 混在式を作る場合は、ここで保守的に括弧を付ける。
 fn bin_prec(op : MBinOp) -> Int32 {
   match op {
-    Mul | Div | Rem => 6
-    Add | Sub => 5
+    // float の加減乗除は bin_body_str が Legacy と同じ外側括弧を常に付ける
+    // ため、この優先順位は実際には使われない（網羅性のため保持）。
+    Mul | Div | Rem | F32Mul | F32Div | F64Mul | F64Div => 6
+    Add | Sub | F32Add | F32Sub | F64Add | F64Sub => 5
     Shl | ShrS | ShrU32 | ShrU64 => 4
     And => 3
     Xor => 2
     Or => 1
     Ne => 0
-    // V128Xor は bin_body_str で呼び出し形として描画する（この表は通らない）。
-    V128Xor => abort("moon_ast: V128Xor has no infix form (use the call form)")
+    // V128Xor / float の min・max・copysign は bin_body_str で呼び出し形として
+    // 描画する（この表は通らない）。
+    V128Xor | F32Min | F32Max | F32Copysign | F64Min | F64Max | F64Copysign =>
+      abort("moon_ast: this binary op has no infix form (use the call form)")
   }
 }
 
@@ -398,7 +513,12 @@ fn bin_str(op : MBinOp) -> String {
     ShrU32 => ">>"
     ShrU64 => ">>"
     Ne => "!="
-    V128Xor => abort("moon_ast: V128Xor has no infix form (use the call form)")
+    F32Add | F64Add => "+"
+    F32Sub | F64Sub => "-"
+    F32Mul | F64Mul => "*"
+    F32Div | F64Div => "/"
+    V128Xor | F32Min | F32Max | F32Copysign | F64Min | F64Max | F64Copysign =>
+      abort("moon_ast: this binary op has no infix form (use the call form)")
   }
 }
 
@@ -434,12 +554,12 @@ fn cmp_operand_str(e : MExpr) -> String {
 /// 比較記号（Eq/Ne/Lt/Gt/Le/Ge）。符号なし比較の描画でも使う。
 fn cmp_sym(op : MCmpOp) -> String {
   match op {
-    I32Eq | I64Eq => "=="
-    I32Ne | I64Ne => "!="
-    I32LtS | I32LtU | I64LtS | I64LtU => "<"
-    I32GtS | I32GtU | I64GtS | I64GtU => ">"
-    I32LeS | I32LeU | I64LeS | I64LeU => "<="
-    I32GeS | I32GeU | I64GeS | I64GeU => ">="
+    I32Eq | I64Eq | F32Eq | F64Eq => "=="
+    I32Ne | I64Ne | F32Ne | F64Ne => "!="
+    I32LtS | I32LtU | I64LtS | I64LtU | F32Lt | F64Lt => "<"
+    I32GtS | I32GtU | I64GtS | I64GtU | F32Gt | F64Gt => ">"
+    I32LeS | I32LeU | I64LeS | I64LeU | F32Le | F64Le => "<="
+    I32GeS | I32GeU | I64GeS | I64GeU | F32Ge | F64Ge => ">="
   }
 }
 
@@ -533,6 +653,92 @@ fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
         ".reinterpret_as_uint().to_uint64().reinterpret_as_int64()",
         PREC_ATOM,
       )
+    // Phase 6: f32 単項算術（Legacy の各 arm と同じ式形）。
+    F32Abs => ("@rt.f32_abs(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32Neg => ("@rt.f32_neg(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32Ceil =>
+      (
+        "Float::from_double(@rt.f64_ceil(" +
+        recv_str(operand) +
+        ".to_double()))",
+        PREC_ATOM,
+      )
+    F32Floor =>
+      (
+        "Float::from_double(@rt.f64_floor(" +
+        recv_str(operand) +
+        ".to_double()))",
+        PREC_ATOM,
+      )
+    F32Trunc =>
+      (
+        "Float::from_double(@rt.f64_trunc(" +
+        recv_str(operand) +
+        ".to_double()))",
+        PREC_ATOM,
+      )
+    F32Nearest =>
+      ("@rt.f32_nearest(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32Sqrt => (recv_str(operand) + ".sqrt()", PREC_ATOM)
+    // Phase 6: f64 単項算術。
+    F64Abs => ("@rt.f64_abs(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Neg => ("@rt.f64_neg(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Ceil => ("@rt.f64_ceil(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Floor =>
+      ("@rt.f64_floor(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Trunc =>
+      ("@rt.f64_trunc(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Nearest =>
+      ("@rt.f64_nearest(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64Sqrt => (recv_str(operand) + ".sqrt()", PREC_ATOM)
+    // Phase 6: 整数 → float 変換。Legacy と同じヘルパ/メソッドを選ぶ。
+    F32ConvertI32S =>
+      ("Float::from_int(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32ConvertI32U =>
+      ("@rt.f32_convert_i32_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32ConvertI64S =>
+      ("@rt.f32_convert_i64_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F32ConvertI64U =>
+      ("@rt.f32_convert_i64_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64ConvertI32S => (recv_str(operand) + ".to_double()", PREC_ATOM)
+    F64ConvertI32U =>
+      ("@rt.f64_convert_i32_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64ConvertI64S => (recv_str(operand) + ".to_double()", PREC_ATOM)
+    F64ConvertI64U =>
+      ("@rt.f64_convert_i64_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    // Phase 6: float → 整数の trunc。f32 は f64 経由（Legacy と同じ）。
+    I32TruncF32S =>
+      ("@rt.i32_trunc_f64_s(" + recv_str(operand) + ".to_double())", PREC_ATOM)
+    I32TruncF32U =>
+      ("@rt.i32_trunc_f64_u(" + recv_str(operand) + ".to_double())", PREC_ATOM)
+    I32TruncF64S =>
+      ("@rt.i32_trunc_f64_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I32TruncF64U =>
+      ("@rt.i32_trunc_f64_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64TruncF32S =>
+      ("@rt.i64_trunc_f64_s(" + recv_str(operand) + ".to_double())", PREC_ATOM)
+    I64TruncF32U =>
+      ("@rt.i64_trunc_f64_u(" + recv_str(operand) + ".to_double())", PREC_ATOM)
+    I64TruncF64S =>
+      ("@rt.i64_trunc_f64_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64TruncF64U =>
+      ("@rt.i64_trunc_f64_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    // Phase 6: 幅変換。
+    F32DemoteF64 =>
+      ("Float::from_double(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    F64PromoteF32 => (recv_str(operand) + ".to_double()", PREC_ATOM)
+    // Phase 6: ビット再解釈。
+    I32ReinterpretF32 =>
+      (recv_str(operand) + ".reinterpret_as_int()", PREC_ATOM)
+    I64ReinterpretF64 =>
+      (recv_str(operand) + ".reinterpret_as_int64()", PREC_ATOM)
+    F32ReinterpretI32 =>
+      (
+        "Float::reinterpret_from_int(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
+    F64ReinterpretI64 =>
+      (recv_str(operand) + ".reinterpret_as_double()", PREC_ATOM)
   }
 }
 
@@ -569,6 +775,78 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
         ".reinterpret_as_uint64() >> (" +
         recv_str(rhs) +
         ".to_int() & 63)).reinterpret_as_int64()",
+        PREC_ATOM,
+      )
+    // Phase 6: float の加減乗除は Legacy `emit_bin` の生成形
+    // `(\{a} + \{b})` と**同じ外側括弧**を付けて描画する。Legacy はすべての
+    // 二項式を明示的に括弧で包み、その文字列を後続式へインライン展開する
+    // ため、入れ子でも `((a + b) * c)` と一致する。整数二項の最小括弧規則
+    // とは意図的に変えている（Legacy との式文字列一致を優先）。
+    F32Add | F32Sub | F32Mul | F32Div | F64Add | F64Sub | F64Mul | F64Div =>
+      (
+        "(" +
+        expr_str(lhs, 0, false) +
+        " " +
+        bin_str(op) +
+        " " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    // Phase 6: float の min/max/copysign は wasm の NaN・符号付きゼロ規則を
+    // 持つ rt ヘルパ呼び出しとして描画する（Legacy と同じ形）。
+    F32Min =>
+      (
+        "@rt.f32_min(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    F32Max =>
+      (
+        "@rt.f32_max(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    F32Copysign =>
+      (
+        "@rt.f32_copysign(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    F64Min =>
+      (
+        "@rt.f64_min(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    F64Max =>
+      (
+        "@rt.f64_max(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    F64Copysign =>
+      (
+        "@rt.f64_copysign(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
         PREC_ATOM,
       )
     _ => {
