@@ -1327,7 +1327,7 @@ fn can_elide_mem_bce(
 
 ///|
 fn can_elide_i32_div_s(a : I32Fact, b : I32Fact) -> Bool {
-  b.non_zero && (a.smin > -2147483648L || b.smin > -1L || b.smax < -1L)
+  @div_guard.can_elide(a.smin, b.smin, b.smax, b.non_zero, -2147483648L)
 }
 
 ///|
@@ -1337,7 +1337,13 @@ fn can_elide_i32_div_u(b : I32Fact) -> Bool {
 
 ///|
 fn can_elide_i64_div_s(a : I64Fact, b : I64Fact) -> Bool {
-  b.non_zero && (a.smin > -9223372036854775808L || b.smin > -1L || b.smax < -1L)
+  @div_guard.can_elide(
+    a.smin,
+    b.smin,
+    b.smax,
+    b.non_zero,
+    -9223372036854775808L,
+  )
 }
 
 ///|

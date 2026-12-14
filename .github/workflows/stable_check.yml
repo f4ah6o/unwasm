@@ -52,6 +52,22 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $moonBin
 
+      - name: Prove optimization guards
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          result=$(moon prove 2>&1) || { echo "$result"; exit 1; }
+          echo "$result"
+          # Ratchet: require at least 12 proved goals (div_guard 1 + lemmas 11).
+          # Increase this threshold when new proofs are added; never lower it.
+          # Use the final summary line only ("N goals proved"); package lines would double count.
+          goals=$(grep -oE '[0-9]+ goals? proved' <<< "$result" | tail -1 | grep -oE '^[0-9]+')
+          if [ "${goals:-0}" -lt 12 ]; then
+            echo "error: expected at least 12 proved goals, got ${goals:-0}"
+            exit 1
+          fi
+
       - name: moon version
         run: |
           moon version --all

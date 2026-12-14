@@ -1,0 +1,33 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/internal/lemmas"
+
+// Values
+pub fn copy_laws(Int64, Int64, Int64, Int64, Int64) -> Bool
+
+pub fn copy_prefix(Int64, Int64, Int64, Int64) -> Int64
+
+pub fn count_end(Int64) -> Int64
+
+pub fn count_step(Int64, Int64, Bool, Bool) -> Int64
+
+pub fn exit_byte(Int64, Int64, Int32, Int32, Int32) -> Bool
+
+pub fn high_bit(UInt64, UInt64, Bool, Bool, Bool) -> Bool
+
+pub fn r02_signed(Int64) -> Int64
+
+pub fn r02_unsigned(Int64) -> Int64
+
+pub fn step(Int32, Int32, Int32, Int64, Int64, Int64, Int64) -> Bool
+
+pub fn wrap(Int64) -> Int64
+
+pub fn xor_bit(Bool, Bool) -> Bool
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
