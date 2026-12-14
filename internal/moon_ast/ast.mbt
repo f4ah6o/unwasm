@@ -281,13 +281,17 @@ pub(all) struct MMemArg {
 }
 
 ///|
-/// 基本 load 14 命令の形状（Phase 7-memory-1）。結果型と sub-width の
-/// 符号拡張を variant 名で持つ（メソッド名の文字列合成はしない）。
+/// 基本 load 15 命令の形状（Phase 7-memory-1 の 14 + SIMD S3a の 1）。
+/// 結果型と sub-width の符号拡張を variant 名で持つ（メソッド名の文字列合成は
+/// しない）。
 ///
 /// - `I32` / `I64` / `F32` / `F64`: フル幅 load。結果は `Int` / `Int64` /
 ///   `Float` / `Double`。
 /// - `I32S8` 等: `i32.load8_s` / `i32.load16_u` 等。結果は `Int`。
 /// - `I64S8` 等: `i64.load8_s` / `i64.load32_u` 等。結果は `Int64`。
+/// - `V128`（SIMD S3a）: `v128.load`。結果は `V128`、アクセス幅は 16B。
+///   Printer は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(...))` として
+///   描画する（境界検査は 16B 幅込みで rt の `Memory::check_v128` が行う）。
 pub(all) enum MMemLoadKind {
   I32
   I64
@@ -303,17 +307,22 @@ pub(all) enum MMemLoadKind {
   I64U16
   I64S32
   I64U32
+  V128
 }
 
 ///|
-/// 基本 store 9 命令の形状（Phase 7-memory-1）。値の型と書き込み幅を
-/// variant 名で持つ。
+/// 基本 store 10 命令の形状（Phase 7-memory-1 の 9 + SIMD S3a の 1）。
+/// 値の型と書き込み幅を variant 名で持つ。
 ///
 /// - `I32` / `I64` / `F32` / `F64`: フル幅 store。
 /// - `I32_8` / `I32_16`: `i32.store8` / `i32.store16`。値は `Int`。
 /// - `I64_8` / `I64_16` / `I64_32`: `i64.store8` / `i64.store16` /
 ///   `i64.store32`。値は `Int64` で、Printer が Legacy と同じ
 ///   `.to_int()`（下位 32bit の truncate）を付ける。
+/// - `V128`（SIMD S3a）: `v128.store`。値は `V128`、書き込み幅は 16B。
+///   Printer は
+///   `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)` として
+///   描画する（境界検査は 16B 幅込みで rt の `Memory::check_v128` が行う）。
 pub(all) enum MMemStoreKind {
   I32
   I64
@@ -324,6 +333,7 @@ pub(all) enum MMemStoreKind {
   I64_8
   I64_16
   I64_32
+  V128
 }
 
 ///|
@@ -1060,6 +1070,12 @@ fn mem_load_method(kind : MMemLoadKind) -> String {
     I64U16 => "load_i64_16_u"
     I64S32 => "load_i64_32_s"
     I64U32 => "load_i64_32_u"
+    // v128.load は `Memory::load_*` ではなく `@simd.v128_load` の生成形を
+    // 持つ（`mem_v128_load_str`）。ここに来るのは Printer の内部不整合。
+    V128 =>
+      abort(
+        "moon_ast: v128.load must be rendered as @simd.v128_load, not a rt.mem method",
+      )
   }
 }
 
@@ -1077,6 +1093,12 @@ fn mem_store_method(kind : MMemStoreKind) -> String {
     I64_8 => "store_8"
     I64_16 => "store_16"
     I64_32 => "store_i32"
+    // v128.store は `Memory::store_*` ではなく `@simd.v128_store` の生成形を
+    // 持つ（`mem_v128_store_str`）。ここに来るのは Printer の内部不整合。
+    V128 =>
+      abort(
+        "moon_ast: v128.store must be rendered as @simd.v128_store, not a rt.mem method",
+      )
   }
 }
 
@@ -1103,6 +1125,39 @@ fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
     I64_8 | I64_16 | I64_32 => s + ".to_int()"
     _ => s
   }
+}
+
+///|
+/// SIMD S3a: `v128.load` の生成形（確定）。
+///
+/// `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+///
+/// - 実アクセスは `@simd.v128_load`（`FixedArray[Byte]` + `Int32` offset）。
+/// - `Memory::check_v128(addr : Int) -> Int32` は 16B 幅込みの境界検査
+///   （`byte_len - 16` を上限に OOB なら trap）を行い、成功時は実効アドレスを
+///   `Int32` で返す。
+/// - 実効アドレス計算（`mem_addr`）と境界検査は引数評価の左→右で
+///   データ参照より先に行われる（bounds は 16B 幅）。
+fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
+  "@simd.v128_load(rt.mem.data, rt.mem.check_v128(" +
+  mem_addr_str(memarg, addr) +
+  "))"
+}
+
+///|
+/// SIMD S3a: `v128.store` の生成形（確定）。
+///
+/// `@simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
+///
+/// 引数は「データ → 検査済みアドレス → 値」の順に並べる。MoonBit の関数引数は
+/// 左→右評価なので、アドレスの trap が値の評価より先に起きる（Wasm の
+/// operand 評価順: addr → value）。
+fn mem_v128_store_str(memarg : MMemArg, addr : MExpr, value : MExpr) -> String {
+  "@simd.v128_store(rt.mem.data, rt.mem.check_v128(" +
+  mem_addr_str(memarg, addr) +
+  "), " +
+  expr_str(value, 0, false) +
+  ")"
 }
 
 ///|
@@ -1282,19 +1337,33 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。
     // addr は `mem_addr` の第 1 引数、offset は u32 ビットの Int リテラル。
+    // SIMD S3a の `V128` だけは `@simd.v128_load(...)` の確定形へ分岐する。
     MemLoad(kind, memarg, addr) =>
-      "rt.mem." + mem_load_method(kind) + "(" + mem_addr_str(memarg, addr) + ")"
+      match kind {
+        V128 => mem_v128_load_str(memarg, addr)
+        _ =>
+          "rt.mem." +
+          mem_load_method(kind) +
+          "(" +
+          mem_addr_str(memarg, addr) +
+          ")"
+      }
     // Phase 7-memory-1: 基本 store。引数はアドレス → 値の順に並べる
     // （Wasm のスタック順。MoonBit は関数引数を左から評価するため、
-    // アドレス側の trap が値側より先に起きる）。
+    // アドレス側の trap が値側より先に起きる）。SIMD S3a の `V128` は
+    // `@simd.v128_store(...)` の確定形へ分岐する。
     MemStore(kind, memarg, addr, value) =>
-      "rt.mem." +
-      mem_store_method(kind) +
-      "(" +
-      mem_addr_str(memarg, addr) +
-      ", " +
-      mem_store_value_str(kind, value) +
-      ")"
+      match kind {
+        V128 => mem_v128_store_str(memarg, addr, value)
+        _ =>
+          "rt.mem." +
+          mem_store_method(kind) +
+          "(" +
+          mem_addr_str(memarg, addr) +
+          ", " +
+          mem_store_value_str(kind, value) +
+          ")"
+      }
   }
 }
 
