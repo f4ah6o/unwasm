@@ -209,7 +209,7 @@ design §6.4 の 15 項目に一対一対応させ、§6.1 由来の補完 4 項
 | C09 | br_table ターゲット間の型不一致（§6.4-9、§6.1.4） | 二重 block: L0(results=[i32]) と L1(results=[i64]) を作り、内側 term=`BrTable(v_idx, [L1, L0], [v_i64])`。型列が i64 と i32 で不一致 | `E_SSA_BRTABLE_TYPE` | 2 |
 | C10 | If 両枝の結果不一致（§6.4-10、§6.1.3） | ops=`[If(v0, entry=[], R_t(label=L1, results=[i32], term=Yield([v1])), R_e(label=L2, results=[i64], term=Yield([v2])), out=[v3])]` | `E_SSA_IF_ARM` | 2 |
 | C11 | Yield の arity 不一致（§6.4-12、§6.1.5） | Func results=[i32,i32]、body results=[i32,i32]、term=`Yield([v0])` | `E_SSA_YIELD_ARITY` | 1 |
-| C11T | 終端欠落（§6.4-11） | `Region.term` は非オプショナルの型フィールドであり、**型で表現不能**（コンパイル時制約）。Wasm 側の `end` 欠落は既存 `DecodeError`（EOF）で、Builder 終端合成前に必ず終端が付く。**Builder 側のエラーで検査する**（Builder API が領域を閉じずに返す内部不変条件違反として `E_SSA_TERM_MISSING` を防御的に持つ）。代表ケースは C11 | （表現不能。C11 で代表） | — |
+| C11T | 終端欠落（§6.4-11） | `Region.term` は非オプショナルの型フィールドであり、**型で表現不能**（コンパイル時制約）。Wasm 側の `end` 欠落は既存 `DecodeError`（EOF）で、Builder 終端合成前に必ず終端が付く。**Builder 側のエラーで検査する**（Builder API が領域を閉じずに返す内部不変条件違反として `E_SSA_BUILD_TERM_MISSING` を防御的に持つ）。代表ケースは C11 | （表現不能。C11 で代表） | — |
 | C12 | 関数結果 arity 不一致（§6.4-13、§6.1.6） | Func results=[i32]、body term=`Return([v0, v1])`（2 個） | `E_SSA_RET_ARITY` | 1 |
 | C13 | 状態 arity 不一致（§6.4-14、§6.1.14） | **規約 (a) で確定**（design §15-13）。関数本体は状態を持たない。`Block`/`Loop`/`If` の領域で `mutable_locals` に対し状態 params/results を 1 個不足させた IR → `E_SSA_STATE_ARITY`。状態部分の型を mutable_local と違える変種 → `E_SSA_STATE_TYPE` | `E_SSA_STATE_ARITY` / `E_SSA_STATE_TYPE` | 1 |
 | C14 | 効果順序逆転（§6.4-15、§6.2） | control も効果順序の対象（design §6.2）。外側領域の `Block` op の pos より小さい pos の `BrIf` を内側領域に置く（DFS 順で pos 逆転）。Phase 1 の型に構造 op があるため実装可能 | `E_SSA_EFFECT_ORDER` | 1 |

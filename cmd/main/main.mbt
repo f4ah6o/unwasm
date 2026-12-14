@@ -133,6 +133,7 @@ fn main {
   let mut enable_recover = true
   let mut explicit_recover = false
   let mut explicit_legacy_flag = false
+  let mut cli_parse_error = false
   let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::Legacy]
   let mut ssa_strict = false
   let mut dump_ssa_path : String? = None
@@ -210,15 +211,27 @@ fn main {
     } else if a.has_prefix("--") {
       println("error: unknown option \{a}")
       print_usage()
-      @env.exit(1)
+      cli_parse_error = true
+      break
     } else {
       positional.push(a)
     }
     i += 1
   }
 
+  if cli_parse_error {
+    // Legacy の CLI 挙動（exit 0）を維持する。SSA を明示した場合のみ非ゼロ。
+    if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
+      return
+    }
+    @env.exit(1)
+  }
   if !enable_opt && explicit_recover {
     println("error: --recover cannot be combined with --no-opt")
+    // Legacy の CLI 挙動（exit 0）を維持する。
+    if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
+      return
+    }
     @env.exit(1)
   }
   // SSA モードは Legacy 専用フラグ（--no-opt / --no-recover / --recover）と併用しない。
@@ -324,6 +337,10 @@ fn main {
   } catch {
     e => {
       println("error: \{e}")
+      // Legacy は従来どおり exit 0（design §15-3）。SSA を明示した場合のみ非ゼロ。
+      if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
+        return
+      }
       @env.exit(1)
     }
   }

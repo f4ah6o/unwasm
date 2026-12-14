@@ -484,6 +484,10 @@ pub fn transpile_with_ssa(
 - CLI: `--ssa <legacy|off|on>` または `--ssa=<legacy|off|on>`（既定 legacy）、`--ssa-strict`、`--dump-ssa <path>`。strict 時の不適格関数・Verifier 失敗・lower 失敗は非ゼロ終了（従来の「エラー表示して exit 0」を新モードでは行わない）。
 - **フラグ併用**: `--no-opt` / `--no-recover` / `--recover` は Legacy 経路専用であり、
   `--ssa=off|on` と同時に指定した場合は明示エラー（非ゼロ終了）とする。既定の `--ssa=legacy` では従来どおり。
+- **Legacy の CLI 互換**: `--ssa=legacy`（既定）では従来の CLI 挙動を維持する
+  （不明オプションや変換エラーはエラー表示して exit 0、`--recover`+`--no-opt` も exit 0）。
+  `--ssa=off|on` または `--ssa-strict` を明示した場合のみ非ゼロ終了にする。
+  成功時のサマリ行には `ssa_funcs` / `ssa_fallbacks` を加算する（既存フィールドは不変）。
 - **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
   `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
   利用者にはソース非互換）。加算は `.mbti` 差分で確認し、PR 本文に記録する。
