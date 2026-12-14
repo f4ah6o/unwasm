@@ -1,0 +1,57 @@
+# Phase 7 メモリ効果モデル（SSA の読み書き・trap・順序）
+
+- 基準: main `9c63123`（Phase 0-6 + SIMD S0-S2 マージ後）
+- 対象: Phase 7（memory/global/table/call/多値）と SIMD S3（メモリ 22 命令）の共通前提。
+- 承認済み方針: **S3 は Phase 7 全体を待たない**。ただし「実アクセス幅・副作用順序・トラップ条件」と
+  「基本 load/store（i32/i64/f32/f64）+ `v128.load`/`v128.store`」の検証後に着手する。
+
+## 1. 決定
+
+1. **IR**: `Load(LoadKind, MemArg, addr, out)` / `Store(StoreKind, MemArg, addr, val)` を基本とし、
+   lane 系は `LoadLane`/`StoreLane`。`MemArg { align : Int32; offset : Int32 }` は `internal/ssa` に定義し、
+   root の `ast.MemArg` から変換する。**memory 0 のみ**（multi-memory/memory64 は対象外）。
+2. **効果**: すべてのメモリ op は `may_trap = true` かつ read/write のいずれか。`Call` は全リソースの
+   読み書き + `calls` + `host_reentry` + `may_trap` の保守的バリア（ホスト import は `Runtime` を受けて
+   再入し得るため）。順序保証は既存の「movable でない op の DFS pos 狭義単調」をそのまま使う。
+3. **状態**: Phase 7 初期は ambient（`rt.mem` / `rt.g_N` / `rt.tables`）。メモリを値・effect token として
+   IR に threading しない。`Func.local_inits` / `mutable_locals` / Region の状態は local 専用のまま。
+   メモリ版数・エイリアス解析は Phase 9/10 の解析側に置く。
+4. **境界検査/トラップ**: Legacy と同じ語彙 `wasm trap: out of bounds memory access`、同じ順
+   （operand 評価 → 実効アドレス → 幅込み境界検査 → アクセス）。非アトミックな非アラインは許容（trap しない）。
+   `mem_addr` の `0x7FFFFFF0` 上限と MoonBit `Int`（32-bit）による実効メモリ上限は Phase 7-memory-1 の未決 O1。
+5. **S3**: 22 命令（load 17 / store 5、lane 8 含む）は本モデルで表現可能。runtime は `Memory::*` の checked
+   wrapper から `@simd.v128_load*`（`FixedArray[Byte]` + offset、境界検査は呼び出し側）を呼ぶ。
+6. **段階**: Phase7-memory-1（基本 load/store + 効果/Verifier/dump + e2e）→ call バリア →
+   S3-SIMD-memory → global/table/call/多値 → bulk memory → Phase 8 atomics → Phase 9/10 最適化。
+
+## 2. 既存の意味論（Legacy から引き継ぐ）
+
+- `Memory { mut data : FixedArray[Byte]; mut pages; mut byte_len; max_pages }`、`grow` は失敗で `-1`（trap しない）。
+- `mem_addr(base, offset)` は u32+u32 を u64 で計算し `> 0x7FFFFFF0` で OOB abort。
+- checked load/store は `limit = byte_len - width` と u32 比較で OOB abort。`*_unchecked` は Phase 9/10 の BCE 用で
+  Phase 7 初期は使わない。little-endian、sub-width store は truncate。
+- 非アトミックは align 即値を実行時検査しない。atomic のみ unaligned trap（Phase 8）。
+- global: `rt.g_N`、`snapshot_read(Global)`/`rt.g_N = v`。table/call: `rt.tables`、`fn_sig_<sid>`、`func_packed`、
+  未初期化/型不一致 trap。いずれも Phase 7 の各 PR で効果フラグと順序を確定する。
+
+## 3. S3 の前提と合格条件
+
+- S3 着手前に検証する最小セット: i32/i64/f32/f64 の load/store 8 命令、sub-width（load8_s/u、load16_s/u、load32_s/u、
+  store8/16/32）、`v128.load` と `v128.store`。各幅で境界（最終有効位置/1B 超過）、非アライン、巨大 offset、
+  部分 store 失敗時のメモリ不変、他関数・再入との順序。
+- S3 の 22 命令は同じ checked wrapper と効果モデルを使う。lane 命令の lane 即値範囲は decode/Verifier で検査。
+- 未実装・未検証を合格にしない。O1（4GiB 超の扱い）は Phase 7-memory-1 で明示的に決める。
+
+## 4. PR 分割案
+
+1. Phase7-memory-1: 基本 load/store の IR・効果・Verifier・dump・root 配線・e2e（O1 の決定を含む）
+2. Phase7-call-barrier: call/call_indirect の効果と順序、ホスト再入のテスト
+3. S3-SIMD-memory: v128 load/store、extend/splat/zero/lane 22 命令
+4. Phase7-global/table/多値、5. bulk memory、6. Phase 8 atomics、7. Phase 9/10 最適化
+
+## 5. 未決事項
+
+- O1: MoonBit `Int` 32-bit のため 4GiB メモリを表現できない。上限を明示エラーにするか、アドレス計算を Int64 化するか。
+- O2: `Call` バリアの粒度（全リソースか、import/export で分けるか）。Phase 9/10 の CSE/DCE との相互作用。
+- O3: `Load`/`Store` の dump 形式（schema v1 に行追加で足りるか、v2 が必要か）。
+- O4: アトミックの順序モデル（Phase 8 で別途）。

@@ -679,6 +679,12 @@ pub fn transpile_with_ssa(
   式正規化比較、非 strict フォールバック不変）。A52 の比較契約は「シグネチャはバイト一致、式は `l_N→p_N` と
   外側括弧 1 段の正規化で一致、slot/let 構造は対象外」（Legacy は `let mut s_*` 経由のため全文一致は不可）。
 
+### 12.7 Phase 7 の前提（メモリ効果モデル）
+
+Phase 7（memory/global/table/call/多値）と S3 は `docs/ssa/memory-effects.md` の共通モデルに従う。
+Load/Store の IR・`may_trap`+read/write 効果・既存 pos 順序によるパリティ・ambient な `rt.mem`・Legacy と同じ
+bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の検証後に S3 へ進む。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
