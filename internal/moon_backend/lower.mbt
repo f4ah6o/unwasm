@@ -1,7 +1,19 @@
 ///|
 /// SSI（Structured SSA IR）→ MoonBit AST の lower（design §8）。
 ///
-/// Phase 3 の範囲:
+/// Phase 4 の範囲（i32/i64 の全算術・比較・変換）:
+/// - 二項: `add/sub/mul/div_s/div_u/rem_s/rem_u/and/or/xor/shl/shr_s/shr_u/
+///   rotl/rotr`（i32・i64）
+/// - 単項: `clz/ctz/popcnt/eqz/wrap/extend8_s/../extend_i32_s/u`
+/// - 比較: `eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u`（i32・i64。
+///   結果は i32 0/1）
+/// - 定数: `i32.const` / `i64.const`
+/// - 意味は Legacy `emitter_func.mbt` の各 arm と同一（式形・rt ヘルパ名・
+///   trap 有無）。基本二項（add/sub/mul/and/or/xor）は MoonBit 演算子、
+///   それ以外（div/rem/シフト/回転/計数/符号拡張）は `@rt.*` ヘルパ呼び出し、
+///   比較は `@rt.b2i(<比較>)` で i32 化する。
+///
+/// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
 /// - `br` / `br_if` / `br_table` を `break` / `continue` / `return` と
@@ -101,7 +113,7 @@ fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
     f.body.param_values.length() != 0 ||
     f.body.value_param_count != 0 {
     raise LowerError(
-      "phase 3 only lowers an unlabeled function-body region with no block params: \{region_shape(f.body)} (\{shape})",
+      "phase 4 only lowers an unlabeled function-body region with no block params: \{region_shape(f.body)} (\{shape})",
     )
   }
   if f.body.results.length() != f.results.length() ||
@@ -277,7 +289,8 @@ fn LowerCtx::state_local(self : LowerCtx, pos : Int32) -> Int32 {
 }
 
 ///|
-/// SSI 型 → MoonBit 型。Phase 3 の対象は `i32` / `i64` のみ。
+/// SSI 型 → MoonBit 型。Phase 4 の対象は `i32` / `i64` のみ（`Bool` は
+/// 比較・eqz の中間表現で、SSI の値型には現れない）。
 /// それ以外は LowerError（黙って Int 等へ変換しない）。
 fn lower_type(
   fname : String,
@@ -289,7 +302,7 @@ fn lower_type(
     I64 => @moon_ast.Int64
     other =>
       raise LowerError(
-        "phase 3 does not lower \{ssa_type_name(other)} typed \{what} (in \{fname})",
+        "phase 4 does not lower \{ssa_type_name(other)} typed \{what} (in \{fname})",
       )
   }
 }
@@ -375,26 +388,104 @@ fn region_shape(r : @ssa.Region) -> String {
 }
 
 ///|
-/// 除算（trap し得る）か。lower は Call を出し、DCE は未使用でも残す。
-fn bin_is_div(op : @ssa.BinOp) -> Bool {
-  match op {
-    I32DivS | I32DivU | I64DivS | I64DivU => true
-    _ => false
-  }
+/// 二項演算が trap し得るか（design §4.5）。IR の `BinOp::may_trap` と同じ判定で、
+/// lower は trap し得る演算の結果が未使用でも文を残す（DCE で効果を消さない）。
+fn bin_may_trap(op : @ssa.BinOp) -> Bool {
+  op.may_trap()
 }
 
 ///|
 /// 二項演算のオペランド型と結果型（lower/検証の唯一の情報源）。
 fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
   match op {
-    I32Add | I32Mul | I32DivS | I32DivU => (I32, I32, I32)
-    I64DivS | I64DivU => (I64, I64, I64)
+    I32Add
+    | I32Sub
+    | I32Mul
+    | I32DivS
+    | I32DivU
+    | I32RemS
+    | I32RemU
+    | I32And
+    | I32Or
+    | I32Xor
+    | I32Shl
+    | I32ShrS
+    | I32ShrU
+    | I32Rotl
+    | I32Rotr => (I32, I32, I32)
+    I64Add
+    | I64Sub
+    | I64Mul
+    | I64DivS
+    | I64DivU
+    | I64RemS
+    | I64RemU
+    | I64And
+    | I64Or
+    | I64Xor
+    | I64Shl
+    | I64ShrS
+    | I64ShrU
+    | I64Rotl
+    | I64Rotr => (I64, I64, I64)
   }
 }
 
 ///|
-/// 二項演算を構造化 AST へ lower する。除算は Legacy と同じ Runtime ヘルパを
-/// `Call` として呼ぶ（trap 文言・評価順序は Legacy の `emitter_rt.mbt` と同一）。
+/// 単項演算のオペランド型と結果型（lower/検証の唯一の情報源。design §4.3）。
+/// `I64Eqz` / `I32WrapI64` は結果が i32、`I64ExtendI32S/U` は結果が i64。
+fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
+  match op {
+    I32Clz | I32Ctz | I32Popcnt | I32Eqz => (I32, I32)
+    I64Clz | I64Ctz | I64Popcnt => (I64, I64)
+    I64Eqz => (I64, I32)
+    I32WrapI64 => (I64, I32)
+    I32Extend8S | I32Extend16S => (I32, I32)
+    I64Extend8S | I64Extend16S | I64Extend32S => (I64, I64)
+    I64ExtendI32S | I64ExtendI32U => (I32, I64)
+  }
+}
+
+///|
+/// 比較演算のオペランド型と結果型（lower/検証の唯一の情報源）。結果は常に i32。
+fn cmp_operand_types(op : @ssa.CmpOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
+  match op {
+    I32Eq
+    | I32Ne
+    | I32LtS
+    | I32LtU
+    | I32GtS
+    | I32GtU
+    | I32LeS
+    | I32LeU
+    | I32GeS
+    | I32GeU => (I32, I32, I32)
+    I64Eq
+    | I64Ne
+    | I64LtS
+    | I64LtU
+    | I64GtS
+    | I64GtU
+    | I64LeS
+    | I64LeU
+    | I64GeS
+    | I64GeU => (I64, I64, I32)
+  }
+}
+
+///|
+/// Runtime ヘルパ呼び出し（`@rt.<name>(args...)`）。
+fn rt_call(name : String, args : Array[@moon_ast.MExpr]) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var(name), args)
+}
+
+///|
+/// 二項演算を構造化 AST へ lower する（Legacy `emitter_func.mbt` の各 arm と
+/// 同意味・同ヘルパ名）:
+/// - `add/sub/mul/and/or/xor` は MoonBit の二項演算子（Legacy と同じ式形）
+/// - `div/rem` は `@rt.*`（ゼロ除算・MIN/-1 の trap 文言は Legacy と同じ）
+/// - `shl/shr_s/shr_u/rotl/rotr` は `@rt.*`（シフト量の下位 5/6 ビットマスクは
+///   ヘルパ側の意味）
 fn lower_bin_expr(
   op : @ssa.BinOp,
   lhs : @moon_ast.MExpr,
@@ -402,12 +493,103 @@ fn lower_bin_expr(
 ) -> @moon_ast.MExpr {
   match op {
     I32Add => @moon_ast.Bin(@moon_ast.Add, lhs, rhs)
+    I32Sub => @moon_ast.Bin(@moon_ast.Sub, lhs, rhs)
     I32Mul => @moon_ast.Bin(@moon_ast.Mul, lhs, rhs)
-    I32DivS => @moon_ast.Call(@moon_ast.Var("@rt.i32_div_s"), [lhs, rhs])
-    I32DivU => @moon_ast.Call(@moon_ast.Var("@rt.i32_div_u"), [lhs, rhs])
-    I64DivS => @moon_ast.Call(@moon_ast.Var("@rt.i64_div_s"), [lhs, rhs])
-    I64DivU => @moon_ast.Call(@moon_ast.Var("@rt.i64_div_u"), [lhs, rhs])
+    I32And => @moon_ast.Bin(@moon_ast.And, lhs, rhs)
+    I32Or => @moon_ast.Bin(@moon_ast.Or, lhs, rhs)
+    I32Xor => @moon_ast.Bin(@moon_ast.Xor, lhs, rhs)
+    I32DivS => rt_call("@rt.i32_div_s", [lhs, rhs])
+    I32DivU => rt_call("@rt.i32_div_u", [lhs, rhs])
+    I32RemS => rt_call("@rt.i32_rem_s", [lhs, rhs])
+    I32RemU => rt_call("@rt.i32_rem_u", [lhs, rhs])
+    I32Shl => rt_call("@rt.i32_shl", [lhs, rhs])
+    I32ShrS => rt_call("@rt.i32_shr_s", [lhs, rhs])
+    I32ShrU => rt_call("@rt.i32_shr_u", [lhs, rhs])
+    I32Rotl => rt_call("@rt.i32_rotl", [lhs, rhs])
+    I32Rotr => rt_call("@rt.i32_rotr", [lhs, rhs])
+    I64Add => @moon_ast.Bin(@moon_ast.Add, lhs, rhs)
+    I64Sub => @moon_ast.Bin(@moon_ast.Sub, lhs, rhs)
+    I64Mul => @moon_ast.Bin(@moon_ast.Mul, lhs, rhs)
+    I64And => @moon_ast.Bin(@moon_ast.And, lhs, rhs)
+    I64Or => @moon_ast.Bin(@moon_ast.Or, lhs, rhs)
+    I64Xor => @moon_ast.Bin(@moon_ast.Xor, lhs, rhs)
+    I64DivS => rt_call("@rt.i64_div_s", [lhs, rhs])
+    I64DivU => rt_call("@rt.i64_div_u", [lhs, rhs])
+    I64RemS => rt_call("@rt.i64_rem_s", [lhs, rhs])
+    I64RemU => rt_call("@rt.i64_rem_u", [lhs, rhs])
+    I64Shl => rt_call("@rt.i64_shl", [lhs, rhs])
+    I64ShrS => rt_call("@rt.i64_shr_s", [lhs, rhs])
+    I64ShrU => rt_call("@rt.i64_shr_u", [lhs, rhs])
+    I64Rotl => rt_call("@rt.i64_rotl", [lhs, rhs])
+    I64Rotr => rt_call("@rt.i64_rotr", [lhs, rhs])
   }
+}
+
+///|
+/// 単項演算を AST の `Un` ノードへ lower する。SSI の `UnOp` と
+/// `MUnOp` は 1 対 1 対応（variant 名も同一）。
+fn lower_un_expr(op : @ssa.UnOp, operand : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  let unop = match op {
+    I32Clz => @moon_ast.I32Clz
+    I32Ctz => @moon_ast.I32Ctz
+    I32Popcnt => @moon_ast.I32Popcnt
+    I32Eqz => @moon_ast.I32Eqz
+    I64Clz => @moon_ast.I64Clz
+    I64Ctz => @moon_ast.I64Ctz
+    I64Popcnt => @moon_ast.I64Popcnt
+    I64Eqz => @moon_ast.I64Eqz
+    I32WrapI64 => @moon_ast.I32WrapI64
+    I32Extend8S => @moon_ast.I32Extend8S
+    I32Extend16S => @moon_ast.I32Extend16S
+    I64Extend8S => @moon_ast.I64Extend8S
+    I64Extend16S => @moon_ast.I64Extend16S
+    I64Extend32S => @moon_ast.I64Extend32S
+    I64ExtendI32S => @moon_ast.I64ExtendI32S
+    I64ExtendI32U => @moon_ast.I64ExtendI32U
+  }
+  @moon_ast.Un(unop, operand)
+}
+
+///|
+/// eqz の結果を i32 0/1 へ変換する必要があるか（Legacy と同じ `@rt.b2i(...)`）。
+fn un_result_is_bool(op : @ssa.UnOp) -> Bool {
+  match op {
+    I32Eqz | I64Eqz => true
+    _ => false
+  }
+}
+
+///|
+/// 比較演算を AST の `Cmp` ノードへ lower する。SSI の `CmpOp` と
+/// `MCmpOp` は 1 対 1 対応（variant 名も同一）。
+fn lower_cmp_expr(
+  op : @ssa.CmpOp,
+  lhs : @moon_ast.MExpr,
+  rhs : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  let cmpop = match op {
+    I32Eq => @moon_ast.I32Eq
+    I32Ne => @moon_ast.I32Ne
+    I32LtS => @moon_ast.I32LtS
+    I32LtU => @moon_ast.I32LtU
+    I32GtS => @moon_ast.I32GtS
+    I32GtU => @moon_ast.I32GtU
+    I32LeS => @moon_ast.I32LeS
+    I32LeU => @moon_ast.I32LeU
+    I32GeS => @moon_ast.I32GeS
+    I32GeU => @moon_ast.I32GeU
+    I64Eq => @moon_ast.I64Eq
+    I64Ne => @moon_ast.I64Ne
+    I64LtS => @moon_ast.I64LtS
+    I64LtU => @moon_ast.I64LtU
+    I64GtS => @moon_ast.I64GtS
+    I64GtU => @moon_ast.I64GtU
+    I64LeS => @moon_ast.I64LeS
+    I64LeU => @moon_ast.I64LeU
+    I64GeS => @moon_ast.I64GeS
+    I64GeU => @moon_ast.I64GeU
+  }
+  @moon_ast.Cmp(cmpop, lhs, rhs)
 }
 
 ///|
@@ -422,11 +604,11 @@ fn lower_const(
     I64(v) => @moon_ast.MI64(v)
     F32Bits(bits) =>
       raise LowerError(
-        "phase 3 does not lower f32 constants (F32Bits(\{bits}) in \{fname})",
+        "phase 4 does not lower f32 constants (F32Bits(\{bits}) in \{fname})",
       )
     F64Bits(bits) =>
       raise LowerError(
-        "phase 3 does not lower f64 constants (F64Bits(\{bits}) in \{fname})",
+        "phase 4 does not lower f64 constants (F64Bits(\{bits}) in \{fname})",
       )
   }
 }
@@ -502,7 +684,7 @@ fn require_mutable_local(
 ) -> Unit raise LowerError {
   if !f.is_mutable_local(idx) {
     raise LowerError(
-      "phase 3 only lowers \{what} of mutable locals: local \{idx} is not in mutable_locals (in \{fname})",
+      "phase 4 only lowers \{what} of mutable locals: local \{idx} is not in mutable_locals (in \{fname})",
     )
   }
 }
@@ -529,7 +711,7 @@ fn zero_lit(
     I64 => @moon_ast.MI64(0L)
     other =>
       raise LowerError(
-        "phase 3 does not lower \{what} of type \{ssa_type_name(other)} (in \{fname})",
+        "phase 4 does not lower \{what} of type \{ssa_type_name(other)} (in \{fname})",
       )
   }
 }

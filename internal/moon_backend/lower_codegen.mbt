@@ -1,5 +1,5 @@
 ///|
-/// SSI → MoonBit AST のコード生成（Phase 3: 構造化制御）。
+/// SSI → MoonBit AST のコード生成（Phase 3: 構造化制御 / Phase 4: i32/i64 全算術）。
 ///
 /// 生成する制御構造:
 /// - `block`: `lbl~: { ... }`（分岐がラベルを使う場合のみラベルを付ける）
@@ -678,7 +678,7 @@ fn lower_op(
       true
     }
     @ssa.Bin(binop, lhs, rhs, out) => {
-      let keep = bin_is_div(binop) || ctx.needed[out.index]
+      let keep = bin_may_trap(binop) || ctx.needed[out.index]
       if keep {
         let expr = lower_bin_expr(
           binop,
@@ -691,6 +691,35 @@ fn lower_op(
           // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
           out_stmts.push(@moon_ast.Let("_", expr))
         }
+      }
+      true
+    }
+    // Phase 4: 単項（計数・eqz・幅変換・符号拡張）。
+    // - 結果が使われる場合だけ let を出す（trap しない純粋演算なので、
+    //   未使用なら式ごと落とす = §8.5 の DCE）。
+    // - eqz は Bool を返すため、i32 値として `@rt.b2i(...)` で 0/1 にする
+    //   （Legacy と同じ）。
+    @ssa.Un(unop, input, out) => {
+      if ctx.needed[out.index] {
+        let raw = lower_un_expr(unop, use_expr(ctx, input, "un input"))
+        let expr : @moon_ast.MExpr = if un_result_is_bool(unop) {
+          rt_call("@rt.b2i", [raw])
+        } else {
+          raw
+        }
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    // Phase 4: 比較（結果は i32 0/1）。Bool 式を `@rt.b2i(...)` で i32 化する。
+    @ssa.Cmp(cmpop, lhs, rhs, out) => {
+      if ctx.needed[out.index] {
+        let cmp_expr = lower_cmp_expr(
+          cmpop,
+          use_expr(ctx, lhs, "cmp lhs"),
+          use_expr(ctx, rhs, "cmp rhs"),
+        )
+        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [cmp_expr]))
       }
       true
     }
@@ -834,11 +863,13 @@ fn lower_body_region(
 ///|
 /// SSI Func → 型付き MoonBit AST。
 ///
-/// # Phase 3 の範囲
+/// # 対応範囲（Phase 1-4）
 /// - 対応型: `i32` / `i64`（関数 params/results、mutable local、領域 params/results、
-///   分岐引数）。それ以外は LowerError。
-/// - 対応命令: `const` / `add` / `mul` / `div_s` / `div_u` / `local.get/set/tee` /
-///   `select` / `drop` / `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
+///   分岐引数、`Cmp` の結果）。それ以外は LowerError。
+/// - 対応命令: `const`（i32/i64）/ 全 i32/i64 二項算術（add/sub/mul/div/rem/
+///   and/or/xor/shl/shr/rot）/ 単項（clz/ctz/popcnt/eqz/wrap/extend 系）/
+///   全 i32/i64 比較 / `local.get/set/tee` / `select` / `drop` /
+///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable`。
 /// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の
 ///   多値 block/loop/if を運搬できる。

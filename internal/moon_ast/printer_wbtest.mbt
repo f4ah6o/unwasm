@@ -523,3 +523,248 @@ test "printer: break and continue render in statement position" {
   assert_eq(render_expr(Continue("l0")), "  continue l0~")
   assert_eq(render_stmt(Expr(Break("b0", Some(Lit(MI32(3)))))), "  break b0~ 3")
 }
+
+///|
+/// Phase 4: 論理演算子の優先順位（`&` > `^` > `|`）。
+test "printer phase 4: bitwise operator precedence" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  let p2 : MExpr = Var("p_2")
+  // 左子が強い結合なら括弧なし。右子が弱い結合なら括弧を付ける。
+  assert_eq(render_expr(Bin(And, p0, Bin(Or, p1, p2))), "  p_0 & (p_1 | p_2)")
+  assert_eq(render_expr(Bin(Or, Bin(And, p0, p1), p2)), "  p_0 & p_1 | p_2")
+  assert_eq(
+    render_expr(Bin(Xor, Bin(And, p0, p1), Bin(Or, p1, p2))),
+    "  p_0 & p_1 ^ (p_1 | p_2)",
+  )
+  assert_eq(render_expr(Bin(And, Bin(Xor, p0, p1), p2)), "  (p_0 ^ p_1) & p_2")
+  // 右子が同一優先順位なら保守的に括弧を付ける。
+  assert_eq(render_expr(Bin(And, p0, Bin(And, p1, p2))), "  p_0 & (p_1 & p_2)")
+  assert_eq(render_expr(Bin(Xor, p0, Bin(Xor, p1, p2))), "  p_0 ^ (p_1 ^ p_2)")
+  assert_eq(render_expr(Bin(Or, p0, Bin(Or, p1, p2))), "  p_0 | (p_1 | p_2)")
+}
+
+///|
+/// Phase 4: 除算・剰余・シフトの優先順位（乗除 > 加減 > シフト）。
+test "printer phase 4: div/rem/shift precedence" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  let p2 : MExpr = Var("p_2")
+  assert_eq(render_expr(Bin(Div, Bin(Mul, p0, p1), p2)), "  p_0 * p_1 / p_2")
+  assert_eq(render_expr(Bin(Div, p0, Bin(Add, p1, p2))), "  p_0 / (p_1 + p_2)")
+  assert_eq(render_expr(Bin(Rem, Bin(Add, p0, p1), p2)), "  (p_0 + p_1) % p_2")
+  assert_eq(render_expr(Bin(Rem, p0, Bin(Rem, p1, p2))), "  p_0 % (p_1 % p_2)")
+  // シフトは加減より弱い。
+  assert_eq(render_expr(Bin(Shl, Bin(Add, p0, p1), p2)), "  p_0 + p_1 << p_2")
+  // 加減はシフトより強いので、右子の加算は括弧なしで正しく結合する
+  // （MoonBit は演算子族の混在に警告を出すが、lower は混在式を生成しない）。
+  assert_eq(render_expr(Bin(ShrS, p0, Bin(Add, p1, p2))), "  p_0 >> p_1 + p_2")
+  assert_eq(
+    render_expr(Bin(Shl, p0, Bin(Shl, p1, p2))),
+    "  p_0 << (p_1 << p_2)",
+  )
+  // シフトはビット論理より強い。
+  assert_eq(render_expr(Bin(And, Bin(Shl, p0, p1), p2)), "  p_0 << p_1 & p_2")
+  assert_eq(render_expr(Bin(Shl, p0, Bin(And, p1, p2))), "  p_0 << (p_1 & p_2)")
+}
+
+///|
+/// Phase 4: 論理右シフトは「符号なし再解釈 + マスク + 再解釈」の 1 命令として
+/// 描画する（wasm の下位 5/6 ビットマスク込み。Legacy のインライン式と同形）。
+test "printer phase 4: logical right shift rendering" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  assert_eq(
+    render_expr(Bin(ShrU32, p0, p1)),
+    "  (p_0.reinterpret_as_uint() >> (p_1 & 31)).reinterpret_as_int()",
+  )
+  assert_eq(
+    render_expr(Bin(ShrU64, p0, p1)),
+    "  (p_0.reinterpret_as_uint64() >> (p_1.to_int() & 63)).reinterpret_as_int64()",
+  )
+  // 原子式として扱うため、二項演算のオペランドでも外側の括弧は増えない。
+  assert_eq(
+    render_expr(Bin(Add, Bin(ShrU32, p0, p1), Var("p_2"))),
+    "  (p_0.reinterpret_as_uint() >> (p_1 & 31)).reinterpret_as_int() + p_2",
+  )
+}
+
+///|
+/// Phase 4: 単項演算の描画（計数・eqz・符号拡張・幅変換）。
+test "printer phase 4: unary op rendering" {
+  let p0 : MExpr = Var("p_0")
+  assert_eq(
+    render_stmt(Let("v_0", Un(I32Clz, p0))),
+    "  let v_0 = @rt.i32_clz(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I32Ctz, p0))),
+    "  let v_0 = @rt.i32_ctz(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I32Popcnt, p0))),
+    "  let v_0 = @rt.i32_popcnt(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Clz, p0))),
+    "  let v_0 = @rt.i64_clz(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Ctz, p0))),
+    "  let v_0 = @rt.i64_ctz(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Popcnt, p0))),
+    "  let v_0 = @rt.i64_popcnt(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I32Extend8S, p0))),
+    "  let v_0 = @rt.i32_extend8_s(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I32Extend16S, p0))),
+    "  let v_0 = @rt.i32_extend16_s(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Extend8S, p0))),
+    "  let v_0 = @rt.i64_extend8_s(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Extend16S, p0))),
+    "  let v_0 = @rt.i64_extend16_s(p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("v_0", Un(I64Extend32S, p0))),
+    "  let v_0 = @rt.i64_extend32_s(p_0)",
+  )
+  // eqz は Bool 式（比較と同じ優先順位）。
+  assert_eq(render_expr(Un(I32Eqz, p0)), "  p_0 == 0")
+  assert_eq(render_expr(Un(I64Eqz, p0)), "  p_0 == 0L")
+  assert_eq(
+    render_expr(Bin(Add, Un(I32Eqz, p0), Var("p_1"))),
+    "  (p_0 == 0) + p_1",
+  )
+  // 幅変換はメソッド連鎖。
+  assert_eq(render_expr(Un(I32WrapI64, p0)), "  p_0.to_int()")
+  assert_eq(render_expr(Un(I64ExtendI32S, p0)), "  p_0.to_int64()")
+  assert_eq(
+    render_expr(Un(I64ExtendI32U, p0)),
+    "  p_0.reinterpret_as_uint().to_uint64().reinterpret_as_int64()",
+  )
+  // レシーバが複合式なら括弧で包む。
+  assert_eq(
+    render_expr(Un(I32WrapI64, Bin(Add, Var("p_0"), Var("p_1")))),
+    "  (p_0 + p_1).to_int()",
+  )
+  // 負のリテラルをレシーバにする場合は二重括弧にならない。
+  assert_eq(render_expr(Un(I32WrapI64, Lit(MI32(-1)))), "  (-1).to_int()")
+}
+
+///|
+/// Phase 4: 比較の描画（signed / unsigned、Bool 結果、`@rt.b2i` 連携）。
+test "printer phase 4: comparison rendering" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  let p2 : MExpr = Var("p_2")
+  assert_eq(render_expr(Cmp(I32Eq, p0, p1)), "  p_0 == p_1")
+  assert_eq(render_expr(Cmp(I32Ne, p0, p1)), "  p_0 != p_1")
+  assert_eq(render_expr(Cmp(I32LtS, p0, p1)), "  p_0 < p_1")
+  assert_eq(render_expr(Cmp(I32GtS, p0, p1)), "  p_0 > p_1")
+  assert_eq(render_expr(Cmp(I32LeS, p0, p1)), "  p_0 <= p_1")
+  assert_eq(render_expr(Cmp(I32GeS, p0, p1)), "  p_0 >= p_1")
+  assert_eq(
+    render_expr(Cmp(I32LtU, p0, p1)),
+    "  p_0.reinterpret_as_uint() < p_1.reinterpret_as_uint()",
+  )
+  assert_eq(
+    render_expr(Cmp(I32GtU, p0, p1)),
+    "  p_0.reinterpret_as_uint() > p_1.reinterpret_as_uint()",
+  )
+  assert_eq(
+    render_expr(Cmp(I32LeU, p0, p1)),
+    "  p_0.reinterpret_as_uint() <= p_1.reinterpret_as_uint()",
+  )
+  assert_eq(
+    render_expr(Cmp(I32GeU, p0, p1)),
+    "  p_0.reinterpret_as_uint() >= p_1.reinterpret_as_uint()",
+  )
+  assert_eq(render_expr(Cmp(I64Eq, p0, p1)), "  p_0 == p_1")
+  assert_eq(render_expr(Cmp(I64LtS, p0, p1)), "  p_0 < p_1")
+  assert_eq(
+    render_expr(Cmp(I64LtU, p0, p1)),
+    "  p_0.reinterpret_as_uint64() < p_1.reinterpret_as_uint64()",
+  )
+  assert_eq(
+    render_expr(Cmp(I64GeU, p0, p1)),
+    "  p_0.reinterpret_as_uint64() >= p_1.reinterpret_as_uint64()",
+  )
+  // i32 値化: `@rt.b2i(<cmp>)`。
+  assert_eq(
+    render_stmt(Let("v_2", Call(Var("@rt.b2i"), [Cmp(I32LtS, p0, p1)]))),
+    "  let v_2 = @rt.b2i(p_0 < p_1)",
+  )
+  // 比較を二項演算のオペランドに置く場合は括弧で包む。
+  assert_eq(
+    render_expr(Bin(Add, Cmp(I32Eq, p0, p1), p2)),
+    "  (p_0 == p_1) + p_2",
+  )
+  // 比較のオペランドが比較（非結合）なら括弧で包む。
+  assert_eq(
+    render_expr(Cmp(I32Eq, p0, Cmp(I32LtS, p1, p2))),
+    "  p_0 == (p_1 < p_2)",
+  )
+  // 比較のオペランドが二項演算なら保守的に括弧で包む
+  // （MoonBit の ambiguous_precedence 警告を避ける）。
+  assert_eq(
+    render_expr(Cmp(I32LtS, Bin(Add, p0, p1), p2)),
+    "  (p_0 + p_1) < p_2",
+  )
+}
+
+///|
+/// Phase 4: Bool 型の描画と、比較結果を Bool 型の可変束縛として持つ形。
+test "printer phase 4: Bool type" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Bool)],
+    result: Bool,
+    body: [Return(Some(Var("p_0")))],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Bool) -> Bool {\n  return p_0\n}\n",
+  )
+  assert_eq(
+    render_stmt(
+      LetMut([
+        { name: "b_0", ty: Bool, expr: Cmp(I32LtS, Var("p_0"), Var("p_1")), },
+      ]),
+    ),
+    "  let mut b_0 : Bool = p_0 < p_1",
+  )
+}
+
+///|
+/// Phase 4: 新しいノードを含む AST の描画が決定的であること。
+test "printer phase 4: deterministic rendering" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int), ("p_2", Int64)],
+    result: Int,
+    body: [
+      Let("v_3", Bin(And, Bin(Shl, Var("p_0"), Var("p_1")), Var("p_0"))),
+      Let("v_4", Cmp(I32LtU, Var("v_3"), Var("p_1"))),
+      Let("v_5", Call(Var("@rt.b2i"), [Var("v_4")])),
+      Let("v_6", Un(I32Popcnt, Var("v_5"))),
+      Let("v_7", Bin(ShrU64, Var("p_2"), Var("p_2"))),
+      Return(Some(Bin(Add, Var("v_6"), Var("p_0")))),
+    ],
+  }
+  let a = print_func(f)
+  let b = print_func(f)
+  assert_eq(a, b)
+  assert_true(a.has_suffix("}\n"))
+  assert_false(a.has_suffix("\n\n"))
+}

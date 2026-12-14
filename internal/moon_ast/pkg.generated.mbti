@@ -12,6 +12,15 @@ pub(all) enum MBinOp {
   Mul
   Sub
   Ne
+  Div
+  Rem
+  And
+  Or
+  Xor
+  Shl
+  ShrS
+  ShrU32
+  ShrU64
 }
 
 pub(all) struct MBind {
@@ -20,10 +29,35 @@ pub(all) struct MBind {
   expr : MExpr
 }
 
+pub(all) enum MCmpOp {
+  I32Eq
+  I32Ne
+  I32LtS
+  I32LtU
+  I32GtS
+  I32GtU
+  I32LeS
+  I32LeU
+  I32GeS
+  I32GeU
+  I64Eq
+  I64Ne
+  I64LtS
+  I64LtU
+  I64GtS
+  I64GtU
+  I64LeS
+  I64LeU
+  I64GeS
+  I64GeU
+}
+
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
   Bin(MBinOp, MExpr, MExpr)
+  Un(MUnOp, MExpr)
+  Cmp(MCmpOp, MExpr, MExpr)
   Abort(MExpr)
   Call(MExpr, Array[MExpr])
   If(MExpr, MExpr, MExpr)
@@ -64,12 +98,32 @@ pub(all) enum MStmt {
 
 pub(all) enum MType {
   Unit
+  Bool
   Int
   Int64
   Float
   Double
   Tuple(Array[MType])
   Ref(MType)
+}
+
+pub(all) enum MUnOp {
+  I32Clz
+  I32Ctz
+  I32Popcnt
+  I32Eqz
+  I64Clz
+  I64Ctz
+  I64Popcnt
+  I64Eqz
+  I32WrapI64
+  I32Extend8S
+  I32Extend16S
+  I64Extend8S
+  I64Extend16S
+  I64Extend32S
+  I64ExtendI32S
+  I64ExtendI32U
 }
 
 // Type aliases

@@ -1663,7 +1663,7 @@ test "lower phase 3 rejects: unsupported region result type" {
   )
   assert_true(
     lower_error(f).contains(
-      "region result type f32 is not lowerable in phase 3",
+      "region result type f32 is not lowerable in phase 4",
     ),
   )
 }
@@ -1847,4 +1847,434 @@ test "lower: non-zero synthetic local init is rejected" {
     [(0, test_v(0))],
   )
   assert_true(lower_error(f).contains("zero literal"))
+}
+
+///|
+// ---------------------------------------------------------------------------
+// Phase 4: i32/i64 の全算術・比較・変換
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 4 テスト補助: 2 引数 1 結果の二項演算関数（`v_2 = op(p_0, p_1)`）。
+fn p4_bin_func(op : @ssa.BinOp, ty : @ssa.SType) -> @ssa.Func {
+  test_func(
+    [ty, ty],
+    [ty],
+    [ty, ty, ty],
+    [test_op(2, @ssa.Bin(op, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+}
+
+///|
+/// Phase 4 テスト補助: 1 引数 1 結果の単項演算関数（`v_1 = op(p_0)`）。
+fn p4_un_func(
+  op : @ssa.UnOp,
+  in_ty : @ssa.SType,
+  out_ty : @ssa.SType,
+) -> @ssa.Func {
+  test_func(
+    [in_ty],
+    [out_ty],
+    [in_ty, out_ty],
+    [test_op(1, @ssa.Un(op, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+}
+
+///|
+/// Phase 4 テスト補助: 2 引数 1 結果の比較関数（`v_2 = cmp(p_0, p_1)` : i32）。
+fn p4_cmp_func(op : @ssa.CmpOp, ty : @ssa.SType) -> @ssa.Func {
+  test_func(
+    [ty, ty],
+    [@ssa.I32],
+    [ty, ty, @ssa.I32],
+    [test_op(2, @ssa.Cmp(op, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+}
+
+///|
+/// Phase 4 テスト補助: 完全な golden 文字列を組み立てる
+/// （`params` は `"p_0 : Int"` 形式、`stmts` はインデントなし）。
+fn p4_golden(
+  params : Array[String],
+  result : String,
+  stmts : Array[String],
+) -> String {
+  let sb = StringBuilder()
+  sb.write_string("///|\npub fn f_0(rt : @rt.Runtime")
+  for p in params {
+    sb.write_string(", " + p)
+  }
+  sb.write_string(") -> " + result + " {\n")
+  for line in stmts {
+    sb.write_string("  " + line + "\n")
+  }
+  sb.write_string("}\n")
+  sb.to_string()
+}
+
+///|
+test "lower phase 4: i32 binary ops golden" {
+  let cases : Array[(@ssa.BinOp, String)] = [
+    (@ssa.I32Add, "p_0 + p_1"),
+    (@ssa.I32Sub, "p_0 - p_1"),
+    (@ssa.I32Mul, "p_0 * p_1"),
+    (@ssa.I32DivS, "@rt.i32_div_s(p_0, p_1)"),
+    (@ssa.I32DivU, "@rt.i32_div_u(p_0, p_1)"),
+    (@ssa.I32RemS, "@rt.i32_rem_s(p_0, p_1)"),
+    (@ssa.I32RemU, "@rt.i32_rem_u(p_0, p_1)"),
+    (@ssa.I32And, "p_0 & p_1"),
+    (@ssa.I32Or, "p_0 | p_1"),
+    (@ssa.I32Xor, "p_0 ^ p_1"),
+    (@ssa.I32Shl, "@rt.i32_shl(p_0, p_1)"),
+    (@ssa.I32ShrS, "@rt.i32_shr_s(p_0, p_1)"),
+    (@ssa.I32ShrU, "@rt.i32_shr_u(p_0, p_1)"),
+    (@ssa.I32Rotl, "@rt.i32_rotl(p_0, p_1)"),
+    (@ssa.I32Rotr, "@rt.i32_rotr(p_0, p_1)"),
+  ]
+  let golden_params = ["p_0 : Int", "p_1 : Int"]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(golden_params, "Int", [
+      "let v_2 = " + expr,
+      "return v_2",
+    ])
+    assert_eq(lower_printed(p4_bin_func(op, @ssa.I32)), golden)
+  }
+}
+
+///|
+test "lower phase 4: i64 binary ops golden" {
+  let cases : Array[(@ssa.BinOp, String)] = [
+    (@ssa.I64Add, "p_0 + p_1"),
+    (@ssa.I64Sub, "p_0 - p_1"),
+    (@ssa.I64Mul, "p_0 * p_1"),
+    (@ssa.I64DivS, "@rt.i64_div_s(p_0, p_1)"),
+    (@ssa.I64DivU, "@rt.i64_div_u(p_0, p_1)"),
+    (@ssa.I64RemS, "@rt.i64_rem_s(p_0, p_1)"),
+    (@ssa.I64RemU, "@rt.i64_rem_u(p_0, p_1)"),
+    (@ssa.I64And, "p_0 & p_1"),
+    (@ssa.I64Or, "p_0 | p_1"),
+    (@ssa.I64Xor, "p_0 ^ p_1"),
+    (@ssa.I64Shl, "@rt.i64_shl(p_0, p_1)"),
+    (@ssa.I64ShrS, "@rt.i64_shr_s(p_0, p_1)"),
+    (@ssa.I64ShrU, "@rt.i64_shr_u(p_0, p_1)"),
+    (@ssa.I64Rotl, "@rt.i64_rotl(p_0, p_1)"),
+    (@ssa.I64Rotr, "@rt.i64_rotr(p_0, p_1)"),
+  ]
+  let golden_params = ["p_0 : Int64", "p_1 : Int64"]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(golden_params, "Int64", [
+      "let v_2 = " + expr,
+      "return v_2",
+    ])
+    assert_eq(lower_printed(p4_bin_func(op, @ssa.I64)), golden)
+  }
+}
+
+///|
+test "lower phase 4: i32 unary ops golden" {
+  let cases : Array[(@ssa.UnOp, String)] = [
+    (@ssa.I32Clz, "@rt.i32_clz(p_0)"),
+    (@ssa.I32Ctz, "@rt.i32_ctz(p_0)"),
+    (@ssa.I32Popcnt, "@rt.i32_popcnt(p_0)"),
+    (@ssa.I32Eqz, "@rt.b2i(p_0 == 0)"),
+    (@ssa.I32Extend8S, "@rt.i32_extend8_s(p_0)"),
+    (@ssa.I32Extend16S, "@rt.i32_extend16_s(p_0)"),
+  ]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(["p_0 : Int"], "Int", [
+      "let v_1 = " + expr,
+      "return v_1",
+    ])
+    assert_eq(lower_printed(p4_un_func(op, @ssa.I32, @ssa.I32)), golden)
+  }
+}
+
+///|
+test "lower phase 4: i64 unary ops golden" {
+  let cases : Array[(@ssa.UnOp, String)] = [
+    (@ssa.I64Clz, "@rt.i64_clz(p_0)"),
+    (@ssa.I64Ctz, "@rt.i64_ctz(p_0)"),
+    (@ssa.I64Popcnt, "@rt.i64_popcnt(p_0)"),
+    (@ssa.I64Extend8S, "@rt.i64_extend8_s(p_0)"),
+    (@ssa.I64Extend16S, "@rt.i64_extend16_s(p_0)"),
+    (@ssa.I64Extend32S, "@rt.i64_extend32_s(p_0)"),
+  ]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(["p_0 : Int64"], "Int64", [
+      "let v_1 = " + expr,
+      "return v_1",
+    ])
+    assert_eq(lower_printed(p4_un_func(op, @ssa.I64, @ssa.I64)), golden)
+  }
+  // i64.eqz は結果が i32（`@rt.b2i(...)` で 0/1 化）。
+  let eqz = p4_un_func(@ssa.I64Eqz, @ssa.I64, @ssa.I32)
+  assert_eq(
+    lower_printed(eqz),
+    p4_golden(["p_0 : Int64"], "Int", [
+      "let v_1 = @rt.b2i(p_0 == 0L)", "return v_1",
+    ]),
+  )
+}
+
+///|
+test "lower phase 4: i32/i64 wrap and extend conversions" {
+  // i32.wrap_i64: Int64 -> Int は Legacy と同じ `to_int()`。
+  assert_eq(
+    lower_printed(p4_un_func(@ssa.I32WrapI64, @ssa.I64, @ssa.I32)),
+    p4_golden(["p_0 : Int64"], "Int", ["let v_1 = p_0.to_int()", "return v_1"]),
+  )
+  // i64.extend_i32_s: Int -> Int64 は `to_int64()`。
+  assert_eq(
+    lower_printed(p4_un_func(@ssa.I64ExtendI32S, @ssa.I32, @ssa.I64)),
+    p4_golden(["p_0 : Int"], "Int64", ["let v_1 = p_0.to_int64()", "return v_1"]),
+  )
+  // i64.extend_i32_u: 符号なし拡張は reinterpret 連鎖（Legacy と同じ）。
+  assert_eq(
+    lower_printed(p4_un_func(@ssa.I64ExtendI32U, @ssa.I32, @ssa.I64)),
+    p4_golden(["p_0 : Int"], "Int64", [
+      "let v_1 = p_0.reinterpret_as_uint().to_uint64().reinterpret_as_int64()", "return v_1",
+    ]),
+  )
+}
+
+///|
+test "lower phase 4: i32 comparison ops golden" {
+  let cases : Array[(@ssa.CmpOp, String)] = [
+    (@ssa.I32Eq, "@rt.b2i(p_0 == p_1)"),
+    (@ssa.I32Ne, "@rt.b2i(p_0 != p_1)"),
+    (@ssa.I32LtS, "@rt.b2i(p_0 < p_1)"),
+    (
+      @ssa.I32LtU,
+      "@rt.b2i(p_0.reinterpret_as_uint() < p_1.reinterpret_as_uint())",
+    ),
+    (@ssa.I32GtS, "@rt.b2i(p_0 > p_1)"),
+    (
+      @ssa.I32GtU,
+      "@rt.b2i(p_0.reinterpret_as_uint() > p_1.reinterpret_as_uint())",
+    ),
+    (@ssa.I32LeS, "@rt.b2i(p_0 <= p_1)"),
+    (
+      @ssa.I32LeU,
+      "@rt.b2i(p_0.reinterpret_as_uint() <= p_1.reinterpret_as_uint())",
+    ),
+    (@ssa.I32GeS, "@rt.b2i(p_0 >= p_1)"),
+    (
+      @ssa.I32GeU,
+      "@rt.b2i(p_0.reinterpret_as_uint() >= p_1.reinterpret_as_uint())",
+    ),
+  ]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(["p_0 : Int", "p_1 : Int"], "Int", [
+      "let v_2 = " + expr,
+      "return v_2",
+    ])
+    assert_eq(lower_printed(p4_cmp_func(op, @ssa.I32)), golden)
+  }
+}
+
+///|
+test "lower phase 4: i64 comparison ops golden" {
+  let cases : Array[(@ssa.CmpOp, String)] = [
+    (@ssa.I64Eq, "@rt.b2i(p_0 == p_1)"),
+    (@ssa.I64Ne, "@rt.b2i(p_0 != p_1)"),
+    (@ssa.I64LtS, "@rt.b2i(p_0 < p_1)"),
+    (
+      @ssa.I64LtU,
+      "@rt.b2i(p_0.reinterpret_as_uint64() < p_1.reinterpret_as_uint64())",
+    ),
+    (@ssa.I64GtS, "@rt.b2i(p_0 > p_1)"),
+    (
+      @ssa.I64GtU,
+      "@rt.b2i(p_0.reinterpret_as_uint64() > p_1.reinterpret_as_uint64())",
+    ),
+    (@ssa.I64LeS, "@rt.b2i(p_0 <= p_1)"),
+    (
+      @ssa.I64LeU,
+      "@rt.b2i(p_0.reinterpret_as_uint64() <= p_1.reinterpret_as_uint64())",
+    ),
+    (@ssa.I64GeS, "@rt.b2i(p_0 >= p_1)"),
+    (
+      @ssa.I64GeU,
+      "@rt.b2i(p_0.reinterpret_as_uint64() >= p_1.reinterpret_as_uint64())",
+    ),
+  ]
+  for entry in cases {
+    let (op, expr) = entry
+    let golden = p4_golden(["p_0 : Int64", "p_1 : Int64"], "Int", [
+      "let v_2 = " + expr,
+      "return v_2",
+    ])
+    assert_eq(lower_printed(p4_cmp_func(op, @ssa.I64)), golden)
+  }
+}
+
+///|
+test "lower phase 4: i64.const literal forms" {
+  let neg = test_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64],
+    [test_op(0, @ssa.Const(@ssa.I64(-1L), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(neg),
+    p4_golden([], "Int64", ["let v_0 = -1L", "return v_0"]),
+  )
+  let max = test_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64],
+    [test_op(0, @ssa.Const(@ssa.I64(9223372036854775807L), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(max),
+    p4_golden([], "Int64", ["let v_0 = 9223372036854775807L", "return v_0"]),
+  )
+}
+
+///|
+test "lower phase 4: pure un/cmp results are DCE'd, rem is kept" {
+  // 未使用の単項（純粋・非 trap）と比較は式ごと落ちる。
+  let un_unused = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Un(@ssa.I32Clz, test_v(0), test_v(1))),
+      test_op(2, @ssa.Const(@ssa.I32(7), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(un_unused),
+    p4_golden(["p_0 : Int"], "Int", ["let v_2 = 7", "return v_2"]),
+  )
+  let cmp_unused = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(2, @ssa.Cmp(@ssa.I32LtS, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.Const(@ssa.I32(9), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(cmp_unused),
+    p4_golden(["p_0 : Int", "p_1 : Int"], "Int", ["let v_3 = 9", "return v_3"]),
+  )
+  // 未使用でも rem は trap し得るので `let _ = ...` で残す（div と同じ）。
+  let rem_unused = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(2, @ssa.Bin(@ssa.I32RemS, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.Const(@ssa.I32(11), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(rem_unused),
+    p4_golden(["p_0 : Int", "p_1 : Int"], "Int", [
+      "let _ = @rt.i32_rem_s(p_0, p_1)", "let v_3 = 11", "return v_3",
+    ]),
+  )
+  let rem_u64_unused = test_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      test_op(2, @ssa.Bin(@ssa.I64RemU, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.Const(@ssa.I64(13L), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(rem_u64_unused),
+    p4_golden(["p_0 : Int64", "p_1 : Int64"], "Int64", [
+      "let _ = @rt.i64_rem_u(p_0, p_1)", "let v_3 = 13L", "return v_3",
+    ]),
+  )
+}
+
+///|
+test "lower phase 4: op values feed structured control" {
+  // 比較結果を if 条件に使う形（比較は i32 値なので既存の `!= 0` 条件で分岐）。
+  let b = @ssa.Builder::new([@ssa.I32, @ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.cmp(@ssa.I32LtS)
+  b.if_([], [@ssa.I32])
+  b.const_i32(1)
+  b.else_()
+  b.const_i32(2)
+  b.end_if()
+  b.fallthrough()
+  let f = b.finish()
+  let printed = lower_printed(f)
+  assert_true(printed.contains("let v_2 = @rt.b2i(p_0 < p_1)"))
+  assert_true(printed.contains("if v_2 != 0 {"))
+}
+
+///|
+test "lower phase 4 rejects: un operand type mismatch" {
+  let f = p4_un_func(@ssa.I32Clz, @ssa.I64, @ssa.I32)
+  assert_true(
+    lower_error(f).contains("un input v_0 has type i64, expected i32"),
+  )
+}
+
+///|
+test "lower phase 4 rejects: un result type mismatch" {
+  let f = p4_un_func(@ssa.I32WrapI64, @ssa.I64, @ssa.I64)
+  assert_true(
+    lower_error(f).contains("un result v_1 has type i64, expected i32"),
+  )
+}
+
+///|
+test "lower phase 4 rejects: cmp result must be i32" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [test_op(2, @ssa.Cmp(@ssa.I32Eq, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(f).contains("cmp result v_2 has type i64, expected i32"),
+  )
+}
+
+///|
+test "lower phase 4 rejects: cmp operand type mismatch" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(2, @ssa.Cmp(@ssa.I64LtS, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(lower_error(f).contains("cmp lhs v_0 has type i32, expected i64"))
+}
+
+///|
+test "lower phase 4: un/cmp forms are deterministic" {
+  let f = p4_cmp_func(@ssa.I32LtU, @ssa.I32)
+  let a = lower_printed(f)
+  let b = lower_printed(f)
+  assert_eq(a, b)
+  assert_true(a.has_suffix("}\n"))
+  assert_false(a.has_suffix("\n\n"))
 }

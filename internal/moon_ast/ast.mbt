@@ -2,11 +2,14 @@
 /// 生成 MoonBit コードの型（契約 §7.1）。
 ///
 /// Phase 1 で実際に lower されるのは `Int` / `Int64` / `Unit`。
+/// Phase 4 で `Bool` を追加した（比較・eqz の結果型。i32 値へは
+/// `@rt.b2i(...)` で変換する）。
 /// `Float` / `Double` は Phase 2 以降の演算・リテラル整備に備えて型のみ定義する。
 /// `Tuple` は複数値結果（契約 §8.1）の描画用。`Ref` 等は未定義（必要になった
 /// Phase で追加する。文字列型・生テキスト型は追加しない）。
 pub(all) enum MType {
   Unit
+  Bool
   Int
   Int64
   Float
@@ -37,11 +40,88 @@ pub(all) enum MLit {
 /// `Ne` は Select の条件（i32 を Bool へ変換する `x != 0`）のために追加した
 /// （設計 §7.2 の `MBinOp` は演算子を列挙しない。比較演算はプリミティブな
 /// MoonBit 演算子として 1 段低い優先順位で描画する）。
+///
+/// Phase 4 で算術・論理・シフトの演算子を追加した。`Div` / `Rem` は符号付きの
+/// MoonBit 演算子（`/` / `%`）で、符号なし除算・剰余は lower が
+/// `@rt.i32_div_u` 等の Runtime ヘルパを呼ぶ（オペランドの `Int`/`Int64` 型から
+/// 符号なし演算を復元できないため、AST には符号なし除算ノードを置かない）。
+///
+/// `ShrU32` / `ShrU64` は wasm の論理右シフト 1 命令を 1 ノードで描画するための
+/// 幅付きノードである。論理右シフトは「符号なし整数への再解釈 + シフト +
+/// 再解釈」が必要で、MoonBit の `>>` 1 演算子では表せないため、i32/i64 で
+/// 描画形が異なることを variant 名で明示する（下位ビットのマスクも含む）。
 pub(all) enum MBinOp {
   Add
   Mul
   Sub
   Ne
+  Div
+  Rem
+  And
+  Or
+  Xor
+  Shl
+  ShrS
+  ShrU32
+  ShrU64
+}
+
+///|
+/// 単項演算（Phase 4）。SSI の `UnOp` と variant 名を一致させ、lower は
+/// 1 対 1 で対応させる。描画は Legacy `emitter_func.mbt` の各命令 arm と同じ
+/// 式形をとる:
+/// - `Clz`/`Ctz`/`Popcnt`/`Extend8S` 等は `@rt.*` ヘルパ呼び出し
+/// - `Eqz` は `x == 0` / `x == 0L`（Bool。i32 値へは `@rt.b2i` で変換）
+/// - `Wrap`/`ExtendI32S` は `to_int()` / `to_int64()`、`ExtendI32U` は
+///   `reinterpret_as_uint().to_uint64().reinterpret_as_int64()` の連鎖
+///   （Legacy の `I32WrapI64` / `I64ExtendI32S` / `I64ExtendI32U` と同じ）。
+pub(all) enum MUnOp {
+  I32Clz
+  I32Ctz
+  I32Popcnt
+  I32Eqz
+  I64Clz
+  I64Ctz
+  I64Popcnt
+  I64Eqz
+  I32WrapI64
+  I32Extend8S
+  I32Extend16S
+  I64Extend8S
+  I64Extend16S
+  I64Extend32S
+  I64ExtendI32S
+  I64ExtendI32U
+}
+
+///|
+/// 比較演算（Phase 4）。結果は Bool（`MType::Bool`）。i32 値が必要な lower は
+/// `@rt.b2i(<cmp>)` で 0/1 に変換する（Legacy と同じ）。
+///
+/// variant 名は SSI の `CmpOp` と一致させ、幅と符号の区別を variant 名で持つ
+/// （unsigned 比較の描画が `reinterpret_as_uint()` / `reinterpret_as_uint64()`
+/// で異なるため、Printer は variant 名から幅を決める）。
+pub(all) enum MCmpOp {
+  I32Eq
+  I32Ne
+  I32LtS
+  I32LtU
+  I32GtS
+  I32GtU
+  I32LeS
+  I32LeU
+  I32GeS
+  I32GeU
+  I64Eq
+  I64Ne
+  I64LtS
+  I64LtU
+  I64GtS
+  I64GtU
+  I64LeS
+  I64LeU
+  I64GeS
+  I64GeU
 }
 
 ///|
@@ -54,10 +134,14 @@ pub(all) enum MBinOp {
 ///   MoonBit のラベル参照 `break <lbl>~` / `continue <lbl>~` へ描画する。
 ///   これらは文位置専用（式の子としては描画できない）。
 ///   `MethodCall` は将来のメソッド呼び出し用（Printer は実装済み。lower は未使用）。
+/// - Phase 4: `Un`（計数・eqz・幅変換・符号拡張）と `Cmp`（比較。結果は Bool）。
+///   比較結果を i32 0/1 として使う lower は `@rt.b2i(...)` 呼び出しで包む。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
   Bin(MBinOp, MExpr, MExpr)
+  Un(MUnOp, MExpr)
+  Cmp(MCmpOp, MExpr, MExpr)
   Abort(MExpr)
   Call(MExpr, Array[MExpr]) // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数）
   If(MExpr, MExpr, MExpr) // 値返し if: 条件, then, else
@@ -116,6 +200,7 @@ pub(all) struct MFunc {
 fn mtype_str(ty : MType) -> String {
   match ty {
     Unit => "Unit"
+    Bool => "Bool"
     Int => "Int"
     Int64 => "Int64"
     Float => "Float"
@@ -168,15 +253,36 @@ fn lit_str(lit : MLit) -> String {
 
 ///|
 /// 二項演算の優先順位（大きいほど強く結合）。
-/// 不等号（Ne）= 1、加減（Add/Sub）= 2、乗算（Mul）= 3。
-/// 比較・除算等を追加するときはこの表だけを更新する。
+///
+/// MoonBit の算術・ビット演算・比較の優先順位（強い順）:
+/// 乗除剰余 > 加減 > シフト > `&` > `^` > `|` > 比較。
+/// 比較（`Ne`）は最弱で、`Cmp` ノードと同じ 0 を使う。
+/// 演算子を追加するときはこの表だけを更新する。
+///
+/// なお MoonBit は異なる演算子族の混在（例 `a * b & c`）に
+/// ambiguous_precedence 警告を出す。lower は 1 演算 = 1 文で、生成式に
+/// 異種二項演算の混在は現れない。Printer のテスト・将来の式畳み込みで
+/// 混在式を作る場合は、ここで保守的に括弧を付ける。
 fn bin_prec(op : MBinOp) -> Int32 {
   match op {
-    Mul => 3
-    Add | Sub => 2
-    Ne => 1
+    Mul | Div | Rem => 6
+    Add | Sub => 5
+    Shl | ShrS | ShrU32 | ShrU64 => 4
+    And => 3
+    Xor => 2
+    Or => 1
+    Ne => 0
   }
 }
+
+///|
+/// 比較（`Cmp` ノード）と `Ne` の優先順位。二項演算の最弱段。
+const PREC_CMP : Int32 = 0
+
+///|
+/// メソッド呼び出しのレシーバ・関数呼び出しの引数など、原子式を要求する位置の
+/// 優先順位。これ以上の優先順位を持つ式は括弧を付けない。
+const PREC_ATOM : Int32 = 7
 
 ///|
 fn bin_str(op : MBinOp) -> String {
@@ -184,6 +290,16 @@ fn bin_str(op : MBinOp) -> String {
     Add => "+"
     Mul => "*"
     Sub => "-"
+    Div => "/"
+    Rem => "%"
+    And => "&"
+    Or => "|"
+    Xor => "^"
+    Shl => "<<"
+    ShrS => ">>"
+    // ShrU32 / ShrU64 は bin_body_str で個別に描画する（符号なし再解釈を含む）。
+    ShrU32 => ">>"
+    ShrU64 => ">>"
     Ne => "!="
   }
 }
@@ -193,6 +309,166 @@ fn bin_str(op : MBinOp) -> String {
 /// Printer が必ず `~` を付ける（部分適用で不整合を作らない）。
 fn label_str(lbl : String) -> String {
   lbl + "~"
+}
+
+///|
+/// メソッド呼び出しチェーン（`.to_int()` / `.reinterpret_as_uint()` 等）の
+/// レシーバ描画。
+/// - 二項演算等は原子式として扱い、必要なら括弧を付ける
+///   （例: `(a + b).to_int()`）。
+/// - 数値リテラルは `5.to_int()` の解釈揺れを避けるため常に括弧で包む。
+fn recv_str(e : MExpr) -> String {
+  match e {
+    Lit(_) => "(" + expr_str(e, 0, false) + ")"
+    _ => expr_str(e, PREC_ATOM, false)
+  }
+}
+
+///|
+/// 比較・eqz のオペランド描画。比較は非結合で、MoonBit は演算子族の混在
+/// （例 `a + b == c`）に ambiguous_precedence 警告を出すため、二項演算の
+/// オペランドは保守的に括弧で包む（`(a + b) == c`）。
+fn cmp_operand_str(e : MExpr) -> String {
+  expr_str(e, PREC_ATOM, false)
+}
+
+///|
+/// 比較記号（Eq/Ne/Lt/Gt/Le/Ge）。符号なし比較の描画でも使う。
+fn cmp_sym(op : MCmpOp) -> String {
+  match op {
+    I32Eq | I64Eq => "=="
+    I32Ne | I64Ne => "!="
+    I32LtS | I32LtU | I64LtS | I64LtU => "<"
+    I32GtS | I32GtU | I64GtS | I64GtU => ">"
+    I32LeS | I32LeU | I64LeS | I64LeU => "<="
+    I32GeS | I32GeU | I64GeS | I64GeU => ">="
+  }
+}
+
+///|
+/// 符号なし比較か（unsigned は両オペランドを `reinterpret_as_uint(64)` する）。
+fn is_unsigned_cmp(op : MCmpOp) -> Bool {
+  match op {
+    I32LtU | I32GtU | I32LeU | I32GeU | I64LtU | I64GtU | I64LeU | I64GeU =>
+      true
+    _ => false
+  }
+}
+
+///|
+/// i64 の比較か（符号なし比較の再解釈メソッドの選択に使う）。
+fn is_i64_cmp(op : MCmpOp) -> Bool {
+  match op {
+    I64Eq
+    | I64Ne
+    | I64LtS
+    | I64LtU
+    | I64GtS
+    | I64GtU
+    | I64LeS
+    | I64LeU
+    | I64GeS
+    | I64GeU => true
+    _ => false
+  }
+}
+
+///|
+/// 比較の描画（Bool 式）。Legacy `emitter_func.mbt` の比較 arm と同じ式形:
+/// - signed: `a < b` / `a == b`
+/// - unsigned: `a.reinterpret_as_uint() < b.reinterpret_as_uint()`（i64 は
+///   `reinterpret_as_uint64()`）
+fn cmp_body_str(op : MCmpOp, lhs : MExpr, rhs : MExpr) -> String {
+  if is_unsigned_cmp(op) {
+    let l = recv_str(lhs)
+    let r = recv_str(rhs)
+    if is_i64_cmp(op) {
+      l +
+      ".reinterpret_as_uint64() " +
+      cmp_sym(op) +
+      " " +
+      r +
+      ".reinterpret_as_uint64()"
+    } else {
+      l +
+      ".reinterpret_as_uint() " +
+      cmp_sym(op) +
+      " " +
+      r +
+      ".reinterpret_as_uint()"
+    }
+  } else {
+    cmp_operand_str(lhs) + " " + cmp_sym(op) + " " + cmp_operand_str(rhs)
+  }
+}
+
+///|
+/// 単項演算の描画。戻り値は (式文字列, その式の優先順位)。
+/// `Eqz` だけ比較（`PREC_CMP`）で、他は原子式（`PREC_ATOM`）。
+fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
+  match op {
+    I32Clz => ("@rt.i32_clz(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I32Ctz => ("@rt.i32_ctz(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I32Popcnt =>
+      ("@rt.i32_popcnt(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I32Eqz => (cmp_operand_str(operand) + " == 0", PREC_CMP)
+    I64Clz => ("@rt.i64_clz(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Ctz => ("@rt.i64_ctz(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Popcnt =>
+      ("@rt.i64_popcnt(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Eqz => (cmp_operand_str(operand) + " == 0L", PREC_CMP)
+    I32WrapI64 => (recv_str(operand) + ".to_int()", PREC_ATOM)
+    I32Extend8S =>
+      ("@rt.i32_extend8_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I32Extend16S =>
+      ("@rt.i32_extend16_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Extend8S =>
+      ("@rt.i64_extend8_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Extend16S =>
+      ("@rt.i64_extend16_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64Extend32S =>
+      ("@rt.i64_extend32_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    I64ExtendI32S => (recv_str(operand) + ".to_int64()", PREC_ATOM)
+    I64ExtendI32U =>
+      (
+        recv_str(operand) +
+        ".reinterpret_as_uint().to_uint64().reinterpret_as_int64()",
+        PREC_ATOM,
+      )
+  }
+}
+
+///|
+/// 二項演算の描画。戻り値は (式文字列, その式の優先順位)。
+/// 論理右シフト（`ShrU32` / `ShrU64`）だけは「符号なし再解釈 + シフト +
+/// 再解釈」の 1 命令を wasm の下位ビットマスク込みで描画し、原子式として扱う。
+fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
+  match op {
+    ShrU32 =>
+      (
+        "(" +
+        recv_str(lhs) +
+        ".reinterpret_as_uint() >> (" +
+        cmp_operand_str(rhs) +
+        " & 31)).reinterpret_as_int()",
+        PREC_ATOM,
+      )
+    ShrU64 =>
+      (
+        "(" +
+        recv_str(lhs) +
+        ".reinterpret_as_uint64() >> (" +
+        recv_str(rhs) +
+        ".to_int() & 63)).reinterpret_as_int64()",
+        PREC_ATOM,
+      )
+    _ => {
+      let prec = bin_prec(op)
+      let l = expr_str(lhs, prec, false)
+      let r = expr_str(rhs, prec, true)
+      (l + " " + bin_str(op) + " " + r, prec)
+    }
+  }
 }
 
 ///|
@@ -225,11 +501,30 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     Var(name) => name
     Abort(msg) => "abort(" + expr_str(msg, 0, false) + ")"
     Bin(op, lhs, rhs) => {
-      let prec = bin_prec(op)
-      let l = expr_str(lhs, prec, false)
-      let r = expr_str(rhs, prec, true)
-      let body = l + " " + bin_str(op) + " " + r
+      let (body, prec) = bin_body_str(op, lhs, rhs)
       let need = prec < parent_prec || (is_right && prec == parent_prec)
+      if need {
+        "(" + body + ")"
+      } else {
+        body
+      }
+    }
+    // 単項演算（計数・eqz・幅変換・符号拡張）。eqz だけ Bool 式（比較と同じ
+    // 優先順位）で、他はヘルパ呼び出し / メソッド連鎖の原子式。
+    Un(op, operand) => {
+      let (body, prec) = un_body_str(op, operand)
+      let need = prec < parent_prec || (is_right && prec == parent_prec)
+      if need {
+        "(" + body + ")"
+      } else {
+        body
+      }
+    }
+    // 比較（Bool 式）。比較は非結合なので、子に比較が来る場合は両側とも
+    // 括弧を付ける（cmp_operand_str が原子式として描画する）。
+    Cmp(op, lhs, rhs) => {
+      let body = cmp_body_str(op, lhs, rhs)
+      let need = PREC_CMP < parent_prec || (is_right && PREC_CMP == parent_prec)
       if need {
         "(" + body + ")"
       } else {
@@ -241,7 +536,7 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // 呼び出しは原子的な式として描画し、外側の括弧は付けない。
     Call(callee, args) => {
       let sb = StringBuilder()
-      sb.write_string(expr_str(callee, 4, false))
+      sb.write_string(expr_str(callee, PREC_ATOM, false))
       sb.write_char('(')
       for i, arg in args {
         if i > 0 {
@@ -256,7 +551,7 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // そのまま置き、複合式は括弧で包む。
     MethodCall(recv, name, args) => {
       let sb = StringBuilder()
-      sb.write_string(expr_str(recv, 4, false))
+      sb.write_string(expr_str(recv, PREC_ATOM, false))
       sb.write_char('.')
       sb.write_string(name)
       sb.write_char('(')
@@ -304,9 +599,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
           sb.to_string()
         }
       }
-    Field(base, name) => expr_str(base, 4, false) + "." + name
+    Field(base, name) => expr_str(base, PREC_ATOM, false) + "." + name
     Index(base, index) =>
-      expr_str(base, 4, false) + "[" + expr_str(index, 0, false) + "]"
+      expr_str(base, PREC_ATOM, false) + "[" + expr_str(index, 0, false) + "]"
     // break / continue は文位置専用。式の子（parent_prec > 0）としては
     // MoonBit に対応表記が無いため明示的に失敗させる。
     Break(lbl, value) => {
