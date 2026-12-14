@@ -698,6 +698,22 @@ fn check_lane(
 }
 
 ///|
+/// lane 即値の範囲検査（lane 数だけを受け取る版。S3b の lane load/store 用）。
+/// 範囲外は E_SSA_BUILD_TYPE_MISMATCH（decode 側でも同じ範囲を拒否する二重防御）。
+fn check_lane_range(
+  what : String,
+  lane_count : Int32,
+  lane : Int32,
+) -> Unit raise BuildError {
+  if lane < 0 || lane >= lane_count {
+    raise build_err(
+      TypeMismatch,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+}
+
+///|
 /// `extract_lane`: スタックから v128 を消費し、shape の結果型（i8x16/i16x8/
 /// i32x4 は i32、i64x2 は i64）を push する。S/U は lower の符号拡張/
 /// ゼロ拡張だけに影響する。
@@ -833,6 +849,141 @@ pub fn Builder::store(
   let val = self.pop_typed(kind.value_type())
   let addr = self.pop_typed(I32)
   self.push_op(pos, Store(kind, memarg, addr, val))
+}
+
+///|
+/// S3b の `load_extend` が受け取れる LoadKind（widen load 6 種）か。
+fn is_extend_load_kind(kind : LoadKind) -> Bool {
+  match kind {
+    V128Load8x8S
+    | V128Load8x8U
+    | V128Load16x4S
+    | V128Load16x4U
+    | V128Load32x2S
+    | V128Load32x2U => true
+    _ => false
+  }
+}
+
+///|
+/// S3b の `load_splat` が受け取れる LoadKind（splat load 4 種）か。
+fn is_splat_load_kind(kind : LoadKind) -> Bool {
+  match kind {
+    V128Load8Splat | V128Load16Splat | V128Load32Splat | V128Load64Splat => true
+    _ => false
+  }
+}
+
+///|
+/// S3b の `load_zero` が受け取れる LoadKind（zero load 2 種）か。
+fn is_zero_load_kind(kind : LoadKind) -> Bool {
+  match kind {
+    V128Load32Zero | V128Load64Zero => true
+    _ => false
+  }
+}
+
+///|
+/// SIMD S3b の widen load（`v128.load8x8_s/u`, `load16x4_s/u`,
+/// `load32x2_s/u`）。
+///
+/// `load` と同じくスタック先頭の addr（i32）を pop し、`Load(kind, memarg,
+/// addr, out)` を発行して v128 を push する。`kind` が widen load 以外なら
+/// E_SSA_BUILD_TYPE_MISMATCH（呼び出し側の種類取り違えを早期に止める）。
+pub fn Builder::load_extend(
+  self : Builder,
+  kind : LoadKind,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  if !is_extend_load_kind(kind) {
+    raise build_err(
+      TypeMismatch,
+      "load_extend requires an extend load kind, got \{kind.mnemonic()}",
+    )
+  }
+  self.load(kind, memarg)
+}
+
+///|
+/// SIMD S3b の splat load（`v128.load8/16/32/64_splat`）。`load` と同じ
+/// スタック規則（addr i32 → v128）。`kind` が splat load 以外なら
+/// E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::load_splat(
+  self : Builder,
+  kind : LoadKind,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  if !is_splat_load_kind(kind) {
+    raise build_err(
+      TypeMismatch,
+      "load_splat requires a splat load kind, got \{kind.mnemonic()}",
+    )
+  }
+  self.load(kind, memarg)
+}
+
+///|
+/// SIMD S3b の zero load（`v128.load32_zero` / `v128.load64_zero`）。`load` と
+/// 同じスタック規則（addr i32 → v128）。`kind` が zero load 以外なら
+/// E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::load_zero(
+  self : Builder,
+  kind : LoadKind,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  if !is_zero_load_kind(kind) {
+    raise build_err(
+      TypeMismatch,
+      "load_zero requires a zero load kind, got \{kind.mnemonic()}",
+    )
+  }
+  self.load(kind, memarg)
+}
+
+///|
+/// SIMD S3b の lane load（`v128.load8/16/32/64_lane`）。
+///
+/// Wasm のスタックは `[addr(i32), vec(v128)]`（addr を先に積む）なので、
+/// vec（v128）を先に pop し、次に addr（i32）を pop して
+/// `LoadLane(kind, memarg, lane, addr, vec, out)` を発行し、結果の v128 を
+/// push する。lane 範囲は `kind.lane_count()`、範囲外は
+/// E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::load_lane(
+  self : Builder,
+  kind : LoadLaneKind,
+  memarg : MemArg,
+  lane : Int32,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("load_lane", kind.lane_count(), lane)
+  let vec = self.pop_typed(V128)
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(kind.result_type())
+  self.push_op(pos, LoadLane(kind, memarg, lane, addr, vec, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// SIMD S3b の lane store（`v128.store8/16/32/64_lane`）。
+///
+/// Wasm のスタックは `[addr(i32), vec(v128)]` なので vec を先に pop し、次に
+/// addr を pop して `StoreLane(kind, memarg, lane, addr, vec)` を発行する
+/// （出力なし）。lane 範囲は `kind.lane_count()`、範囲外は
+/// E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::store_lane(
+  self : Builder,
+  kind : StoreLaneKind,
+  memarg : MemArg,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("store_lane", kind.lane_count(), lane)
+  let vec = self.pop_typed(V128)
+  let addr = self.pop_typed(I32)
+  self.push_op(pos, StoreLane(kind, memarg, lane, addr, vec))
 }
 
 ///|

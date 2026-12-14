@@ -72,6 +72,9 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.LocalTee(_, _, out) => Some(out)
     // Phase 7-memory-1: load は単一出力（store は出力なし）。
     @ssa.Load(_, _, _, out) => Some(out)
+    // SIMD S3b: lane load は単一出力、lane store は出力なし。
+    @ssa.LoadLane(_, _, _, _, _, out) => Some(out)
+    @ssa.StoreLane(_, _, _, _, _) => None
     _ => None
   }
 }
@@ -111,6 +114,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // Phase 7-memory-1: メモリ op は移動不可（DCE の依存方向だけを辿る）。
     @ssa.Load(_, _, addr, _) => [addr]
     @ssa.Store(_, _, addr, val) => [addr, val]
+    // SIMD S3b: lane load/store も移動不可。addr と vec を入力として辿る。
+    @ssa.LoadLane(_, _, _, addr, vec, _) => [addr, vec]
+    @ssa.StoreLane(_, _, _, addr, vec) => [addr, vec]
     @ssa.Const(_, _) | @ssa.LocalGet(_, _) => []
   }
 }
@@ -128,6 +134,8 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Un(op, _, _) => !op.may_trap()
     // Phase 7-memory-1: load/store は may_trap かつメモリ効果を持つため削除しない。
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
+    // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
+    @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => false
     _ => false
   }
 }
@@ -396,6 +404,19 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       @ssa.Load(kind, memarg, self.resolve(addr), out)
     @ssa.Store(kind, memarg, addr, val) =>
       @ssa.Store(kind, memarg, self.resolve(addr), self.resolve(val))
+    // SIMD S3b: lane load/store も入力（addr, vec）だけを置換写像で解決する
+    // （lane・memarg・入出力の形は変えない）。
+    @ssa.LoadLane(kind, memarg, lane, addr, vec, out) =>
+      @ssa.LoadLane(
+        kind,
+        memarg,
+        lane,
+        self.resolve(addr),
+        self.resolve(vec),
+        out,
+      )
+    @ssa.StoreLane(kind, memarg, lane, addr, vec) =>
+      @ssa.StoreLane(kind, memarg, lane, self.resolve(addr), self.resolve(vec))
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)

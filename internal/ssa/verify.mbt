@@ -557,6 +557,10 @@ fn collect_defs(
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
+      // SIMD S3b: lane load は出力 1、lane store は出力なし。
+      LoadLane(_, _, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "load_lane output")
+      StoreLane(_, _, _, _, _) => ()
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
         for v in out {
@@ -1625,6 +1629,62 @@ fn verify_store(
 }
 
 ///|
+/// `LoadLane(kind, memarg, lane, addr, vec, out)`: addr は i32、vec は v128、
+/// lane は kind.lane_count() の範囲（8bit=16 / 16bit=8 / 32bit=4 / 64bit=2）、
+/// out は v128。memarg は decode/Root が作る即値で、境界検査と trap は lower が
+/// 担う。lane 範囲外は TypeMismatch（decode 側でも拒否する二重防御）。
+fn verify_load_lane(
+  ctx : VerifyCtx,
+  kind : LoadLaneKind,
+  lane : Int32,
+  addr : ValueId,
+  vec : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.mnemonic()
+  let lane_count = kind.lane_count()
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(ctx, vec, Some(V128), TypeMismatch, path, op_index, what + " vec")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `StoreLane(kind, memarg, lane, addr, vec)`: addr は i32、vec は v128、
+/// lane は kind.lane_count() の範囲。出力なし。
+fn verify_store_lane(
+  ctx : VerifyCtx,
+  kind : StoreLaneKind,
+  lane : Int32,
+  addr : ValueId,
+  vec : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.mnemonic()
+  let lane_count = kind.lane_count()
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(ctx, vec, Some(V128), TypeMismatch, path, op_index, what + " vec")
+}
+
+///|
 fn verify_op(
   ctx : VerifyCtx,
   op : Op,
@@ -1740,6 +1800,10 @@ fn verify_op(
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>
       verify_store(ctx, kind, addr, val, path, op_index)
+    LoadLane(kind, _, lane, addr, vec, out) =>
+      verify_load_lane(ctx, kind, lane, addr, vec, out, path, op_index)
+    StoreLane(kind, _, lane, addr, vec) =>
+      verify_store_lane(ctx, kind, lane, addr, vec, path, op_index)
     BrIf(cond, target, args) => {
       use_value(
         ctx,

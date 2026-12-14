@@ -24,11 +24,37 @@ fn lane_shape_extract_mnemonic(shape : LaneShape) -> String {
 }
 
 ///|
+/// S3b の拡張 load（widen load）の wasm mnemonic 接尾辞
+/// （`v128.load8x8_s` の `8x8_s` 部分）。
+fn extend_kind_suffix(kind : ExtendKind) -> String {
+  match kind {
+    I8x8S => "8x8_s"
+    I8x8U => "8x8_u"
+    I16x4S => "16x4_s"
+    I16x4U => "16x4_u"
+    I32x2S => "32x2_s"
+    I32x2U => "32x2_u"
+  }
+}
+
+///|
+/// S3b のメモリ命令の lane 幅の wasm mnemonic 表記（8/16/32/64）。
+fn lane_width_name(width : LaneWidth) -> String {
+  match width {
+    W8 => "8"
+    W16 => "16"
+    W32 => "32"
+    W64 => "64"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
 /// （`v128.const`/`v128.xor`/`i32x4.extract_lane`）、S2 の整数 lane 命令 23、
-/// S3a の `v128.load`/`v128.store` を含む（`i32x4.extract_lane` は S1 の
+/// S3a の `v128.load`/`v128.store`、S3b のメモリ 20 命令を含む
+/// （`i32x4.extract_lane` は S1 の
 /// `I32x4ExtractLane` から S2 の `V128ExtractLane(I32x4, lane)` へ統合した）。
 /// フォールバック理由キーの
 /// `<mnemonic>@<instr_index>` と `ssa_op_counts` のキーはこの表に従う。
@@ -310,5 +336,12 @@ fn instr_mnemonic(instr : Instr) -> String {
     // SIMD S3a: 16B メモリ load/store。
     V128Load(_) => "v128.load"
     V128Store(_) => "v128.store"
+    // SIMD S3b: 拡張 load / splat / zero / lane load / lane store（20 命令）。
+    V128LoadExtend(kind, _) => "v128.load" + extend_kind_suffix(kind)
+    V128LoadSplat(width, _) => "v128.load" + lane_width_name(width) + "_splat"
+    V128LoadZero(width, _) => "v128.load" + lane_width_name(width) + "_zero"
+    V128LoadLane(width, _, _) => "v128.load" + lane_width_name(width) + "_lane"
+    V128StoreLane(width, _, _) =>
+      "v128.store" + lane_width_name(width) + "_lane"
   }
 }

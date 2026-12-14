@@ -81,6 +81,16 @@ pub(all) enum ExportKind {
   Global
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum ExtendKind {
+  I8x8S
+  I8x8U
+  I16x4S
+  I16x4U
+  I32x2S
+  I32x2U
+}
+
 #derive(@debug.Debug)
 pub(all) struct FuncBody {
   locals : Array[ValType]
@@ -397,6 +407,11 @@ pub(all) enum Instr {
   V128AnyTrue
   V128Load(MemArg)
   V128Store(MemArg)
+  V128LoadExtend(ExtendKind, MemArg)
+  V128LoadSplat(LaneWidth, MemArg)
+  V128LoadZero(LaneWidth, MemArg)
+  V128LoadLane(LaneWidth, Int32, MemArg)
+  V128StoreLane(LaneWidth, Int32, MemArg)
 }
 
 #derive(Eq, @debug.Debug)
@@ -407,6 +422,14 @@ pub(all) enum LaneShape {
   I16x8U
   I32x4
   I64x2
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LaneWidth {
+  W8
+  W16
+  W32
+  W64
 }
 
 #derive(Eq, @debug.Debug)

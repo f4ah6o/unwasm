@@ -456,6 +456,24 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
         "store \{kind.mnemonic()} value=\{dump_value(val)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
       )
     }
+    // SIMD S3b: lane load/store。widen/splat/zero load は上の `Load` 行が
+    // `LoadKind::mnemonic()` をそのまま描画する。
+    // lane load: `v4 = v128.load8_lane 3 offset=0 align=0 addr=v0, v2 : v128`
+    // lane store: `store v128.store8_lane 2 value=v2 addr=v0 offset=0 align=0`
+    LoadLane(kind, memarg, lane, addr, vec, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.mnemonic()} \{lane} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)}, \{dump_value(vec)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    StoreLane(kind, memarg, lane, addr, vec) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "store \{kind.mnemonic()} \{lane} value=\{dump_value(vec)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
+      )
+    }
     BrIf(cond, target, args) => {
       self.indent(depth)
       self.sb.write_string(

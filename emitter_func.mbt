@@ -3356,6 +3356,16 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
+    // SIMD S3b: メモリ残り 20 命令（拡張 load / splat / zero / lane load /
+    // lane store）も Legacy は v128 を生成できない。命令ごとに明示エラーにする。
+    V128LoadExtend(_, _)
+    | V128LoadSplat(_, _)
+    | V128LoadZero(_, _)
+    | V128LoadLane(_, _, _)
+    | V128StoreLane(_, _, _) =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
+      )
   }
 }
 

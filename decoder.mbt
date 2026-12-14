@@ -636,6 +636,66 @@ fn Reader::read_instrs(
           // `read_memarg` が DecodeError にする。
           0x00 => V128Load(self.read_memarg())
           0x0B => V128Store(self.read_memarg())
+          // SIMD S3b: メモリ残り 20 命令。memarg は `read_memarg`、
+          // lane 即値は memarg の直後に 1 バイトで、範囲外・欠落は
+          // `read_lane`/`read_memarg` が明示 DecodeError にする。
+          // widen load 6 命令（すべて 8B 読み）。
+          0x01 => V128LoadExtend(I8x8S, self.read_memarg())
+          0x02 => V128LoadExtend(I8x8U, self.read_memarg())
+          0x03 => V128LoadExtend(I16x4S, self.read_memarg())
+          0x04 => V128LoadExtend(I16x4U, self.read_memarg())
+          0x05 => V128LoadExtend(I32x2S, self.read_memarg())
+          0x06 => V128LoadExtend(I32x2U, self.read_memarg())
+          // splat load 4 命令（1/2/4/8B 読み）。
+          0x07 => V128LoadSplat(W8, self.read_memarg())
+          0x08 => V128LoadSplat(W16, self.read_memarg())
+          0x09 => V128LoadSplat(W32, self.read_memarg())
+          0x0A => V128LoadSplat(W64, self.read_memarg())
+          // lane load 4 命令（memarg の後に lane 即値。8→16 lane ... 64→2 lane）。
+          0x54 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.load8_lane", 16)
+            V128LoadLane(W8, lane, ma)
+          }
+          0x55 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.load16_lane", 8)
+            V128LoadLane(W16, lane, ma)
+          }
+          0x56 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.load32_lane", 4)
+            V128LoadLane(W32, lane, ma)
+          }
+          0x57 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.load64_lane", 2)
+            V128LoadLane(W64, lane, ma)
+          }
+          // lane store 4 命令（同じく memarg の後に lane 即値）。
+          0x58 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.store8_lane", 16)
+            V128StoreLane(W8, lane, ma)
+          }
+          0x59 => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.store16_lane", 8)
+            V128StoreLane(W16, lane, ma)
+          }
+          0x5A => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.store32_lane", 4)
+            V128StoreLane(W32, lane, ma)
+          }
+          0x5B => {
+            let ma = self.read_memarg()
+            let lane = self.read_lane("v128.store64_lane", 2)
+            V128StoreLane(W64, lane, ma)
+          }
+          // zero load 2 命令（4/8B 読み、上位はゼロ埋め）。
+          0x5C => V128LoadZero(W32, self.read_memarg())
+          0x5D => V128LoadZero(W64, self.read_memarg())
           0x0C => {
             let bytes = self.read_bytes(16)
             let w0 = read_v128_word_le(bytes, 0)

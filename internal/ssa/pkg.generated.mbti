@@ -129,6 +129,10 @@ pub fn Builder::finish(Self) -> Func raise BuildError
 pub fn Builder::if_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::is_terminated(Self) -> Bool
 pub fn Builder::load(Self, LoadKind, MemArg) -> ValueId raise BuildError
+pub fn Builder::load_extend(Self, LoadKind, MemArg) -> ValueId raise BuildError
+pub fn Builder::load_lane(Self, LoadLaneKind, MemArg, Int32) -> ValueId raise BuildError
+pub fn Builder::load_splat(Self, LoadKind, MemArg) -> ValueId raise BuildError
+pub fn Builder::load_zero(Self, LoadKind, MemArg) -> ValueId raise BuildError
 pub fn Builder::local_get(Self, Int32) -> Unit raise BuildError
 pub fn Builder::local_set(Self, Int32, ty? : SType) -> Unit raise BuildError
 pub fn Builder::local_tee(Self, Int32, ty? : SType) -> Unit raise BuildError
@@ -141,6 +145,7 @@ pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
 pub fn Builder::splat(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::store(Self, StoreKind, MemArg) -> Unit raise BuildError
+pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 
@@ -268,10 +273,34 @@ pub(all) enum LoadKind {
   I64Load32S
   I64Load32U
   V128Load
+  V128Load8x8S
+  V128Load8x8U
+  V128Load16x4S
+  V128Load16x4U
+  V128Load32x2S
+  V128Load32x2U
+  V128Load8Splat
+  V128Load16Splat
+  V128Load32Splat
+  V128Load64Splat
+  V128Load32Zero
+  V128Load64Zero
 }
 pub fn LoadKind::mnemonic(Self) -> String
 pub fn LoadKind::result_type(Self) -> SType
 pub fn LoadKind::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LoadLaneKind {
+  V128Load8Lane
+  V128Load16Lane
+  V128Load32Lane
+  V128Load64Lane
+}
+pub fn LoadLaneKind::lane_count(Self) -> Int32
+pub fn LoadLaneKind::mnemonic(Self) -> String
+pub fn LoadLaneKind::result_type(Self) -> SType
+pub fn LoadLaneKind::width(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MemArg {
@@ -302,6 +331,8 @@ pub(all) enum OpKind {
   AnyTrue(ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
+  LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
+  StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
   Block(Array[ValueId], Region, Array[ValueId])
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
@@ -346,6 +377,18 @@ pub(all) enum StoreKind {
 pub fn StoreKind::mnemonic(Self) -> String
 pub fn StoreKind::value_type(Self) -> SType
 pub fn StoreKind::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StoreLaneKind {
+  V128Store8Lane
+  V128Store16Lane
+  V128Store32Lane
+  V128Store64Lane
+}
+pub fn StoreLaneKind::lane_count(Self) -> Int32
+pub fn StoreLaneKind::mnemonic(Self) -> String
+pub fn StoreLaneKind::value_type(Self) -> SType
+pub fn StoreLaneKind::width(Self) -> Int32
 
 pub(all) enum Terminator {
   Yield(Array[ValueId])

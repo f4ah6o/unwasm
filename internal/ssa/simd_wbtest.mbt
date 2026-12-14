@@ -646,3 +646,545 @@ test "ssa simd S3a: dump rows match the contract examples" {
     dump(sf).contains("store v128.store value=v2 addr=v0 offset=0 align=4"),
   )
 }
+
+// ---------------------------------------------------------------------------
+// S3b: 残り 20 メモリ命令（widen 6 / splat 4 / zero 2 / lane load 4 / lane store 4）。
+// ---------------------------------------------------------------------------
+
+///|
+/// S3b の LoadKind 12 種（widen/splat/zero）。幅・結果型・mnemonic の期待表。
+fn simd_s3b_load_table() -> Array[(LoadKind, Int32, String)] {
+  [
+    (V128Load8x8S, 8, "v128.load8x8_s"),
+    (V128Load8x8U, 8, "v128.load8x8_u"),
+    (V128Load16x4S, 8, "v128.load16x4_s"),
+    (V128Load16x4U, 8, "v128.load16x4_u"),
+    (V128Load32x2S, 8, "v128.load32x2_s"),
+    (V128Load32x2U, 8, "v128.load32x2_u"),
+    (V128Load8Splat, 1, "v128.load8_splat"),
+    (V128Load16Splat, 2, "v128.load16_splat"),
+    (V128Load32Splat, 4, "v128.load32_splat"),
+    (V128Load64Splat, 8, "v128.load64_splat"),
+    (V128Load32Zero, 4, "v128.load32_zero"),
+    (V128Load64Zero, 8, "v128.load64_zero"),
+  ]
+}
+
+///|
+/// S3b の LoadLaneKind 4 種（幅・lane 数・mnemonic）。
+fn simd_s3b_load_lane_table() -> Array[(LoadLaneKind, Int32, Int32, String)] {
+  [
+    (V128Load8Lane, 1, 16, "v128.load8_lane"),
+    (V128Load16Lane, 2, 8, "v128.load16_lane"),
+    (V128Load32Lane, 4, 4, "v128.load32_lane"),
+    (V128Load64Lane, 8, 2, "v128.load64_lane"),
+  ]
+}
+
+///|
+/// S3b の StoreLaneKind 4 種（幅・lane 数・mnemonic）。
+fn simd_s3b_store_lane_table() -> Array[(StoreLaneKind, Int32, Int32, String)] {
+  [
+    (V128Store8Lane, 1, 16, "v128.store8_lane"),
+    (V128Store16Lane, 2, 8, "v128.store16_lane"),
+    (V128Store32Lane, 4, 4, "v128.store32_lane"),
+    (V128Store64Lane, 8, 2, "v128.store64_lane"),
+  ]
+}
+
+///|
+/// S3b の LoadKind 12 種: 幅（widen は全て 8B・splat は 1/2/4/8B・zero は
+/// 4/8B）、結果型は V128、mnemonic は仕様名（load16x4/load32x2 であって
+/// load16x8/load32x4 ではない）。
+test "ssa simd S3b: load kind table (widen/splat/zero 12)" {
+  let table = simd_s3b_load_table()
+  assert_eq(table.length(), 12)
+  for pair in table {
+    let (kind, width, mnemonic) = pair
+    assert_eq(kind.width(), width)
+    assert_eq(kind.result_type(), V128)
+    assert_eq(kind.mnemonic(), mnemonic)
+  }
+  // widen load 6 種はすべて 8B 読み（16B の v128 へ拡張する）。
+  for
+    kind in [
+      V128Load8x8S,
+      V128Load8x8U,
+      V128Load16x4S,
+      V128Load16x4U,
+      V128Load32x2S,
+      V128Load32x2U,
+    ] {
+    assert_eq(kind.width(), 8)
+  }
+}
+
+///|
+/// S3b の lane kind 表: 幅 1/2/4/8、lane 数 16/8/4/2、結果/値型 V128、
+/// mnemonic。LoadLaneKind と StoreLaneKind を独立表で照合する。
+test "ssa simd S3b: lane load/store kind tables" {
+  for pair in simd_s3b_load_lane_table() {
+    let (kind, width, lane_count, mnemonic) = pair
+    assert_eq(kind.width(), width)
+    assert_eq(kind.lane_count(), lane_count)
+    assert_eq(kind.result_type(), V128)
+    assert_eq(kind.mnemonic(), mnemonic)
+  }
+  for pair in simd_s3b_store_lane_table() {
+    let (kind, width, lane_count, mnemonic) = pair
+    assert_eq(kind.width(), width)
+    assert_eq(kind.lane_count(), lane_count)
+    assert_eq(kind.value_type(), V128)
+    assert_eq(kind.mnemonic(), mnemonic)
+  }
+}
+
+///|
+/// Builder: 12 種の LoadKind を `load_extend` / `load_splat` / `load_zero` で
+/// 発行でき、Load(kind, memarg, addr, out) の形・型・dump 行が一致する。
+test "ssa simd S3b: builder load_extend/splat/zero emit Load and verify" {
+  for pair in simd_s3b_load_table() {
+    let (kind, width, mnemonic) = pair
+    let b = Builder::new([I32], [V128], [])
+    b.local_get(0)
+    let out = match kind {
+      V128Load8x8S
+      | V128Load8x8U
+      | V128Load16x4S
+      | V128Load16x4U
+      | V128Load32x2S
+      | V128Load32x2U => b.load_extend(kind, simd_s3a_memarg(3, 4))
+      V128Load8Splat | V128Load16Splat | V128Load32Splat | V128Load64Splat =>
+        b.load_splat(kind, simd_s3a_memarg(3, 4))
+      V128Load32Zero | V128Load64Zero =>
+        b.load_zero(kind, simd_s3a_memarg(3, 4))
+      _ => abort("unexpected S3b load kind in table: \{mnemonic}")
+    }
+    assert_eq(out.index, 1)
+    b.fallthrough()
+    let f = b.finish()
+    assert_eq(f.body.ops.length(), 1)
+    match f.body.ops[0].kind {
+      Load(got, got_ma, addr, got_out) => {
+        assert_eq(got, kind)
+        assert_eq(got.width(), width)
+        assert_eq(got_ma, simd_s3a_memarg(3, 4))
+        assert_eq(addr.index, 0)
+        assert_eq(got_out.index, 1)
+      }
+      _ => abort("simd S3b load: expected Load op for \{mnemonic}")
+    }
+    assert_eq(f.values[1], V128)
+    expect_verify_ok(f, "simd-s3b-load-\{mnemonic}")
+    assert_true(
+      dump(f).contains("v1 = \{mnemonic} offset=4 align=3 addr=v0 : v128"),
+    )
+  }
+}
+
+///|
+/// Builder: lane load 4 種。スタック `[addr, vec]` を vec → addr の順に pop し、
+/// `LoadLane(kind, memarg, lane, addr, vec, out)` を発行して v128 を push する。
+/// lane は最大値（lane_count-1）が受理され、全 kind が Verifier を通る。
+test "ssa simd S3b: builder load_lane emits LoadLane and verifies" {
+  for pair in simd_s3b_load_lane_table() {
+    let (kind, width, lane_count, mnemonic) = pair
+    let b = Builder::new([I32, V128], [V128], [])
+    b.local_get(0) // addr v0
+    b.local_get(1) // vec v1
+    let out = b.load_lane(kind, simd_s3a_memarg(1, 8), lane_count - 1)
+    assert_eq(out.index, 2)
+    b.fallthrough()
+    let f = b.finish()
+    assert_eq(f.body.ops.length(), 1)
+    match f.body.ops[0].kind {
+      LoadLane(got, got_ma, lane, addr, vec, got_out) => {
+        assert_eq(got, kind)
+        assert_eq(got.width(), width)
+        assert_eq(got.lane_count(), lane_count)
+        assert_eq(got_ma, simd_s3a_memarg(1, 8))
+        assert_eq(lane, lane_count - 1)
+        assert_eq(addr.index, 0)
+        assert_eq(vec.index, 1)
+        assert_eq(got_out.index, 2)
+      }
+      _ => abort("simd S3b load_lane: expected LoadLane op for \{mnemonic}")
+    }
+    assert_eq(f.values[2], V128)
+    expect_verify_ok(f, "simd-s3b-load-lane-\{mnemonic}")
+  }
+}
+
+///|
+/// Builder: lane store 4 種。スタック `[addr, vec]` から vec → addr を pop し、
+/// `StoreLane(kind, memarg, lane, addr, vec)` を出力なしで発行する。
+test "ssa simd S3b: builder store_lane emits StoreLane and verifies" {
+  for pair in simd_s3b_store_lane_table() {
+    let (kind, width, lane_count, mnemonic) = pair
+    let b = Builder::new([I32, V128], [], [])
+    b.local_get(0) // addr v0
+    b.local_get(1) // vec v1
+    b.store_lane(kind, simd_s3a_memarg(0, 16), lane_count - 1)
+    b.fallthrough()
+    let f = b.finish()
+    assert_eq(f.body.ops.length(), 1)
+    match f.body.ops[0].kind {
+      StoreLane(got, got_ma, lane, addr, vec) => {
+        assert_eq(got, kind)
+        assert_eq(got.width(), width)
+        assert_eq(got.lane_count(), lane_count)
+        assert_eq(got_ma, simd_s3a_memarg(0, 16))
+        assert_eq(lane, lane_count - 1)
+        assert_eq(addr.index, 0)
+        assert_eq(vec.index, 1)
+      }
+      _ => abort("simd S3b store_lane: expected StoreLane op for \{mnemonic}")
+    }
+    assert_eq(f.values.length(), 2)
+    expect_verify_ok(f, "simd-s3b-store-lane-\{mnemonic}")
+  }
+}
+
+///|
+/// dump 契約（plan §5）の例を完全一致で固定する:
+/// - `v3 = v128.load8x8_s offset=0 align=3 addr=v0 : v128`
+/// - `v4 = v128.load8_lane 3 offset=0 align=0 addr=v0, v2 : v128`
+/// - `store v128.store8_lane 2 value=v2 addr=v0 offset=0 align=0`
+test "ssa simd S3b: dump golden matches the contract examples" {
+  let ext_b = Builder::new([I32, I64, I64], [V128], [])
+  ext_b.local_get(0) // v0
+  let _ = ext_b.load_extend(V128Load8x8S, simd_s3a_memarg(3, 0)) // v3
+  ext_b.fallthrough()
+  let ef = ext_b.finish()
+  expect_verify_ok(ef, "simd-s3b-contract-extend")
+  assert_true(
+    dump(ef).contains("v3 = v128.load8x8_s offset=0 align=3 addr=v0 : v128"),
+  )
+
+  let ll_b = Builder::new([I32, I32, V128, V128], [V128], [])
+  ll_b.local_get(0) // v0
+  ll_b.local_get(2) // v2
+  let out = ll_b.load_lane(V128Load8Lane, simd_s3a_memarg(0, 0), 3) // v4
+  assert_eq(out.index, 4)
+  ll_b.fallthrough()
+  let lf = ll_b.finish()
+  expect_verify_ok(lf, "simd-s3b-contract-lane-load")
+  assert_eq(
+    dump(lf),
+    "func params=[i32, i32, v128, v128] results=[v128] locals=[]\n  v0: param : i32\n  v1: param : i32\n  v2: param : v128\n  v3: param : v128\n  v4 = v128.load8_lane 3 offset=0 align=0 addr=v0, v2 : v128\n  yield v4\n",
+  )
+
+  let ls_b = Builder::new([I32, I32, V128], [], [])
+  ls_b.local_get(0) // v0
+  ls_b.local_get(2) // v2
+  ls_b.store_lane(V128Store8Lane, simd_s3a_memarg(0, 0), 2)
+  ls_b.fallthrough()
+  let sf = ls_b.finish()
+  expect_verify_ok(sf, "simd-s3b-contract-lane-store")
+  assert_eq(
+    dump(sf),
+    "func params=[i32, i32, v128] results=[] locals=[]\n  v0: param : i32\n  v1: param : i32\n  v2: param : v128\n  store v128.store8_lane 2 value=v2 addr=v0 offset=0 align=0\n  yield\n",
+  )
+}
+
+///|
+/// dump: memarg の offset は u32 ビット保持（-1 = 4294967295）で符号なし 10 進、
+/// lane load/store の lane も 10 進。widen/splat/zero は既存 Load 行と同形式。
+test "ssa simd S3b: dump prints u32 memarg and lane" {
+  let b = Builder::new([I32, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  let _ = b.load_lane(V128Load64Lane, simd_s3a_memarg(3, -1), 1)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s3b-dump-u32")
+  assert_true(
+    dump(f).contains(
+      "v2 = v128.load64_lane 1 offset=4294967295 align=3 addr=v0, v1 : v128",
+    ),
+  )
+
+  let s = Builder::new([I32, V128], [], [])
+  s.local_get(0)
+  s.local_get(1)
+  s.store_lane(V128Store64Lane, simd_s3a_memarg(3, -1), 0)
+  s.fallthrough()
+  let sf = s.finish()
+  expect_verify_ok(sf, "simd-s3b-dump-store-u32")
+  assert_true(
+    dump(sf).contains(
+      "store v128.store64_lane 0 value=v1 addr=v0 offset=4294967295 align=3",
+    ),
+  )
+}
+
+///|
+/// 効果フラグ: S3b の 12 LoadKind は may_trap + reads_memory、LoadLane も同じ、
+/// StoreLane は may_trap + writes_memory。nan=false、orders_ops=true。
+test "ssa simd S3b: op_effect trap/read/write flags" {
+  for pair in simd_s3b_load_table() {
+    let (kind, _, _) = pair
+    let e = op_effect(Load(kind, simd_s3a_memarg(3, 0), t_v(0), t_v(1)))
+    assert_true(e.may_trap)
+    assert_true(e.reads_memory)
+    assert_true(!e.writes_memory)
+    assert_true(!e.writes_local)
+    assert_true(!e.calls)
+    assert_true(!e.control)
+    assert_true(!e.nan)
+    assert_true(e.orders_ops())
+  }
+  for pair in simd_s3b_load_lane_table() {
+    let (kind, _, _, _) = pair
+    let e = op_effect(
+      LoadLane(kind, simd_s3a_memarg(0, 0), 0, t_v(0), t_v(1), t_v(2)),
+    )
+    assert_true(e.may_trap)
+    assert_true(e.reads_memory)
+    assert_true(!e.writes_memory)
+    assert_true(!e.writes_local)
+    assert_true(!e.calls)
+    assert_true(!e.control)
+    assert_true(!e.nan)
+    assert_true(e.orders_ops())
+  }
+  for pair in simd_s3b_store_lane_table() {
+    let (kind, _, _, _) = pair
+    let e = op_effect(StoreLane(kind, simd_s3a_memarg(0, 0), 0, t_v(0), t_v(1)))
+    assert_true(e.may_trap)
+    assert_true(e.writes_memory)
+    assert_true(!e.reads_memory)
+    assert_true(!e.writes_local)
+    assert_true(!e.calls)
+    assert_true(!e.control)
+    assert_true(!e.nan)
+    assert_true(e.orders_ops())
+  }
+}
+
+///|
+/// Builder の負例: 群違いの LoadKind、lane 範囲外、addr/vec の型不一致、
+/// スタック不足。すべて E_SSA_BUILD_TYPE_MISMATCH / E_SSA_BUILD_STACK_UNDERFLOW。
+test "ssa simd S3b: builder rejects wrong kind group, lane range, types and underflow" {
+  let empty = Builder::new([], [], [])
+  expect_build_error(TypeMismatch, "simd-s3b-load-extend-wrong-kind", fn() raise BuildError {
+    let _ = empty.load_extend(V128Load, simd_s3a_memarg(0, 0))
+  })
+  expect_build_error(TypeMismatch, "simd-s3b-load-splat-wrong-kind", fn() raise BuildError {
+    let _ = empty.load_splat(V128Load8x8S, simd_s3a_memarg(0, 0))
+  })
+  expect_build_error(TypeMismatch, "simd-s3b-load-zero-wrong-kind", fn() raise BuildError {
+    let _ = empty.load_zero(V128Load8Splat, simd_s3a_memarg(0, 0))
+  })
+
+  let lane_load = Builder::new([I32, V128], [V128], [])
+  lane_load.local_get(0)
+  lane_load.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3b-load-lane-range-16", fn() raise BuildError {
+    let _ = lane_load.load_lane(V128Load8Lane, simd_s3a_memarg(0, 0), 16)
+  })
+  expect_build_error(TypeMismatch, "simd-s3b-load-lane-range-neg", fn() raise BuildError {
+    let _ = lane_load.load_lane(V128Load64Lane, simd_s3a_memarg(0, 0), -1)
+  })
+
+  let lane_store = Builder::new([I32, V128], [], [])
+  lane_store.local_get(0)
+  lane_store.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3b-store-lane-range-8", fn() raise BuildError {
+    lane_store.store_lane(V128Store16Lane, simd_s3a_memarg(0, 0), 8)
+  })
+  expect_build_error(TypeMismatch, "simd-s3b-store-lane-range-2", fn() raise BuildError {
+    lane_store.store_lane(V128Store64Lane, simd_s3a_memarg(0, 0), 2)
+  })
+
+  let i64_addr = Builder::new([I64, V128], [V128], [])
+  i64_addr.local_get(0)
+  i64_addr.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3b-load-lane-i64-addr", fn() raise BuildError {
+    let _ = i64_addr.load_lane(V128Load8Lane, simd_s3a_memarg(0, 0), 0)
+  })
+
+  let i32_vec = Builder::new([I32, I32], [V128], [])
+  i32_vec.local_get(0)
+  i32_vec.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3b-load-lane-i32-vec", fn() raise BuildError {
+    let _ = i32_vec.load_lane(V128Load8Lane, simd_s3a_memarg(0, 0), 0)
+  })
+
+  let i32_val = Builder::new([I32, I32], [], [])
+  i32_val.local_get(0)
+  i32_val.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3b-store-lane-i32-vec", fn() raise BuildError {
+    i32_val.store_lane(V128Store8Lane, simd_s3a_memarg(0, 0), 0)
+  })
+
+  let underflow_load = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s3b-load-lane-underflow-load", fn() raise BuildError {
+    let _ = underflow_load.load_lane(V128Load8Lane, simd_s3a_memarg(0, 0), 0)
+  })
+  let underflow_store = Builder::new([], [], [])
+  expect_build_error(StackUnderflow, "simd-s3b-store-lane-underflow-store", fn() raise BuildError {
+    underflow_store.store_lane(V128Store8Lane, simd_s3a_memarg(0, 0), 0)
+  })
+}
+
+///|
+/// Verifier: LoadLane の lane 範囲（負/上限外）、addr=i64、vec=i32、out=i32 を
+/// 拒否し、エラーメッセージに mnemonic と範囲が入る。
+test "ssa simd S3b: verifier rejects load_lane lane range and operand/output types" {
+  let ma = simd_s3a_memarg(0, 0)
+  let lane16 = t_func(
+    [I32, V128],
+    [V128],
+    [I32, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, LoadLane(V128Load8Lane, ma, 16, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  let errors = verify(lane16)
+  assert_true(errors.length() > 0)
+  assert_eq(errors[0].code, TypeMismatch)
+  assert_true(
+    errors[0].message.contains("v128.load8_lane lane 16 out of range 0..15"),
+  )
+
+  let lane_neg = t_func(
+    [I32, V128],
+    [V128],
+    [I32, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, LoadLane(V128Load64Lane, ma, -1, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(lane_neg, TypeMismatch, "simd-s3b-v-load-lane-neg")
+
+  let bad_addr = t_func(
+    [I64, V128],
+    [V128],
+    [I64, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, LoadLane(V128Load16Lane, ma, 0, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(bad_addr, TypeMismatch, "simd-s3b-v-load-lane-addr")
+
+  let bad_vec = t_func(
+    [I32, I32],
+    [V128],
+    [I32, I32, V128],
+    t_body(
+      [V128],
+      [t_op(0, LoadLane(V128Load32Lane, ma, 0, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(bad_vec, TypeMismatch, "simd-s3b-v-load-lane-vec")
+
+  let bad_out = t_func(
+    [I32, V128],
+    [V128],
+    [I32, V128, I32],
+    t_body(
+      [V128],
+      [t_op(0, LoadLane(V128Load16Lane, ma, 0, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(bad_out, TypeMismatch, "simd-s3b-v-load-lane-out")
+}
+
+///|
+/// Verifier: StoreLane の lane 範囲、addr=i64、vec=i32 を拒否する。
+test "ssa simd S3b: verifier rejects store_lane lane range and operand types" {
+  let ma = simd_s3a_memarg(0, 0)
+  let lane8 = t_func(
+    [I32, V128],
+    [],
+    [I32, V128],
+    t_body(
+      [],
+      [t_op(0, StoreLane(V128Store8Lane, ma, 16, t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  let errors = verify(lane8)
+  assert_true(errors.length() > 0)
+  assert_eq(errors[0].code, TypeMismatch)
+  assert_true(
+    errors[0].message.contains("v128.store8_lane lane 16 out of range 0..15"),
+  )
+
+  let lane_neg = t_func(
+    [I32, V128],
+    [],
+    [I32, V128],
+    t_body(
+      [],
+      [t_op(0, StoreLane(V128Store32Lane, ma, -1, t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(lane_neg, TypeMismatch, "simd-s3b-v-store-lane-neg")
+
+  let bad_addr = t_func(
+    [I64, V128],
+    [],
+    [I64, V128],
+    t_body(
+      [],
+      [t_op(0, StoreLane(V128Store16Lane, ma, 0, t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(bad_addr, TypeMismatch, "simd-s3b-v-store-lane-addr")
+
+  let bad_vec = t_func(
+    [I32, I32],
+    [],
+    [I32, I32],
+    t_body(
+      [],
+      [t_op(0, StoreLane(V128Store64Lane, ma, 0, t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(bad_vec, TypeMismatch, "simd-s3b-v-store-lane-vec")
+}
+
+///|
+/// 効果順序: lane load/store も may_trap なので pos 逆転は E_SSA_EFFECT_ORDER。
+test "ssa simd S3b: verifier rejects reversed load_lane/store_lane pos order" {
+  let f = t_func(
+    [I32, V128],
+    [],
+    [I32, V128, V128],
+    t_body(
+      [],
+      [
+        t_op(
+          2,
+          LoadLane(
+            V128Load8Lane,
+            simd_s3a_memarg(0, 0),
+            0,
+            t_v(0),
+            t_v(1),
+            t_v(2),
+          ),
+        ),
+        t_op(
+          1,
+          StoreLane(V128Store8Lane, simd_s3a_memarg(0, 0), 0, t_v(0), t_v(1)),
+        ),
+      ],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(f, EffectOrder, "simd-s3b-v-reversed-order")
+}
