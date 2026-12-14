@@ -1,0 +1,402 @@
+///|
+/// R01 Count64: value-level lemmas for `i64.clz/ctz/popcnt` on a
+/// zero-extended i32 operand.
+///
+/// SSA rule shape (Phase 5 plan 1.1): when `y = i64.extend_i32_u(x)` is known
+/// (or `i64.clz/ctz/popcnt` is followed by `i32.wrap_i64`), a count over the
+/// i32 width is equivalent to the i64 count. The assumptions below are exactly
+/// the "operand is a zero-extended i32" condition: `0 <= u < 2^32`.
+///
+/// The count models are stated independently of the implementation:
+/// * popcount(u) = u - sum_{k>=1} floor(u / 2^k) (legacy digit-sum identity),
+/// * clz(u) = #{k >= 0 : u < 2^k},
+/// * ctz(u) = #{n >= 0 : u mod 2^(n+1) = 0}.
+/// `pop64`/`clz64`/`ctz64` omit only terms that are identically zero for
+/// `0 <= u < 2^63` (the Int64 non-negative range), which is documented on each
+/// definition.
+///
+/// Not proved here: that the MoonBit builtins / emitted runtime calls compute
+/// these models, and that the SSA rewrite keeps single evaluation and trap
+/// order (see README.mbt.md).
+
+///|
+/// Indicator `[u < t]` as 0/1.
+fn ind_lt(u : Int64, t : Int64) -> Int64 {
+  if u < t { 1L } else { 0L }
+}
+
+///|
+/// Indicator `[u mod d = 0]` as 0/1.
+fn ind_mod(u : Int64, d : Int64) -> Int64 {
+  if u % d == 0L { 1L } else { 0L }
+}
+
+///|
+/// `[u = 0] ? 2 : 0`: the two ctz thresholds (2^63, 2^64) collapse to this
+/// value for `0 <= u < 2^63`.
+fn zero2(u : Int64) -> Int64 {
+  if u == 0L { 2L } else { 0L }
+}
+
+///|
+/// `[u = 0] ? 32 : 0`: the zero-input gap between the i64 and i32 trailing
+/// zero counts (i64 counts 64 leading/trailing zeros, i32 counts 32).
+fn zero32(u : Int64) -> Int64 {
+  if u == 0L { 32L } else { 0L }
+}
+
+///|
+/// 32-bit population count model: `u - sum_{k=1..31} floor(u / 2^k)`.
+fn pop32(u : Int64) -> Int64 {
+  u -
+  (u / 2L +
+  u / 4L +
+  u / 8L +
+  u / 16L +
+  u / 32L +
+  u / 64L +
+  u / 128L +
+  u / 256L +
+  u / 512L +
+  u / 1024L +
+  u / 2048L +
+  u / 4096L +
+  u / 8192L +
+  u / 16384L +
+  u / 32768L +
+  u / 65536L +
+  u / 131072L +
+  u / 262144L +
+  u / 524288L +
+  u / 1048576L +
+  u / 2097152L +
+  u / 4194304L +
+  u / 8388608L +
+  u / 16777216L +
+  u / 33554432L +
+  u / 67108864L +
+  u / 134217728L +
+  u / 268435456L +
+  u / 536870912L +
+  u / 1073741824L +
+  u / 2147483648L)
+}
+
+///|
+/// 64-bit population count model for `0 <= u < 2^63`: the k = 63 term is
+/// omitted because `floor(u / 2^63) = 0` in that range.
+fn pop64(u : Int64) -> Int64 {
+  u -
+  (u / 2L +
+  u / 4L +
+  u / 8L +
+  u / 16L +
+  u / 32L +
+  u / 64L +
+  u / 128L +
+  u / 256L +
+  u / 512L +
+  u / 1024L +
+  u / 2048L +
+  u / 4096L +
+  u / 8192L +
+  u / 16384L +
+  u / 32768L +
+  u / 65536L +
+  u / 131072L +
+  u / 262144L +
+  u / 524288L +
+  u / 1048576L +
+  u / 2097152L +
+  u / 4194304L +
+  u / 8388608L +
+  u / 16777216L +
+  u / 33554432L +
+  u / 67108864L +
+  u / 134217728L +
+  u / 268435456L +
+  u / 536870912L +
+  u / 1073741824L +
+  u / 2147483648L +
+  u / 4294967296L +
+  u / 8589934592L +
+  u / 17179869184L +
+  u / 34359738368L +
+  u / 68719476736L +
+  u / 137438953472L +
+  u / 274877906944L +
+  u / 549755813888L +
+  u / 1099511627776L +
+  u / 2199023255552L +
+  u / 4398046511104L +
+  u / 8796093022208L +
+  u / 17592186044416L +
+  u / 35184372088832L +
+  u / 70368744177664L +
+  u / 140737488355328L +
+  u / 281474976710656L +
+  u / 562949953421312L +
+  u / 1125899906842624L +
+  u / 2251799813685248L +
+  u / 4503599627370496L +
+  u / 9007199254740992L +
+  u / 18014398509481984L +
+  u / 36028797018963968L +
+  u / 72057594037927936L +
+  u / 144115188075855872L +
+  u / 288230376151711744L +
+  u / 576460752303423488L +
+  u / 1152921504606846976L +
+  u / 2305843009213693952L +
+  u / 4611686018427387904L)
+}
+
+///|
+/// 32-bit leading-zero model: `#{k in 0..31 : u < 2^k}`.
+fn clz32(u : Int64) -> Int64 {
+  ind_lt(u, 1L) +
+  ind_lt(u, 2L) +
+  ind_lt(u, 4L) +
+  ind_lt(u, 8L) +
+  ind_lt(u, 16L) +
+  ind_lt(u, 32L) +
+  ind_lt(u, 64L) +
+  ind_lt(u, 128L) +
+  ind_lt(u, 256L) +
+  ind_lt(u, 512L) +
+  ind_lt(u, 1024L) +
+  ind_lt(u, 2048L) +
+  ind_lt(u, 4096L) +
+  ind_lt(u, 8192L) +
+  ind_lt(u, 16384L) +
+  ind_lt(u, 32768L) +
+  ind_lt(u, 65536L) +
+  ind_lt(u, 131072L) +
+  ind_lt(u, 262144L) +
+  ind_lt(u, 524288L) +
+  ind_lt(u, 1048576L) +
+  ind_lt(u, 2097152L) +
+  ind_lt(u, 4194304L) +
+  ind_lt(u, 8388608L) +
+  ind_lt(u, 16777216L) +
+  ind_lt(u, 33554432L) +
+  ind_lt(u, 67108864L) +
+  ind_lt(u, 134217728L) +
+  ind_lt(u, 268435456L) +
+  ind_lt(u, 536870912L) +
+  ind_lt(u, 1073741824L) +
+  ind_lt(u, 2147483648L)
+}
+
+///|
+/// 64-bit leading-zero model for `0 <= u < 2^63`: thresholds 2^0..2^62 plus
+/// the 2^63 threshold, which is always satisfied in that range.
+fn clz64(u : Int64) -> Int64 {
+  ind_lt(u, 1L) +
+  ind_lt(u, 2L) +
+  ind_lt(u, 4L) +
+  ind_lt(u, 8L) +
+  ind_lt(u, 16L) +
+  ind_lt(u, 32L) +
+  ind_lt(u, 64L) +
+  ind_lt(u, 128L) +
+  ind_lt(u, 256L) +
+  ind_lt(u, 512L) +
+  ind_lt(u, 1024L) +
+  ind_lt(u, 2048L) +
+  ind_lt(u, 4096L) +
+  ind_lt(u, 8192L) +
+  ind_lt(u, 16384L) +
+  ind_lt(u, 32768L) +
+  ind_lt(u, 65536L) +
+  ind_lt(u, 131072L) +
+  ind_lt(u, 262144L) +
+  ind_lt(u, 524288L) +
+  ind_lt(u, 1048576L) +
+  ind_lt(u, 2097152L) +
+  ind_lt(u, 4194304L) +
+  ind_lt(u, 8388608L) +
+  ind_lt(u, 16777216L) +
+  ind_lt(u, 33554432L) +
+  ind_lt(u, 67108864L) +
+  ind_lt(u, 134217728L) +
+  ind_lt(u, 268435456L) +
+  ind_lt(u, 536870912L) +
+  ind_lt(u, 1073741824L) +
+  ind_lt(u, 2147483648L) +
+  ind_lt(u, 4294967296L) +
+  ind_lt(u, 8589934592L) +
+  ind_lt(u, 17179869184L) +
+  ind_lt(u, 34359738368L) +
+  ind_lt(u, 68719476736L) +
+  ind_lt(u, 137438953472L) +
+  ind_lt(u, 274877906944L) +
+  ind_lt(u, 549755813888L) +
+  ind_lt(u, 1099511627776L) +
+  ind_lt(u, 2199023255552L) +
+  ind_lt(u, 4398046511104L) +
+  ind_lt(u, 8796093022208L) +
+  ind_lt(u, 17592186044416L) +
+  ind_lt(u, 35184372088832L) +
+  ind_lt(u, 70368744177664L) +
+  ind_lt(u, 140737488355328L) +
+  ind_lt(u, 281474976710656L) +
+  ind_lt(u, 562949953421312L) +
+  ind_lt(u, 1125899906842624L) +
+  ind_lt(u, 2251799813685248L) +
+  ind_lt(u, 4503599627370496L) +
+  ind_lt(u, 9007199254740992L) +
+  ind_lt(u, 18014398509481984L) +
+  ind_lt(u, 36028797018963968L) +
+  ind_lt(u, 72057594037927936L) +
+  ind_lt(u, 144115188075855872L) +
+  ind_lt(u, 288230376151711744L) +
+  ind_lt(u, 576460752303423488L) +
+  ind_lt(u, 1152921504606846976L) +
+  ind_lt(u, 2305843009213693952L) +
+  ind_lt(u, 4611686018427387904L) + 1L
+}
+
+///|
+/// 32-bit trailing-zero model: `#{n in 0..31 : u mod 2^(n+1) = 0}`.
+fn ctz32(u : Int64) -> Int64 {
+  ind_mod(u, 2L) +
+  ind_mod(u, 4L) +
+  ind_mod(u, 8L) +
+  ind_mod(u, 16L) +
+  ind_mod(u, 32L) +
+  ind_mod(u, 64L) +
+  ind_mod(u, 128L) +
+  ind_mod(u, 256L) +
+  ind_mod(u, 512L) +
+  ind_mod(u, 1024L) +
+  ind_mod(u, 2048L) +
+  ind_mod(u, 4096L) +
+  ind_mod(u, 8192L) +
+  ind_mod(u, 16384L) +
+  ind_mod(u, 32768L) +
+  ind_mod(u, 65536L) +
+  ind_mod(u, 131072L) +
+  ind_mod(u, 262144L) +
+  ind_mod(u, 524288L) +
+  ind_mod(u, 1048576L) +
+  ind_mod(u, 2097152L) +
+  ind_mod(u, 4194304L) +
+  ind_mod(u, 8388608L) +
+  ind_mod(u, 16777216L) +
+  ind_mod(u, 33554432L) +
+  ind_mod(u, 67108864L) +
+  ind_mod(u, 134217728L) +
+  ind_mod(u, 268435456L) +
+  ind_mod(u, 536870912L) +
+  ind_mod(u, 1073741824L) +
+  ind_mod(u, 2147483648L) +
+  ind_mod(u, 4294967296L)
+}
+
+///|
+/// 64-bit trailing-zero model for `0 <= u < 2^63`: the n = 62 and n = 63
+/// thresholds (2^63 and 2^64) both reduce to `[u = 0]` in that range.
+fn ctz64(u : Int64) -> Int64 {
+  ind_mod(u, 2L) +
+  ind_mod(u, 4L) +
+  ind_mod(u, 8L) +
+  ind_mod(u, 16L) +
+  ind_mod(u, 32L) +
+  ind_mod(u, 64L) +
+  ind_mod(u, 128L) +
+  ind_mod(u, 256L) +
+  ind_mod(u, 512L) +
+  ind_mod(u, 1024L) +
+  ind_mod(u, 2048L) +
+  ind_mod(u, 4096L) +
+  ind_mod(u, 8192L) +
+  ind_mod(u, 16384L) +
+  ind_mod(u, 32768L) +
+  ind_mod(u, 65536L) +
+  ind_mod(u, 131072L) +
+  ind_mod(u, 262144L) +
+  ind_mod(u, 524288L) +
+  ind_mod(u, 1048576L) +
+  ind_mod(u, 2097152L) +
+  ind_mod(u, 4194304L) +
+  ind_mod(u, 8388608L) +
+  ind_mod(u, 16777216L) +
+  ind_mod(u, 33554432L) +
+  ind_mod(u, 67108864L) +
+  ind_mod(u, 134217728L) +
+  ind_mod(u, 268435456L) +
+  ind_mod(u, 536870912L) +
+  ind_mod(u, 1073741824L) +
+  ind_mod(u, 2147483648L) +
+  ind_mod(u, 4294967296L) +
+  ind_mod(u, 8589934592L) +
+  ind_mod(u, 17179869184L) +
+  ind_mod(u, 34359738368L) +
+  ind_mod(u, 68719476736L) +
+  ind_mod(u, 137438953472L) +
+  ind_mod(u, 274877906944L) +
+  ind_mod(u, 549755813888L) +
+  ind_mod(u, 1099511627776L) +
+  ind_mod(u, 2199023255552L) +
+  ind_mod(u, 4398046511104L) +
+  ind_mod(u, 8796093022208L) +
+  ind_mod(u, 17592186044416L) +
+  ind_mod(u, 35184372088832L) +
+  ind_mod(u, 70368744177664L) +
+  ind_mod(u, 140737488355328L) +
+  ind_mod(u, 281474976710656L) +
+  ind_mod(u, 562949953421312L) +
+  ind_mod(u, 1125899906842624L) +
+  ind_mod(u, 2251799813685248L) +
+  ind_mod(u, 4503599627370496L) +
+  ind_mod(u, 9007199254740992L) +
+  ind_mod(u, 18014398509481984L) +
+  ind_mod(u, 36028797018963968L) +
+  ind_mod(u, 72057594037927936L) +
+  ind_mod(u, 144115188075855872L) +
+  ind_mod(u, 288230376151711744L) +
+  ind_mod(u, 576460752303423488L) +
+  ind_mod(u, 1152921504606846976L) +
+  ind_mod(u, 2305843009213693952L) +
+  ind_mod(u, 4611686018427387904L) + zero2(u)
+}
+
+///|
+/// R01 (popcnt): for a zero-extended i32 operand, the i64 population count
+/// equals the i32 population count.
+lemma r01_popcount_zext(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: pop64(u) == pop32(u),
+} {
+}
+
+///|
+/// R01 (clz): the i64 leading-zero count is the i32 count plus the 32 zero
+/// high bits. Unlike ctz, this holds for u = 0 as well (32 + 32 = 64).
+lemma r01_clz_zext(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: clz64(u) == clz32(u) + 32L,
+} {
+}
+
+///|
+/// R01 (ctz): the i64 and i32 trailing-zero counts agree except for the exact
+/// zero input, where the i64 count is 32 larger. A rule that rewrites to the
+/// i32-width count must therefore either reject the provable-zero case or
+/// carry this correction.
+lemma r01_ctz_zext(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: ctz64(u) == ctz32(u) + zero32(u),
+} {
+}
+
+///|
+/// R01 (ctz, applicable form): when the rule can prove `u != 0`, the i32 and
+/// i64 trailing-zero counts are equal, so the width change is exact.
+lemma r01_ctz_zext_nonzero(u : Int64) where {
+  proof_require: 0L < u,
+  proof_require: u < 4294967296L,
+  proof_ensure: ctz64(u) == ctz32(u),
+} {
+}

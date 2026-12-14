@@ -1,0 +1,29 @@
+///|
+/// R02 extend/wrap: value-level lemma for the extend -> wrap round trip on an
+/// i32 bit pattern.
+///
+/// SSA rule shape (Phase 5 plan 1.1): remove `i32.wrap_i64` after
+/// `i64.extend_i32_s/u`, keeping the original i32 producer. The existing FV-03
+/// lemmas already prove the round-trip identity on the unsigned value; this
+/// Phase 5 lemma records the part needed to distinguish the two extension
+/// kinds: **both extensions agree on the low 32 bits, and they differ exactly
+/// when the i32 sign bit is set.**
+///
+/// Assumption: `u` is the unsigned interpretation of the i32 bit pattern,
+/// `0 <= u < 2^32`. Not proved here: that the producer is pure/non-trapping,
+/// that it is not used elsewhere (avoiding double evaluation), or that the
+/// generated code matches the model.
+predicate r02_low32_ok(u : Int64) {
+  low32u(sext64(u)) == u &&
+  low32u(zext64(u)) == u &&
+  ((sext64(u) == zext64(u)) == (u < 2147483648L))
+}
+
+///|
+/// R02: sign and zero extension of the same i32 converge after wrapping to
+/// i32, but denote different i64 values for negative i32 bit patterns.
+lemma r02_extension_low32(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: r02_low32_ok(u),
+} {
+}
