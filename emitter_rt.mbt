@@ -25,6 +25,26 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
 }
 
 ///|
+/// 生成経路の選択。既存の復元モード (`enable_recover`) とは直交する。
+pub(all) enum SsaMode {
+  Legacy
+  SsaOff
+  SsaOn
+}
+
+///|
+/// 新経路 (Structured SSA) の内部設定。
+pub(all) struct SsaOptions {
+  mode : SsaMode
+  strict : Bool
+}
+
+///|
+pub fn SsaOptions::default() -> SsaOptions {
+  { mode: Legacy, strict: false, }
+}
+
+///|
 pub(all) struct GeneratedFile {
   path : String
   content : String
@@ -35,6 +55,8 @@ pub(all) struct TranspileOutput {
   files : Array[GeneratedFile]
   data_bin : Bytes?
   stats : TranspileStats
+  /// SSI で生成した関数の決定的 IR dump（`--dump-ssa` 用。無効時は空文字列）
+  ssa_dump : String
 }
 
 ///|
@@ -63,6 +85,12 @@ pub(all) struct TranspileStats {
   opt_recover_rejected : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
+  ssa_functions : Int32
+  ssa_fallback_functions : Int32
+  /// (理由キー, 件数) をキー昇順で保持する。理由キーは "<mnemonic>@<instr_index>"。
+  ssa_fallback_reasons : Array[(String, Int32)]
+  /// (wasm mnemonic, 件数) をキー昇順で保持する。SSI 経路で構築した命令のみ数える。
+  ssa_op_counts : Array[(String, Int32)]
 }
 
 ///|

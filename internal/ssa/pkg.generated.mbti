@@ -1,0 +1,188 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/internal/ssa"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn dump(Func) -> String
+
+pub fn verify(Func) -> Array[VerifyError]
+
+// Errors
+pub(all) suberror BuildError {
+  BuildError(BuildErrorKind, String)
+}
+pub impl Show for BuildError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BinOp {
+  I32Add
+  I32Mul
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BranchTarget {
+  Label(LabelId)
+  Function
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BuildErrorKind {
+  StackUnderflow
+  TypeMismatch
+  BadBranch
+  BadLocal
+  ReturnArity
+  AfterTerminator
+  MissingTerminator
+}
+pub fn BuildErrorKind::name(Self) -> String
+
+pub(all) struct Builder {
+  params : Array[SType]
+  results : Array[SType]
+  locals : Array[SType]
+  values : Array[SType]
+  mut stack : Array[ValueId]
+  mut ops : Array[Op]
+  mut term : Terminator?
+  mut next_pos : Int32
+}
+pub fn Builder::bin(Self, BinOp) -> Unit raise BuildError
+pub fn Builder::const_i32(Self, Int32) -> Unit raise BuildError
+pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
+pub fn Builder::fallthrough(Self) -> Unit raise BuildError
+pub fn Builder::finish(Self) -> Func raise BuildError
+pub fn Builder::is_terminated(Self) -> Bool
+pub fn Builder::local_get(Self, Int32) -> Unit raise BuildError
+pub fn Builder::new(Array[SType], Array[SType], Array[SType]) -> Self
+pub fn Builder::return_(Self) -> Unit raise BuildError
+pub fn Builder::unreachable_(Self) -> Unit raise BuildError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ConstLit {
+  I32(Int32)
+  I64(Int64)
+  F32Bits(Int32)
+  F64Bits(Int64)
+}
+
+pub(all) struct Effect {
+  may_trap : Bool
+  reads_memory : Bool
+  writes_memory : Bool
+  reads_global : Bool
+  writes_global : Bool
+  reads_table : Bool
+  writes_table : Bool
+  calls : Bool
+  host_reentry : Bool
+  sync : Bool
+  control : Bool
+  nan : Bool
+}
+
+pub(all) struct Func {
+  params : Array[SType]
+  results : Array[SType]
+  locals : Array[SType]
+  mutable_locals : Array[Int32]
+  values : Array[SType]
+  body : Region
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LabelId {
+  index : Int32
+}
+
+pub(all) struct Op {
+  pos : Int32
+  kind : OpKind
+}
+
+pub(all) enum OpKind {
+  Const(ConstLit, ValueId)
+  Bin(BinOp, ValueId, ValueId, ValueId)
+  Drop(ValueId)
+  Block(Array[ValueId], Region, Array[ValueId])
+  Loop(Array[ValueId], Region, Array[ValueId])
+  If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
+  BrIf(ValueId, BranchTarget, Array[ValueId])
+}
+
+pub(all) struct Region {
+  label : LabelId?
+  params : Array[SType]
+  param_values : Array[ValueId]
+  results : Array[SType]
+  value_param_count : Int32
+  value_result_count : Int32
+  ops : Array[Op]
+  term : Terminator
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SType {
+  I32
+  I64
+  F32
+  F64
+  V128
+  FuncRef
+  ExternRef
+}
+
+pub(all) enum Terminator {
+  Yield(Array[ValueId])
+  Br(LabelId, Array[ValueId])
+  BrTable(ValueId, Array[BranchTarget], Array[ValueId])
+  Return(Array[ValueId])
+  Unreachable
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ValueId {
+  index : Int32
+}
+
+pub(all) struct VerifyError {
+  code : VerifyErrorCode
+  region_path : String
+  op_index : Int32
+  message : String
+}
+pub impl Show for VerifyError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VerifyErrorCode {
+  UndefinedValue
+  TypeMismatch
+  DuplicateDefinition
+  UseBeforeDef
+  OutOfScope
+  BadLabel
+  BrArity
+  BrType
+  BrTableType
+  IfArm
+  YieldArity
+  RetArity
+  StateArity
+  StateType
+  StateOrder
+  StateLayout
+  ParamType
+  EffectOrder
+  BlockInput
+  BlockOut
+  UnsupportedShape
+}
+pub fn VerifyErrorCode::name(Self) -> String
+
+// Type aliases
+
+// Traits

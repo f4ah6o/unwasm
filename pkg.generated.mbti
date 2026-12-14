@@ -12,16 +12,20 @@ pub fn summarize(WasmModule) -> String
 
 pub fn transpile(WasmModule, TranspileConfig) -> TranspileOutput raise TranspileError
 
+pub fn transpile_with_ssa(WasmModule, TranspileConfig, SsaOptions) -> TranspileOutput raise TranspileError
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror DecodeError {
   DecodeError(String)
 }
+pub impl Show for DecodeError
 
 #derive(@debug.Debug)
 pub(all) suberror TranspileError {
   TranspileError(String)
 }
+pub impl Show for TranspileError
 
 // Types and methods
 #derive(Eq, @debug.Debug)
@@ -399,6 +403,18 @@ pub(all) struct MemArg {
   offset : Int32
 }
 
+pub(all) enum SsaMode {
+  Legacy
+  SsaOff
+  SsaOn
+}
+
+pub(all) struct SsaOptions {
+  mode : SsaMode
+  strict : Bool
+}
+pub fn SsaOptions::default() -> Self
+
 #derive(@debug.Debug)
 pub(all) struct TableDef {
   elem_type : ValType
@@ -421,6 +437,7 @@ pub(all) struct TranspileOutput {
   files : Array[GeneratedFile]
   data_bin : Bytes?
   stats : TranspileStats
+  ssa_dump : String
 }
 
 pub(all) struct TranspileStats {
@@ -448,6 +465,10 @@ pub(all) struct TranspileStats {
   opt_recover_rejected : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
+  ssa_functions : Int32
+  ssa_fallback_functions : Int32
+  ssa_fallback_reasons : Array[(String, Int32)]
+  ssa_op_counts : Array[(String, Int32)]
 }
 
 #derive(Eq, Hash, @debug.Debug)

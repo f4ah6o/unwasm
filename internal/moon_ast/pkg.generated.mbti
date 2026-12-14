@@ -1,0 +1,61 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/internal/moon_ast"
+
+// Values
+pub fn print_func(MFunc) -> String
+
+// Errors
+
+// Types and methods
+pub(all) enum MBinOp {
+  Add
+  Mul
+  Sub
+}
+
+pub(all) enum MExpr {
+  Lit(MLit)
+  Var(String)
+  Bin(MBinOp, MExpr, MExpr)
+  Abort(MExpr)
+  Call(MExpr, Array[MExpr])
+  MethodCall(MExpr, String, Array[MExpr])
+  If(MExpr, MExpr, MExpr)
+  Tuple(Array[MExpr])
+  Field(MExpr, String)
+  Index(MExpr, MExpr)
+}
+
+pub(all) struct MFunc {
+  doc : Array[String]
+  name : String
+  params : Array[(String, MType)]
+  result : MType
+  body : Array[MStmt]
+}
+
+pub(all) enum MLit {
+  MI32(Int32)
+  MI64(Int64)
+  MStr(String)
+  MUnit
+}
+
+pub(all) enum MStmt {
+  Let(String, MExpr)
+  Expr(MExpr)
+  Return(MExpr?)
+}
+
+pub(all) enum MType {
+  Unit
+  Int
+  Int64
+  Float
+  Double
+  Tuple(Array[MType])
+}
+
+// Type aliases
+
+// Traits

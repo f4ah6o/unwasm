@@ -92,6 +92,11 @@ jobs:
         run: |
           moon test --target all --release
 
+      - name: Structured SSA e2e (strict + fallback, native)
+        if: runner.os == 'Linux'
+        run: |
+          moon run --target native tools/ssa_e2e -- --oracle engine --self-check
+
       - name: eval order & trap regression (js + native + wasm)
         if: runner.os == 'Linux'
         run: |

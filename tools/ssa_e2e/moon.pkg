@@ -1,0 +1,11 @@
+import {
+  "f4ah6o/wasm2moon" @w2m,
+  "f4ah6o/wasm2moon/tools/common",
+  "f4ah6o/wasm2moon/tools/sys",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"

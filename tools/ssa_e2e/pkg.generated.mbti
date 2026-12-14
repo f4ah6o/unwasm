@@ -1,0 +1,22 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/ssa_e2e"
+
+// Values
+
+// Errors
+
+// Types and methods
+type CaseMode
+
+type CaseOutcome
+
+type E2eCase
+
+type E2eOptions
+
+#derive(Eq)
+type OracleResult
+
+// Type aliases
+
+// Traits
