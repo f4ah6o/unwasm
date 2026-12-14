@@ -666,6 +666,21 @@ fn emit_rt_memory() -> String {
     #|}
     #|
     #|///|
+    #|/// SIMD S3b: 可変幅（1/2/4/8 バイト）の境界検査。
+    #|/// 既存の checked load/store と同じ式（`limit = byte_len - width`）で
+    #|/// 最終有効位置 `byte_len - width` までを許し、1 バイトでも超えたら
+    #|/// Legacy と同じ OOB trap 語彙で abort する。成功時は実効アドレスを
+    #|/// `@simd.v128_load*` / `v128_store*_lane` の offset（Int32 のバイト位置）
+    #|/// として返す。`@simd` には依存しない（境界検査だけを行う）。
+    #|pub fn Memory::check_bytes(self : Memory, addr : Int, width : Int) -> Int32 {
+    #|  let limit = self.byte_len - width
+    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  addr
+    #|}
+    #|
+    #|///|
     #|fn check_atomic_align(addr : Int, mask : Int) -> Unit {
     #|  if (addr & mask) != 0 {
     #|    abort("wasm trap: unaligned atomic")

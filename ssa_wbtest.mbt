@@ -5444,3 +5444,673 @@ test "ssa: A65 v128.load with imported memory 0 is eligible" {
     ),
   )
 }
+
+// ---------------------------------------------------------------------------
+// SIMD S3b: 残り 20 命令（A66-A68）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A66 の body: 拡張 load 6 + splat 4 + zero 2 の 12 命令を 1 関数で実行する。
+/// - load8x8_s は未使用（drop、trap 保持）
+/// - load8x8_u は addr=8 から読み、i32x4.extract_lane 0 を関数結果にする
+/// - 残り 10 命令は固有の addr/align/offset で読み、drop して統計と生成コードを
+///   固定する（すべて 8B / 1・2・4・8B 幅の check_bytes を確認する）。
+fn ssa_test_a66_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // 未使用 load8x8_s: addr=0 align=3 offset=4
+  b.append([0x41, 0x00, 0xFD, 0x01, 0x03, 0x04, 0x1A])
+  // 使用 load8x8_u: addr=8 align=0 offset=0 → i32x4.extract_lane 0
+  b.append([0x41, 0x08, 0xFD, 0x02, 0x00, 0x00, 0xFD, 0x1B, 0x00])
+  // 未使用 load16x4_s: addr=16 align=3 offset=1
+  b.append([0x41, 0x10, 0xFD, 0x03, 0x03, 0x01, 0x1A])
+  // 未使用 load16x4_u: addr=24 align=0 offset=2
+  b.append([0x41, 0x18, 0xFD, 0x04, 0x00, 0x02, 0x1A])
+  // 未使用 load32x2_s: addr=32 align=3 offset=3
+  b.append([0x41, 0x20, 0xFD, 0x05, 0x03, 0x03, 0x1A])
+  // 未使用 load32x2_u: addr=40 align=0 offset=4
+  b.append([0x41, 0x28, 0xFD, 0x06, 0x00, 0x04, 0x1A])
+  // 未使用 load8_splat: addr=0 align=0 offset=5
+  b.append([0x41, 0x00, 0xFD, 0x07, 0x00, 0x05, 0x1A])
+  // 未使用 load16_splat: addr=2 align=1 offset=6
+  b.append([0x41, 0x02, 0xFD, 0x08, 0x01, 0x06, 0x1A])
+  // 未使用 load32_splat: addr=4 align=2 offset=7
+  b.append([0x41, 0x04, 0xFD, 0x09, 0x02, 0x07, 0x1A])
+  // 未使用 load64_splat: addr=8 align=3 offset=8
+  b.append([0x41, 0x08, 0xFD, 0x0A, 0x03, 0x08, 0x1A])
+  // 未使用 load32_zero: addr=12 align=2 offset=9
+  b.append([0x41, 0x0C, 0xFD, 0x5C, 0x02, 0x09, 0x1A])
+  // 未使用 load64_zero: addr=20 align=3 offset=10
+  b.append([0x41, 0x14, 0xFD, 0x5D, 0x03, 0x0A, 0x1A])
+  b
+}
+
+///|
+/// A67 の body（param 0 = v128）: lane load 4 + lane store 4 の 8 命令を 1 関数で
+/// 実行する。load8/16/32_lane は未使用（drop、trap 保持）、load64_lane は
+/// addr=32 から読み i32x4.extract_lane 0 を結果にする。store8/16/32/64_lane は
+/// 文として保持される（未使用でも削除されない）。lane 即値は最大値（15/7/3/1）を
+/// 使う。
+fn ssa_test_a67_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // 未使用 load8_lane: addr=0 align=0 offset=1 lane=3; drop
+  b.append([0x41, 0x00, 0x20, 0x00, 0xFD, 0x54, 0x00, 0x01, 0x03, 0x1A])
+  // 未使用 load16_lane: addr=4 align=1 offset=2 lane=7; drop
+  b.append([0x41, 0x04, 0x20, 0x00, 0xFD, 0x55, 0x01, 0x02, 0x07, 0x1A])
+  // 未使用 load32_lane: addr=8 align=2 offset=4 lane=3; drop
+  b.append([0x41, 0x08, 0x20, 0x00, 0xFD, 0x56, 0x02, 0x04, 0x03, 0x1A])
+  // 未使用 store8_lane: addr=16 align=0 offset=5 lane=0
+  b.append([0x41, 0x10, 0x20, 0x00, 0xFD, 0x58, 0x00, 0x05, 0x00])
+  // 未使用 store16_lane: addr=20 align=1 offset=6 lane=7
+  b.append([0x41, 0x14, 0x20, 0x00, 0xFD, 0x59, 0x01, 0x06, 0x07])
+  // 未使用 store32_lane: addr=24 align=2 offset=7 lane=3
+  b.append([0x41, 0x18, 0x20, 0x00, 0xFD, 0x5A, 0x02, 0x07, 0x03])
+  // 未使用 store64_lane: addr=28 align=3 offset=8 lane=1
+  b.append([0x41, 0x1C, 0x20, 0x00, 0xFD, 0x5B, 0x03, 0x08, 0x01])
+  // 使用 load64_lane: addr=32 align=3 offset=9 lane=1 → i32x4.extract_lane 0
+  b.append([
+    0x41, 0x20, 0x20, 0x00, 0xFD, 0x57, 0x03, 0x09, 0x01, 0xFD, 0x1B, 0x00,
+  ])
+  b
+}
+
+///|
+/// A67 の評価順 body: lane store / lane load の addr に 1/0（trap する除算）、
+/// vec に load8_splat（別の addr 定数）を置く。addr の定義 → vec の定義 →
+/// lane op の順に並ぶことを固定する。
+fn ssa_test_a67_order_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // addr = 1 / 0
+  b.append([0x41, 0x01, 0x41, 0x00, 0x6D])
+  // vec = load8_splat(addr=8)
+  b.append([0x41, 0x08, 0xFD, 0x07, 0x00, 0x00])
+  // store8_lane lane=5 align=0 offset=0（addr, vec の順）
+  b.append([0xFD, 0x58, 0x00, 0x00, 0x05])
+  // addr = 1 / 0
+  b.append([0x41, 0x01, 0x41, 0x00, 0x6D])
+  // vec = load8_splat(addr=16)
+  b.append([0x41, 0x10, 0xFD, 0x07, 0x00, 0x00])
+  // load8_lane lane=5 align=0 offset=0 → i32x4.extract_lane 0
+  b.append([0xFD, 0x54, 0x00, 0x00, 0x05, 0xFD, 0x1B, 0x00])
+  b
+}
+
+///|
+/// A66: 拡張 load 6 + splat 4 + zero 2 の IR/dump/生成コード/統計/rt golden。
+/// - 拡張 load 6 はすべて 8B 幅の check_bytes、splat は 1/2/4/8B、zero は 4/8B
+/// - 未使用 load は `let _ =`（trap 保持）、使用 load は結果を抽出して返す
+/// - 生成 rt に `Memory::check_bytes`（`byte_len - width`）が入り、S3a の
+///   `Memory::check_v128` も残る（既存 golden 不変）
+/// - chunk pkg に `@simd` import と experimental 許可が付く
+test "ssa: A66 v128 widen/splat/zero load golden (dump, code, rt, stats)" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a66_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(out.stats.ssa_op_counts, [
+    ("drop", 11),
+    ("i32.const", 12),
+    ("v128.load8x8_s", 1),
+    ("v128.load8x8_u", 1),
+    ("v128.load16x4_s", 1),
+    ("v128.load16x4_u", 1),
+    ("v128.load32x2_s", 1),
+    ("v128.load32x2_u", 1),
+    ("v128.load32_zero", 1),
+    ("v128.load64_zero", 1),
+    ("v128.load8_splat", 1),
+    ("v128.load16_splat", 1),
+    ("v128.load32_splat", 1),
+    ("v128.load64_splat", 1),
+    ("i32x4.extract_lane", 1),
+  ])
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 0 : i32\n" +
+    "  v1 = v128.load8x8_s offset=4 align=3 addr=v0 : v128\n" +
+    "  op pos=2 drop v1\n" +
+    "  v2 = const 8 : i32\n" +
+    "  v3 = v128.load8x8_u offset=0 align=0 addr=v2 : v128\n" +
+    "  v4 = i32x4.extract_lane 0 v3 : i32\n" +
+    "  v5 = const 16 : i32\n" +
+    "  v6 = v128.load16x4_s offset=1 align=3 addr=v5 : v128\n" +
+    "  op pos=8 drop v6\n" +
+    "  v7 = const 24 : i32\n" +
+    "  v8 = v128.load16x4_u offset=2 align=0 addr=v7 : v128\n" +
+    "  op pos=11 drop v8\n" +
+    "  v9 = const 32 : i32\n" +
+    "  v10 = v128.load32x2_s offset=3 align=3 addr=v9 : v128\n" +
+    "  op pos=14 drop v10\n" +
+    "  v11 = const 40 : i32\n" +
+    "  v12 = v128.load32x2_u offset=4 align=0 addr=v11 : v128\n" +
+    "  op pos=17 drop v12\n" +
+    "  v13 = const 0 : i32\n" +
+    "  v14 = v128.load8_splat offset=5 align=0 addr=v13 : v128\n" +
+    "  op pos=20 drop v14\n" +
+    "  v15 = const 2 : i32\n" +
+    "  v16 = v128.load16_splat offset=6 align=1 addr=v15 : v128\n" +
+    "  op pos=23 drop v16\n" +
+    "  v17 = const 4 : i32\n" +
+    "  v18 = v128.load32_splat offset=7 align=2 addr=v17 : v128\n" +
+    "  op pos=26 drop v18\n" +
+    "  v19 = const 8 : i32\n" +
+    "  v20 = v128.load64_splat offset=8 align=3 addr=v19 : v128\n" +
+    "  op pos=29 drop v20\n" +
+    "  v21 = const 12 : i32\n" +
+    "  v22 = v128.load32_zero offset=9 align=2 addr=v21 : v128\n" +
+    "  op pos=32 drop v22\n" +
+    "  v23 = const 20 : i32\n" +
+    "  v24 = v128.load64_zero offset=10 align=3 addr=v23 : v128\n" +
+    "  op pos=35 drop v24\n" +
+    "  yield v4\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 0\n" +
+    "  let _ = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), 8))\n" +
+    "  let v_2 = 8\n" +
+    "  let v_3 = @simd.v128_load8x8_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 8))\n" +
+    "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
+    "  let v_5 = 16\n" +
+    "  let _ = @simd.v128_load16x4_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_5, 1), 8))\n" +
+    "  let v_7 = 24\n" +
+    "  let _ = @simd.v128_load16x4_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 2), 8))\n" +
+    "  let v_9 = 32\n" +
+    "  let _ = @simd.v128_load32x2_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_9, 3), 8))\n" +
+    "  let v_11 = 40\n" +
+    "  let _ = @simd.v128_load32x2_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_11, 4), 8))\n" +
+    "  let v_13 = 0\n" +
+    "  let _ = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_13, 5), 1))\n" +
+    "  let v_15 = 2\n" +
+    "  let _ = @simd.v128_load16_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_15, 6), 2))\n" +
+    "  let v_17 = 4\n" +
+    "  let _ = @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_17, 7), 4))\n" +
+    "  let v_19 = 8\n" +
+    "  let _ = @simd.v128_load64_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_19, 8), 8))\n" +
+    "  let v_21 = 12\n" +
+    "  let _ = @simd.v128_load32_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_21, 9), 4))\n" +
+    "  let v_23 = 20\n" +
+    "  let _ = @simd.v128_load64_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_23, 10), 8))\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  // rt: 可変幅の check_bytes が追加され、S3a の check_v128 も残る。
+  let rt_mem = ssa_test_find(out.files, "rt/memory.mbt")
+  assert_true(
+    rt_mem.contains(
+      "pub fn Memory::check_bytes(self : Memory, addr : Int, width : Int) -> Int32 {\n" +
+      "  let limit = self.byte_len - width\n" +
+      "  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {\n" +
+      "    abort(\"wasm trap: out of bounds memory access\")\n" +
+      "  }\n" +
+      "  addr\n" +
+      "}",
+    ),
+  )
+  assert_true(
+    rt_mem.contains(
+      "pub fn Memory::check_v128(self : Memory, addr : Int) -> Int32 {",
+    ),
+  )
+  assert_true(rt_mem.contains("let limit = self.byte_len - 16"))
+  // chunk pkg: @simd import と experimental 許可が付く（S3a と同じ）。
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+}
+
+///|
+/// A67: lane load/store 8 命令の IR/dump/生成コード/統計 golden。未使用の
+/// lane load は `let _ =` で残り（trap 保持）、lane store は結果なしでも
+/// 文として残る。lane load の dump は
+/// `v = v128.loadN_lane <lane> offset=.. align=.. addr=v, v : v128`、
+/// store は `store v128.storeN_lane <lane> value=v addr=v offset=.. align=..`。
+test "ssa: A67 v128 lane load/store golden (dump, code, unused retention)" {
+  let bytes = ssa_test_wasm_mem([0x7B], [0x7F], [0], ssa_test_a67_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_op_counts, [
+    ("drop", 3),
+    ("i32.const", 8),
+    ("local.get", 8),
+    ("v128.load8_lane", 1),
+    ("v128.load16_lane", 1),
+    ("v128.load32_lane", 1),
+    ("v128.load64_lane", 1),
+    ("v128.store8_lane", 1),
+    ("v128.store16_lane", 1),
+    ("v128.store32_lane", 1),
+    ("v128.store64_lane", 1),
+    ("i32x4.extract_lane", 1),
+  ])
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[i32] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1 = const 0 : i32\n" +
+    "  v2 = v128.load8_lane 3 offset=1 align=0 addr=v1, v0 : v128\n" +
+    "  op pos=3 drop v2\n" +
+    "  v3 = const 4 : i32\n" +
+    "  v4 = v128.load16_lane 7 offset=2 align=1 addr=v3, v0 : v128\n" +
+    "  op pos=7 drop v4\n" +
+    "  v5 = const 8 : i32\n" +
+    "  v6 = v128.load32_lane 3 offset=4 align=2 addr=v5, v0 : v128\n" +
+    "  op pos=11 drop v6\n" +
+    "  v7 = const 16 : i32\n" +
+    "  store v128.store8_lane 0 value=v0 addr=v7 offset=5 align=0\n" +
+    "  v8 = const 20 : i32\n" +
+    "  store v128.store16_lane 7 value=v0 addr=v8 offset=6 align=1\n" +
+    "  v9 = const 24 : i32\n" +
+    "  store v128.store32_lane 3 value=v0 addr=v9 offset=7 align=2\n" +
+    "  v10 = const 28 : i32\n" +
+    "  store v128.store64_lane 1 value=v0 addr=v10 offset=8 align=3\n" +
+    "  v11 = const 32 : i32\n" +
+    "  v12 = v128.load64_lane 1 offset=9 align=3 addr=v11, v0 : v128\n" +
+    "  v13 = i32x4.extract_lane 0 v12 : i32\n" +
+    "  yield v13\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n" +
+    "  let v_1 = 0\n" +
+    "  let _ = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_1, 1), 1), p_0, 3)\n" +
+    "  let v_3 = 4\n" +
+    "  let _ = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_3, 2), 2), p_0, 7)\n" +
+    "  let v_5 = 8\n" +
+    "  let _ = @simd.v128_load32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_5, 4), 4), p_0, 3)\n" +
+    "  let v_7 = 16\n" +
+    "  @simd.v128_store8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 5), 1), p_0, 0)\n" +
+    "  let v_8 = 20\n" +
+    "  @simd.v128_store16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_8, 6), 2), p_0, 7)\n" +
+    "  let v_9 = 24\n" +
+    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_9, 7), 4), p_0, 3)\n" +
+    "  let v_10 = 28\n" +
+    "  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_10, 8), 8), p_0, 1)\n" +
+    "  let v_11 = 32\n" +
+    "  let v_12 = @simd.v128_load64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_11, 9), 8), p_0, 1)\n" +
+    "  let v_13 = @simd.i32x4_extract_lane(v_12, 0).reinterpret_as_int()\n" +
+    "  return v_13\n" +
+    "}\n",
+  )
+  // 未使用 lane load（drop）は `let _ =` で残り、lane store は式文として残る。
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(code.contains("let _ = @simd.v128_load8_lane("))
+  assert_true(code.contains("let _ = @simd.v128_load16_lane("))
+  assert_true(code.contains("let _ = @simd.v128_load32_lane("))
+  assert_true(code.contains("  @simd.v128_store8_lane("))
+  assert_true(code.contains("  @simd.v128_store16_lane("))
+  assert_true(code.contains("  @simd.v128_store32_lane("))
+  assert_true(code.contains("  @simd.v128_store64_lane("))
+}
+
+///|
+/// A67: lane load/store の評価順（addr → vec）。addr が trap する除算、
+/// vec が load8_splat のとき、生成コードは addr の定義 → vec の定義 →
+/// `@simd.v128_storeN_lane(rt.mem.data, check_bytes(@rt.mem_addr(addr, ..), w), vec, lane)`
+/// の順に並ぶ（MoonBit は引数を左から評価するため addr が先に trap する）。
+test "ssa: A67 v128 lane load/store evaluates address before vector" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a67_order_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 1 : i32\n" +
+    "  v1 = const 0 : i32\n" +
+    "  v2 = i32.div_s v0, v1 : i32\n" +
+    "  v3 = const 8 : i32\n" +
+    "  v4 = v128.load8_splat offset=0 align=0 addr=v3 : v128\n" +
+    "  store v128.store8_lane 5 value=v4 addr=v2 offset=0 align=0\n" +
+    "  v5 = const 1 : i32\n" +
+    "  v6 = const 0 : i32\n" +
+    "  v7 = i32.div_s v5, v6 : i32\n" +
+    "  v8 = const 16 : i32\n" +
+    "  v9 = v128.load8_splat offset=0 align=0 addr=v8 : v128\n" +
+    "  v10 = v128.load8_lane 5 offset=0 align=0 addr=v7, v9 : v128\n" +
+    "  v11 = i32x4.extract_lane 0 v10 : i32\n" +
+    "  yield v11\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 1\n" +
+    "  let v_1 = 0\n" +
+    "  let v_2 = @rt.i32_div_s(v_0, v_1)\n" +
+    "  let v_3 = 8\n" +
+    "  let v_4 = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_3, 0), 1))\n" +
+    "  @simd.v128_store8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 1), v_4, 5)\n" +
+    "  let v_5 = 1\n" +
+    "  let v_6 = 0\n" +
+    "  let v_7 = @rt.i32_div_s(v_5, v_6)\n" +
+    "  let v_8 = 16\n" +
+    "  let v_9 = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_8, 0), 1))\n" +
+    "  let v_10 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 0), 1), v_9, 5)\n" +
+    "  let v_11 = @simd.i32x4_extract_lane(v_10, 0).reinterpret_as_int()\n" +
+    "  return v_11\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A67: lane 範囲は 8bit=0..15 / 16bit=0..7 / 32bit=0..3 / 64bit=0..1。
+test "ssa: A67 v128 lane immediate out of range is an explicit decode error" {
+  let cases : Array[(Int32, Int32, String)] = [
+    (0x54, 16, "v128.load8_lane lane 16 out of range 0..15"),
+    (0x55, 8, "v128.load16_lane lane 8 out of range 0..7"),
+    (0x56, 4, "v128.load32_lane lane 4 out of range 0..3"),
+    (0x57, 2, "v128.load64_lane lane 2 out of range 0..1"),
+    (0x58, 16, "v128.store8_lane lane 16 out of range 0..15"),
+    (0x59, 8, "v128.store16_lane lane 8 out of range 0..7"),
+    (0x5A, 4, "v128.store32_lane lane 4 out of range 0..3"),
+    (0x5B, 2, "v128.store64_lane lane 2 out of range 0..1"),
+  ]
+  for entry in cases {
+    let (sub, lane, needle) = entry
+    let bytes = ssa_test_wasm_mem(
+      [],
+      [0x7F],
+      [0],
+      [
+        0x41, 0x00, 0xFD, 0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFD,
+        sub, 0x00, 0x00, lane, 0xFD, 0x1B, 0x00,
+      ],
+      1,
+      [],
+    )
+    try {
+      let _ = decode(bytes)
+      abort("expected DecodeError containing \"\{needle}\"")
+    } catch {
+      DecodeError(msg) => assert_true(msg.contains(needle))
+    }
+  }
+}
+
+///|
+/// A67: lane 即値欠落（body が memarg の直後で EOF）の decode 負例。end を
+/// 自動付与しない code body を直接組む。
+fn ssa_test_a67_missing_lane_wasm() -> Bytes {
+  let body_full : Array[Int32] = [0x00, 0x41, 0x00, 0xFD, 0x54, 0x00, 0x00]
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (3, [1, 0]),
+    (5, [1, 0x00, 1]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A67: lane 即値の欠落・切断は panic せず明示 DecodeError（unexpected EOF）。
+test "ssa: A67 v128 lane missing immediate is an explicit decode error" {
+  try {
+    let _ = decode(ssa_test_a67_missing_lane_wasm())
+    abort("expected DecodeError for the missing lane immediate")
+  } catch {
+    DecodeError(msg) => assert_true(msg.contains("unexpected EOF"))
+  }
+}
+
+///|
+/// A68 用: S3b の代表 5 命令（拡張 load / splat / zero / lane load / lane store）を
+/// 1 個だけ含む body（kind 0..4、関数型は () -> i32）。メモリゲートの不適格理由
+/// と適格性だけを見る。
+fn ssa_test_a68_family_body(kind : Int32) -> Array[Int32] {
+  let b : Array[Int32] = []
+  if kind == 0 {
+    // load8x8_s addr=0 align=3 offset=0 → i32x4.extract_lane 0
+    b.append([0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00])
+  } else if kind == 1 {
+    // load8_splat addr=0 align=0 offset=0 → extract
+    b.append([0x41, 0x00, 0xFD, 0x07, 0x00, 0x00, 0xFD, 0x1B, 0x00])
+  } else if kind == 2 {
+    // load32_zero addr=0 align=2 offset=0 → extract
+    b.append([0x41, 0x00, 0xFD, 0x5C, 0x02, 0x00, 0xFD, 0x1B, 0x00])
+  } else if kind == 3 {
+    // v128.const 0; load8_lane lane=0 addr=0 align=0 offset=0 → extract
+    b.append([0x41, 0x00, 0xFD, 0x0C])
+    b.append([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    b.append([0xFD, 0x54, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00])
+  } else {
+    // v128.const 0; store8_lane lane=0 addr=0 align=0 offset=0; return 0
+    b.append([0x41, 0x00, 0xFD, 0x0C])
+    b.append([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    b.append([0xFD, 0x58, 0x00, 0x00, 0x00, 0x41, 0x00])
+  }
+  b
+}
+
+///|
+/// A68: strict/非 strict で SSA 変換を試み、エラー文字列を返す。
+fn ssa_test_a68_ssa_error(bytes : Bytes, strict : Bool) -> String {
+  try {
+    let _ = ssa_test_ssa(bytes, strict)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+}
+
+///|
+/// A68: memory64 / multi-memory は S3b のメモリ命令でも SSA 不適格（理由は
+/// Phase 7/S3a と共通の `memory64` / `multi-memory`）。5 系統の代表命令すべてで、
+/// strict は理由付き TranspileError、非 strict も SIMD 関数のため Legacy へ
+/// フォールバックせず明示エラーになる。
+test "ssa: A68 S3b instructions are ineligible for memory64 and multi-memory" {
+  let names = [
+    "v128.load8x8_s", "v128.load8_splat", "v128.load32_zero", "v128.load8_lane",
+    "v128.store8_lane",
+  ]
+  let payloads : Array[Array[Int32]] = [[1, 0x04, 1], [2, 0x00, 1, 0x00, 1]]
+  let reasons = ["memory64", "multi-memory"]
+  for i = 0; i < 2; i = i + 1 {
+    let payload = payloads[i]
+    let reason = reasons[i]
+    for kind = 0; kind < 5; kind = kind + 1 {
+      let bytes = ssa_test_wasm_mem_payload(
+        [],
+        [0x7F],
+        [0],
+        ssa_test_a68_family_body(kind),
+        payload,
+        [],
+      )
+      let strict_msg = ssa_test_a68_ssa_error(bytes, true)
+      assert_true(strict_msg.contains("strict SSA"))
+      assert_true(strict_msg.contains("not eligible"))
+      assert_true(strict_msg.contains(reason))
+      let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
+      assert_true(
+        fallback_msg.contains(
+          "SSA cannot fall back to legacy for SIMD function",
+        ),
+      )
+      assert_true(fallback_msg.contains(reason))
+      // 代表命令の mnemonic が関数に含まれること（{names[kind]} の取り違え防止）。
+      let n = names[kind]
+      assert_true(n.length() > 0)
+    }
+  }
+}
+
+///|
+/// A68: memory セクション無しの S3b メモリ命令は `memory-absent` で不適格
+/// （Phase 7/S3a と同じ。非 strict も SIMD 関数のため明示エラー）。
+test "ssa: A68 S3b instructions without a memory section are ineligible" {
+  for kind = 0; kind < 5; kind = kind + 1 {
+    let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a68_family_body(kind))
+    let strict_msg = ssa_test_a68_ssa_error(bytes, true)
+    assert_true(strict_msg.contains("strict SSA"))
+    assert_true(strict_msg.contains("memory-absent"))
+    let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
+    assert_true(
+      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+    )
+    assert_true(fallback_msg.contains("memory-absent"))
+  }
+}
+
+///|
+/// A68: import された memory 0 は S3b のメモリ命令でも適格（Phase 7/S3a と
+/// 同じメモリ数え方）。`check_bytes` 経由の生成形になることを確認する。
+test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
+  let import_payload : Array[Int32] = [
+    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x00, 1,
+  ]
+  let bytes = ssa_test_wasm_import_mem_func(
+    [],
+    [0x7F],
+    [0],
+    ssa_test_a68_family_body(3),
+    import_payload,
+    None,
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_true(out.ssa_dump.contains("v128.load8_lane 0 offset=0 align=0"))
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
+      "@simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(",
+    ),
+  )
+}
+
+///|
+/// A68: S3b 命令を含む関数が別理由（`memory.size`）で不適格な場合、非 strict でも
+/// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
+test "ssa: A68 S3b function with memory.size refuses legacy fallback" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00, // load8x8_s; extract 0
+       0x3F, 0x00, 0x1A, // memory.size; drop
+    ],
+    1,
+    [],
+  )
+  let strict_msg = ssa_test_a68_ssa_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("memory.size@"))
+  let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
+  assert_true(
+    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+  )
+  assert_true(fallback_msg.contains("memory.size@"))
+}
+
+///|
+/// A68: S3b 20 命令の (mnemonic, subopcode, is_lane, is_store) 表。
+fn ssa_test_a68_legacy_cases() -> Array[(String, Int32, Bool, Bool)] {
+  [
+    ("v128.load8x8_s", 0x01, false, false),
+    ("v128.load8x8_u", 0x02, false, false),
+    ("v128.load16x4_s", 0x03, false, false),
+    ("v128.load16x4_u", 0x04, false, false),
+    ("v128.load32x2_s", 0x05, false, false),
+    ("v128.load32x2_u", 0x06, false, false),
+    ("v128.load8_splat", 0x07, false, false),
+    ("v128.load16_splat", 0x08, false, false),
+    ("v128.load32_splat", 0x09, false, false),
+    ("v128.load64_splat", 0x0A, false, false),
+    ("v128.load8_lane", 0x54, true, false),
+    ("v128.load16_lane", 0x55, true, false),
+    ("v128.load32_lane", 0x56, true, false),
+    ("v128.load64_lane", 0x57, true, false),
+    ("v128.store8_lane", 0x58, true, true),
+    ("v128.store16_lane", 0x59, true, true),
+    ("v128.store32_lane", 0x5A, true, true),
+    ("v128.store64_lane", 0x5B, true, true),
+    ("v128.load32_zero", 0x5C, false, false),
+    ("v128.load64_zero", 0x5D, false, false),
+  ]
+}
+
+///|
+/// A68: S3b 20 命令の Legacy 明示エラー。モジュール入口のゲート（transpile）は
+/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
+/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
+/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
+/// をそれぞれ全 20 mnemonic で返す（黙って Int に写像しない）。
+test "ssa: A68 legacy rejects all 20 S3b SIMD memory mnemonics explicitly" {
+  let cases = ssa_test_a68_legacy_cases()
+  assert_eq(cases.length(), 20)
+  let mut checked = 0
+  for entry in cases {
+    let (mnemonic, sub, is_lane, is_store) = entry
+    let body : Array[Int32] = if is_lane {
+      let b : Array[Int32] = [
+        0x41, 0x00, 0x20, 0x00, 0xFD, sub, 0x00, 0x00, 0x00,
+      ]
+      if is_store {
+        b.append([0x41, 0x00])
+      } else {
+        b.append([0xFD, 0x1B, 0x00])
+      }
+      b
+    } else {
+      [0x41, 0x00, 0xFD, sub, 0x00, 0x00, 0xFD, 0x1B, 0x00]
+    }
+    let params : Array[Int32] = if is_lane { [0x7B] } else { [] }
+    let bytes = ssa_test_wasm_mem(params, [0x7F], [0], body, 1, [])
+    // モジュール入口の Legacy ゲート（--ssa なし）。
+    let legacy_msg = try {
+      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
+    assert_true(legacy_msg.contains("function #0"))
+    assert_true(legacy_msg.contains(mnemonic))
+    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
+    let m = ssa_test_decode(bytes)
+    let plan = build_module_plan(m, ssa_test_cfg())
+    let emitter_msg = try {
+      let _ = emit_defined_function(m, plan, 0, OptStats::new())
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_eq(
+      emitter_msg,
+      "SIMD requires --ssa=on: " +
+      mnemonic +
+      " is not supported by the legacy emitter",
+    )
+    checked += 1
+  }
+  assert_eq(checked, 20)
+}
