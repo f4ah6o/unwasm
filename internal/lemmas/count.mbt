@@ -1,6 +1,10 @@
 ///|
-/// FV-05: scan MSB-first for clz, LSB-first for ctz, either for popcnt.
-/// c == k means the entire prefix has counted so far.
+/// FV-05: mathematical model of a 64-step scan: MSB-first for clz, LSB-first
+/// for ctz, any order for popcnt. `c == k` means the whole prefix counted so far.
+///
+/// The production implementation uses the MoonBit builtins `.clz()`, `.ctz()`,
+/// and `.popcnt()` rather than this loop; the correspondence between the
+/// builtins and this model is assumed, not proved.
 pub fn count_step(
   k : Int64,
   c : Int64,
