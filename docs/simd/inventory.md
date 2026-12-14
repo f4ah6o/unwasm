@@ -2,8 +2,8 @@
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S2 注記と命令表・§4/§6.2 を正とする。**
-> **S2 時点: 236 命令のうち 25 命令を実装済み**（S1 の 3 命令 + S2 の整数 lane 23 命令のうち
-> i32x4.extract_lane は S1 と共通）。残り 211 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> **S3a 時点: 236 命令のうち 2 命令を実装済み**（S1/S2 の 25 命令 + S3a の v128.load/store 2 命令）。
+> 残り 234 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
@@ -152,7 +152,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: 22 件（load 17 / store 5）
 - lane index 即値を持つ命令: 23 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2 で 25 命令（v128.const / v128.xor / 整数 lane 23 のうち 22）を実装。残り 211 件は
+- 実装状態: S1/S2/S3a で 2 命令（v128.const / v128.xor / 整数 lane 23 のうち 22 / v128.load/store）を実装。残り 234 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 25 命令は E41/E42/E43 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
@@ -229,13 +229,13 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
   lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
 - 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
 - `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
-- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1`/`S2` は実装・実行確認済み、
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1`/`S2`/`S3` は実装・実行確認済み、
   他は未実装（Legacy の scalar 経路は SIMD を明示エラーにするため `scalar` は未実装のまま）。
 - `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
 
 | # | 命令 | subopcode (LEB128) | 即値 | 入力型 | 出力型 | メモリ効果 | trap | decode | 検証 | SSA | scalar | native | テストID | 分類 | 仕様テスト |
 |---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---:|
-| 1 | `v128.load` | 0x00 | memarg (align, offset) | i32 | v128 | 読 16B | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x00 (未作成) | メモリ load | 13 |
+| 1 | `v128.load` | 0x00 | memarg (align, offset) | i32 | v128 | 読 16B | 条件（OOB） | S3 | S3 | S3 | 未実装 | S3 | E48 (実装済み・実行比較) | メモリ load | 13 |
 | 2 | `v128.load8x8_s` | 0x01 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x01 (未作成) | メモリ load | 2 |
 | 3 | `v128.load8x8_u` | 0x02 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x02 (未作成) | メモリ load | 2 |
 | 4 | `v128.load16x4_s` | 0x03 | memarg (align, offset) | i32 | v128 | 読 8B (拡張) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x03 (未作成) | メモリ load | 2 |
@@ -246,7 +246,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 9 | `v128.load16_splat` | 0x08 | memarg (align, offset) | i32 | v128 | 読 2B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x08 (未作成) | メモリ load | 2 |
 | 10 | `v128.load32_splat` | 0x09 | memarg (align, offset) | i32 | v128 | 読 4B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x09 (未作成) | メモリ load | 2 |
 | 11 | `v128.load64_splat` | 0x0a | memarg (align, offset) | i32 | v128 | 読 8B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0a (未作成) | メモリ load | 2 |
-| 12 | `v128.store` | 0x0b | memarg (align, offset) | i32, v128 | - | 書 16B | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0b (未作成) | メモリ store | 9 |
+| 12 | `v128.store` | 0x0b | memarg (align, offset) | i32, v128 | - | 書 16B | 条件（OOB） | S3 | S3 | S3 | 未実装 | S3 | E48 (実装済み・実行比較) | メモリ store | 9 |
 | 13 | `v128.const` | 0x0c | 16 バイト | - | v128 | なし | なし | S1 | S1 | S1 | 未実装 | S1 | E41 (実装済み・実行比較) | v128.const | 58 |
 | 14 | `i8x16.shuffle` | 0x0d | 16× lane index 0..31 | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0d (未作成) | lane 操作 | 1 |
 | 15 | `i8x16.swizzle` | 0x0e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0e (未作成) | lane 操作 | 3 |
@@ -539,6 +539,15 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
   E43（23 命令のチェックサムを Node engine と比較）。wbtest A42-A47。
 - S1 からの仕様変更: `I32x4ExtractLane(lane)` を `V128ExtractLane(shape, lane)` に統一（decode 0x1B は
   shape=I32x4）。v128 local の「未対応」テスト 1 件と B12 の Legacy フォールバック期待を S2 仕様へ更新。
+
+## 6.3 S3a（v128.load / v128.store）
+
+- 0xFD 0x00 / 0x0B + memarg（align/offset u32 LEB）。16B 幅で `Memory::check_v128`（`byte_len - 16`）が境界検査し、
+  `@simd.v128_load/store(rt.mem.data, check_v128(...))` を生成。OOB は Legacy と同じ語彙。
+- 効果は Phase 7 の Load/Store と同一（`may_trap` + read/write、pos 順序、DCE/簡約対象外）。
+- 検証: e2e E48（16B LE・offset・非アライン・最終有効位置・1B 超過・未使用 trap・addr→val 順・load/store 順序・
+  部分 store 不変）。wbtest A64/A65。Legacy は 2 命令を明示エラー。
+- 残り 20 命令（拡張 load/splat/zero/lane）は S3b。
 
 ## 7. 未解決事項
 
