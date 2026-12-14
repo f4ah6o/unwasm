@@ -47,8 +47,8 @@ PASS E45 (7/7 cells): strict float conversions and reinterpret checksum
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 281/281 tampered cases detected
-ssa_e2e: cases=79 fixtures=51 passed=79 failed=0 cells=998/998
+self_check: 321/321 tampered cases detected
+ssa_e2e: cases=89 fixtures=51 passed=89 failed=0 cells=1068/1068
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -65,7 +65,9 @@ ssa_e2e: cases=79 fixtures=51 passed=79 failed=0 cells=998/998
   self-check は 255 前後）。
 - Phase 6 追加後: `cases=79 fixtures=51 passed=79 failed=0 cells=998/998`、
   `self_check=281/281`。E44 系 4 ケース + E45 系 3 ケースを追加（既存 72 ケースは不変）。
-- 内訳: E01-E45（Phase 1-6 + SIMD S1/S2、計 52 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- P2-3（trunc 境界の強化）後: `cases=89 fixtures=51 passed=89 failed=0 cells=1068/1068`、
+  `self_check=321/321`。E45 系に成功境界 1 + trap 9 ケースを追加（fixture 数は 51 のまま）。
+- 内訳: E01-E45（Phase 1-6 + SIMD S1/S2、計 62 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -116,6 +118,16 @@ ssa_e2e: cases=79 fixtures=51 passed=79 failed=0 cells=998/998
 | E45 | 変換 22 命令（convert/trunc 範囲内/demote/promote/reinterpret） | strict SSA | `OK:i64:0x87d44fc8c2d8969e` |
 | E45-nan-trap | `i32.trunc_f32_s(NaN)` の trap | strict SSA | exit≠0、`trap:integer_overflow` |
 | E45-range-trap | `i64.trunc_f64_s(1e20)` の範囲外 trap | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trunc-bounds | trunc の成功境界（`i32.trunc_f32_s(-2^31)`、`i32.trunc_f32_u(0.0)`） | strict SSA | `OK:i64:0xffffffff80000000` |
+| E45-trap-i32s-low | `i32.trunc_f32_s(-2147483904.0)`（-2^31 の次の f32） | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i32u-neg | `i32.trunc_f32_u(-1.0)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i32u-high | `i32.trunc_f32_u(2^32)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i32s-f64-nan | `i32.trunc_f64_s(NaN)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i32s-f64-high | `i32.trunc_f64_s(2^31)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i64s-f32-nan | `i64.trunc_f32_s(NaN)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i64s-f32-high | `i64.trunc_f32_s(2^63)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i64u-f64-neg | `i64.trunc_f64_u(-1.0)` | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-trap-i64u-f64-high | `i64.trunc_f64_u(2^64)` | strict SSA | exit≠0、`trap:integer_overflow` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。
@@ -246,7 +258,7 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
   (`stable_check.yml`) は Linux/macOS ランナーのみを対象に step を追加する
   （CI 配線は Root が PR で行う）。
 - 生成パッケージのビルドは E ケースが 1 回、S ケースが ON/OFF の 2 回
-  （Phase 6 時点で 52 + 27×2 = 106 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
+  （Phase 6 P2-3 時点で 62 + 27×2 = 116 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
   ON/OFF 以外の統合はしない。
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
   `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外

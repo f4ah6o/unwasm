@@ -38,7 +38,8 @@
 ///   ビット、min/max/copysign は ±0 の規則をビットで固定する。NaN は値種別
 ///   （`nan:f32`/`nan:f64`）で比較し、比較の NaN 意味論は別ケースで固定する。
 /// - E45: 変換 22 命令を i64 チェックサムに畳み、trunc の NaN・範囲外 trap を
-///   `trap:integer_overflow` 語彙でエンジンと比較する。
+///   `trap:integer_overflow` 語彙でエンジンと比較する。P2-3 で境界（成功側の
+///   下限・0.0 と、s/u × i32/i64 の NaN・下限外・上限相当）を追加する。
 
 ///|
 enum CaseMode {
@@ -1603,6 +1604,188 @@ fn e2e_cases() -> Array[E2eCase] {
       bytes: e2e_module([], [0x7E], [0], [
         0x44, 0x40, 0x8C, 0xB5, 0x78, 0x1D, 0xAF, 0x15, 0x44, // f64.const 1e20
          0xB0, // i64.trunc_f64_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: trunc の成功境界。i32.trunc_f32_s(-2147483648.0) = i32.min と
+    // i32.trunc_f32_u(0.0) = 0 を i64 に畳む（下限が「成功」側であることの固定）。
+    {
+      id: "E45-trunc-bounds",
+      fixture: "E45",
+      title: "strict trunc lower bounds succeed (-2^31 and 0)",
+      bytes: e2e_module([0x7D, 0x7D], [0x7E], [0], [
+        0x20, 0, 0xA8, 0xAC, // i32.trunc_f32_s(-2^31) → i32.min; extend_s
+         0x20, 1, 0xA9, 0xAD, // i32.trunc_f32_u(0.0) → 0; extend_u
+         0x7C, // i64.add
+      ]),
+      mode: Strict,
+      arg_specs: ["f32:0xcf000000", "f32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i64:0xffffffff80000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i32.trunc_f32_s の下限外（-2147483904.0 = 0xCF000001、-2^31 の次の f32）。
+    {
+      id: "E45-trap-i32s-low",
+      fixture: "E45",
+      title: "strict i32.trunc_f32_s(-2147483904.0) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x01, 0x00, 0x00, 0xCF, // f32.const 0xCF000001
+         0xA8, // i32.trunc_f32_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i32.trunc_f32_u の負値（-1.0 < 0）。
+    {
+      id: "E45-trap-i32u-neg",
+      fixture: "E45",
+      title: "strict i32.trunc_f32_u(-1.0) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x00, 0x00, 0x80, 0xBF, // f32.const -1.0
+         0xA9, // i32.trunc_f32_u
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i32.trunc_f32_u の上限（2^32 は u32 の範囲外）。
+    {
+      id: "E45-trap-i32u-high",
+      fixture: "E45",
+      title: "strict i32.trunc_f32_u(2^32) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x00, 0x00, 0x80, 0x4F, // f32.const 2^32
+         0xA9, // i32.trunc_f32_u
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i32.trunc_f64_s の NaN。
+    {
+      id: "E45-trap-i32s-f64-nan",
+      fixture: "E45",
+      title: "strict i32.trunc_f64_s(NaN) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F, // f64.const NaN
+         0xAA, // i32.trunc_f64_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i32.trunc_f64_s の上限（2^31 は i32 の範囲外）。
+    {
+      id: "E45-trap-i32s-f64-high",
+      fixture: "E45",
+      title: "strict i32.trunc_f64_s(2^31) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0x41, // f64.const 2^31
+         0xAA, // i32.trunc_f64_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i64.trunc_f32_s の NaN。
+    {
+      id: "E45-trap-i64s-f32-nan",
+      fixture: "E45",
+      title: "strict i64.trunc_f32_s(NaN) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x43, 0x00, 0x00, 0xC0, 0x7F, // f32.const NaN
+         0xAE, // i64.trunc_f32_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i64.trunc_f32_s の上限（2^63 は i64 の範囲外）。
+    {
+      id: "E45-trap-i64s-f32-high",
+      fixture: "E45",
+      title: "strict i64.trunc_f32_s(2^63) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x43, 0x00, 0x00, 0x00, 0x5F, // f32.const 2^63
+         0xAE, // i64.trunc_f32_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i64.trunc_f64_u の負値（-1.0 < 0）。
+    {
+      id: "E45-trap-i64u-f64-neg",
+      fixture: "E45",
+      title: "strict i64.trunc_f64_u(-1.0) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xBF, // f64.const -1.0
+         0xB1, // i64.trunc_f64_u
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: i64.trunc_f64_u の上限（2^64 は u64 の範囲外）。
+    {
+      id: "E45-trap-i64u-f64-high",
+      fixture: "E45",
+      title: "strict i64.trunc_f64_u(2^64) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x43, // f64.const 2^64
+         0xB1, // i64.trunc_f64_u
       ]),
       mode: Strict,
       arg_specs: [],

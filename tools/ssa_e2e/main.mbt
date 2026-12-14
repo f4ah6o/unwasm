@@ -208,6 +208,22 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "f32.reinterpret_i32", "f64.reinterpret_i64",
       ]
     "E45-nan-trap" | "E45-range-trap" => []
+    // P2-3: trunc の成功境界と s/u × i32/i64 の trap 境界。各ケースの
+    // trunc 命令と（成功側は）畳み込み命令が統計に載ることを固定する。
+    "E45-trunc-bounds" =>
+      [
+        "i32.trunc_f32_s", "i32.trunc_f32_u", "i64.extend_i32_s", "i64.extend_i32_u",
+        "i64.add",
+      ]
+    "E45-trap-i32s-low" => ["f32.const", "i32.trunc_f32_s"]
+    "E45-trap-i32u-neg" | "E45-trap-i32u-high" =>
+      ["f32.const", "i32.trunc_f32_u"]
+    "E45-trap-i32s-f64-nan" | "E45-trap-i32s-f64-high" =>
+      ["f64.const", "i32.trunc_f64_s"]
+    "E45-trap-i64s-f32-nan" | "E45-trap-i64s-f32-high" =>
+      ["f32.const", "i64.trunc_f32_s"]
+    "E45-trap-i64u-f64-neg" | "E45-trap-i64u-f64-high" =>
+      ["f64.const", "i64.trunc_f64_u"]
     _ => []
   }
 }

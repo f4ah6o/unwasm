@@ -672,7 +672,8 @@ pub fn transpile_with_ssa(
 - 定数はビット保持（`Float::reinterpret_from_int` / `(<bits>L).reinterpret_as_double`）で NaN payload・-0.0 を保存。
   abs/neg/copysign/min/max/nearest/ceil/floor/trunc は Legacy と同じ `@rt.*` ヘルパ、add/sub/mul/div/sqrt は
   MoonBit の Float/Double 演算。trunc 変換は Legacy と同じ helper で trap（語彙は Legacy の `wasm trap:` に一致）。
-- `UnOp::may_trap` を導入（trunc 8 種）。未使用でも trap を DCE しない。float 値生成 op は `nan=true`（折り畳み制約）。
+- `UnOp::may_trap` を導入（trunc 8 種）。未使用でも trap を DCE しない。float 値生成 op は `nan=true`（**将来の定数折り畳み・最適化のための契約**。Phase 6 時点では flag の設定と
+  テストのみで、折り畳みを実装する Phase 9 以降の消費者は未実装）。
   簡約パス R03 は float 比較を書き換えない（NaN で dual が成立しないため）。
 - 検証: e2e E44/E45（非 NaN はビット一致、NaN は種別、trunc trap）。wbtest A50-A53（dump/生成/変換、SSA と Legacy の
   式正規化比較、非 strict フォールバック不変）。A52 の比較契約は「シグネチャはバイト一致、式は `l_N→p_N` と
