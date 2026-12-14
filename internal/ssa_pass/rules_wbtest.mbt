@@ -814,3 +814,24 @@ test "r02 rewrites a value used by BrIf and block yield" {
   assert_false(text.contains("i32.wrap_i64"))
   assert_eq(t_error_codes(result.func), "")
 }
+
+///|
+test "r03 leaves float comparison complement alone (NaN is not a total order)" {
+  let f = t_func(
+    [@ssa.F32, @ssa.F32],
+    [@ssa.I32],
+    [@ssa.F32, @ssa.F32, @ssa.I32, @ssa.I32],
+    [
+      t_op(0, @ssa.Cmp(@ssa.F32Lt, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.Un(@ssa.I32Eqz, t_v(2), t_v(3))),
+    ],
+    @ssa.Yield([t_v(3)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let before = t_dump(f)
+  let result = simplify(f, t_only("r03"))
+  // f32.lt の補元は f32.ge ではない（NaN では両方 false）。書き換えない。
+  assert_eq(t_applied(result, "r03"), 0)
+  assert_eq(t_dump(result.func), before)
+  assert_eq(t_error_codes(result.func), "")
+}

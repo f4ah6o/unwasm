@@ -54,8 +54,8 @@ fn zero_lit(ty : SType) -> ConstLit? {
 }
 
 ///|
-/// 二項演算の (オペランド型, 結果型)。Phase 4 の全 30 種を幅別に分類する
-/// （design §4.3）。除算・剰余も結果は 1 値。
+/// 二項演算の (オペランド型, 結果型)。Phase 4 の全 30 種と Phase 6 の float 14 種を
+/// 幅別に分類する（design §4.3）。除算・剰余も結果は 1 値。
 fn bin_types(op : BinOp) -> (SType, SType) {
   match op {
     I32Add
@@ -88,6 +88,10 @@ fn bin_types(op : BinOp) -> (SType, SType) {
     | I64ShrU
     | I64Rotl
     | I64Rotr => (I64, I64)
+    F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign =>
+      (F32, F32)
+    F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign =>
+      (F64, F64)
     V128Xor => (V128, V128)
   }
 }
@@ -102,6 +106,7 @@ fn lane_kind_shape(kind : V128LaneKind) -> (SType, SType, Int32) {
 ///|
 /// 単項演算の (オペランド型, 結果型)。型遷移の唯一の情報源（design §4.3）。
 /// 幅変換（`I32WrapI64` / `I64ExtendI32S/U`）と `I64Eqz` の結果 I32 が例外。
+/// Phase 6 の float 単項は同型、変換 22 種は幅・浮動小数点型をまたぐ。
 fn un_types(op : UnOp) -> (SType, SType) {
   match op {
     I32Clz | I32Ctz | I32Popcnt | I32Eqz => (I32, I32)
@@ -111,11 +116,29 @@ fn un_types(op : UnOp) -> (SType, SType) {
     I32Extend8S | I32Extend16S => (I32, I32)
     I64Extend8S | I64Extend16S | I64Extend32S => (I64, I64)
     I64ExtendI32S | I64ExtendI32U => (I32, I64)
+    F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt =>
+      (F32, F32)
+    F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt =>
+      (F64, F64)
+    F32ConvertI32S | F32ConvertI32U => (I32, F32)
+    F32ConvertI64S | F32ConvertI64U => (I64, F32)
+    F64ConvertI32S | F64ConvertI32U => (I32, F64)
+    F64ConvertI64S | F64ConvertI64U => (I64, F64)
+    I32TruncF32S | I32TruncF32U => (F32, I32)
+    I32TruncF64S | I32TruncF64U => (F64, I32)
+    I64TruncF32S | I64TruncF32U => (F32, I64)
+    I64TruncF64S | I64TruncF64U => (F64, I64)
+    F32DemoteF64 => (F64, F32)
+    F64PromoteF32 => (F32, F64)
+    I32ReinterpretF32 => (F32, I32)
+    I64ReinterpretF64 => (F64, I64)
+    F32ReinterpretI32 => (I32, F32)
+    F64ReinterpretI64 => (I64, F64)
   }
 }
 
 ///|
-/// 比較演算のオペランド型。結果は常に I32（design §4.3）。
+/// 比較演算のオペランド型（両辺同型）。結果は常に I32（design §4.3）。
 fn cmp_operand_type(op : CmpOp) -> SType {
   match op {
     I32Eq
@@ -138,6 +161,8 @@ fn cmp_operand_type(op : CmpOp) -> SType {
     | I64LeU
     | I64GeS
     | I64GeU => I64
+    F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge => F32
+    F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge => F64
   }
 }
 
@@ -425,6 +450,31 @@ pub fn Builder::const_i64(self : Builder, v : Int64) -> Unit raise BuildError {
   self.check_open()
   let out = self.fresh(I64)
   self.push_op(self.advance(), Const(I64(v), out))
+  self.stack.push(out)
+}
+
+///|
+/// `f32.const`: IEEE 754 の 32bit をそのままビット保持する（design §4.3）。
+/// NaN payload・-0.0 を失わないため、浮動小数点値ではなく Int32 ビットを受け取る。
+pub fn Builder::const_f32_bits(
+  self : Builder,
+  bits : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let out = self.fresh(F32)
+  self.push_op(self.advance(), Const(F32Bits(bits), out))
+  self.stack.push(out)
+}
+
+///|
+/// `f64.const`: IEEE 754 の 64bit をそのままビット保持する（design §4.3）。
+pub fn Builder::const_f64_bits(
+  self : Builder,
+  bits : Int64,
+) -> Unit raise BuildError {
+  self.check_open()
+  let out = self.fresh(F64)
+  self.push_op(self.advance(), Const(F64Bits(bits), out))
   self.stack.push(out)
 }
 

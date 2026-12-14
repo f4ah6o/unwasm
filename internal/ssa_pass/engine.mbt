@@ -112,13 +112,15 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
 
 ///|
 /// 結果が未使用になったときに削除してよい演算か（movable の十分条件）。
-/// div/rem は may_trap のため削除しない。`LocalSet`/`LocalTee` は state 更新、
+/// div/rem と float→int の trunc 変換は may_trap のため削除しない。
+/// `LocalSet`/`LocalTee` は state 更新、
 /// 構造 op は制御、`Drop` は効果の保持、`LocalGet` は状態別名のため削除しない。
 fn op_is_removable(kind : @ssa.OpKind) -> Bool {
   match kind {
-    @ssa.Const(_, _) | @ssa.Un(_, _, _) | @ssa.Cmp(_, _, _, _) => true
+    @ssa.Const(_, _) | @ssa.Cmp(_, _, _, _) => true
     @ssa.Select(_, _, _, _) => true
     @ssa.Bin(op, _, _, _) => !op.may_trap()
+    @ssa.Un(op, _, _) => !op.may_trap()
     _ => false
   }
 }

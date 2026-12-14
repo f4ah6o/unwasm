@@ -171,9 +171,16 @@ fn r03_try(ctx : RuleCtx, op : @ssa.Op) -> Unit {
         Some(@ssa.Cmp(cmpop, lhs, rhs, _)) => {
           let lhs = ctx.resolve(lhs)
           let rhs = ctx.resolve(rhs)
-          ctx.set_kind(out, op.pos, @ssa.Cmp(dual_cmp_op(cmpop), lhs, rhs, out))
-          ctx.seed(inner)
-          ctx.apply()
+          // Phase 6: float 比較は NaN のため補元を持たない（dual_cmp_op が None）。
+          // 型の合う整数比較のときだけ書き換える。
+          match dual_cmp_op(cmpop) {
+            Some(dual) => {
+              ctx.set_kind(out, op.pos, @ssa.Cmp(dual, lhs, rhs, out))
+              ctx.seed(inner)
+              ctx.apply()
+            }
+            None => ()
+          }
         }
         Some(@ssa.Bin(@ssa.I32Xor, lhs, rhs, _)) => {
           let lhs = ctx.resolve(lhs)

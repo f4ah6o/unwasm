@@ -1,5 +1,5 @@
 ///|
-/// Phase 1/2a/3/4 の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
+/// Phase 1/2a/3/4/6 の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
 ///
 /// 契約: docs/ssa/design.md。Phase 4 ホワイトリストは Phase 3 の構造化制御
 /// （`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` / `br_table`）に
@@ -7,6 +7,13 @@
 /// `i64.const` を加えたもの。`else`/`end` は Wasm AST ではブロック本体の
 /// 区切りとして現れ、SSI では `else_`/`end_*` に対応する。
 /// 可変 local は Phase 2a から SSA 対象（状態写像は internal/ssa の Builder が持つ）。
+///
+/// Phase 6 はスカラー float の全 64 命令（f32/f64 の定数 2・比較 12・単項 14・
+/// 二項 14・変換 22）をホワイトリストへ加える。定数はビット保持
+/// （`const_f32_bits` / `const_f64_bits`）で IR に入れ、NaN payload と -0.0 を
+/// 失わない。float の引数・戻り値・宣言 local も SSA 対象になる（従来の
+/// `type:f32` / `type:f64` ゲートは撤廃）。float のメモリ load/store は
+/// Phase 7、SIMD の float lane は S5 のため対象外。
 ///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
@@ -257,9 +264,77 @@ priv enum SsaLeaf {
 }
 
 ///|
-/// Phase 4 の leaf 演算を SSI の演算へ写す。対象外は None。
+/// Phase 4/6 の leaf 演算を SSI の演算へ写す。対象外は None。
+/// Phase 6 はスカラー float の二項 14・単項 36（算術 14 + 変換 22）・比較 12 を
+/// 加える。float の変換・trunc・reinterpret はすべて `UnOp`（`Builder::un`）。
 fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
   match instr {
+    // Phase 6: f32/f64 の二項算術（min/max/copysign は rt ヘルパへ lower）。
+    F32Add => Some(Bin(@ssa.F32Add))
+    F32Sub => Some(Bin(@ssa.F32Sub))
+    F32Mul => Some(Bin(@ssa.F32Mul))
+    F32Div => Some(Bin(@ssa.F32Div))
+    F32Min => Some(Bin(@ssa.F32Min))
+    F32Max => Some(Bin(@ssa.F32Max))
+    F32Copysign => Some(Bin(@ssa.F32Copysign))
+    F64Add => Some(Bin(@ssa.F64Add))
+    F64Sub => Some(Bin(@ssa.F64Sub))
+    F64Mul => Some(Bin(@ssa.F64Mul))
+    F64Div => Some(Bin(@ssa.F64Div))
+    F64Min => Some(Bin(@ssa.F64Min))
+    F64Max => Some(Bin(@ssa.F64Max))
+    F64Copysign => Some(Bin(@ssa.F64Copysign))
+    // Phase 6: f32/f64 の単項算術。
+    F32Abs => Some(Un(@ssa.F32Abs))
+    F32Neg => Some(Un(@ssa.F32Neg))
+    F32Ceil => Some(Un(@ssa.F32Ceil))
+    F32Floor => Some(Un(@ssa.F32Floor))
+    F32Trunc => Some(Un(@ssa.F32Trunc))
+    F32Nearest => Some(Un(@ssa.F32Nearest))
+    F32Sqrt => Some(Un(@ssa.F32Sqrt))
+    F64Abs => Some(Un(@ssa.F64Abs))
+    F64Neg => Some(Un(@ssa.F64Neg))
+    F64Ceil => Some(Un(@ssa.F64Ceil))
+    F64Floor => Some(Un(@ssa.F64Floor))
+    F64Trunc => Some(Un(@ssa.F64Trunc))
+    F64Nearest => Some(Un(@ssa.F64Nearest))
+    F64Sqrt => Some(Un(@ssa.F64Sqrt))
+    // Phase 6: 変換 22（convert 8 / trunc 8 / demote・promote 2 / reinterpret 4）。
+    F32ConvertI32S => Some(Un(@ssa.F32ConvertI32S))
+    F32ConvertI32U => Some(Un(@ssa.F32ConvertI32U))
+    F32ConvertI64S => Some(Un(@ssa.F32ConvertI64S))
+    F32ConvertI64U => Some(Un(@ssa.F32ConvertI64U))
+    F64ConvertI32S => Some(Un(@ssa.F64ConvertI32S))
+    F64ConvertI32U => Some(Un(@ssa.F64ConvertI32U))
+    F64ConvertI64S => Some(Un(@ssa.F64ConvertI64S))
+    F64ConvertI64U => Some(Un(@ssa.F64ConvertI64U))
+    I32TruncF32S => Some(Un(@ssa.I32TruncF32S))
+    I32TruncF32U => Some(Un(@ssa.I32TruncF32U))
+    I32TruncF64S => Some(Un(@ssa.I32TruncF64S))
+    I32TruncF64U => Some(Un(@ssa.I32TruncF64U))
+    I64TruncF32S => Some(Un(@ssa.I64TruncF32S))
+    I64TruncF32U => Some(Un(@ssa.I64TruncF32U))
+    I64TruncF64S => Some(Un(@ssa.I64TruncF64S))
+    I64TruncF64U => Some(Un(@ssa.I64TruncF64U))
+    F32DemoteF64 => Some(Un(@ssa.F32DemoteF64))
+    F64PromoteF32 => Some(Un(@ssa.F64PromoteF32))
+    I32ReinterpretF32 => Some(Un(@ssa.I32ReinterpretF32))
+    I64ReinterpretF64 => Some(Un(@ssa.I64ReinterpretF64))
+    F32ReinterpretI32 => Some(Un(@ssa.F32ReinterpretI32))
+    F64ReinterpretI64 => Some(Un(@ssa.F64ReinterpretI64))
+    // Phase 6: f32/f64 の比較（結果は i32 の 0/1）。
+    F32Eq => Some(Cmp(@ssa.F32Eq))
+    F32Ne => Some(Cmp(@ssa.F32Ne))
+    F32Lt => Some(Cmp(@ssa.F32Lt))
+    F32Gt => Some(Cmp(@ssa.F32Gt))
+    F32Le => Some(Cmp(@ssa.F32Le))
+    F32Ge => Some(Cmp(@ssa.F32Ge))
+    F64Eq => Some(Cmp(@ssa.F64Eq))
+    F64Ne => Some(Cmp(@ssa.F64Ne))
+    F64Lt => Some(Cmp(@ssa.F64Lt))
+    F64Gt => Some(Cmp(@ssa.F64Gt))
+    F64Le => Some(Cmp(@ssa.F64Le))
+    F64Ge => Some(Cmp(@ssa.F64Ge))
     // i32 二項（Phase 1/2a の add/mul/div を含む全 15 命令）
     I32Add => Some(Bin(@ssa.I32Add))
     I32Sub => Some(Bin(@ssa.I32Sub))
@@ -352,6 +427,8 @@ fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
     Nop | Unreachable | Return | Select(_) | Drop => true
     LocalGet(idx) | LocalSet(idx) | LocalTee(idx) => local_ok(idx)
     I32Const(_) | I64Const(_) => true
+    // Phase 6: 浮動小数点定数。IR にはビットで入れる（NaN payload・-0.0 保持）。
+    F32Const(_) | F64Const(_) => true
     // SIMD（0xFD）。S2 は v128.const / v128.xor に整数 lane 23 命令を加える。
     // v128 は S2 から引数・戻り・local に使える（lower は internal 側）。
     V128Const(_, _)
@@ -678,12 +755,12 @@ fn ssa_blocktype_shape(
 }
 
 ///|
-/// 現行 lower が扱える値型か。宣言 local 型と同じく i32/i64 のみを
-/// 許可する（内部の型付き SSA は全 SType を表現できるが、生成コードの
-/// 表現が決まるまでは安全側で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
+/// 現行 lower が扱える値型か。Phase 6 は宣言 local 型・関数型と同じく
+/// i32/i64/f32/f64 を許可する（v128 は S2 で別ゲート。ref 型は未対応のため
+/// `type:<name>` で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
 fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 => true
+    I32 | I64 | F32 | F64 => true
     _ => false
   }
 }
@@ -692,8 +769,7 @@ fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
 /// ブロック型に lower 未対応の値型が含まれる場合の理由キー。
 /// 到達不能だけのブロックでも型付き slot の lower が必要になるため、
 /// 関数シグネチャ・宣言 local と同じ `type:<name>` のゲートを掛ける
-/// （lower は f32/f64 の領域値を LowerError にするため、mixed モードで
-/// 内部エラーにしないよう root 側で安全側に倒す。moonbit-backend-p3 と合意）。
+/// （Phase 6 で f32/f64 の領域値も lower できる。ref 型のみ安全側で Legacy へ）。
 fn ssa_blocktype_reason(
   shape : (Array[@ssa.SType], Array[@ssa.SType]),
 ) -> String? {
@@ -911,13 +987,13 @@ fn ssa_eligibility_reason(
 ) -> String? {
   for p in ft.params {
     match p {
-      I32 | I64 | V128 => ()
+      I32 | I64 | F32 | F64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(p))
     }
   }
   for r in ft.results {
     match r {
-      I32 | I64 | V128 => ()
+      I32 | I64 | F32 | F64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(r))
     }
   }
@@ -926,7 +1002,7 @@ fn ssa_eligibility_reason(
   }
   for l in fb.locals {
     match l {
-      I32 | I64 | V128 => ()
+      I32 | I64 | F32 | F64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(l))
     }
   }
@@ -1107,6 +1183,17 @@ fn ssa_build_instrs(
         I64Const(v) => {
           b.const_i64(v)
           stats.record_op("i64.const")
+        }
+        // Phase 6: float 定数は AST の Float/Double からビットを復元して
+        // IR に入れる（decoder が `reinterpret_from_int` 系で作った値を
+        // そのまま往復する。十進小数経由にしない）。
+        F32Const(v) => {
+          b.const_f32_bits(v.reinterpret_as_int())
+          stats.record_op("f32.const")
+        }
+        F64Const(v) => {
+          b.const_f64_bits(v.reinterpret_as_int64())
+          stats.record_op("f64.const")
         }
         V128Const(w0, w1) => {
           b.const_v128(w0, w1)

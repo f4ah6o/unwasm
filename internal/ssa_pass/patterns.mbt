@@ -8,28 +8,47 @@
 ///|
 /// 比較の補元。`I32Eqz(Cmp(op, a, b))` の値は `Cmp(dual_cmp_op(op), a, b)` に等しい:
 /// `eqz` は 0 を 1、1 を 0 に写し、比較結果は常に 0/1（design §4.3）。
-fn dual_cmp_op(op : @ssa.CmpOp) -> @ssa.CmpOp {
+///
+/// Phase 6 の float 比較は NaN に対して `lt` と `ge` が同時に false になるため、
+/// 補元が同じ CmpOp で表せない（IEEE 754 の順序は全順序ではない）。よって float は
+/// `None` を返し、R03 は書換えない（`i32.eqz(f32.eq)` → `f32.ne` も、NaN では
+/// `eqz(false)=true` と `ne=true` が一致するが、`lt`/`gt`/`le`/`ge` の補元は
+/// 存在しないため、一律に不適用とする）。
+fn dual_cmp_op(op : @ssa.CmpOp) -> @ssa.CmpOp? {
   match op {
-    @ssa.I32Eq => @ssa.I32Ne
-    @ssa.I32Ne => @ssa.I32Eq
-    @ssa.I32LtS => @ssa.I32GeS
-    @ssa.I32GeS => @ssa.I32LtS
-    @ssa.I32LtU => @ssa.I32GeU
-    @ssa.I32GeU => @ssa.I32LtU
-    @ssa.I32GtS => @ssa.I32LeS
-    @ssa.I32LeS => @ssa.I32GtS
-    @ssa.I32GtU => @ssa.I32LeU
-    @ssa.I32LeU => @ssa.I32GtU
-    @ssa.I64Eq => @ssa.I64Ne
-    @ssa.I64Ne => @ssa.I64Eq
-    @ssa.I64LtS => @ssa.I64GeS
-    @ssa.I64GeS => @ssa.I64LtS
-    @ssa.I64LtU => @ssa.I64GeU
-    @ssa.I64GeU => @ssa.I64LtU
-    @ssa.I64GtS => @ssa.I64LeS
-    @ssa.I64LeS => @ssa.I64GtS
-    @ssa.I64GtU => @ssa.I64LeU
-    @ssa.I64LeU => @ssa.I64GtU
+    @ssa.I32Eq => Some(@ssa.I32Ne)
+    @ssa.I32Ne => Some(@ssa.I32Eq)
+    @ssa.I32LtS => Some(@ssa.I32GeS)
+    @ssa.I32GeS => Some(@ssa.I32LtS)
+    @ssa.I32LtU => Some(@ssa.I32GeU)
+    @ssa.I32GeU => Some(@ssa.I32LtU)
+    @ssa.I32GtS => Some(@ssa.I32LeS)
+    @ssa.I32LeS => Some(@ssa.I32GtS)
+    @ssa.I32GtU => Some(@ssa.I32LeU)
+    @ssa.I32LeU => Some(@ssa.I32GtU)
+    @ssa.I64Eq => Some(@ssa.I64Ne)
+    @ssa.I64Ne => Some(@ssa.I64Eq)
+    @ssa.I64LtS => Some(@ssa.I64GeS)
+    @ssa.I64GeS => Some(@ssa.I64LtS)
+    @ssa.I64LtU => Some(@ssa.I64GeU)
+    @ssa.I64GeU => Some(@ssa.I64LtU)
+    @ssa.I64GtS => Some(@ssa.I64LeS)
+    @ssa.I64LeS => Some(@ssa.I64GtS)
+    @ssa.I64GtU => Some(@ssa.I64LeU)
+    @ssa.I64LeU => Some(@ssa.I64GtU)
+    // float 比較（NaN のため補元なし）。
+    @ssa.F32Eq
+    | @ssa.F32Ne
+    | @ssa.F32Lt
+    | @ssa.F32Gt
+    | @ssa.F32Le
+    | @ssa.F32Ge
+    | @ssa.F64Eq
+    | @ssa.F64Ne
+    | @ssa.F64Lt
+    | @ssa.F64Gt
+    | @ssa.F64Le
+    | @ssa.F64Ge => None
   }
 }
 

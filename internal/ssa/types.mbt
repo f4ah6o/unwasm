@@ -44,12 +44,14 @@ pub(all) enum ConstLit {
 
 ///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
-/// （i32 系は i32、i64 系は i64）で、結果は常に 1 値。
+/// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
 /// Phase 1 の `I32Add`/`I32Mul`、Phase 2a の除算を後方互換に含み、
-/// Phase 4 で減算・剰余・論理・シフト・回転を追加する。
+/// Phase 4 で減算・剰余・論理・シフト・回転を、Phase 6 で float 算術を追加する。
 /// `div_s/div_u/rem_s/rem_u` は may_trap（ゼロ除算。`div` は `MIN / -1` でも
 /// trap し、`rem` は `MIN % -1` が 0 で trap しない。§4.3/§4.5）。
+/// float の 7 種（add/sub/mul/div/min/max/copysign）は Wasm どおり trap しない
+/// （NaN の伝播・±0 の規則は Phase 6 の e2e で固定する）。
 #derive(Eq, Debug)
 pub(all) enum BinOp {
   // i32（15）
@@ -84,6 +86,22 @@ pub(all) enum BinOp {
   I64ShrU
   I64Rotl
   I64Rotr
+  // f32（7）
+  F32Add
+  F32Sub
+  F32Mul
+  F32Div
+  F32Min
+  F32Max
+  F32Copysign
+  // f64（7）
+  F64Add
+  F64Sub
+  F64Mul
+  F64Div
+  F64Min
+  F64Max
+  F64Copysign
   // SIMD（S1）: v128, v128 -> v128。
   V128Xor
 }
@@ -92,6 +110,7 @@ pub(all) enum BinOp {
 /// 二項演算が trap し得るか（design §4.5）。ゼロ除算を起こし得る
 /// div/rem の 8 種のみ true。`rem_s` の `MIN % -1` は 0 を返し trap しないが、
 /// 除数が 0 の場合は trap するため may_trap とする。
+/// Phase 6 の float 二項演算（7 種 × 2 幅）は全て false。
 pub fn BinOp::may_trap(self : BinOp) -> Bool {
   match self {
     I32DivS
@@ -124,8 +143,38 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     | I64ShrU
     | I64Rotl
     | I64Rotr => false
+    F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign => false
+    F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => false
     // SIMD（S1）: 純粋（trap なし）。
     V128Xor => false
+  }
+}
+
+///|
+/// 二項演算が float 値を生成するか（design §4.5 の `nan` フラグ）。
+///
+/// `nan` は「NaN/±0 の自由度に関わるため定数折り畳みを制約する」フラグで、
+/// 命令順序の制約には含めない（`orders_ops` は参照しない）。ここでは
+/// float 値を生成する 14 種を保守的に true とする（abs/neg/copysign は
+/// Wasm ではビット操作で決定的だが、値が float である以上 folding 側の
+/// 判断材料として「float 演算」を一様に印付ける）。
+fn BinOp::may_nan(self : BinOp) -> Bool {
+  match self {
+    F32Add
+    | F32Sub
+    | F32Mul
+    | F32Div
+    | F32Min
+    | F32Max
+    | F32Copysign
+    | F64Add
+    | F64Sub
+    | F64Mul
+    | F64Div
+    | F64Min
+    | F64Max
+    | F64Copysign => true
+    _ => false
   }
 }
 
@@ -199,10 +248,13 @@ pub fn V128LaneKind::extract_mnemonic(self : V128LaneKind) -> String {
 }
 
 ///|
-/// 単項演算（Phase 4: 計数・eqz・幅変換・符号拡張）。型遷移は §4.3 の `Un`。
+/// 単項演算（Phase 4: 計数・eqz・幅変換・符号拡張、Phase 6: float 単項・変換）。
+/// 型遷移は §4.3 の `Un`。
 ///
 /// 基本は同幅（`I32*: i32 -> i32`, `I64*: i64 -> i64`）。例外は
 /// `I64Eqz: i64 -> i32`、`I32WrapI64: i64 -> i32`、`I64ExtendI32S/U: i32 -> i64`。
+/// Phase 6 の変換 22 種も幅・浮動小数点型をまたぐ（例: `I32TruncF64S: f64 -> i32`、
+/// `F32DemoteF64: f64 -> f32`、`I32ReinterpretF32: f32 -> i32`）。
 /// 幅は variant 名の接頭辞で表す（オペランド型から推論しない）。
 #derive(Eq, Debug)
 pub(all) enum UnOp {
@@ -227,11 +279,153 @@ pub(all) enum UnOp {
   // 符号・ゼロ拡張（i32 -> i64）
   I64ExtendI32S
   I64ExtendI32U
+  // f32 単項（7）
+  F32Abs
+  F32Neg
+  F32Ceil
+  F32Floor
+  F32Trunc
+  F32Nearest
+  F32Sqrt
+  // f64 単項（7）
+  F64Abs
+  F64Neg
+  F64Ceil
+  F64Floor
+  F64Trunc
+  F64Nearest
+  F64Sqrt
+  // 変換（22）: 整数 -> 浮動小数点（丸めは ties-to-even）
+  F32ConvertI32S
+  F32ConvertI32U
+  F32ConvertI64S
+  F32ConvertI64U
+  F64ConvertI32S
+  F64ConvertI32U
+  F64ConvertI64S
+  F64ConvertI64U
+  // 変換（22）: 浮動小数点 -> 整数（NaN/範囲外は trap。may_trap=true）
+  I32TruncF32S
+  I32TruncF32U
+  I32TruncF64S
+  I32TruncF64U
+  I64TruncF32S
+  I64TruncF32U
+  I64TruncF64S
+  I64TruncF64U
+  // 変換（22）: 浮動小数点幅・ビット再解釈
+  F32DemoteF64
+  F64PromoteF32
+  I32ReinterpretF32
+  I64ReinterpretF64
+  F32ReinterpretI32
+  F64ReinterpretI64
 }
 
 ///|
-/// 比較演算（Phase 4: i32/i64 の整数比較）。オペランドは同じ幅で、
-/// 結果は常に I32（0/1）。幅は variant 名の接頭辞で表す（§4.3 の `Cmp`）。
+/// 単項演算が trap し得るか（design §4.5）。Phase 6 の trunc 変換 8 種のみ true
+/// （NaN・範囲外は `trap:integer_overflow` / `trap:invalid_conversion_to_integer`。
+/// Phase 6 の lower が rt ヘルパで明示 trap する）。他の float 単項・変換・
+/// reinterpret は trap しない。
+pub fn UnOp::may_trap(self : UnOp) -> Bool {
+  match self {
+    I32TruncF32S
+    | I32TruncF32U
+    | I32TruncF64S
+    | I32TruncF64U
+    | I64TruncF32S
+    | I64TruncF32U
+    | I64TruncF64S
+    | I64TruncF64U => true
+    I32Clz
+    | I32Ctz
+    | I32Popcnt
+    | I32Eqz
+    | I64Clz
+    | I64Ctz
+    | I64Popcnt
+    | I64Eqz
+    | I32WrapI64
+    | I32Extend8S
+    | I32Extend16S
+    | I64Extend8S
+    | I64Extend16S
+    | I64Extend32S
+    | I64ExtendI32S
+    | I64ExtendI32U
+    | F32Abs
+    | F32Neg
+    | F32Ceil
+    | F32Floor
+    | F32Trunc
+    | F32Nearest
+    | F32Sqrt
+    | F64Abs
+    | F64Neg
+    | F64Ceil
+    | F64Floor
+    | F64Trunc
+    | F64Nearest
+    | F64Sqrt
+    | F32ConvertI32S
+    | F32ConvertI32U
+    | F32ConvertI64S
+    | F32ConvertI64U
+    | F64ConvertI32S
+    | F64ConvertI32U
+    | F64ConvertI64S
+    | F64ConvertI64U
+    | F32DemoteF64
+    | F64PromoteF32
+    | I32ReinterpretF32
+    | I64ReinterpretF64
+    | F32ReinterpretI32
+    | F64ReinterpretI64 => false
+  }
+}
+
+///|
+/// 単項演算が float 値を生成するか（design §4.5 の `nan` フラグ）。
+///
+/// `BinOp::may_nan` と同じく保守的な folding 制約であり、順序制約ではない。
+/// 整数結果（trunc・reinterpret）は false。
+fn UnOp::may_nan(self : UnOp) -> Bool {
+  match self {
+    F32Abs
+    | F32Neg
+    | F32Ceil
+    | F32Floor
+    | F32Trunc
+    | F32Nearest
+    | F32Sqrt
+    | F64Abs
+    | F64Neg
+    | F64Ceil
+    | F64Floor
+    | F64Trunc
+    | F64Nearest
+    | F64Sqrt
+    | F32ConvertI32S
+    | F32ConvertI32U
+    | F32ConvertI64S
+    | F32ConvertI64U
+    | F64ConvertI32S
+    | F64ConvertI32U
+    | F64ConvertI64S
+    | F64ConvertI64U
+    | F32DemoteF64
+    | F64PromoteF32
+    | F32ReinterpretI32
+    | F64ReinterpretI64 => true
+    _ => false
+  }
+}
+
+///|
+/// 比較演算（Phase 4: i32/i64 の整数比較、Phase 6: f32/f64 の比較）。
+/// オペランドは同じ型・同じ幅で、結果は常に I32（0/1）。幅は variant 名の
+/// 接頭辞で表す（§4.3 の `Cmp`）。float 比較は IEEE 754 どおりで、NaN との
+/// `eq/lt/gt/le/ge` は false、`ne` は true（Phase 6 の e2e で固定）。
 #derive(Eq, Debug)
 pub(all) enum CmpOp {
   // i32
@@ -256,6 +450,20 @@ pub(all) enum CmpOp {
   I64LeU
   I64GeS
   I64GeU
+  // f32
+  F32Eq
+  F32Ne
+  F32Lt
+  F32Gt
+  F32Le
+  F32Ge
+  // f64
+  F64Eq
+  F64Ne
+  F64Lt
+  F64Gt
+  F64Le
+  F64Ge
 }
 
 ///|
@@ -459,7 +667,6 @@ fn op_effect(kind : OpKind) -> Effect {
     | Select(_, _, _, _)
     | Drop(_)
     | LocalGet(_, _)
-    | Un(_, _, _)
     | Cmp(_, _, _, _)
     | ExtractLane(_, _, _, _)
     | ReplaceLane(_, _, _, _, _)
@@ -468,9 +675,21 @@ fn op_effect(kind : OpKind) -> Effect {
     | AllTrue(_, _, _)
     | AnyTrue(_, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
+    // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>
       if op.may_trap() {
         { ..pure, may_trap: true, }
+      } else if op.may_nan() {
+        { ..pure, nan: true, }
+      } else {
+        pure
+      }
+    // Phase 6: trunc 変換 8 種は may_trap。float 値を生成する単項は nan。
+    Un(op, _, _) =>
+      if op.may_trap() {
+        { ..pure, may_trap: true, }
+      } else if op.may_nan() {
+        { ..pure, nan: true, }
       } else {
         pure
       }
