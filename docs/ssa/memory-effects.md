@@ -51,7 +51,10 @@
 
 ## 5. 未決事項
 
-- O1: MoonBit `Int` 32-bit のため 4GiB メモリを表現できない。上限を明示エラーにするか、アドレス計算を Int64 化するか。
+- O1（Phase 7-memory-1 の確定）: MoonBit `Int` 32-bit と `mem_addr` の `0x7FFFFFF0` 上限により **4GiB 超は未対応**。
+  OOB は `wasm trap: out of bounds memory access`。Int64 化は別 PR。
 - O2: `Call` バリアの粒度（全リソースか、import/export で分けるか）。Phase 9/10 の CSE/DCE との相互作用。
-- O3: `Load`/`Store` の dump 形式（schema v1 に行追加で足りるか、v2 が必要か）。
+- O3（解決済み）: `Load`/`Store` の dump は schema v1 の行追加で確定。形式は
+  `v6 = i32.load offset=4 align=2 addr=v0 : i32` / `store i32.store8 value=v2 addr=v0 offset=0 align=0`
+  （offset/align は u32 10 進、pos 非表示）。
 - O4: アトミックの順序モデル（Phase 8 で別途）。

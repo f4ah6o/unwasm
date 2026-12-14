@@ -231,6 +231,8 @@ fn op_effect(kind : OpKind) -> Effect
 - 「移動可能（movable）」の定義: `may_trap == false` かつ読み書き・呼び出し・再入・同期・制御の
   全フラグが false。それ以外は元命令順の単一順序に固定する（`nan` はビット保持・定数折り畳みの
   制約であり、順序制約には含めない）。
+- Phase 7-memory-1: すべての `Load`/`Store` は `may_trap = true`、load は `reads_memory`、store は `writes_memory`、
+  `nan = false`。movable でないため既存の pos 単調順序に参加し、DCE/書換えの対象外（Phase 9/10 で拡張するまで）。
 - `div_s/div_u/rem_s/rem_u` は `may_trap = true`（rem はゼロ除算のみ trap、`rem_s(MIN, -1) = 0` は trap しない）。
 - この定義は `inventory.md` の effects 語彙（`pure/trap/mem-r/.../nan`）と対応する。
 - 「範囲解析で trap しないと確認できた」場合の trap 削除は、前提（ValFact 健全性）と反例テスト・差分・独立レビューを伴う独立パスとしてのみ行う（Phase 9/10）。
@@ -684,6 +686,17 @@ pub fn transpile_with_ssa(
 Phase 7（memory/global/table/call/多値）と S3 は `docs/ssa/memory-effects.md` の共通モデルに従う。
 Load/Store の IR・`may_trap`+read/write 効果・既存 pos 順序によるパリティ・ambient な `rt.mem`・Legacy と同じ
 bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の検証後に S3 へ進む。
+
+### 12.8 Phase 7-memory-1（基本 load/store 23 命令）
+
+- `LoadKind` 14 / `StoreKind` 9、`MemArg { align, offset }`（offset は u32 ビット保持、memory 0 のみ）。
+- すべて `may_trap` + read/write の効果。既存の DFS pos 単調と Verifier で順序を保証し、DCE/簡約パスは触らない。
+- lower は Legacy と同形 `rt.mem.load_*(@rt.mem_addr(addr, offset))` / `rt.mem.store_*(...)`。offset=0 でも
+  `mem_addr` を残す（上限検査が Legacy より厳密）。bounds/trap 語彙は Legacy と同じ。
+- root: memory 0 かつ multi-memory/memory64 でない場合のみ適格。`memory.size/grow`・bulk・table/call/global は
+  従来ゲートのまま（Phase 7 後続）。非 strict の Legacy フォールバック方針は不変。
+- 検証: e2e E46/E47（109 cases / 1210 cells / self-check 402）、wbtest A60-A63。O1（4GiB）は未対応のまま明記。
+- 設計詳細は `docs/ssa/memory-effects.md`。
 
 ## 13. 未決事項
 
