@@ -29,6 +29,7 @@ priv struct ModulePlan {
   mem_max : Int32
   mem_shared : Bool
   has_memory : Bool
+  table_types : Array[ValType]
   table_mins : Array[Int32]
   table_maxs : Array[Int32]
   use_external_data : Bool
@@ -68,6 +69,7 @@ fn build_module_plan(
   let mut mem_shared = false
   let mut has_memory = false
   let global_types : Array[ValType] = []
+  let table_types : Array[ValType] = []
   let table_mins : Array[Int32] = []
   let table_maxs : Array[Int32] = []
 
@@ -113,7 +115,8 @@ fn build_module_plan(
         }
       }
       Global(vt, _) => global_types.push(vt)
-      Table(_, lim) => {
+      Table(elem, lim) => {
+        table_types.push(elem)
         table_mins.push(lim.min)
         table_maxs.push(
           match lim.max {
@@ -142,6 +145,7 @@ fn build_module_plan(
     global_types.push(g.val_type)
   }
   for t in m.tables {
+    table_types.push(t.elem_type)
     table_mins.push(t.limits.min)
     table_maxs.push(
       match t.limits.max {
@@ -331,6 +335,7 @@ fn build_module_plan(
     mem_max,
     mem_shared,
     has_memory,
+    table_types,
     table_mins,
     table_maxs,
     use_external_data,
@@ -1058,6 +1063,7 @@ fn FuncEmitter::block_sig(
 ///|
 fn FuncEmitter::try_emit_pure_if_branch(
   self : FuncEmitter,
+  expected : ValType,
   body : Array[Instr],
   locals : Array[ValFact],
 ) -> (String, ValFact, OptStats)? raise TranspileError {
@@ -1085,7 +1091,10 @@ fn FuncEmitter::try_emit_pure_if_branch(
   if sub.is_unreachable || !sub.region.is_empty() || sub.stack.length() != 1 {
     return None
   }
-  let (expr, _, meta) = sub.pop_slot_meta()
+  let (expr, actual, meta) = sub.pop_slot_meta()
+  if actual != expected {
+    raise TranspileError("if result type mismatch")
+  }
   if meta.may_trap {
     return None
   }
@@ -1542,7 +1551,9 @@ fn FuncEmitter::emit_instr(
       if !self.is_unreachable {
         self.flush_stack()
         // Ensure results sit at base..base+results.length()-1
-        let _ = self.transfer_base(results)
+        if self.transfer_base(results) != base {
+          raise TranspileError("invalid fallthrough stack height")
+        }
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1595,7 +1606,9 @@ fn FuncEmitter::emit_instr(
       self.emit_instrs(body)
       if !self.is_unreachable {
         self.flush_stack()
-        let _ = self.transfer_base(results)
+        if self.transfer_base(results) != base {
+          raise TranspileError("invalid fallthrough stack height")
+        }
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1662,8 +1675,8 @@ fn FuncEmitter::emit_instr(
         refine_locals(else_locals, eff_pred, false)
         match
           (
-            self.try_emit_pure_if_branch(then_body, then_locals),
-            self.try_emit_pure_if_branch(else_body, else_locals),
+            self.try_emit_pure_if_branch(results[0], then_body, then_locals),
+            self.try_emit_pure_if_branch(results[0], else_body, else_locals),
           ) {
           (
             Some((then_expr, then_fact, then_stats)),
@@ -1705,7 +1718,9 @@ fn FuncEmitter::emit_instr(
       let then_locals = self.local_facts.copy()
       if !then_unreach {
         self.flush_stack()
-        let _ = self.transfer_base(results)
+        if self.transfer_base(results) != base {
+          raise TranspileError("invalid fallthrough stack height")
+        }
         let cur_h = self.stack.length()
         let arity = results.length()
         if arity > 0 && cur_h - arity != base {
@@ -1736,7 +1751,9 @@ fn FuncEmitter::emit_instr(
         else_locals = self.local_facts.copy()
         if !else_unreach {
           self.flush_stack()
-          let _ = self.transfer_base(results)
+          if self.transfer_base(results) != base {
+            raise TranspileError("invalid fallthrough stack height")
+          }
           let cur_h = self.stack.length()
           let arity = results.length()
           if arity > 0 && cur_h - arity != base {
@@ -1947,7 +1964,10 @@ fn FuncEmitter::emit_instr(
     }
     TableGet(tidx) => {
       let (i, _) = self.pop_slot()
-      self.snapshot_read(FuncRef, Table(tidx, i), Top)
+      if tidx < 0 || tidx >= self.plan.table_types.length() {
+        raise TranspileError("invalid table index")
+      }
+      self.snapshot_read(self.plan.table_types[tidx], Table(tidx, i), Top)
     }
     TableSet(tidx) => {
       let (v, _) = self.pop_slot()

@@ -1403,3 +1403,29 @@ test "soundness: l_1 update does not falsely invalidate l_10 RecoverExpr" {
   )
   assert_eq(out.stats.opt_recover_r02_applied, 1)
 }
+
+///|
+test "table.get preserves imported and defined externref results" {
+  for imported in [true, false] {
+    let sections = [(1, [1, 0x60, 0, 1, 0x6f])]
+    if imported {
+      sections.push((2, [1, 1, 109, 1, 116, 1, 0x6f, 0, 1]))
+    }
+    sections.push((3, [1, 0]))
+    if !imported {
+      sections.push((4, [1, 0x6f, 0, 1]))
+    }
+    sections.push((7, [1, 1, 102, 0, 0]))
+    sections.push((10, [1, 6, 0, 0x41, 0, 0x25, 0, 0x0b]))
+    let m = @wasm2moon.decode(make_wasm(sections))
+    let out = @wasm2moon.transpile(
+      m,
+      @wasm2moon.TranspileConfig::default("test/externref"),
+    )
+    assert_true(
+      find_file(out.files, "chunk_000/funcs.mbt")
+      .unwrap()
+      .contains("rt.table_get(0,"),
+    )
+  }
+}
