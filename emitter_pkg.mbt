@@ -1456,22 +1456,33 @@ pub fn transpile_with_ssa(
   // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
-  // v128 グローバルは S1 では lower できない。Legacy のゼロ値写像・SSA の
-  // 未対応 lower のどちらでも黙って 0 を生成しないよう、両経路で明示エラー。
-  match ssa_module_first_global_simd(m, plan) {
-    Some((gidx, mnemonic)) =>
+  // v128 グローバルは S2 ではまだ lower できない（SSA IR は global の get/set を
+  // Phase 7 まで持たない）。Legacy のゼロ値写像・SSA の未対応 lower のどちらでも
+  // 黙って誤生成しないよう、両経路で明示エラーにする。
+  match ssa_module_first_global_v128(m, plan) {
+    Some((gidx, detail)) =>
       raise TranspileError(
-        "SIMD global initializers are not supported in S1: " +
-        "global #\{gidx} contains \{mnemonic}",
+        "SIMD S2: v128 globals are not supported yet (Phase 7): " +
+        "global #\{gidx} (\{detail})",
       )
     None => ()
   }
   // Legacy（--ssa なし）は SIMD 命令を意味論どおりに lower できない。v128→
   // スカラー写像で黙って誤生成する前に、到達関数の SIMD を明示エラーにする。
   // 到達不能/未到達（DCE で落ちる）関数は生成物に影響しないため対象外。
+  // S2: v128 を型（引数・戻り値・宣言 local）に使うだけの関数も Legacy emitter
+  // は Int に写像するため、同じく明示エラーにする（0xFD 命令が無くても対象）。
   if ssa.mode is Legacy {
     match ssa_module_first_simd(m, plan) {
       Some((fidx, mnemonic)) => raise ssa_legacy_simd_error(fidx, mnemonic)
+      None => ()
+    }
+    match ssa_module_first_v128_type(m, plan) {
+      Some((fidx, what)) => raise ssa_legacy_v128_type_error(fidx, what)
+      None => ()
+    }
+    match ssa_module_first_import_v128(plan) {
+      Some((fidx, what)) => raise ssa_legacy_import_v128_error(fidx, what)
       None => ()
     }
   }
@@ -1502,12 +1513,20 @@ pub fn transpile_with_ssa(
       num_live
     }
     let sb = StringBuilder(capacity=4096)
+    // S2: v128 を型（引数・戻り値・宣言 local）に使う関数を含む chunk は、
+    // SIMD 命令が無くても `@simd` を必要とし得る（v128 local のゼロ初期化）。
+    // 非 SIMD の chunk は従来とバイト単位で同一の pkg を生成する。
+    let mut chunk_type_uses_v128 = false
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
+      if ssa_def_func_decl_uses_v128(m, plan, def_i) {
+        chunk_type_uses_v128 = true
+      }
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
     let simd_ops_after = ssa_simd_op_total(ssa_stats)
-    let chunk_has_simd = simd_ops_after > simd_ops_before
+    let chunk_has_simd = chunk_type_uses_v128 ||
+      simd_ops_after > simd_ops_before
     simd_ops_before = simd_ops_after
     files.push({
       path: "\{cname}/moon.pkg",

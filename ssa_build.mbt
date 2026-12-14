@@ -9,9 +9,12 @@
 /// 可変 local は Phase 2a から SSA 対象（状態写像は internal/ssa の Builder が持つ）。
 ///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
-/// `i32x4.extract_lane`）をホワイトリストへ追加する。SIMD 命令を含む関数は
-/// 不適格時も Legacy へフォールバックせず TranspileError にし、Legacy 経路では
-/// モジュール入口で明示エラーにする（黙った誤生成を防ぐ）。
+/// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
+/// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
+/// 不適格時は Legacy へフォールバックせず TranspileError にし、Legacy 経路では
+/// モジュール入口で明示エラーにする（Legacy emitter は v128 を Int に写像する
+/// ため、黙った誤生成を防ぐ。S2 で仕様変更）。v128 を使う global は SSA IR が
+/// まだ global を扱えない（Phase 7）ため、S2 では両モードで明示エラーにする。
 ///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
@@ -181,12 +184,35 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
 /// SSA で生成した SIMD 演算の総数。chunk パッケージに `@simd` import が
 /// 必要かを、実際に lower した命令（統計）から判定する。
 fn ssa_simd_op_total(stats : SsaBuildStats) -> Int32 {
-  let names = ["v128.const", "v128.xor", "i32x4.extract_lane"]
+  // S1 の 3 命令 + S2 の整数 lane 23 命令（extract_s/u は別名で数える）。
+  let names = [
+    "v128.const", "v128.xor", "v128.any_true", "i8x16.splat", "i16x8.splat", "i32x4.splat",
+    "i64x2.splat", "i8x16.extract_lane_s", "i8x16.extract_lane_u", "i16x8.extract_lane_s",
+    "i16x8.extract_lane_u", "i32x4.extract_lane", "i64x2.extract_lane", "i8x16.replace_lane",
+    "i16x8.replace_lane", "i32x4.replace_lane", "i64x2.replace_lane", "i8x16.all_true",
+    "i16x8.all_true", "i32x4.all_true", "i64x2.all_true", "i8x16.bitmask", "i16x8.bitmask",
+    "i32x4.bitmask", "i64x2.bitmask",
+  ]
   let mut total = 0
   for name in names {
     total += stats.op_counts.get(name).unwrap_or(0)
   }
   total
+}
+
+///|
+/// Wasm AST の lane shape を SSI の lane 種別へ写す（S2 で追加された
+/// 整数 lane 23 命令の唯一の変換点。replace/splat/bitmask/all_true は
+/// 幅だけで意味が決まるが、S/U をそのまま保持する）。
+fn ssa_lane_kind(shape : LaneShape) -> @ssa.V128LaneKind {
+  match shape {
+    I8x16S => @ssa.I8x16S
+    I8x16U => @ssa.I8x16U
+    I16x8S => @ssa.I16x8S
+    I16x8U => @ssa.I16x8U
+    I32x4 => @ssa.I32x4
+    I64x2 => @ssa.I64x2
+  }
 }
 
 ///|
@@ -321,8 +347,16 @@ fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
     Nop | Unreachable | Return | Select(_) | Drop => true
     LocalGet(idx) | LocalSet(idx) | LocalTee(idx) => local_ok(idx)
     I32Const(_) | I64Const(_) => true
-    // SIMD S1（0xFD）。v128 型だけの関数は従来どおり型ゲートで不適格。
-    V128Const(_, _) | I32x4ExtractLane(_) => true
+    // SIMD（0xFD）。S2 は v128.const / v128.xor に整数 lane 23 命令を加える。
+    // v128 は S2 から引数・戻り・local に使える（lower は internal 側）。
+    V128Const(_, _)
+    | V128Xor
+    | V128ExtractLane(_, _)
+    | V128ReplaceLane(_, _)
+    | V128Splat(_)
+    | V128Bitmask(_)
+    | V128AllTrue(_)
+    | V128AnyTrue => true
     _ =>
       match SsaLeaf::of(instr) {
         Some(_) => true
@@ -332,12 +366,19 @@ fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
 }
 
 ///|
-/// S1 の SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
+/// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
+/// S1 の 3 命令に S2 の整数 lane 23 命令を加えた（`instr_mnemonic` が
+/// wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
-    V128Const(_, _) => Some("v128.const")
-    V128Xor => Some("v128.xor")
-    I32x4ExtractLane(_) => Some("i32x4.extract_lane")
+    V128Const(_, _)
+    | V128Xor
+    | V128ExtractLane(_, _)
+    | V128ReplaceLane(_, _)
+    | V128Splat(_)
+    | V128Bitmask(_)
+    | V128AllTrue(_)
+    | V128AnyTrue => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -419,6 +460,198 @@ fn ssa_module_first_global_simd(
     }
   }
   None
+}
+
+///|
+/// 関数型（引数・戻り値）に v128 を含むか。
+fn ssa_ft_uses_v128(ft : FuncType) -> Bool {
+  for p in ft.params {
+    if p == V128 {
+      return true
+    }
+  }
+  for r in ft.results {
+    if r == V128 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// 関数の宣言型（引数・戻り値・宣言 local）に v128 を含むか。
+/// Legacy の v128→Int 写像による黙った誤生成を防ぐため、SIMD 命令を
+/// 持たない v128 型だけの関数も Legacy フォールバックの対象外にする（S2）。
+fn ssa_func_decl_uses_v128(ft : FuncType, fb : FuncBody) -> Bool {
+  if ssa_ft_uses_v128(ft) {
+    return true
+  }
+  for l in fb.locals {
+    if l == V128 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// モジュールの到達関数（DCE 後）が v128 を型（引数・戻り値・宣言 local）に
+/// 使う最初の箇所を `(wasm 関数 index, 説明)` として返す。Legacy 明示エラー用。
+fn ssa_module_first_v128_type(
+  m : WasmModule,
+  plan : ModulePlan,
+) -> (Int32, String)? {
+  for def_i in plan.reachable_def_indices {
+    let fidx = plan.num_imported_funcs + def_i
+    let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
+    for i = 0; i < ft.params.length(); i = i + 1 {
+      if ft.params[i] == V128 {
+        return Some((fidx, "parameter #\{i}"))
+      }
+    }
+    for i = 0; i < ft.results.length(); i = i + 1 {
+      if ft.results[i] == V128 {
+        return Some((fidx, "result #\{i}"))
+      }
+    }
+    let fb = m.codes[def_i]
+    for i = 0; i < fb.locals.length(); i = i + 1 {
+      if fb.locals[i] == V128 {
+        return Some((fidx, "local #\{ft.params.length() + i}"))
+      }
+    }
+  }
+  None
+}
+
+///|
+/// 命令列が v128 を境界に出す呼び出しを含むか（import 関数の直接呼び出し、
+/// または v128 型の間接呼び出し）。SSA で `call` は Phase 7 のため、非 strict
+/// の Legacy フォールバックが v128 値を Int slot で運ぶ前に検出する（S2）。
+fn ssa_instrs_call_v128(
+  m : WasmModule,
+  plan : ModulePlan,
+  instrs : Array[Instr],
+) -> Bool {
+  for instr in instrs {
+    match instr {
+      Call(fidx) =>
+        if fidx >= 0 && fidx < plan.funcs.length() {
+          let fp = plan.funcs[fidx]
+          match fp.import_field {
+            Some(_) =>
+              if ssa_ft_uses_v128(plan.canonical_sigs[fp.sig_id]) {
+                return true
+              }
+            None => ()
+          }
+        }
+      CallIndirect(tidx, _) =>
+        if tidx >= 0 && tidx.to_int() < m.types.length() {
+          if ssa_ft_uses_v128(m.types[tidx.to_int()]) {
+            return true
+          }
+        }
+      Block(_, body) | Loop(_, body) =>
+        if ssa_instrs_call_v128(m, plan, body) {
+          return true
+        }
+      If(_, then_b, else_b) =>
+        if ssa_instrs_call_v128(m, plan, then_b) ||
+          ssa_instrs_call_v128(m, plan, else_b) {
+          return true
+        }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+/// モジュールの import 関数が v128 を型（引数・戻り値）に使う最初の箇所を
+/// `(import 関数 index, 説明)` として返す。Legacy emitter は v128 値を Int の
+/// 仮想スタック slot で運ぶため、import 呼び出しを含む Legacy 関数が v128 を
+/// 境界に出す前に明示エラーにする（S2）。
+fn ssa_module_first_import_v128(plan : ModulePlan) -> (Int32, String)? {
+  for i = 0; i < plan.funcs.length(); i = i + 1 {
+    let fp = plan.funcs[i]
+    match fp.import_field {
+      Some(_) => {
+        let ft = plan.canonical_sigs[fp.sig_id]
+        for j = 0; j < ft.params.length(); j = j + 1 {
+          if ft.params[j] == V128 {
+            return Some((i, "parameter #\{j}"))
+          }
+        }
+        for j = 0; j < ft.results.length(); j = j + 1 {
+          if ft.results[j] == V128 {
+            return Some((i, "result #\{j}"))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// Legacy（`--ssa` なし）で v128 を型に使う import 関数を持つモジュールを
+/// 変換したときの明示エラー。import 呼び出しの v128 値を Legacy の Int slot で
+/// 運ばせない（誤生成・生成パッケージの型エラーを入口で防ぐ）。
+fn ssa_legacy_import_v128_error(fidx : Int32, what : String) -> TranspileError {
+  TranspileError(
+    "SIMD requires --ssa=on: imported function #\{fidx} uses v128 in \{what}; " +
+    "re-run with --ssa=on",
+  )
+}
+
+///|
+/// 定義関数 `def_idx` が v128 を型（引数・戻り値・宣言 local）に使うか。
+/// chunk パッケージの `@simd` import 判定に使う（v128 の local ゼロ初期化は
+/// `@simd.i32x4_const` を必要とする）。
+fn ssa_def_func_decl_uses_v128(
+  m : WasmModule,
+  plan : ModulePlan,
+  def_idx : Int32,
+) -> Bool {
+  let fidx = plan.num_imported_funcs + def_idx
+  let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
+  ssa_func_decl_uses_v128(ft, m.codes[def_idx])
+}
+
+///|
+/// Legacy（`--ssa` なし）で v128 を型に使う到達関数を変換したときの明示エラー。
+/// 0xFD 命令が無くても Legacy emitter は v128 を Int として描画するため、
+/// 誤生成する前に `--ssa=on` を要求する（S2 の仕様変更）。
+fn ssa_legacy_v128_type_error(fidx : Int32, what : String) -> TranspileError {
+  TranspileError(
+    "SIMD requires --ssa=on: function #\{fidx} uses v128 in \{what}; " +
+    "re-run with --ssa=on",
+  )
+}
+
+///|
+/// v128 を使う global の最初の箇所を `(global index, 説明)` として返す。
+/// 対象は 1) global 型が v128、2) 定義 global の初期化式に SIMD 命令を含む
+/// 場合（型の整合は decoder が保証しないため防御的に検査する）。
+///
+/// S2 の SSA IR は global の get/set を持たない（Phase 7）ため、v128 global は
+/// Legacy のゼロ値写像・SSA の未対応 lower のどちらでも黙って変換せず、
+/// 両モードで明示エラーにする。
+fn ssa_module_first_global_v128(
+  m : WasmModule,
+  plan : ModulePlan,
+) -> (Int32, String)? {
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    if plan.global_types[i] == V128 {
+      return Some((i, "v128 type"))
+    }
+  }
+  match ssa_module_first_global_simd(m, plan) {
+    Some((gidx, mnemonic)) => Some((gidx, mnemonic + " initializer"))
+    None => None
+  }
 }
 
 ///|
@@ -675,6 +908,8 @@ fn SsaScan::scan_if(
 /// (d) 命令ホワイトリストと構造命令のブロック型。
 /// Phase 4 では i32/i64 の全算術と `i64.const` をホワイトリストへ加え、
 /// Phase 2a の `mutable-local` 拒否・Phase 2a/3 の命令ゲートは撤廃した。
+/// S2 では v128 を引数・戻り値・宣言 local に使える（lower/Verifier は
+/// internal 側の S2 実装が担う）。多値結果（2 個以上）の拒否は維持する。
 /// 理由キーは `"type:<name>"` / `"multi-value-result"` /
 /// `"<mnemonic>@<instr_index>"`。
 /// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
@@ -685,13 +920,13 @@ fn ssa_eligibility_reason(
 ) -> String? {
   for p in ft.params {
     match p {
-      I32 | I64 => ()
+      I32 | I64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(p))
     }
   }
   for r in ft.results {
     match r {
-      I32 | I64 => ()
+      I32 | I64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(r))
     }
   }
@@ -700,7 +935,7 @@ fn ssa_eligibility_reason(
   }
   for l in fb.locals {
     match l {
-      I32 | I64 => ()
+      I32 | I64 | V128 => ()
       _ => return Some("type:" + ssa_type_name(l))
     }
   }
@@ -886,9 +1121,31 @@ fn ssa_build_instrs(
           b.const_v128(w0, w1)
           stats.record_op("v128.const")
         }
-        I32x4ExtractLane(lane) => {
-          b.extract_lane(@ssa.I32x4, lane)
-          stats.record_op("i32x4.extract_lane")
+        // SIMD S2: 整数 lane 命令。lane 範囲は decode/Builder/Verifier が
+        // それぞれ検査し、ここでは shape を IR へ写すだけにする。
+        V128ExtractLane(shape, lane) => {
+          b.extract_lane(ssa_lane_kind(shape), lane)
+          stats.record_op(instr_mnemonic(instr))
+        }
+        V128ReplaceLane(shape, lane) => {
+          b.replace_lane(ssa_lane_kind(shape), lane)
+          stats.record_op(instr_mnemonic(instr))
+        }
+        V128Splat(shape) => {
+          b.splat(ssa_lane_kind(shape))
+          stats.record_op(instr_mnemonic(instr))
+        }
+        V128Bitmask(shape) => {
+          b.bitmask(ssa_lane_kind(shape))
+          stats.record_op(instr_mnemonic(instr))
+        }
+        V128AllTrue(shape) => {
+          b.all_true(ssa_lane_kind(shape))
+          stats.record_op(instr_mnemonic(instr))
+        }
+        V128AnyTrue => {
+          b.any_true()
+          stats.record_op("v128.any_true")
         }
         _ =>
           abort("internal error: unsupported instruction reached SSA builder")
@@ -1040,9 +1297,14 @@ fn emit_function(
             raise TranspileError(
               "strict SSA: function #\{fidx} is not eligible: \{reason}",
             )
-          } else if ssa_func_uses_simd(fb) {
-            // SIMD 関数は Legacy の v128→スカラー写像では意味を保てないため、
-            // 非 strict でもフォールバックせず明示エラーにする（plan §0-2）。
+          } else if ssa_func_uses_simd(fb) ||
+            ssa_func_decl_uses_v128(ft, fb) ||
+            ssa_instrs_call_v128(m, plan, fb.body) {
+            // SIMD 関数と v128 を型に使う関数は、Legacy の v128→スカラー写像では
+            // 意味を保てないため、非 strict でもフォールバックせず明示エラーに
+            // する（S1 plan §0-2 / S2 plan §A）。0xFD 命令を持たない v128 型だけの
+            // 関数（signature/local の Int 写像）と、v128 型の import 関数を呼ぶ
+            // 関数（v128 値を Int slot で運ぶ）も対象。
             raise TranspileError(
               "SSA cannot fall back to legacy for SIMD function #\{fidx} " +
               "(not eligible: \{reason})",

@@ -815,27 +815,33 @@ test "ssa: B11 multi-value result falls back" {
 }
 
 ///|
-/// B12: v128 identity（適格性 (a) シグネチャ型。Phase 1 は i32/i64 のみ）。
-/// 非 strict は `type:v128` でフォールバック、strict は TranspileError。
-/// v128 identity は Legacy の v128→Int 写像で生成できる（fallback 経路の確認）。
-test "ssa: B12 v128 signature falls back with type reason" {
+/// B12: v128 identity。S1 は `type:v128` で Legacy へフォールバックしていたが、
+/// **S2 の仕様変更**で v128 の引数・戻り値が SSA 対象になった（plan §A）。
+/// そのため旧期待（fallback）を「strict SSA で生成でき、Legacy は明示エラー」へ
+/// 更新する。v128 型だけの関数も Legacy の Int 写像を通さない（A47）。
+test "ssa: B12 v128 signature is eligible in SSA (S2 spec change)" {
   let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("type:v128", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n" +
+    "  return p_0\n" +
+    "}\n",
+  )
+  // Legacy は v128→Int の写像で黙って誤生成するため、明示エラーにする。
+  let msg = try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    "no error"
   } catch {
-    e => {
-      let msg = "\{e}"
-      assert_true(msg.contains("strict SSA"))
-      assert_true(msg.contains("type:v128"))
-    }
+    e => "\{e}"
   }
+  assert_true(msg.contains("SIMD requires --ssa=on:"))
+  assert_true(msg.contains("function #0"))
+  assert_true(msg.contains("parameter #0"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2751,16 +2757,28 @@ test "ssa: A41 legacy SIMD gate only scans DCE-reachable functions" {
   assert_true(msg.contains("function #1"))
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S2: v128 の受け渡し（引数・戻り値・local・select）と整数 lane 命令。
+//
+// S2 の仕様変更:
+// - v128 を型（引数・戻り値・宣言 local）に使う関数は SSA 対象（B12 更新）。
+// - Legacy は v128 型を Int に写像するため、到達関数の v128 型で明示エラー。
+// - v128 global は SSA IR が global を扱えない（Phase 7）ため両モードで
+//   明示エラー（A44。get/set の生成はしない）。
+// - chunk の `@simd` import は SIMD 命令の有無に加えて v128 型（signature/
+//   local）でも付与する（v128 local のゼロ初期化が `@simd` を必要とする）。
+// ---------------------------------------------------------------------------
+
 ///|
-/// A41 用: v128 グローバル（初期化式が `v128.const`）と、それを参照しない
-/// 単純な export 関数を持つモジュール。S1 は v128 グローバルを lower できない。
-fn ssa_test_v128_global_wasm() -> Bytes {
+/// A44 用: 定義 global 1 個（v128、mutability 指定、init = v128.const）と
+/// 単純な export 関数 1 個。v128 global は両モードで明示エラーになる。
+fn ssa_test_v128_global_wasm_ex(mutable_global : Bool) -> Bytes {
+  let mut_flag = if mutable_global { 0x01 } else { 0x00 }
   let global_sec : Array[Int32] = [
     1, // globals: 1
      0x7B, // v128
-     0x00, // immutable
-     0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
-    0x33, 0x44, 0x44, 0x44, 0x44, 0x0B, // end
+     mut_flag, 0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33,
+    0x33, 0x33, 0x33, 0x44, 0x44, 0x44, 0x44, 0x0B, // end
   ]
   let code_payload : Array[Int32] = [1, 4, 0x00, 0x41, 0x01, 0x0B]
   let sections : Array[(Int32, Array[Int32])] = [
@@ -2787,25 +2805,622 @@ fn ssa_test_v128_global_wasm() -> Bytes {
 }
 
 ///|
-/// A41: v128 グローバル（初期化式の SIMD 命令）は S1 では lower できない。
-/// Legacy のゼロ値写像・SSA の未対応 lower のどちらでも黙って 0 を生成せず、
-/// 明示 TranspileError にする（未完成を成功扱いしない）。
-test "ssa: A41 SIMD global initializer is rejected explicitly in every mode" {
-  let bytes = ssa_test_v128_global_wasm()
-  let msg_ssa = try {
-    let _ = ssa_test_ssa(bytes, false)
+/// A44 用: import global（"m"."g" : v128 mutable）と単純な export 関数 1 個。
+fn ssa_test_imported_v128_global_wasm() -> Bytes {
+  let import_sec : Array[Int32] = [
+    1, // imports: 1
+     0x01, 0x6D, // "m"
+     0x01, 0x67, // "g"
+     0x03, // kind = global
+     0x7B, 0x01, // v128, mutable
+  ]
+  let code_payload : Array[Int32] = [1, 4, 0x00, 0x41, 0x01, 0x0B]
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (2, import_sec),
+    (3, [1, 0]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A44 用: 型は i32 なのに初期化式が v128.const の防御的負例。
+fn ssa_test_i32_global_with_v128_init_wasm() -> Bytes {
+  let global_sec : Array[Int32] = [
+    1, 0x7F, 0x00, // i32 immutable
+     0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x0B,
+  ]
+  let code_payload : Array[Int32] = [1, 4, 0x00, 0x41, 0x01, 0x0B]
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (3, [1, 0]),
+    (6, global_sec),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// SSA モード（strict / 非 strict / SsaOff）と Legacy のそれぞれについて、v128
+/// global の変換エラーメッセージを返す（生成物は raise した時点で未構築）。
+fn ssa_test_v128_global_errors(bytes : Bytes) -> Array[String] {
+  let out : Array[String] = []
+  for strict in [true, false] {
+    out.push(
+      try {
+        let _ = ssa_test_ssa(bytes, strict)
+        "no error"
+      } catch {
+        e => "\{e}"
+      },
+    )
+  }
+  out.push(
+    try {
+      let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+        mode: SsaOff,
+        strict: true,
+        simplify: [],
+      })
+      "no error"
+    } catch {
+      e => "\{e}"
+    },
+  )
+  out.push(
+    try {
+      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      "no error"
+    } catch {
+      e => "\{e}"
+    },
+  )
+  out
+}
+
+///|
+/// A44: v128 global（immutable / mutable / import）は S2 では両モードで
+/// 明示エラーにする（SSA IR の global 対応は Phase 7）。S1 の A41 で
+/// 「両モードで global initializer を拒否」していた期待を、S2 の文言・
+/// スコープ（型も対象）へ更新したもの。v128 global の get/set 生成はしない。
+test "ssa: A44 v128 globals are rejected explicitly in every mode" {
+  let expected_prefix = "SIMD S2: v128 globals are not supported yet (Phase 7):"
+  let defined = ssa_test_v128_global_wasm_ex(false)
+  let mutable = ssa_test_v128_global_wasm_ex(true)
+  let imported = ssa_test_imported_v128_global_wasm()
+  for bytes in [defined, mutable, imported] {
+    for msg in ssa_test_v128_global_errors(bytes) {
+      assert_true(msg.contains(expected_prefix))
+      assert_true(msg.contains("global #0"))
+    }
+  }
+  // 型は i32 でも初期化式に SIMD 命令があれば防御的に拒否する。
+  let msg = try {
+    let _ = ssa_test_ssa(ssa_test_i32_global_with_v128_init_wasm(), true)
     "no error"
   } catch {
     e => "\{e}"
   }
-  assert_true(msg_ssa.contains("SIMD global initializers are not supported"))
-  assert_true(msg_ssa.contains("global #0"))
-  assert_true(msg_ssa.contains("v128.const"))
+  assert_true(msg.contains("SIMD S2: v128 globals are not supported yet"))
+  assert_true(msg.contains("global #0"))
+  assert_true(msg.contains("v128.const"))
+}
+
+///|
+/// A42: v128 を引数・戻り値に使う関数が strict SSA で生成できる。
+/// identity は追加の SIMD 命令を持たないが、chunk pkg は v128 型の使用により
+/// `@simd` import と experimental 許可を持つ（v128 local のゼロ初期化に必要）。
+test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
+  let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  yield v0\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n" +
+    "  return p_0\n" +
+    "}\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+  // SsaOff も同じ SSA 経路（生成コードは同一）。
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(off.stats.ssa_functions, 1)
+  assert_eq(
+    ssa_test_find(off.files, "chunk_000/funcs.mbt"),
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+  )
+}
+
+///|
+/// A42: v128 引数・戻り値 + v128.xor。dump は xor の両辺が同じ値を指す
+/// （local.get 2 回は同一 ValueId に解決される）。生成コードは V128 型の
+/// 引数・戻り値と `@simd.v128_xor` を持つ。
+test "ssa: A42 v128 parameter/return with xor golden" {
+  let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0, 0x20, 0, 0xFD, 0x51])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.xor"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1 = v128.xor v0, v0 : v128\n" +
+    "  yield v1\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n" +
+    "  let v_1 = @simd.v128_xor(p_0, p_0)\n" +
+    "  return v_1\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A43: v128 の宣言 local（不変 local を含む）。関数先頭に
+/// `let mut l_N : V128 = @simd.i32x4_const(0, 0, 0, 0)` のゼロ初期化が出る。
+/// local.set → local.get の状態写像は SSA 値として畳み込まれる。
+test "ssa: A43 v128 local set/get IR and generated golden" {
+  let bytes = ssa_test_wasm([0x7B], [0x7F], [1, 1, 0x7B], [
+    0x20, 0, 0x21, 1, 0x20, 1, 0xFD, 0x1B, 0x02,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[i32] locals=[v128]\n" +
+    "  v0: param : v128\n" +
+    "  init l1 -> v1 : v128\n" +
+    "  op pos=1 local.set l1 v0\n" +
+    "  op pos=2 local.get l1 -> v0 : v128\n" +
+    "  v2 = i32x4.extract_lane 2 v0 : i32\n" +
+    "  yield v2\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n" +
+    "  let mut l_1 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  l_1 = p_0\n" +
+    "  let v_2 = @simd.i32x4_extract_lane(p_0, 2).reinterpret_as_int()\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A43: v128 local.tee。tee は値を local へ書きつつ同じ値を返す。
+test "ssa: A43 v128 local.tee IR and generated golden" {
+  let bytes = ssa_test_wasm([0x7B], [0x7F], [1, 1, 0x7B], [
+    0x20, 0, 0x22, 1, 0xFD, 0x1B, 0x02,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.tee"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[i32] locals=[v128]\n" +
+    "  v0: param : v128\n" +
+    "  init l1 -> v1 : v128\n" +
+    "  op pos=1 local.tee l1 v0 -> v2\n" +
+    "  v3 = i32x4.extract_lane 2 v2 : i32\n" +
+    "  yield v3\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n" +
+    "  let mut l_1 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  l_1 = p_0\n" +
+    "  let v_2 = p_0\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 2).reinterpret_as_int()\n" +
+    "  return v_3\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A45 用: v128 オペランドの select（annotation が None / Some([v128])）。
+/// wasm の select は v128 について型注釈なしでも有効（意味論は同じ）。
+fn ssa_test_v128_select_wasm(typed : Bool) -> Bytes {
+  let body : Array[Int32] = [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x20, 0x00,
+  ]
+  if typed {
+    body.append([0x1C, 0x01, 0x7B])
+  } else {
+    body.append([0x1B])
+  }
+  body.append([0xFD, 0x1B, 0x00])
+  ssa_test_wasm([0x7F], [0x7F], [0], body)
+}
+
+///|
+/// A45: v128 の select。typed select（0x1C）は不要だが、注釈付きでも同じ IR
+/// （Select ノード、型 V128）に落ちることを固定する。生成コードは
+/// `if cond != 0 { a } else { b }`（型 V128）。
+test "ssa: A45 v128 select (plain and typed) IR and generated golden" {
+  let expected_dump = "// func #0 f_0\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = v128.const 0x44444444333333332222222211111111 : v128\n" +
+    "  v2 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "  op pos=3 select v0, v1, v2 -> v3 : v128\n" +
+    "  v4 = i32x4.extract_lane 0 v3 : i32\n" +
+    "  yield v4\n\n"
+  let expected_code = "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n" +
+    "  let v_2 = @simd.i32x4_const(0x01010101, 0x01010101, 0x01010101, 0x01010101)\n" +
+    "  let v_3 = if p_0 != 0 { v_1 } else { v_2 }\n" +
+    "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
+    "  return v_4\n" +
+    "}\n"
+  for typed in [false, true] {
+    let out = ssa_test_ssa(ssa_test_v128_select_wasm(typed), true)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "select"), 1)
+    assert_eq(out.ssa_dump, expected_dump)
+    assert_eq(ssa_test_find(out.files, "chunk_000/funcs.mbt"), expected_code)
+  }
+}
+
+///|
+/// A46 用: 整数 lane 命令（extract_s/u, replace, splat, bitmask, all_true,
+/// any_true）を 1 関数にまとめたモジュール（結果は i64）。
+fn ssa_test_lane_mix_wasm() -> Bytes {
+  ssa_test_wasm([0x7B], [0x7E], [0], [
+    // local.get 0; i8x16.extract_lane_s 3; i64.extend_i32_s
+    0x20, 0, 0xFD, 0x15, 0x03, 0xAC,
+    // local.get 0; i16x8.extract_lane_u 2; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0x19, 0x02, 0xAC, 0x7C,
+    // local.get 0; i32x4.extract_lane 1; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0x1B, 0x01, 0xAC, 0x7C,
+    // local.get 0; i64x2.extract_lane 0; i64.add
+     0x20, 0, 0xFD, 0x1D, 0x00, 0x7C,
+    // local.get 0; i8x16.bitmask; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0x64, 0xAC, 0x7C,
+    // local.get 0; i16x8.all_true; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0x83, 0x01, 0xAC, 0x7C,
+    // i32.const 0x41; i8x16.splat; i8x16.extract_lane_u 0;
+    // i64.extend_i32_s; i64.add
+     0x41, 0xC1, 0x00, 0xFD, 0x0F, 0xFD, 0x16, 0x00, 0xAC, 0x7C,
+    // local.get 0; i32.const 0x41; i16x8.replace_lane 0;
+    // i16x8.extract_lane_u 0; i64.extend_i32_s; i64.add
+     0x20, 0, 0x41, 0xC1, 0x00, 0xFD, 0x1A, 0x00, 0xFD, 0x19, 0x00, 0xAC, 0x7C,
+    // local.get 0; i32x4.bitmask; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0xA4, 0x01, 0xAC, 0x7C,
+    // local.get 0; v128.any_true; i64.extend_i32_s; i64.add
+     0x20, 0, 0xFD, 0x53, 0xAC, 0x7C,
+  ])
+}
+
+///|
+/// A46: 整数 lane 命令の dump・統計・生成コード golden。i8x16/i16x8/i32x4/
+/// i64x2 の各 shape と extract_s/u・replace・splat・bitmask・all_true・
+/// any_true の lower 形を固定する（`i8x16_splat` は `.to_byte()`、
+/// replace は `.reinterpret_as_uint()`、all_true/any_true は `@rt.b2i`）。
+test "ssa: A46 integer lane ops dump, stats and generated golden" {
+  let out = ssa_test_ssa(ssa_test_lane_mix_wasm(), true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(
+    ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.extract_lane_s"),
+    1,
+  )
+  assert_eq(
+    ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.extract_lane_u"),
+    2,
+  )
+  assert_eq(
+    ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.extract_lane_u"),
+    1,
+  )
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.extract_lane"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.bitmask"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.all_true"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.splat"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.replace_lane"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.bitmask"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.any_true"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 9)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.extend_i32_s"), 9)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.add"), 9)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128] results=[i64] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1 = i8x16.extract_lane_s 3 v0 : i32\n" +
+    "  v2 = i64.extend_i32_s v1 : i64\n" +
+    "  v3 = i16x8.extract_lane_u 2 v0 : i32\n" +
+    "  v4 = i64.extend_i32_s v3 : i64\n" +
+    "  v5 = i64.add v2, v4 : i64\n" +
+    "  v6 = i32x4.extract_lane 1 v0 : i32\n" +
+    "  v7 = i64.extend_i32_s v6 : i64\n" +
+    "  v8 = i64.add v5, v7 : i64\n" +
+    "  v9 = i64x2.extract_lane 0 v0 : i64\n" +
+    "  v10 = i64.add v8, v9 : i64\n" +
+    "  v11 = i8x16.bitmask v0 : i32\n" +
+    "  v12 = i64.extend_i32_s v11 : i64\n" +
+    "  v13 = i64.add v10, v12 : i64\n" +
+    "  v14 = i16x8.all_true v0 : i32\n" +
+    "  v15 = i64.extend_i32_s v14 : i64\n" +
+    "  v16 = i64.add v13, v15 : i64\n" +
+    "  v17 = const 65 : i32\n" +
+    "  v18 = i8x16.splat v17 : v128\n" +
+    "  v19 = i8x16.extract_lane_u 0 v18 : i32\n" +
+    "  v20 = i64.extend_i32_s v19 : i64\n" +
+    "  v21 = i64.add v16, v20 : i64\n" +
+    "  v22 = const 65 : i32\n" +
+    "  v23 = i16x8.replace_lane 0 v0, v22 : v128\n" +
+    "  v24 = i16x8.extract_lane_u 0 v23 : i32\n" +
+    "  v25 = i64.extend_i32_s v24 : i64\n" +
+    "  v26 = i64.add v21, v25 : i64\n" +
+    "  v27 = i32x4.bitmask v0 : i32\n" +
+    "  v28 = i64.extend_i32_s v27 : i64\n" +
+    "  v29 = i64.add v26, v28 : i64\n" +
+    "  v30 = v128.any_true v0 : i32\n" +
+    "  v31 = i64.extend_i32_s v30 : i64\n" +
+    "  v32 = i64.add v29, v31 : i64\n" +
+    "  yield v32\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int64 {\n" +
+    "  let v_1 = @simd.i8x16_extract_lane_s(p_0, 3).reinterpret_as_int()\n" +
+    "  let v_2 = v_1.to_int64()\n" +
+    "  let v_3 = @simd.i16x8_extract_lane_u(p_0, 2).reinterpret_as_int()\n" +
+    "  let v_4 = v_3.to_int64()\n" +
+    "  let v_5 = v_2 + v_4\n" +
+    "  let v_6 = @simd.i32x4_extract_lane(p_0, 1).reinterpret_as_int()\n" +
+    "  let v_7 = v_6.to_int64()\n" +
+    "  let v_8 = v_5 + v_7\n" +
+    "  let v_9 = @simd.i64x2_extract_lane(p_0, 0).reinterpret_as_int64()\n" +
+    "  let v_10 = v_8 + v_9\n" +
+    "  let v_11 = @simd.i8x16_bitmask(p_0)\n" +
+    "  let v_12 = v_11.to_int64()\n" +
+    "  let v_13 = v_10 + v_12\n" +
+    "  let v_14 = @rt.b2i(@simd.i16x8_all_true(p_0))\n" +
+    "  let v_15 = v_14.to_int64()\n" +
+    "  let v_16 = v_13 + v_15\n" +
+    "  let v_17 = 65\n" +
+    "  let v_18 = @simd.i8x16_splat(v_17.to_byte())\n" +
+    "  let v_19 = @simd.i8x16_extract_lane_u(v_18, 0).reinterpret_as_int()\n" +
+    "  let v_20 = v_19.to_int64()\n" +
+    "  let v_21 = v_16 + v_20\n" +
+    "  let v_22 = 65\n" +
+    "  let v_23 = @simd.i16x8_replace_lane(p_0, v_22.reinterpret_as_uint(), 0)\n" +
+    "  let v_24 = @simd.i16x8_extract_lane_u(v_23, 0).reinterpret_as_int()\n" +
+    "  let v_25 = v_24.to_int64()\n" +
+    "  let v_26 = v_21 + v_25\n" +
+    "  let v_27 = @simd.i32x4_bitmask(p_0)\n" +
+    "  let v_28 = v_27.to_int64()\n" +
+    "  let v_29 = v_26 + v_28\n" +
+    "  let v_30 = @rt.b2i(@simd.v128_any_true(p_0))\n" +
+    "  let v_31 = v_30.to_int64()\n" +
+    "  let v_32 = v_29 + v_31\n" +
+    "  return v_32\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A47 用: 2 関数モジュール。func0（export "f"）は i32 戻り、func1 は
+/// v128 引数・i32 戻りで未 export・未被参照（DCE 対象）。
+fn ssa_test_two_funcs_dead_v128_wasm() -> Bytes {
+  let body1 : Array[Int32] = [0x00, 0x20, 0x00, 0x1A, 0x41, 0x02, 0x0B]
+  let code_payload : Array[Int32] = [2, 4, 0x00, 0x41, 0x01, 0x0B]
+  code_payload.append(ssa_test_uleb(body1.length()))
+  code_payload.append(body1)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [2, 0x60, 0, 1, 0x7F, 0x60, 1, 0x7B, 1, 0x7F]),
+    (3, [2, 0, 1]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A47: Legacy の v128 型ゲート。0xFD 命令を含まなくても、到達関数が
+/// v128 を引数・戻り・local に使う場合に明示エラーになる（S2 の仕様変更）。
+/// SSA（--ssa=on/off）では同じ関数が成功する。
+test "ssa: A47 legacy rejects v128 signature/local explicitly" {
+  // v128 引数 + 戻り
+  let sig = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
+  let msg_sig = try {
+    let _ = transpile(ssa_test_decode(sig), ssa_test_cfg())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_sig.contains("SIMD requires --ssa=on:"))
+  assert_true(msg_sig.contains("function #0"))
+  assert_true(msg_sig.contains("parameter #0"))
+  // v128 宣言 local
+  let loc = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7B], [0x20, 0])
+  let msg_loc = try {
+    let _ = transpile(ssa_test_decode(loc), ssa_test_cfg())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_loc.contains("SIMD requires --ssa=on:"))
+  assert_true(msg_loc.contains("function #0"))
+  assert_true(msg_loc.contains("local #1"))
+  // --ssa=on / --ssa=off は成功する（Legacy ゲートは mode == Legacy のみ）。
+  for mode in [SsaOn, SsaOff] {
+    let out = transpile_with_ssa(ssa_test_decode(sig), ssa_test_cfg(), {
+      mode,
+      strict: true,
+      simplify: [],
+    })
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+  }
+}
+
+///|
+/// A47 用: import 関数 h: ()->v128 と g: (v128)->()、定義関数 f: ()->() が
+/// 両方を呼ぶモジュール（v128 が import 境界を越える）。
+fn ssa_test_import_v128_call_wasm() -> Bytes {
+  let type_sec : Array[Int32] = [
+    3, 0x60, 0, 1, 0x7B, // type0: () -> v128
+     0x60, 1, 0x7B, 0, // type1: (v128) -> ()
+     0x60, 0, 0, // type2: () -> ()
+  ]
+  let import_sec : Array[Int32] = [
+    2, 1, 0x6D, 1, 0x68, 0, 0, // "m"."h" func type 0
+     1, 0x6D, 1, 0x67, 0, 1, // "m"."g" func type 1
+  ]
+  let code_payload : Array[Int32] = [1, 6, 0x00, 0x10, 0x00, 0x10, 0x01, 0x0B]
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (2, import_sec),
+    (3, [1, 2]),
+    (7, [1, 1, 0x66, 0, 2]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A47: v128 を境界に出す import 関数の呼び出し。Legacy は import 関数の型を
+/// 見て明示エラーにし（v128 を Int slot で運ばない）、SSA 非 strict は
+/// `call` が Phase 7 で不適格な関数を Legacy へフォールバックせずエラーにする。
+test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
+  let bytes = ssa_test_import_v128_call_wasm()
   let msg_legacy = try {
     let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
   }
-  assert_true(msg_legacy.contains("SIMD global initializers are not supported"))
+  assert_true(msg_legacy.contains("SIMD requires --ssa=on:"))
+  assert_true(msg_legacy.contains("imported function #0"))
+  assert_true(msg_legacy.contains("result #0"))
+  let msg_ssa = try {
+    let _ = ssa_test_ssa(bytes, false)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_ssa.contains("cannot fall back"))
+  assert_true(msg_ssa.contains("call@0"))
+  let msg_strict = try {
+    let _ = ssa_test_ssa(bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_strict.contains("strict SSA"))
+  assert_true(msg_strict.contains("call@0"))
+}
+
+///|
+/// A47: Legacy の v128 型ゲートは DCE 後の到達関数だけを見る（SIMD 命令の
+/// ゲートと同じ）。未到達の v128 関数は DCE で落ちれば Legacy 成功、
+/// DCE 無効なら関数 #1 を指して明示エラーになる。
+test "ssa: A47 legacy v128 gate only scans DCE-reachable functions" {
+  let bytes = ssa_test_two_funcs_dead_v128_wasm()
+  let out = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(out.stats.num_defined_funcs, 1)
+  assert_eq(out.stats.num_dropped_funcs, 1)
+  let msg = try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg_no_dce())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("SIMD requires --ssa=on:"))
+  assert_true(msg.contains("function #1"))
+  assert_true(msg.contains("parameter #0"))
 }

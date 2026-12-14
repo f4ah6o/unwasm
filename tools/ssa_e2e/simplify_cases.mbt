@@ -260,7 +260,7 @@ fn e2e_run_simplify_case(
   // 1. オラクル（variant ごとに独立実行）
   let mut oracle_ok = true
   for i, v in c.variants {
-    match oracle_run_engine(wasm_path, v.args, case_dir) {
+    match oracle_run_engine(wasm_path, v.args, "f", case_dir) {
       Ok(r) => {
         o.oracle_values.push(r)
         o.check(

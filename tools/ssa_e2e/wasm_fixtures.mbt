@@ -24,6 +24,25 @@ fn e2e_uleb(n : Int32) -> Array[Int32] {
 }
 
 ///|
+/// 符号付き LEB128（`i32.const` / `i64.const` の即値）。E43 のチェックサム用
+/// 定数（負値・32bit の上位ビットを含む値）を安全に埋め込むために使う。
+fn e2e_sleb64(v : Int64) -> Array[Int32] {
+  let out : Array[Int32] = []
+  let mut x = v
+  while true {
+    let b = (x & 0x7FL).to_int()
+    x = x >> 7
+    let sign = (b & 0x40) != 0
+    if (x == 0L && !sign) || (x == -1L && sign) {
+      out.push(b)
+      break
+    }
+    out.push(b | 0x80)
+  }
+  out
+}
+
+///|
 fn e2e_sections(sections : Array[(Int32, Array[Int32])]) -> Bytes {
   let out : Array[Byte] = [
     b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
@@ -99,6 +118,49 @@ fn e2e_module_ex(
 }
 
 ///|
+/// 複数関数・複数 export を持つモジュール（S2 の E42 用）。
+///
+/// `types` の添字が type index、`func_type_indices[i]` が関数 i の型、
+/// `exports` は `(export 名, 関数 index)`、`bodies[i]` は関数 i の
+/// `(locals_decl, body)`。body の末尾 end は自動で付与する。
+/// export 名は ASCII（e2e の fixture 名のみ）を前提にする。
+fn e2e_module_funcs(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (p, r) = entry
+    type_sec.append(e2e_type_entry(p, r))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(e2e_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  e2e_sections([(1, type_sec), (3, func_sec), (7, exp_sec), (10, code_sec)])
+}
+
+///|
 /// 16 進文字列を Int にする（`0x` prefix なし）。arg spec の変換用。
 fn e2e_parse_hex(s : String) -> Int32 {
   let mut v = 0
@@ -140,6 +202,21 @@ fn e2e_parse_hex64(s : String) -> Int64 {
 }
 
 ///|
+/// UInt32 のリテラル文字列（`0x........U`）。`@simd.*_const` /
+/// `*_splat` へ渡す UInt32 引数用（0x80000000 以上も正しく描画する）。
+fn e2e_u32_literal(v : Int32) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder(capacity=11)
+  sb.write_string("0x")
+  for shift = 28; shift >= 0; shift = shift - 4 {
+    let nib = (v >> shift) & 0xF
+    sb.write_char(hex[nib.to_int()].to_int().unsafe_to_char())
+  }
+  sb.write_char('U')
+  sb.to_string()
+}
+
+///|
 /// arg spec（`i32:0x...` / `i64:0x...`）を runner 用の MoonBit 引数式にする。
 fn e2e_arg_expr(spec : String) -> String {
   if spec.has_prefix("i32:") {
@@ -159,6 +236,31 @@ fn e2e_arg_expr(spec : String) -> String {
       e2e_parse_hex64(bits)
     }
     "(\{abs.to_string()}L)"
+  } else if spec.has_prefix("v128:") {
+    // `v128:0x<32 hex>` は 128bit ビット列の big-endian 表記（dump の
+    // `0x<hi64><lo64>` と同じ）。i32x4 lane 0..3 = 最下位 8 桁から順に
+    // 8 桁ずつ切り出す。
+    let raw = spec.unsafe_substring(start=5, end=spec.length())
+    let bits = if raw.has_prefix("0x") {
+      raw.unsafe_substring(start=2, end=raw.length())
+    } else {
+      raw
+    }
+    if bits.length() != 32 {
+      abort(
+        "v128 arg spec requires 32 hex digits (128-bit big-endian): \{spec}",
+      )
+    }
+    let lanes : Array[String] = []
+    for lane = 0; lane < 4; lane = lane + 1 {
+      let start = 32 - (lane + 1) * 8
+      lanes.push(
+        e2e_u32_literal(
+          e2e_parse_hex(bits.unsafe_substring(start~, end=start + 8)),
+        ),
+      )
+    }
+    "@simd.i32x4_const(\{@common.join_strings(lanes, ", ")})"
   } else {
     abort("unsupported arg spec: \{spec}")
   }
