@@ -389,7 +389,22 @@ pub(all) enum Instr {
   I64AtomicRmw32CmpxchgU(MemArg)
   V128Const(Int64, Int64)
   V128Xor
-  I32x4ExtractLane(Int32)
+  V128ExtractLane(LaneShape, Int32)
+  V128ReplaceLane(LaneShape, Int32)
+  V128Splat(LaneShape)
+  V128Bitmask(LaneShape)
+  V128AllTrue(LaneShape)
+  V128AnyTrue
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LaneShape {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
+  I32x4
+  I64x2
 }
 
 #derive(Eq, @debug.Debug)

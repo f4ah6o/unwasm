@@ -1456,22 +1456,33 @@ pub fn transpile_with_ssa(
   // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
-  // v128 グローバルは S1 では lower できない。Legacy のゼロ値写像・SSA の
-  // 未対応 lower のどちらでも黙って 0 を生成しないよう、両経路で明示エラー。
-  match ssa_module_first_global_simd(m, plan) {
-    Some((gidx, mnemonic)) =>
+  // v128 グローバルは S2 ではまだ lower できない（SSA IR は global の get/set を
+  // Phase 7 まで持たない）。Legacy のゼロ値写像・SSA の未対応 lower のどちらでも
+  // 黙って誤生成しないよう、両経路で明示エラーにする。
+  match ssa_module_first_global_v128(m, plan) {
+    Some((gidx, detail)) =>
       raise TranspileError(
-        "SIMD global initializers are not supported in S1: " +
-        "global #\{gidx} contains \{mnemonic}",
+        "SIMD S2: v128 globals are not supported yet (Phase 7): " +
+        "global #\{gidx} (\{detail})",
       )
     None => ()
   }
   // Legacy（--ssa なし）は SIMD 命令を意味論どおりに lower できない。v128→
   // スカラー写像で黙って誤生成する前に、到達関数の SIMD を明示エラーにする。
   // 到達不能/未到達（DCE で落ちる）関数は生成物に影響しないため対象外。
+  // S2: v128 を型（引数・戻り値・宣言 local）に使うだけの関数も Legacy emitter
+  // は Int に写像するため、同じく明示エラーにする（0xFD 命令が無くても対象）。
   if ssa.mode is Legacy {
     match ssa_module_first_simd(m, plan) {
       Some((fidx, mnemonic)) => raise ssa_legacy_simd_error(fidx, mnemonic)
+      None => ()
+    }
+    match ssa_module_first_v128_type(m, plan) {
+      Some((fidx, what)) => raise ssa_legacy_v128_type_error(fidx, what)
+      None => ()
+    }
+    match ssa_module_first_import_v128(plan) {
+      Some((fidx, what)) => raise ssa_legacy_import_v128_error(fidx, what)
       None => ()
     }
   }
@@ -1491,8 +1502,12 @@ pub fn transpile_with_ssa(
   let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
-  // chunk ごとに、実際に lower した SIMD 演算があるかを統計の差分で判定する。
+  // chunk ごとに、実際に lower した SIMD 演算と v128 local のゼロ初期化
+  // （`@simd.i32x4_const`）があるかを統計の差分で判定する。v128 を引数・
+  // 戻り値に使うだけの chunk は `V128`（builtin 型）だけで済むため @simd を
+  // import しない（未使用 import で生成パッケージの deny-warn を壊さない）。
   let mut simd_ops_before = 0
+  let mut v128_local_inits_before = ssa_stats.v128_local_inits
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
     let start_i = c * plan.chunk_size
@@ -1507,7 +1522,9 @@ pub fn transpile_with_ssa(
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
     let simd_ops_after = ssa_simd_op_total(ssa_stats)
-    let chunk_has_simd = simd_ops_after > simd_ops_before
+    let chunk_has_simd = simd_ops_after > simd_ops_before ||
+      ssa_stats.v128_local_inits > v128_local_inits_before
+    v128_local_inits_before = ssa_stats.v128_local_inits
     simd_ops_before = simd_ops_after
     files.push({
       path: "\{cname}/moon.pkg",

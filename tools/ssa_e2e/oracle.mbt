@@ -41,10 +41,13 @@ fn oracle_parse_json_obj(j : Json) -> Result[OracleResult, String] {
 
 ///|
 /// 元 Wasm を Node の WebAssembly API で実行し、期待値を独立に取得する。
-/// export は常に "f"、呼び出しは 1 回（fixtures E の実行契約）。
+/// 呼び出しは 1 回（fixtures E の実行契約）。`export_name` は通常 "f" で、
+/// S2 の E42 だけ "g"（v128 引数を JS 境界で渡せないため、同じ演算を行う
+/// i32 戻り関数をオラクルにする）。
 fn oracle_run_engine(
   wasm_path : String,
   arg_specs : Array[String],
+  export_name : String,
   work_dir : String,
 ) -> Result[OracleResult, String] {
   let js_path = @common.path_join(work_dir, "engine_oracle.mjs")
@@ -80,7 +83,9 @@ fn oracle_run_engine(
     "try {\n" +
     "  const mod = new WebAssembly.Module(bytes);\n" +
     "  const inst = new WebAssembly.Instance(mod, imports);\n" +
-    "  const fn = inst.exports['f'];\n" +
+    "  const fn = inst.exports[" +
+    Json::string(export_name).stringify() +
+    "];\n" +
     "  if (typeof fn !== 'function') {\n" +
     "    console.log(JSON.stringify({ status: 'harness_error', value: 'export_not_found', host_calls: hostCalls }));\n" +
     "    process.exit(0);\n" +

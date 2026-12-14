@@ -121,6 +121,24 @@ pub(all) struct MemArg {
 }
 
 ///|
+/// SIMD 整数 lane 命令の shape（S2）。
+///
+/// `I8x16S`/`I8x16U`（および `I16x8S`/`I16x8U`）の符号区別は
+/// `extract_lane_s`/`extract_lane_u` にのみ意味を持つ。replace/splat/bitmask/
+/// all_true では幅だけを使い、decode は `I8x16U`/`I16x8U` を正準として発行する
+/// （IR も同じ規則）。extract の shape は `i8x16.extract_lane_s` 等の
+/// wasm mnemonic と 1 対 1 で、他命令では S/U を区別しない。
+#derive(Eq, Debug)
+pub(all) enum LaneShape {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
+  I32x4
+  I64x2
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -431,7 +449,17 @@ pub(all) enum Instr {
   // w0 = 16 バイトの先頭 8 バイト、w1 = 後半 8 バイト（ビット保持）。
   V128Const(Int64, Int64)
   V128Xor
-  I32x4ExtractLane(Int32) // lane 0..3
+
+  // SIMD (0xFD) S2: 整数 lane 命令。lane 即値の範囲は shape ごとに
+  // i8x16 0..15 / i16x8 0..7 / i32x4 0..3 / i64x2 0..1（decode で検査済み）。
+  // extract の shape は wasm の `i8x16.extract_lane_s` 等と 1 対 1
+  // （`i32x4.extract_lane` は `V128ExtractLane(I32x4, lane)`）。
+  V128ExtractLane(LaneShape, Int32)
+  V128ReplaceLane(LaneShape, Int32)
+  V128Splat(LaneShape)
+  V128Bitmask(LaneShape)
+  V128AllTrue(LaneShape)
+  V128AnyTrue
 }
 
 ///|

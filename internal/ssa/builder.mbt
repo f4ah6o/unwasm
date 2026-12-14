@@ -46,7 +46,10 @@ fn zero_lit(ty : SType) -> ConstLit? {
     I64 => Some(ConstLit::I64(0L))
     F32 => Some(ConstLit::F32Bits(0))
     F64 => Some(ConstLit::F64Bits(0))
-    V128 | FuncRef | ExternRef => None
+    // SIMD S2: v128 のゼロ値（全ビット 0）。S1 では local/引数/戻りに
+    // v128 を使えなかったが、S2 で解禁する（plan §A）。
+    V128 => Some(ConstLit::V128(0L, 0L))
+    FuncRef | ExternRef => None
   }
 }
 
@@ -90,11 +93,10 @@ fn bin_types(op : BinOp) -> (SType, SType) {
 }
 
 ///|
-/// lane 命令の (入力型, 出力型, lane 数)（S1 は i32x4.extract_lane のみ）。
+/// extract_lane の (入力型, 出力型, lane 数)。S2 は 6 shape を扱う
+/// （出力型は i64x2 のみ I64、他は I32。S/U は lower の拡張だけに影響する）。
 fn lane_kind_shape(kind : V128LaneKind) -> (SType, SType, Int32) {
-  match kind {
-    I32x4 => (V128, I32, 4)
-  }
+  (V128, kind.extract_result_type(), kind.lane_count())
 }
 
 ///|
@@ -629,9 +631,26 @@ pub fn Builder::const_v128(
 }
 
 ///|
-/// SIMD lane 命令（S1 は `i32x4.extract_lane`）。スタックから v128 を消費し、
-/// i32 を push する。lane は 0..3。範囲外は E_SSA_BUILD_TYPE_MISMATCH
-/// （decode 側でも同じ範囲を拒否する。手組み IR 用の二重防御）。
+/// lane 即値の範囲検査（shape ごとの lane 数）。範囲外は
+/// E_SSA_BUILD_TYPE_MISMATCH（decode 側でも同じ範囲を拒否する二重防御）。
+fn check_lane(
+  what : String,
+  kind : V128LaneKind,
+  lane : Int32,
+) -> Unit raise BuildError {
+  let lane_count = kind.lane_count()
+  if lane < 0 || lane >= lane_count {
+    raise build_err(
+      TypeMismatch,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+}
+
+///|
+/// `extract_lane`: スタックから v128 を消費し、shape の結果型（i8x16/i16x8/
+/// i32x4 は i32、i64x2 は i64）を push する。S/U は lower の符号拡張/
+/// ゼロ拡張だけに影響する。
 pub fn Builder::extract_lane(
   self : Builder,
   kind : V128LaneKind,
@@ -639,16 +658,85 @@ pub fn Builder::extract_lane(
 ) -> Unit raise BuildError {
   self.check_open()
   let pos = self.advance()
-  let (input_ty, output_ty, lane_count) = lane_kind_shape(kind)
-  if lane < 0 || lane >= lane_count {
-    raise build_err(
-      TypeMismatch,
-      "extract_lane lane \{lane} out of range 0..\{lane_count - 1}",
-    )
-  }
+  check_lane("extract_lane", kind, lane)
+  let (input_ty, output_ty, _) = lane_kind_shape(kind)
   let input = self.pop_typed(input_ty)
   let out = self.fresh(output_ty)
   self.push_op(pos, ExtractLane(kind, lane, input, out))
+  self.stack.push(out)
+}
+
+///|
+/// `replace_lane`: スタック（vec, scalar の順）から scalar・vec を pop し、
+/// `ReplaceLane(kind, lane, vec, scalar, out)` を発行して v128 を push する。
+/// scalar 型は i64x2 のみ i64、他は i32。
+pub fn Builder::replace_lane(
+  self : Builder,
+  kind : V128LaneKind,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane("replace_lane", kind, lane)
+  let scalar = self.pop_typed(kind.scalar_type())
+  let vec = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, ReplaceLane(kind, lane, vec, scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// `splat`: scalar（i64x2 は i64、他は i32）を pop し、全 lane に複製した
+/// v128 を push する。
+pub fn Builder::splat(
+  self : Builder,
+  kind : V128LaneKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let scalar = self.pop_typed(kind.scalar_type())
+  let out = self.fresh(V128)
+  self.push_op(pos, Splat(kind, scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// `bitmask`: v128 を pop し、各 lane の MSB を集約した i32 を push する。
+pub fn Builder::bitmask(
+  self : Builder,
+  kind : V128LaneKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let vec = self.pop_typed(V128)
+  let out = self.fresh(I32)
+  self.push_op(pos, Bitmask(kind, vec, out))
+  self.stack.push(out)
+}
+
+///|
+/// `all_true`: v128 を pop し、全 lane が非ゼロなら 1 の i32 を push する。
+pub fn Builder::all_true(
+  self : Builder,
+  kind : V128LaneKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let vec = self.pop_typed(V128)
+  let out = self.fresh(I32)
+  self.push_op(pos, AllTrue(kind, vec, out))
+  self.stack.push(out)
+}
+
+///|
+/// `v128.any_true`: v128 を pop し、いずれかのビットが非ゼロなら 1 の i32 を
+/// push する。shape を持たない（全 128bit の検査）。
+pub fn Builder::any_true(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let vec = self.pop_typed(V128)
+  let out = self.fresh(I32)
+  self.push_op(pos, AnyTrue(vec, out))
   self.stack.push(out)
 }
 

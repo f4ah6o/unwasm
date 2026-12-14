@@ -27,14 +27,21 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DOCS = ROOT / "docs" / "simd"
 
-# S1: the three implemented commands (decode/verify/SSA/scalar/native status).
-# The legacy scalar emitter intentionally rejects SIMD, so "scalar" stays 未実装.
-S1_STATUS = {
-    "v128.const": ("S1", "S1", "S1", "未実装", "S1"),
-    "v128.xor": ("S1", "S1", "S1", "未実装", "S1"),
-    "i32x4.extract_lane": ("S1", "S1", "S1", "未実装", "S1"),
+# S2: implemented integer lane commands plus the S1 commands. The legacy scalar
+# emitter intentionally rejects SIMD, so "scalar" stays 未実装.
+S2_LANE = {
+    "i8x16.splat", "i16x8.splat", "i32x4.splat", "i64x2.splat",
+    "i8x16.extract_lane_s", "i8x16.extract_lane_u", "i16x8.extract_lane_s",
+    "i16x8.extract_lane_u", "i32x4.extract_lane", "i64x2.extract_lane",
+    "i8x16.replace_lane", "i16x8.replace_lane", "i32x4.replace_lane", "i64x2.replace_lane",
+    "i8x16.bitmask", "i16x8.bitmask", "i32x4.bitmask", "i64x2.bitmask",
+    "v128.any_true", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
 }
-S1_MNEMONICS = set(S1_STATUS)
+S1_MNEMONICS = {"v128.const", "v128.xor", "i32x4.extract_lane"}
+S2_MNEMONICS = S1_MNEMONICS | S2_LANE
+S1_STATUS = {m: ("S1", "S1", "S1", "未実装", "S1") for m in S1_MNEMONICS}
+S2_STATUS = {m: ("S2", "S2", "S2", "未実装", "S2") for m in S2_MNEMONICS}
+S2_STATUS.update(S1_STATUS)
 
 BASE_SHA = "c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b"
 BASE_LABEL = "Phase 4 マージ後の main"
@@ -363,12 +370,12 @@ def main() -> int:
             "outputs": info["outputs"],
             "memory": info["memory"],
             "trap": info["trap"],
-            "decode": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[0],
-            "verify": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[1],
-            "ssa": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
-            "scalar": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
-            "native": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
-            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"),
+            "decode": S2_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[0],
+            "verify": S2_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[1],
+            "ssa": S2_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
+            "scalar": S2_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
+            "native": S2_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else f"SIMD-OP-0x{sub:02x} (未作成)")),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -450,12 +457,14 @@ def main() -> int:
         )
     md_table = "\n".join(md_rows)
 
+    implemented = len(S2_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
-> **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
-> **S1 時点: 236 命令のうち 3 命令（`v128.const` / `v128.xor` / `i32x4.extract_lane`）を実装済み。**
-> 残り 233 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
-> Legacy の scalar 経路は明示エラー（未実装列）。
+> **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
+> **現在の実装状態は冒頭の S2 注記と命令表・§4/§6.2 を正とする。**
+> **S2 時点: 236 命令のうち {implemented} 命令を実装済み**（S1 の 3 命令 + S2 の整数 lane 23 命令のうち
+> i32x4.extract_lane は S1 と共通）。残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
 - 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
@@ -513,7 +522,7 @@ $ grep -n '0xFC\\|0xFE' decoder.mbt
 $ python3 - <<'EOF'  （V128 と Instr variant の確認）
 ast.mbt:8   V128
 decoder.mbt:175   0x7B => V128
-Instr variants: 265 / SIMD・V128・Lane variant: 0
+Instr variants: 273 / SIMD・V128・Lane variant: 8
 EOF
 ```
 
@@ -531,7 +540,8 @@ tools/simd_spec/probe_current_state.sh
 ```
 
 - **V128 値型**: 関数型 `(v128) -> (v128)` のモジュールは `Decoded:` まで到達する（読み取り可能）。
-- **0xFD 命令**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否される。
+- **0xFD 命令（S0 時点の実測）**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否された。
+  現在は 0xFD の LEB128 分岐と S1/S2 の 25 命令を実装済み（下表・§6/§6.2）。
   （メッセージの `0x253` は opcode 253 = 0xFD を 10 進 Int として保持した値の表示。）
   0xFD は prefix の段階で拒否され、subopcode の LEB128 は読まれない。
 - **LEB128 経路**: 符号なし LEB128 の読み取りは `Reader::read_u32`（decoder.mbt:37）。
@@ -541,13 +551,13 @@ tools/simd_spec/probe_current_state.sh
   セクション不整合による偽陽性ではない。
 - **CLI の終了コード**: Legacy の CLI は decode エラーでも exit 0（design §15-3）である。
   上の PASS 判定は終了コードではなくメッセージで行っている。
-- `Instr` enum は 265 variant で SIMD variant を持たない。`instr_mnemonic.mbt` の mnemonic 表も 265 件。
+- `Instr` enum は 273 variant（SIMD 系 8: V128Const / V128Xor / V128ExtractLane / V128ReplaceLane /
+  V128Splat / V128Bitmask / V128AllTrue / V128AnyTrue）。mnemonic 表も 273 件。
 
-**過去の調査結果（事実）と今後の実装方針（計画）の区別**:
-- 事実: V128 値型は decode 可能。0xFD 命令は decode 不能。SSA の `SType::V128` はあるが
-  op/constant/lower は未対応。Legacy emitter は V128 を `Int` に写像しており、SIMD 値の正しい表現ではない。
-- 計画: 0xFD を decoder に追加し、S1 の 3 命令から SSA strict 経路で実装する（§6）。
-  S0 の時点で「対応済み」の命令は 0 件である。
+**S0 時点の事実と現在の実装状態**:
+- S0 時点: V128 値型は decode 可能、0xFD 命令は decode 不能、SSA の `SType::V128` はあるが op/constant/lower は未対応だった。
+- 現在（S1/S2）: 0xFD の 25 命令を SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6/§6.2）。
+  Legacy 経路は v128 型・SIMD 命令を明示エラーにする。
 
 ## 3. 表の生成方法と機械検査
 
@@ -602,9 +612,10 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1 で 3 命令（v128.const / v128.xor / i32x4.extract_lane）を実装。残り {len(rows) - 3} 件は
+- 実装状態: S1/S2 で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
-- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
+- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 25 命令は E41/E42/E43 で実行比較し、
+  残りは未作成（表の `テストID` 列が正）。
 
 ### 4.1 分類内訳
 
@@ -639,7 +650,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
   lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
 - 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
 - `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
-- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1` は S1 で実装・実行確認済み、
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1`/`S2` は実装・実行確認済み、
   他は未実装（Legacy の scalar 経路は SIMD を明示エラーにするため `scalar` は未実装のまま）。
 - `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
 
@@ -701,6 +712,19 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
 - `WebAssembly/simd` `BinarySIMD.md`（commit `a78b98a6899c9e91a13095e560767af6e99d98fd`）
 - `WebAssembly/spec` tag `wg-2.0` の `interpreter/binary/decode.ml`
 また spec tests 58 ファイルは git blob SHA と SHA-256 を公式 tag と照合し 58/58 一致（`spec_test_manifest.tsv`）。
+
+## 6.2 S2（v128 の受け渡しと整数 lane 操作）
+
+- v128 の**引数・戻り値・local（可変含む）・select** を SSA で受け渡せる。v128 global は Phase 7 まで
+  両モードで明示 `TranspileError`（黙った型変換をしない）。
+- 整数 lane 23 命令: splat 4 / extract 6（i8x16・i16x8 の s/u と i32x4・i64x2）/ replace 4 / bitmask 4 /
+  any_true 1 / all_true 4。lane 即値は 1 バイトで、範囲外は decode エラー（panic しない）。
+- 生成: `@simd.i8x16_extract_lane_s` 等 + `reinterpret_as_int*`、`@rt.b2i`、`i*_splat`/`replace_lane` の
+  ビット再解釈。v128 の local は zero-init `@simd.i32x4_const(0,0,0,0)`。
+- 検証: e2e E42（v128 引数→local→xor→戻り、runner が v128 を構築して lane 3 を比較）と
+  E43（23 命令のチェックサムを Node engine と比較）。wbtest A42-A47。
+- S1 からの仕様変更: `I32x4ExtractLane(lane)` を `V128ExtractLane(shape, lane)` に統一（decode 0x1B は
+  shape=I32x4）。v128 local の「未対応」テスト 1 件と B12 の Legacy フォールバック期待を S2 仕様へ更新。
 
 ## 7. 未解決事項
 

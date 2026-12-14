@@ -114,7 +114,10 @@ fn valtype_to_mbt(vt : ValType) -> String {
     F32 => "Float"
     F64 => "Double"
     FuncRef | ExternRef => "Int"
-    V128 => "Int"
+    // S2: MoonBit の builtin `V128`。v128 は Legacy 経路ではゲートされる
+    // （ssa_build.mbt の Legacy 明示エラー）ため、この表記が出るのは SSA の
+    // v128 引数・戻り値（boot の Module API / fn_sig / Host import）だけ。
+    V128 => "V128"
   }
 }
 
@@ -126,7 +129,10 @@ fn valtype_zero(vt : ValType) -> String {
     F32 => "0.0F"
     F64 => "0.0"
     FuncRef | ExternRef => "-1"
-    V128 => "0"
+    // v128 のゼロ値。v128 を使う global は S2 では両モードで明示エラーに
+    // なるため、この式が生成物に出ることはない（将来の Phase 7 用の正しい
+    // 表現として保持する）。
+    V128 => "@simd.i32x4_const(0, 0, 0, 0)"
   }
 }
 

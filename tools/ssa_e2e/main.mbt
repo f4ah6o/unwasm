@@ -167,7 +167,46 @@ fn e2e_expected_ops(id : String) -> Array[String] {
     "E39" =>
       ["i32.lt_s", "i32.lt_u", "i32.gt_s", "i32.gt_u", "i32.le_s", "i32.ge_s"]
     "E40" => ["i64.rotl", "i64.rotr"]
+    "E42" =>
+      ["v128.const", "v128.xor", "local.set", "local.get", "i32x4.extract_lane"]
+    // E43: 整数 lane 23 命令のすべてが統計に載ることを固定する。
+    "E43" =>
+      [
+        "i8x16.extract_lane_s", "i8x16.extract_lane_u", "i16x8.extract_lane_s", "i16x8.extract_lane_u",
+        "i32x4.extract_lane", "i64x2.extract_lane", "i8x16.replace_lane", "i16x8.replace_lane",
+        "i32x4.replace_lane", "i64x2.replace_lane", "i8x16.splat", "i16x8.splat",
+        "i32x4.splat", "i64x2.splat", "i8x16.bitmask", "i16x8.bitmask", "i32x4.bitmask",
+        "i64x2.bitmask", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
+        "v128.any_true",
+      ]
     _ => []
+  }
+}
+
+///|
+/// Node engine オラクルが実行する export 名。通常は "f"。S2 の E42 は
+/// 元 Wasm の export "f" が v128 引数/戻りを持つため JS engine から呼べない
+/// （WebAssembly JS API は v128 を境界で扱わない）。同じ lane 演算を行う
+/// i32 戻り関数 "g" をオラクルとして実行し、runner（export "f"）と比較する。
+fn e2e_oracle_export(id : String) -> String {
+  if id == "E42" {
+    "g"
+  } else {
+    "f"
+  }
+}
+
+///|
+/// Node engine オラクルへ渡す引数 spec。E42 のオラクル export "g" は引数を
+/// 取らないため空（runner 側の v128 引数は runner が構築する）。
+fn e2e_oracle_arg_specs(
+  id : String,
+  runner_specs : Array[String],
+) -> Array[String] {
+  if id == "E42" {
+    []
+  } else {
+    runner_specs
   }
 }
 
@@ -243,7 +282,12 @@ fn e2e_run_exec(
     StrictReject => true
   }
   // 1. 期待値を Node engine オラクルで独立に取得
-  let oracle_res = oracle_run_engine(wasm_path, c.arg_specs, case_dir)
+  let oracle_res = oracle_run_engine(
+    wasm_path,
+    e2e_oracle_arg_specs(c.id, c.arg_specs),
+    e2e_oracle_export(c.id),
+    case_dir,
+  )
   let oracle = match oracle_res {
     Ok(r) => {
       o.oracle = Some(r)

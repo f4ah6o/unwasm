@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v6 総数 **165**（A40 / B21 / C24 / P5 / D8 / E40 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27。決定は §9。
+- v8 総数 **168**（A40 / B21 / C24 / P5 / D8 / E43 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -130,9 +130,9 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 41 | E01-E41（E10 は 3 variant、E41 は SIMD S1） |
+| E e2e（実行） | 43 | E01-E43（E10 は 3 variant、E41 は SIMD S1、E42/E43 は SIMD S2） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **166** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1（§8） |
+| **合計** | **168** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -431,6 +431,8 @@ func params=[] results=[i32] locals=[]
 | E39 | 符号比較（signed/unsigned 差） | A29 | MIN 系 | 期待値一致 | 4 |
 | E40 | rotl/rotr | A30 | パターン値 | `OK:i64:0x12468acf13579ace` | 4 |
 | E41 | SIMD S1（v128.const / v128.xor / i32x4.extract_lane） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（A xor B の lane 3）。strict SSA・生成パッケージ native 実行・engine 一致 | S1 |
+| E42 | SIMD S2（v128 引数→local.set/get→`v128.const`→xor→v128 戻り） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（runner が v128 を構築し lane 3 を比較） | S2 |
+| E43 | SIMD S2（整数 lane 23 命令のチェックサム） | A41 相当（S0 inventory） | なし | `OK:i64:0x090076e96735a075`（splat/extract/replace/bitmask/any_true/all_true） | S2 |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -459,7 +461,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 = **165**（A40 / B21 / C24 / P5 / D8 / E40 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 = **168**（A40 / B21 / C24 / P5 / D8 / E43 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

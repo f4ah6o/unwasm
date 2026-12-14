@@ -238,6 +238,24 @@ fn Reader::read_memarg(self : Reader) -> MemArg raise DecodeError {
 }
 
 ///|
+/// SIMD の lane 即値（1 バイト固定）。`lane_count` は shape ごとの lane 数
+/// （i8x16=16 / i16x8=8 / i32x4=4 / i64x2=2）。範囲外は即値欠落と同じく
+/// 明示 `DecodeError` にする（Builder/Verifier 側でも二重に検査する）。
+fn Reader::read_lane(
+  self : Reader,
+  mnemonic : String,
+  lane_count : Int32,
+) -> Int32 raise DecodeError {
+  let lane = self.read_byte()
+  if lane < 0 || lane >= lane_count {
+    raise DecodeError(
+      "\{mnemonic} lane \{lane} out of range 0..\{lane_count - 1} at \{self.pos}",
+    )
+  }
+  lane
+}
+
+///|
 fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
   let (instrs, ended_with_else) = self.read_instrs(false)
   if ended_with_else {
@@ -619,15 +637,50 @@ fn Reader::read_instrs(
             let w1 = read_v128_word_le(bytes, 8)
             V128Const(w0, w1)
           }
-          0x1B => {
-            let lane = self.read_byte()
-            if lane > 3 {
-              raise DecodeError(
-                "i32x4.extract_lane lane \{lane} out of range 0..3 at \{self.pos}",
-              )
-            }
-            I32x4ExtractLane(lane)
-          }
+          // S2: 整数 lane 命令（23 mnemonics）。lane 即値は 1 バイトで、
+          // shape ごとの範囲を `read_lane` が検査する。
+          // splat: i8x16/i16x8/i32x4/i64x2
+          0x0F => V128Splat(I8x16U)
+          0x10 => V128Splat(I16x8U)
+          0x11 => V128Splat(I32x4)
+          0x12 => V128Splat(I64x2)
+          // extract: i8x16_s / i8x16_u
+          0x15 =>
+            V128ExtractLane(I8x16S, self.read_lane("i8x16.extract_lane_s", 16))
+          0x16 =>
+            V128ExtractLane(I8x16U, self.read_lane("i8x16.extract_lane_u", 16))
+          // replace: i8x16
+          0x17 =>
+            V128ReplaceLane(I8x16U, self.read_lane("i8x16.replace_lane", 16))
+          // extract: i16x8_s / i16x8_u
+          0x18 =>
+            V128ExtractLane(I16x8S, self.read_lane("i16x8.extract_lane_s", 8))
+          0x19 =>
+            V128ExtractLane(I16x8U, self.read_lane("i16x8.extract_lane_u", 8))
+          // replace: i16x8
+          0x1A =>
+            V128ReplaceLane(I16x8U, self.read_lane("i16x8.replace_lane", 8))
+          // extract/replace: i32x4
+          0x1B =>
+            V128ExtractLane(I32x4, self.read_lane("i32x4.extract_lane", 4))
+          0x1C =>
+            V128ReplaceLane(I32x4, self.read_lane("i32x4.replace_lane", 4))
+          // extract/replace: i64x2
+          0x1D =>
+            V128ExtractLane(I64x2, self.read_lane("i64x2.extract_lane", 2))
+          0x1E =>
+            V128ReplaceLane(I64x2, self.read_lane("i64x2.replace_lane", 2))
+          // bool: any_true / all_true
+          0x53 => V128AnyTrue
+          0x63 => V128AllTrue(I8x16U)
+          0x83 => V128AllTrue(I16x8U)
+          0xA3 => V128AllTrue(I32x4)
+          0xC3 => V128AllTrue(I64x2)
+          // bitmask
+          0x64 => V128Bitmask(I8x16U)
+          0x84 => V128Bitmask(I16x8U)
+          0xA4 => V128Bitmask(I32x4)
+          0xC4 => V128Bitmask(I64x2)
           0x51 => V128Xor
           _ =>
             raise DecodeError(
