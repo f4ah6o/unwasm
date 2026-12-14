@@ -7,7 +7,7 @@
 - 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
 - 対象外: Relaxed SIMD（subopcode `0x100`–`0x113`）、通常スカラーコードの自動ベクトル化、
   atomic（Phase 8 の 67 件とは別集計）
-- 基準ツリー: `feat/simd` / base **`c7585c2`**（Phase 4 マージ後の main）。旧 base `99918fc` の実測は historical。
+- 基準ツリー: `feat/simd` / base **`c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b`**（Phase 4 マージ後の main）。旧 base `99918fc` の実測は historical。
 - 作成日: 2026-12-14（Asia/Tokyo）
 - 仕様版: WebAssembly/spec tag `wg-2.0` = `fffc6e12fa454e475455a7b58d3b5dc343980c10`（2025-08-28）
 - 機械可読表: `docs/simd/inventory.tsv` / 生成: `tools/simd_spec/gen_inventory.py` /
@@ -32,14 +32,22 @@
 - spec の `main`（`c92c47aa986f7e88a1bf355a17aaeeaa401f23ca`）は Relaxed SIMD を含むため、**固定幅 SIMD の対象版には使わない**。
   `wg-2.0` の `decode.ml` には `0x100` 以降の relaxed opcode が存在しないことを確認済み。
 
-## 2. 現状の再確認（実測、base c7585c2。probe は HEAD と base の ancestor 関係を assert し、出力を `docs/simd/evidence/current_state.txt` に保存）
+## 2. 現状の再確認（実測、base c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b。probe は HEAD と base の ancestor 関係を assert し、出力を `docs/simd/evidence/current_state.txt` に保存）
 
 過去の棚卸し（`docs/ssa/inventory.md` Q1）の「V128 値型のみ読み取り可能・0xFD は拒否」は
 **現在も事実として成立**している。以下は 2026-12-14 に本 worktree で再実行した結果である。
 
+実行（リポジトリルート。出力は `docs/simd/evidence/current_state.txt` にコミットされる）:
+
+```bash
+export PATH="$HOME/.moon/bin:$PATH"
+bash tools/simd_spec/probe_current_state.sh
+```
+
+probe は `BASE_SHA=c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b` が HEAD の ancestor であることを assert した上で以下を出力する。
+
 ```text
-$ git rev-parse HEAD
-99918fc8b007d98b44022737e102830f897ebc28
+$ git merge-base --is-ancestor c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b HEAD && echo "base-ok: c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b (ancestor)"
 
 $ grep -n '0xFD' decoder.mbt            # 0 件（exit 1）
 $ grep -n '0xFC\|0xFE' decoder.mbt
@@ -58,20 +66,7 @@ EOF
 `tools/simd_spec/probe_current_state.sh`（最小 Wasm を生成して実 CLI に通す）:
 
 ```text
-== build CLI (target-dir: /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0) ==
-== v128_type.wasm (exit 0) ==
-Decoded: types=1, import_funcs=0, defined_funcs=1, globals=0, exports=0, data_segs=0 (0 bytes), custom_secs=0, func_names=0
-PASS: found 'Decoded:'
-== simd_const.wasm (exit 0) ==
-error: unsupported opcode 0x253 at 24
-PASS: found 'unsupported opcode 0x253'
-== control_i32.wasm (exit 0) ==
-Decoded: types=1, import_funcs=0, defined_funcs=1, globals=0, exports=0, data_segs=0 (0 bytes), custom_secs=0, func_names=0
-PASS: found 'Decoded:'
-== node WebAssembly SIMD oracle ==
-f() = 42 (expected 42)
-PASS: Node WebAssembly SIMD executed v128.const/extract_lane
-ALL PROBES PASSED
+
 ```
 
 再現コマンド:
@@ -521,18 +516,15 @@ S1 の合格条件は「3 命令が decode → SSA strict → 生成パッケー
 `tools/simd_spec/check_table.py` は同梱 TSV の整合（重複・欠落・Markdown 一致）を検査するが、
 TSV 自身を公式資料と照合はしない。独立照合として S0 レビューでは次の 2 資料から 236 命令を抽出して
 集合比較し、**完全一致**を確認した（レビュー記録 `.local/reviews/simd-s0.md`）:
-- `WebAssembly/simd` `BinarySIMD.md`（commit `a78b98a...`）
+- `WebAssembly/simd` `BinarySIMD.md`（commit `a78b98a6899c9e91a13095e560767af6e99d98fd`）
 - `WebAssembly/spec` tag `wg-2.0` の `interpreter/binary/decode.ml`
 また spec tests 58 ファイルは git blob SHA と SHA-256 を公式 tag と照合し 58/58 一致（`spec_test_manifest.tsv`）。
 
 ## 7. 未解決事項
 
-1. **Legacy 経路の扱い**: 既定の `transpile` は Legacy。S1 で SIMD を SSA strict のみ対応にすると、
-   SIMD を含むモジュールは既定経路で「decode は成功するが transpile で明示エラー」になる。
-   - 案 A: S1 は `--ssa=on` 必須とし、Legacy は明示 `TranspileError`（実装量最小、二重実装なし）。
-   - 案 B: Legacy emitter にも V128 表現を追加（コスト大、Phase 14 で撤去予定の経路を増やす）。
-   → **Root 判断（確定・2026-12-14）: 案 A**。SIMD 命令（`v128.const`/`v128.xor`/`i32x4.extract_lane`）を
-   含むモジュールを Legacy で transpile した場合は `TranspileError("SIMD requires --ssa=on: ...")` を返す。
+1. **Legacy 経路の扱い（確定）**: 既定の `transpile` は Legacy。SIMD 命令（`v128.const`/`v128.xor`/
+   `i32x4.extract_lane`）を含むモジュールを Legacy で transpile した場合は
+   `TranspileError("SIMD requires --ssa=on: ...")` を返す（`--ssa=on` 必須）。
    v128 **型のみ**（命令なし）の既存挙動は変えない（従来どおり `type:v128` フォールバック / strict でエラー）。
    SIMD 命令を含む関数が他理由で SSA 不適格な場合も Legacy フォールバックせず `TranspileError`。
 2. **MoonBit ツールチェーンの固定**: CI の `moonbit-community/setup-moonbit` は版を固定していない

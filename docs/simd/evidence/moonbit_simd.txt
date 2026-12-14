@@ -1,5 +1,5 @@
 # MoonBit V128 / core-simd probe
-date: 2026-12-14T09:00:55Z
+date: 2026-12-14T09:07:56Z
 moon: moon 0.1.20261207 (454d7df 2026-12-07)
 moonc: v1.0.0-rc2+ca74ebe6d (2026-12-04)
 == moon test --target native ==

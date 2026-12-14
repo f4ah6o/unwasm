@@ -27,7 +27,6 @@ python3 "$SCRIPT_DIR/make_probe_wasm.py" "$WORK"
 {
 echo "# S0 current-state probe"
 echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "head: $(git -C "$ROOT" rev-parse HEAD)"
 if ! git -C "$ROOT" merge-base --is-ancestor "$BASE_SHA" HEAD; then
   echo "FAIL: base $BASE_SHA is not an ancestor of HEAD"
   exit 1

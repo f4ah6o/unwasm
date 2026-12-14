@@ -147,20 +147,21 @@ bash tools/simd_spec/probe_moonbit_simd.sh
 ```
 
 このスクリプトは一時プローブパッケージ（`.local/build/simd-s0/mbt_probe`）を作り、
-`@simd.i32x4_const` / `v128_xor` / `i32x4_extract_lane` を用いる 2 テストを
-native / wasm / wasm-gc / js の 4 ターゲットで実行する（`failed: 0` を確認）。
-
-全ターゲットで同じ結果:
+`@simd.i32x4_const` / `v128_xor` / `i32x4_extract_lane` を用いる 2 テスト（xor の lane0/lane3）を
+native / wasm / wasm-gc / js の 4 ターゲットで実行し、**各ターゲットの exit 0 と `failed: 0` を個別に検査**する
+（いずれかが失敗すればスクリプトは非ゼロ終了）。実行結果は `docs/simd/evidence/moonbit_simd.txt` にコミットされている。
 
 ```text
-6
-12
-8
-7
-true
-true
-4294967295
+== moon test --target native ==   Total tests: 2, passed: 2, failed: 0.  exit=0
+== moon test --target wasm ==     Total tests: 2, passed: 2, failed: 0.  exit=0
+== moon test --target wasm-gc ==  Total tests: 2, passed: 2, failed: 0.  exit=0
+== moon test --target js ==       Total tests: 2, passed: 2, failed: 0.  exit=0
+PROBE: all targets passed
 ```
+
+注: S0 実装時のローカル ad-hoc プローブ（V128 の const/add/xor/extract/ロード/ストア等を 1 プログラムで
+実行したもの、native の `paddd` 逆アセンブル、C FFI の可否）は**コミットされた再現スクリプトを持たない**。
+本ファイルで「実測」と書いた内容のうち、上記 2 テスト以外は S0 の一時記録であり、S1 以降で固定する。
 
 | バックエンド | V128 / @simd | 生成物の観測 | 制約 |
 |---|---|---|---|

@@ -1,9 +1,8 @@
 # S0 current-state probe
-date: 2026-12-14T09:04:38Z
-head: 17c8ce7a693277fd745ec462459a0b9771499ff8
+date: 2026-12-14T09:07:59Z
 base-ok: c7585c2 (ancestor)
 == build CLI (target-dir: /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0) ==
-Finished. moon: ran 37 tasks, now up to date
+Finished. moon: ran 10 tasks, now up to date
 == v128_type.wasm (exit 0) ==
 Read /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_wasm/v128_type.wasm (26 bytes)
 Decoded: types=1, import_funcs=0, defined_funcs=1, globals=0, exports=0, data_segs=0 (0 bytes), custom_secs=0, func_names=0

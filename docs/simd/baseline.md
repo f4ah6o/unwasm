@@ -2,12 +2,12 @@
 
 - 目的: SIMD 実装（S1–S8）で「既存回帰なし」を判定するための基準を固定する。
 - 基準ツリー: `feat/simd` / base **`c7585c2`**（Phase 4 マージ後の main）。
-- 旧 base `99918fc`（Phase 3 マージ後）の値は §2.1 に **historical** として残す。
+- 旧 base `99918fc`（Phase 3 マージ後）の値は §2.2 に **historical** として残す。
 - 作成日: 2026-12-14（Asia/Tokyo）
 - 環境: Linux x86_64 / Node.js `v26.15.0` / wabt `1.0.42` / WebAssembly spec tag `wg-2.0`
   （`fffc6e12fa454e475455a7b58d3b5dc343980c10`）
-- **注意**: 本ファイルのテスト数・性能値は S0 で再測定していない。出典を明記した**既往基準**である。
-  数値を「現在の実測」と混同しないこと。SIMD 用のベンチマークはまだ存在しない（S7/S8 で作る）。
+- **注意**: §2.0 は S0 時点の PR base（`c7585c2`）で実測した値。§2.1/§2.2 は過去の基準（historical）であり、
+  「現在の実測」と混同しないこと。性能値は Phase 0 の既往基準で、SIMD 専用ベンチマークは S7/S8 で作る。
 
 ## 1. CI の現状（`.github/workflows/stable_check.yml`）
 

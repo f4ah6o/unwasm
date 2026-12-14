@@ -56,6 +56,7 @@ test "simd xor high lane" {
 }
 MBT
 
+FAILED=0
 {
   echo "# MoonBit V128 / core-simd probe"
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -63,8 +64,18 @@ MBT
   echo "moonc: $(moonc -v 2>&1 | head -1)"
   for target in native wasm wasm-gc js; do
     echo "== moon test --target $target =="
-    (cd "$DIR" && moon test --target "$target" 2>&1 | tail -3)
-    echo "exit=$?"
+    out=$(cd "$DIR" && moon test --target "$target" 2>&1)
+    rc=$?
+    echo "$out" | tail -3
+    echo "exit=$rc"
+    if [ "$rc" -ne 0 ] || ! echo "$out" | grep -q "failed: 0"; then
+      echo "TARGET_FAILED: $target"
+      FAILED=1
+    fi
   done
 } 2>&1 | tee "$EVIDENCE"
-grep -q "failed: 0" "$EVIDENCE" && echo "PROBE: all targets passed (see $EVIDENCE)"
+if [ "$FAILED" -ne 0 ]; then
+  echo "PROBE FAILED: at least one target failed (see $EVIDENCE)"
+  exit 1
+fi
+echo "PROBE: all targets passed (see $EVIDENCE)"
