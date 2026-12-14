@@ -60,7 +60,9 @@ jobs:
           # Pin the solver path/version and raise the per-goal limit (the toolchain default is 5s;
           # two Phase 5 lemmas need more on the apt Z3 version). See tools/prove/why3-ci.conf.in.
           Z3_VERSION=$(z3 --version | awk '{print $3}')
-          sed -e "s|@Z3_PATH@|$(command -v z3)|g" -e "s|@Z3_VERSION@|${Z3_VERSION}|g" \
+          sed -e "s|@Z3_PATH@|$(command -v z3)|g" \
+              -e "s|@Z3_VERSION@|${Z3_VERSION}|g" \
+              -e "s|@MOON_HOME@|${HOME}/.moon|g" \
             tools/prove/why3-ci.conf.in > "$RUNNER_TEMP/why3-ci.conf"
           result=$(moon prove --why3-config "$RUNNER_TEMP/why3-ci.conf" 2>&1) || { echo "$result"; exit 1; }
           echo "$result"

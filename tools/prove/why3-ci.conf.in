@@ -6,8 +6,8 @@
 # 30 seconds. Local `moon prove` uses the toolchain default config.
 [main]
 magic = 14
-datadir = "/home/hirohito-fujita/.moon/share/why3"
-libdir = "/home/hirohito-fujita/.moon/lib/why3"
+datadir = "@MOON_HOME@/share/why3"
+libdir = "@MOON_HOME@/lib/why3"
 memlimit = 1000
 running_provers_max = 16
 timelimit = 30.000000
