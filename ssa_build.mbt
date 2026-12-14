@@ -45,6 +45,17 @@
 /// `Memory::check_bytes`（可変幅）に担わせる。20 命令すべて Legacy では明示
 /// TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
 ///
+/// SIMD S4a は v128 論理・bitselect・shuffle/swizzle の 7 命令
+/// （`v128.not` / `v128.and` / `v128.andnot` / `v128.or` / `v128.bitselect` /
+/// `i8x16.shuffle` / `i8x16.swizzle`）をホワイトリストへ加える。`not` は
+/// `UnOp::V128Not`、`and` / `andnot` / `or` / `swizzle` は `BinOp` の
+/// `V128And` / `V128AndNot` / `V128Or` / `I8x16Swizzle`、3 入力の
+/// `bitselect` は `OpKind::V128Bitselect(a, b, mask, out)`、shuffle は
+/// 16 lane 即値（0..31、decode/Builder/Verifier で検査）付きの
+/// `OpKind::I8x16Shuffle(lanes, a, b, out)` に写す。すべて pure
+/// （may_trap=false、読み書きなし）で DCE 可能。Legacy では従来どおり
+/// 明示 TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -398,6 +409,10 @@ priv enum SsaLeaf {
   /// 幅・lane は `kind` と即値で決まり、メモリゲートは Load/Store と同じ。
   LoadLane(@ssa.LoadLaneKind, @ssa.MemArg, Int32)
   StoreLane(@ssa.StoreLaneKind, @ssa.MemArg, Int32)
+  /// SIMD S4a: 3 入力 bitselect（スタック a, b, mask を消費）と
+  /// i8x16.shuffle（16 lane 即値、スタック a, b を消費）。どちらも pure。
+  Bitselect
+  Shuffle(Array[Int32])
 }
 
 ///|
@@ -547,6 +562,16 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I64GeU => Some(Cmp(@ssa.I64GeU))
     // SIMD S1（0xFD）: v128 のビット XOR。
     V128Xor => Some(Bin(@ssa.V128Xor))
+    // SIMD S4a（0xFD）: v128 論理 5 命令と shuffle/swizzle。
+    // not/and/andnot/or/swizzle は既存の Un/Bin 経路、bitselect/shuffle は
+    // 専用の OpKind へ Builder を介して写す（引数順は Wasm のスタック順）。
+    V128Not => Some(Un(@ssa.V128Not))
+    V128And => Some(Bin(@ssa.V128And))
+    V128AndNot => Some(Bin(@ssa.V128AndNot))
+    V128Or => Some(Bin(@ssa.V128Or))
+    I8x16Swizzle => Some(Bin(@ssa.I8x16Swizzle))
+    V128Bitselect => Some(Bitselect)
+    I8x16Shuffle(lanes) => Some(Shuffle(lanes))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -702,8 +727,8 @@ fn ssa_instr_reason(
 ///|
 /// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
 /// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store`、
-/// S3b のメモリ残り 20 命令を加えた（`instr_mnemonic` が wasm の命令名と
-/// 1 対 1 の正）。
+/// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令を
+/// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -720,7 +745,14 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | V128LoadSplat(_, _)
     | V128LoadZero(_, _)
     | V128LoadLane(_, _, _)
-    | V128StoreLane(_, _, _) => Some(instr_mnemonic(instr))
+    | V128StoreLane(_, _, _)
+    | V128Not
+    | V128And
+    | V128AndNot
+    | V128Or
+    | V128Bitselect
+    | I8x16Shuffle(_)
+    | I8x16Swizzle => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -1366,6 +1398,18 @@ fn ssa_emit_leaf(
     }
     Some(StoreLane(kind, ma, lane)) => {
       b.store_lane(kind, ma, lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4a: 3 入力 bitselect はスタック a, b, mask（mask が上）を消費し、
+    // shuffle は a, b（b が上）と 16 lane 即値を消費して v128 を push する。
+    Some(Bitselect) => {
+      b.bitselect()
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(Shuffle(lanes)) => {
+      b.shuffle(lanes)
       stats.record_op(instr_mnemonic(instr))
       true
     }

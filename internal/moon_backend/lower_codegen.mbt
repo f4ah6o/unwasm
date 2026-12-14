@@ -853,6 +853,34 @@ fn lower_op(
       }
       true
     }
+    // SIMD S4a: v128.bitselect は 3 入力（a, b, mask）を Wasm のスタック順の
+    // まま AST へ写す。生成式 `@simd.v128_bitselect(a, b, mask)` の意味は
+    // `(a & mask) | (b & ~mask)`（実 API の実装で確認済み）。
+    @ssa.V128Bitselect(a, b, mask, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.SimdBitselect(
+          use_expr(ctx, a, "v128.bitselect a"),
+          use_expr(ctx, b, "v128.bitselect b"),
+          use_expr(ctx, mask, "v128.bitselect mask"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    // SIMD S4a: i8x16.shuffle は 16 lane 即値（0..31）と 2 入力を保持し、
+    // `@simd.i8x16_shuffle(a, b, i0, ..., i15)` を出す。lane は lower の
+    // 検証済み配列をコピーして AST へ渡す（IR 側の配列変更の影響を受けない）。
+    @ssa.I8x16Shuffle(lanes, a, b, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.SimdShuffle(
+          lanes.copy(),
+          use_expr(ctx, a, "i8x16.shuffle a"),
+          use_expr(ctx, b, "i8x16.shuffle b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。

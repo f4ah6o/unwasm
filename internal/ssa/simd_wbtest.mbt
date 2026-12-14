@@ -1188,3 +1188,416 @@ test "ssa simd S3b: verifier rejects reversed load_lane/store_lane pos order" {
   )
   expect_verify_first_code(f, EffectOrder, "simd-s3b-v-reversed-order")
 }
+
+// ---------------------------------------------------------------------------
+// SIMD S4a: v128 論理・bitselect・shuffle/swizzle（7 命令）。
+// ---------------------------------------------------------------------------
+
+///|
+/// S4a の shuffle テスト用 lane 列（境界 0/31 を含む 16 要素）。
+fn simd_s4a_lanes() -> Array[Int32] {
+  let lanes : Array[Int32] = [
+    0, 31, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+  ]
+  lanes
+}
+
+///|
+test "ssa simd S4a: builder logical/bitselect/shuffle/swizzle dump golden" {
+  let b = Builder::new([V128, V128, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.bin(V128And)
+  b.local_get(2)
+  b.bin(V128Or)
+  b.local_get(0)
+  b.local_get(1)
+  b.bin(V128AndNot)
+  b.local_get(0)
+  b.local_get(1)
+  b.bin(I8x16Swizzle)
+  b.local_get(2)
+  b.un(V128Not)
+  b.local_get(0)
+  b.local_get(1)
+  b.local_get(2)
+  b.bitselect()
+  b.local_get(0)
+  b.local_get(2)
+  b.shuffle(simd_s4a_lanes())
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4a-golden")
+  let expected = "func params=[v128, v128, v128] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : v128\n" +
+    "  v2: param : v128\n" +
+    "  v3 = v128.and v0, v1 : v128\n" +
+    "  v4 = v128.or v3, v2 : v128\n" +
+    "  v5 = v128.andnot v0, v1 : v128\n" +
+    "  v6 = i8x16.swizzle v0, v1 : v128\n" +
+    "  v7 = v128.not v2 : v128\n" +
+    "  v8 = v128.bitselect v0, v1, v2 : v128\n" +
+    "  v9 = i8x16.shuffle [0, 31, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] v0, v2 : v128\n" +
+    "  yield v9\n"
+  assert_eq(dump(f), expected)
+}
+
+///|
+test "ssa simd S4a: builder rejects bad lane, length, operand types and underflow" {
+  let lanes = simd_s4a_lanes()
+
+  let i32_bin = Builder::new([I32, I32], [V128], [])
+  i32_bin.local_get(0)
+  i32_bin.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-bin-i32", fn() raise BuildError {
+    i32_bin.bin(V128And)
+  })
+
+  let i32_un = Builder::new([I32], [V128], [])
+  i32_un.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s4a-un-i32", fn() raise BuildError {
+    i32_un.un(V128Not)
+  })
+
+  let bitselect_i32 = Builder::new([V128, V128, I32], [V128], [])
+  bitselect_i32.local_get(0)
+  bitselect_i32.local_get(1)
+  bitselect_i32.local_get(2)
+  expect_build_error(TypeMismatch, "simd-s4a-bitselect-mask-i32", fn() raise BuildError {
+    bitselect_i32.bitselect()
+  })
+
+  let shuffle_underflow = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4a-shuffle-underflow", fn() raise BuildError {
+    shuffle_underflow.shuffle(lanes)
+  })
+
+  let short : Array[Int32] = []
+  for i = 0; i < 15; i = i + 1 {
+    short.push(i)
+  }
+  let shuffle_short = Builder::new([V128, V128], [V128], [])
+  shuffle_short.local_get(0)
+  shuffle_short.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-shuffle-short", fn() raise BuildError {
+    shuffle_short.shuffle(short)
+  })
+
+  let long : Array[Int32] = []
+  for i = 0; i < 17; i = i + 1 {
+    long.push(0)
+  }
+  let shuffle_long = Builder::new([V128, V128], [V128], [])
+  shuffle_long.local_get(0)
+  shuffle_long.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-shuffle-long", fn() raise BuildError {
+    shuffle_long.shuffle(long)
+  })
+
+  let lane32 = lanes.copy()
+  lane32[0] = 32
+  let shuffle_32 = Builder::new([V128, V128], [V128], [])
+  shuffle_32.local_get(0)
+  shuffle_32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-shuffle-lane-32", fn() raise BuildError {
+    shuffle_32.shuffle(lane32)
+  })
+
+  let lane_neg = lanes.copy()
+  lane_neg[5] = -1
+  let shuffle_neg = Builder::new([V128, V128], [V128], [])
+  shuffle_neg.local_get(0)
+  shuffle_neg.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-shuffle-lane-neg", fn() raise BuildError {
+    shuffle_neg.shuffle(lane_neg)
+  })
+
+  let shuffle_i32 = Builder::new([I32, V128], [V128], [])
+  shuffle_i32.local_get(0)
+  shuffle_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4a-shuffle-a-i32", fn() raise BuildError {
+    shuffle_i32.shuffle(lanes)
+  })
+}
+
+///|
+test "ssa simd S4a: verifier rejects logical/bin/un operand and result type mismatches" {
+  let bins : Array[BinOp] = [V128And, V128AndNot, V128Or, I8x16Swizzle]
+  for i, op in bins {
+    // lhs が i32。
+    let bad_lhs = t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, Bin(op, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_lhs, TypeMismatch, "simd-s4a-bin-lhs-\{i}")
+    // 結果が i32。
+    let bad_out = t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body([I32], [t_op(0, Bin(op, t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+    )
+    expect_verify_first_code(bad_out, TypeMismatch, "simd-s4a-bin-out-\{i}")
+  }
+
+  let bad_not_input = t_func(
+    [I32],
+    [V128],
+    [I32, V128],
+    t_body([V128], [t_op(0, Un(V128Not, t_v(0), t_v(1)))], Yield([t_v(1)])),
+  )
+  expect_verify_first_code(bad_not_input, TypeMismatch, "simd-s4a-not-i32")
+
+  let bad_not_out = t_func(
+    [V128],
+    [I32],
+    [V128, I32],
+    t_body([I32], [t_op(0, Un(V128Not, t_v(0), t_v(1)))], Yield([t_v(1)])),
+  )
+  expect_verify_first_code(bad_not_out, TypeMismatch, "simd-s4a-not-out-i32")
+}
+
+///|
+test "ssa simd S4a: verifier rejects bitselect/shuffle type and lane violations" {
+  let lanes = simd_s4a_lanes()
+
+  let bad_a = t_func(
+    [I32, V128, V128],
+    [V128],
+    [I32, V128, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(3)))],
+      Yield([t_v(3)]),
+    ),
+  )
+  expect_verify_first_code(bad_a, TypeMismatch, "simd-s4a-bitselect-a-i32")
+  let bad_b = t_func(
+    [V128, I32, V128],
+    [V128],
+    [V128, I32, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(3)))],
+      Yield([t_v(3)]),
+    ),
+  )
+  expect_verify_first_code(bad_b, TypeMismatch, "simd-s4a-bitselect-b-i32")
+  let bad_mask = t_func(
+    [V128, V128, I32],
+    [V128],
+    [V128, V128, I32, V128],
+    t_body(
+      [V128],
+      [t_op(0, V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(3)))],
+      Yield([t_v(3)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_mask,
+    TypeMismatch,
+    "simd-s4a-bitselect-mask-i32",
+  )
+  let bad_bs_out = t_func(
+    [V128, V128, V128],
+    [I32],
+    [V128, V128, V128, I32],
+    t_body(
+      [I32],
+      [t_op(0, V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(3)))],
+      Yield([t_v(3)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_bs_out,
+    TypeMismatch,
+    "simd-s4a-bitselect-out-i32",
+  )
+
+  let bad_shuffle_a = t_func(
+    [I32, V128],
+    [V128],
+    [I32, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, I8x16Shuffle(lanes, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_shuffle_a,
+    TypeMismatch,
+    "simd-s4a-shuffle-a-i32",
+  )
+  let bad_shuffle_b = t_func(
+    [V128, I32],
+    [V128],
+    [V128, I32, V128],
+    t_body(
+      [V128],
+      [t_op(0, I8x16Shuffle(lanes, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_shuffle_b,
+    TypeMismatch,
+    "simd-s4a-shuffle-b-i32",
+  )
+
+  let lane32 = lanes.copy()
+  lane32[0] = 32
+  let bad_shuffle_32 = t_func(
+    [V128, V128],
+    [V128],
+    [V128, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, I8x16Shuffle(lane32, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  let errors = verify(bad_shuffle_32)
+  assert_true(errors.length() > 0)
+  assert_eq(errors[0].code, TypeMismatch)
+  assert_true(
+    errors[0].message.contains(
+      "i8x16.shuffle lane 32 at index 0 out of range 0..31",
+    ),
+  )
+
+  let lane_neg = lanes.copy()
+  lane_neg[15] = -1
+  let bad_shuffle_neg = t_func(
+    [V128, V128],
+    [V128],
+    [V128, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, I8x16Shuffle(lane_neg, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_shuffle_neg,
+    TypeMismatch,
+    "simd-s4a-shuffle-lane-neg",
+  )
+
+  let short : Array[Int32] = []
+  for i = 0; i < 15; i = i + 1 {
+    short.push(i)
+  }
+  let bad_shuffle_short = t_func(
+    [V128, V128],
+    [V128],
+    [V128, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, I8x16Shuffle(short, t_v(0), t_v(1), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(
+    bad_shuffle_short,
+    TypeMismatch,
+    "simd-s4a-shuffle-short",
+  )
+}
+
+///|
+test "ssa simd S4a: op_effect is pure and movable for logical/bitselect/shuffle/swizzle" {
+  let bins : Array[BinOp] = [V128And, V128AndNot, V128Or, I8x16Swizzle]
+  for op in bins {
+    assert_true(!op.may_trap())
+    let e = op_effect(Bin(op, t_v(0), t_v(1), t_v(2)))
+    assert_true(!e.may_trap)
+    assert_true(!e.reads_memory)
+    assert_true(!e.writes_memory)
+    assert_true(!e.writes_local)
+    assert_true(!e.reads_global)
+    assert_true(!e.writes_global)
+    assert_true(!e.reads_table)
+    assert_true(!e.writes_table)
+    assert_true(!e.calls)
+    assert_true(!e.host_reentry)
+    assert_true(!e.sync)
+    assert_true(!e.control)
+    assert_true(!e.nan)
+    assert_true(!e.orders_ops())
+  }
+
+  assert_true(!V128Not.may_trap())
+  let not_eff = op_effect(Un(V128Not, t_v(0), t_v(1)))
+  assert_true(!not_eff.may_trap)
+  assert_true(!not_eff.reads_memory)
+  assert_true(!not_eff.writes_memory)
+  assert_true(!not_eff.writes_local)
+  assert_true(!not_eff.calls)
+  assert_true(!not_eff.control)
+  assert_true(!not_eff.nan)
+  assert_true(!not_eff.orders_ops())
+
+  let ops : Array[OpKind] = [
+    V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(3)),
+    I8x16Shuffle(simd_s4a_lanes(), t_v(0), t_v(1), t_v(3)),
+  ]
+  for kind in ops {
+    let e = op_effect(kind)
+    assert_true(!e.may_trap)
+    assert_true(!e.reads_memory)
+    assert_true(!e.writes_memory)
+    assert_true(!e.writes_local)
+    assert_true(!e.reads_global)
+    assert_true(!e.writes_global)
+    assert_true(!e.reads_table)
+    assert_true(!e.writes_table)
+    assert_true(!e.calls)
+    assert_true(!e.host_reentry)
+    assert_true(!e.sync)
+    assert_true(!e.control)
+    assert_true(!e.nan)
+    assert_true(!e.orders_ops())
+  }
+}
+
+///|
+/// 純粋 op（may_trap=false、副作用なし）は movable。子領域内の S4a の 7 命令
+/// （pos=1..7）は、親の制御 op（Block, pos=9）の後でも効果順序違反にならない
+/// （領域内の pos 単調性は 1..7 で満たす）。7 命令のいずれかが orders_ops なら
+/// E_SSA_EFFECT_ORDER になる。
+test "ssa simd S4a: verifier treats logical/bitselect/shuffle as pure movable across regions" {
+  let lanes = simd_s4a_lanes()
+  let child = t_region(
+    Some(t_l(0)),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [
+      t_op(1, Bin(V128And, t_v(0), t_v(1), t_v(3))),
+      t_op(2, Bin(V128Or, t_v(0), t_v(1), t_v(4))),
+      t_op(3, Bin(V128AndNot, t_v(0), t_v(1), t_v(5))),
+      t_op(4, Bin(I8x16Swizzle, t_v(0), t_v(1), t_v(6))),
+      t_op(5, Un(V128Not, t_v(2), t_v(7))),
+      t_op(6, V128Bitselect(t_v(0), t_v(1), t_v(2), t_v(8))),
+      t_op(7, I8x16Shuffle(lanes, t_v(0), t_v(6), t_v(9))),
+    ],
+    Yield([]),
+  )
+  let f = t_func(
+    [V128, V128, V128],
+    [],
+    [V128, V128, V128, V128, V128, V128, V128, V128, V128, V128],
+    t_body([], [t_op(9, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s4a-pure-movable")
+}

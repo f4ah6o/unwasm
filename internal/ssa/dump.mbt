@@ -106,6 +106,10 @@ fn dump_bin(op : BinOp) -> String {
     F64Max => "f64.max"
     F64Copysign => "f64.copysign"
     V128Xor => "v128.xor"
+    V128And => "v128.and"
+    V128AndNot => "v128.andnot"
+    V128Or => "v128.or"
+    I8x16Swizzle => "i8x16.swizzle"
   }
 }
 
@@ -165,6 +169,7 @@ fn dump_un(op : UnOp) -> String {
     I64ReinterpretF64 => "i64.reinterpret_f64"
     F32ReinterpretI32 => "f32.reinterpret_i32"
     F64ReinterpretI64 => "f64.reinterpret_i64"
+    V128Not => "v128.not"
   }
 }
 
@@ -227,6 +232,19 @@ fn dump_values(values : Array[ValueId]) -> String {
       sb.write_string(", ")
     }
     sb.write_string(dump_value(v))
+  }
+  sb.to_string()
+}
+
+///|
+/// shuffle の 16 lane index を `0, 17, ...` 形式で描画する（括弧は呼び出し側）。
+fn dump_lanes(lanes : Array[Int32]) -> String {
+  let sb = StringBuilder()
+  for i, lane in lanes {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(lane.to_string())
   }
   sb.to_string()
 }
@@ -436,6 +454,24 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.indent(depth)
       self.sb.write_string(
         "\{dump_value(out)} = v128.any_true \{dump_value(input)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    // SIMD S4a: bitselect は a, b, mask の順、shuffle は lanes を `[..]` で
+    // 先に描画し、続けて a, b を描画する。
+    V128Bitselect(a, b, mask, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = v128.bitselect \{dump_value(a)}, \{dump_value(b)}, \{dump_value(mask)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    I8x16Shuffle(lanes, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = i8x16.shuffle [\{dump_lanes(lanes)}] \{dump_value(a)}, \{dump_value(b)} : ",
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')

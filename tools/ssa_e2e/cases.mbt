@@ -49,6 +49,12 @@
 ///   メモリ読み + 生成 rt の checked wrapper の検査順）、同一アドレスへの
 ///   複数 store、load と store の順序、addr と val の評価順、未使用 load/store
 ///   の trap 保持を `trap:out_of_bounds` / `trap:divide_by_zero` で比較する。
+/// - E51: SIMD S4a の v128 論理・bitselect・shuffle/swizzle 7 命令
+///   （`v128.not` / `v128.and` / `v128.andnot` / `v128.or` / `v128.bitselect` /
+///   `i8x16.shuffle` / `i8x16.swizzle`）。data 不要の 1 関数で既知パターンに
+///   適用し、結果を extract_lane で取り出して順序依存の i64 チェックサムへ
+///   畳んで engine オラクルと比較する（shuffle は即値 0/15/16/31 による
+///   2 入力からの lane 選択、swizzle は index 0..15 と範囲外 index の 0 埋め）。
 
 ///|
 enum CaseMode {
@@ -1666,6 +1672,216 @@ fn e2e_e49_oob_store64_lane_body() -> Array[Int32] {
   let b : Array[Int32] = []
   b.append(e2e_e49_lane_seq(0x5B, 65529, 3, 0, 1, e2e_e49_vec()))
   e2e_i32_const(b, 0)
+  b
+}
+
+// ---------------------------------------------------------------------------
+// SIMD S4a: v128 論理・bitselect・shuffle/swizzle（E51）。
+//
+// 7 命令（v128.not / v128.and / v128.andnot / v128.or / v128.bitselect /
+// i8x16.shuffle / i8x16.swizzle）を data 無しの 1 関数で実行し、結果を
+// extract_lane で取り出して i64 チェックサムへ畳む。チェックサムは lane ごとに
+// 異なる重み 131^(lane+1)（mod 2^64）を掛けて加算するため順序依存になり、
+// shuffle の lane 選択や swizzle の index 対応の入れ替えも検出できる。
+// ---------------------------------------------------------------------------
+
+///|
+/// E51 の既知パターン A（16B）: 8 ビット境界（0x00/0x01/0x7F/0x80/0xFF）と
+/// 0x55/0xAA/0x33/0xCC/0x0F/0xF0 を含む。
+fn e2e_e51_a() -> Array[Int32] {
+  [
+    0x00, 0x01, 0x7F, 0x80, 0xFF, 0x55, 0xAA, 0x0F, 0xF0, 0x33, 0xCC, 0x12, 0x34,
+    0x56, 0x78, 0x9A,
+  ]
+}
+
+///|
+/// E51 の既知パターン B（16B）。A とは全バイトで異なり、and/andnot/or の
+/// 3 命令を区別できる（andnot の引数順を逆にすると結果が入れ替わる）。
+fn e2e_e51_b() -> Array[Int32] {
+  [
+    0x0F, 0xF0, 0x33, 0xCC, 0x55, 0xAA, 0x01, 0x80, 0x7F, 0xFE, 0xFF, 0x00, 0x12,
+    0x34, 0x56, 0x78,
+  ]
+}
+
+///|
+/// E51 の bitselect マスク C（16B）。0x00/0xFF（全 b / 全 a）と 0x01/0x80/
+/// 0x7F/0xFE（1 ビット境界）を各バイトに並べ、`(a&c)|(b&~c)` を固定する。
+fn e2e_e51_c() -> Array[Int32] {
+  [
+    0xFF, 0x00, 0x0F, 0xF0, 0x33, 0xCC, 0x55, 0xAA, 0x01, 0x80, 0x7F, 0xFE, 0x00,
+    0xFF, 0x12, 0x34,
+  ]
+}
+
+///|
+/// E51 の shuffle / swizzle 入力 A: lane i = 0x10 + i（0x10..0x1F）。
+fn e2e_e51_alpha() -> Array[Int32] {
+  [
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C,
+    0x1D, 0x1E, 0x1F,
+  ]
+}
+
+///|
+/// E51 の shuffle 入力 B: lane i = 0xE0 + i（0xE0..0xEF）。A と値域が重なら
+/// ないため、index < 16（A）と index >= 16（B）の選択を取り違えると必ず値が
+/// 変わる。
+fn e2e_e51_beta() -> Array[Int32] {
+  [
+    0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC,
+    0xED, 0xEE, 0xEF,
+  ]
+}
+
+///|
+/// E51 の shuffle 16 lane 即値。境界 lane index 0（A[0]）/ 15（A[15]）/
+/// 16（B[0]）/ 31（B[15]）を先頭 4 lane に置き、残りも A/B の両側から
+/// 選んで全 16 lane 即値を固定する。
+fn e2e_e51_shuffle_lanes() -> Array[Int32] {
+  [0, 15, 16, 31, 1, 14, 17, 30, 2, 13, 18, 29, 3, 12, 19, 28]
+}
+
+///|
+/// E51 の shuffle 境界即値 0/31 の交互列（31 は B[15]、0 は A[0]）。
+fn e2e_e51_extreme_lanes() -> Array[Int32] {
+  [31, 0, 31, 0, 31, 0, 31, 0, 31, 0, 31, 0, 31, 0, 31, 0]
+}
+
+///|
+/// E51 の swizzle index 0..15（恒等写像）。
+fn e2e_e51_swizzle_idx() -> Array[Int32] {
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+}
+
+///|
+/// E51 の swizzle 範囲外 index 混在列。index 16/17/31/32/127/128/255/254 は
+/// API 実測（`@simd.i8x16_swizzle` の実装）では 0 を返す。index 0 と 15 を
+/// 同じ index ベクトルに混ぜ、in-range の選択と out-of-range の 0 を区別する。
+fn e2e_e51_swizzle_oor() -> Array[Int32] {
+  [16, 17, 31, 32, 127, 128, 255, 0, 15, 18, 33, 64, 65, 126, 129, 254]
+}
+
+///|
+/// E51: `v128.const`（0xFD 0x0C + 16B LE）を積む。
+fn e2e_e51_vconst(b : Array[Int32], bytes : Array[Int32]) -> Unit {
+  b.append([0xFD, 0x0C])
+  b.append(bytes)
+}
+
+///|
+/// E51 の lane 重み 131^(lane+1)（Int64 の mod 2^64 折り返し）。
+fn e2e_e51_weight(lane : Int32) -> Int64 {
+  let mut w = 1L
+  for i = 0; i <= lane; i = i + 1 {
+    w = w * 131L
+  }
+  w
+}
+
+///|
+/// E51 のチェックサム畳み込み: スタック `[acc(i64), v(i32)]` を
+/// `acc + v * 131^(lane+1)` にする（v は `i64.extend_i32_s` で符号拡張）。
+/// 重みが lane ごとに異なるため、和は lane の順序に依存する。
+fn e2e_e51_acc(b : Array[Int32], lane : Int32) -> Unit {
+  b.push(0xAC) // i64.extend_i32_s
+  b.push(0x42) // i64.const weight
+  b.append(e2e_sleb64(e2e_e51_weight(lane)))
+  b.push(0x7E) // i64.mul
+  b.push(0x7C) // i64.add
+}
+
+///|
+/// E51: スタック上の v128 を local 0（v128）へ保存し、i32x4 lane 0..3 を
+/// 重み付きで畳み込む（呼び出し側は local 0 を v128 で宣言する）。
+fn e2e_e51_fold_i32x4(b : Array[Int32]) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00]) // local.get 0
+    b.append([0xFD, 0x1B, lane]) // i32x4.extract_lane lane
+    e2e_e51_acc(b, lane)
+  }
+}
+
+///|
+/// E51: スタック上の v128 を local 0（v128）へ保存し、i8x16 lane 0..15 を
+/// `i8x16.extract_lane_u` で 1 個ずつ取り出して重み付きで畳み込む。
+fn e2e_e51_fold_i8x16(b : Array[Int32]) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 16; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x16, lane])
+    e2e_e51_acc(b, lane)
+  }
+}
+
+///|
+/// E51-logic の body: v128.not(A) と A,B の and/andnot/or を実行し、各結果の
+/// i32x4 lane 0..3 を重み付き i64 チェックサムへ畳む。
+fn e2e_e51_logic_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  e2e_e51_vconst(b, e2e_e51_a())
+  b.append([0xFD, 0x4D]) // v128.not
+  e2e_e51_fold_i32x4(b)
+  for sub in [0x4E, 0x4F, 0x50] {
+    e2e_e51_vconst(b, e2e_e51_a())
+    e2e_e51_vconst(b, e2e_e51_b())
+    b.append([0xFD, sub]) // v128.and / v128.andnot / v128.or
+    e2e_e51_fold_i32x4(b)
+  }
+  b
+}
+
+///|
+/// E51-bitselect の body: bitselect(A, B, C) = (A&C)|(B&~C) を実行し、
+/// i32x4 lane 0..3 を重み付き i64 チェックサムへ畳む。
+fn e2e_e51_bitselect_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  e2e_e51_vconst(b, e2e_e51_a())
+  e2e_e51_vconst(b, e2e_e51_b())
+  e2e_e51_vconst(b, e2e_e51_c())
+  b.append([0xFD, 0x52]) // v128.bitselect
+  e2e_e51_fold_i32x4(b)
+  b
+}
+
+///|
+/// E51-shuffle の body: 16 lane 即値 [0, 15, 16, 31, ...] で A/B の境界 lane
+/// を選んで全 16 出力バイトを畳み、続けて境界即値 0/31 の交互列の出力
+/// lane 0..3 を畳む。
+fn e2e_e51_shuffle_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  e2e_e51_vconst(b, e2e_e51_alpha())
+  e2e_e51_vconst(b, e2e_e51_beta())
+  b.append([0xFD, 0x0D]) // i8x16.shuffle
+  b.append(e2e_e51_shuffle_lanes())
+  e2e_e51_fold_i8x16(b)
+  e2e_e51_vconst(b, e2e_e51_alpha())
+  e2e_e51_vconst(b, e2e_e51_beta())
+  b.append([0xFD, 0x0D])
+  b.append(e2e_e51_extreme_lanes())
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x16, lane])
+    e2e_e51_acc(b, lane)
+  }
+  b
+}
+
+///|
+/// E51-swizzle の body: index 0..15（恒等）と範囲外 index 混在列
+/// （16/17/31/32/127/128/255/254 は 0、0 と 15 は in-range）の 2 回の
+/// swizzle の全 16 バイト出力をそれぞれ重み付き i64 チェックサムへ畳む。
+fn e2e_e51_swizzle_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  e2e_e51_vconst(b, e2e_e51_alpha())
+  e2e_e51_vconst(b, e2e_e51_swizzle_idx())
+  b.append([0xFD, 0x0E]) // i8x16.swizzle
+  e2e_e51_fold_i8x16(b)
+  e2e_e51_vconst(b, e2e_e51_alpha())
+  e2e_e51_vconst(b, e2e_e51_swizzle_oor())
+  b.append([0xFD, 0x0E])
+  e2e_e51_fold_i8x16(b)
   b
 }
 
@@ -4379,6 +4595,71 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E51-logic: S4a の v128.not/and/andnot/or。A, B は全バイトで異なり、
+    // 各結果の i32x4 lane を lane 重み付き（順序依存）i64 チェックサムで固定。
+    {
+      id: "E51-logic",
+      fixture: "E51",
+      title: "strict v128.not/and/andnot/or known bit patterns (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e51_logic_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xffa1c7d3017d4da7",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E51-bitselect: (a&c)|(b&~c) を 8 ビット境界パターン（0x00/0xFF/0x01/
+    // 0x80/0x7F/0xFE を含むマスク C）で検証する。
+    {
+      id: "E51-bitselect",
+      fixture: "E51",
+      title: "strict v128.bitselect (a&mask)|(b&~mask) with 8-bit boundary patterns",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e51_bitselect_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x061106516bef132b",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E51-shuffle: 2 入力 A/B から lane 即値 0/15/16/31（A[0], A[15], B[0],
+    // B[15]）を選び、全 16 出力 lane を extract_lane で確認。境界即値 0/31 の
+    // 交互列も確認する。
+    {
+      id: "E51-shuffle",
+      fixture: "E51",
+      title: "strict i8x16.shuffle selects lanes 0/15/16/31 from two inputs",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e51_shuffle_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xecbeeb1a849bef12",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E51-swizzle: index 0..15（恒等）と範囲外 index 混在列。`@simd.i8x16_swizzle`
+    // の実測規約（index >= 16 は 0 を返す）を固定する。
+    {
+      id: "E51-swizzle",
+      fixture: "E51",
+      title: "strict i8x16.swizzle indices 0..15 and out-of-range (>=16 yields 0)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e51_swizzle_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x21bf289ef7cc0cd5",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

@@ -107,6 +107,17 @@ pub(all) enum MBinOp {
   // `@simd.v128_xor(l, r)` の関数呼び出しとして描画する（bin_body_str で
   // 個別に描画し、`bin_str` は使わない）。
   V128Xor
+  // SIMD S4a: v128 のビット演算（and / andnot / or）。MoonBit の実 API 名は
+  // `and` / `or` が予約語と衝突するため末尾アンダースコア付きの
+  // `v128_and_` / `v128_or_` である（`v128_andnot` はアンダースコア無し）。
+  // すべて `@simd.*` 呼び出しとして描画する（中置演算子は無い）。
+  V128And
+  V128AndNot
+  V128Or
+  // SIMD S4a: i8x16.swizzle（value, indices）。index は u8 lane で、
+  // 16 以上は 0 を選ぶ（MoonBit simd ライブラリの仕様）。描画は
+  // `@simd.i8x16_swizzle(value, indices)`。
+  I8x16Swizzle
 }
 
 ///|
@@ -189,6 +200,8 @@ pub(all) enum MUnOp {
   I64ReinterpretF64
   F32ReinterpretI32
   F64ReinterpretI64
+  // SIMD S4a: v128.not。描画は `@simd.v128_not(a)`。
+  V128Not
 }
 
 ///|
@@ -431,6 +444,15 @@ pub(all) enum MExpr {
   SimdAllTrue(MLaneKind, MExpr)
   // v128.any_true: いずれかのビットが非ゼロ。結果は Bool（all_true と同じ）。
   SimdAnyTrue(MExpr)
+  // SIMD S4a: v128.bitselect(a, b, mask)。Wasm のスタック順（a, b, mask）を
+  // そのまま構造で保持し、描画は `@simd.v128_bitselect(a, b, mask)`。
+  // ライブラリの意味は `(a & mask) | (b & ~mask)` で、Wasm の
+  // `v128.bitselect` の `(v1 & c) | (v2 & ~c)` と一致する。
+  SimdBitselect(MExpr, MExpr, MExpr)
+  // SIMD S4a: i8x16.shuffle(a, b, lanes[16])。lanes は 0..31 の 16 個の
+  // 即値で、0..15 は a、16..31 は b の lane を選ぶ。描画は
+  // `@simd.i8x16_shuffle(a, b, i0, ..., i15)`（16 個の Int32 引数）。
+  SimdShuffle(Array[Int32], MExpr, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -611,9 +633,19 @@ fn bin_prec(op : MBinOp) -> Int32 {
     Xor => 2
     Or => 1
     Ne => 0
-    // V128Xor / float の min・max・copysign は bin_body_str で呼び出し形として
-    // 描画する（この表は通らない）。
-    V128Xor | F32Min | F32Max | F32Copysign | F64Min | F64Max | F64Copysign =>
+    // v128 のビット演算・shuffle/swizzle と float の min・max・copysign は
+    // bin_body_str で呼び出し形として描画する（この表は通らない）。
+    V128Xor
+    | V128And
+    | V128AndNot
+    | V128Or
+    | I8x16Swizzle
+    | F32Min
+    | F32Max
+    | F32Copysign
+    | F64Min
+    | F64Max
+    | F64Copysign =>
       abort("moon_ast: this binary op has no infix form (use the call form)")
   }
 }
@@ -648,7 +680,17 @@ fn bin_str(op : MBinOp) -> String {
     F32Sub | F64Sub => "-"
     F32Mul | F64Mul => "*"
     F32Div | F64Div => "/"
-    V128Xor | F32Min | F32Max | F32Copysign | F64Min | F64Max | F64Copysign =>
+    V128Xor
+    | V128And
+    | V128AndNot
+    | V128Or
+    | I8x16Swizzle
+    | F32Min
+    | F32Max
+    | F32Copysign
+    | F64Min
+    | F64Max
+    | F64Copysign =>
       abort("moon_ast: this binary op has no infix form (use the call form)")
   }
 }
@@ -870,6 +912,9 @@ fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
       )
     F64ReinterpretI64 =>
       (recv_str(operand) + ".reinterpret_as_double()", PREC_ATOM)
+    // SIMD S4a: v128.not は `@simd.v128_not(a)` の呼び出し（原子的な式）。
+    V128Not =>
+      ("@simd.v128_not(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
   }
 }
 
@@ -884,6 +929,45 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
     V128Xor =>
       (
         "@simd.v128_xor(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    // SIMD S4a: v128 のビット演算。実 API 名は `and` / `or` だけ末尾に
+    // アンダースコアが付く（`v128_and_` / `v128_or_`）。
+    V128And =>
+      (
+        "@simd.v128_and_(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    V128AndNot =>
+      (
+        "@simd.v128_andnot(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    V128Or =>
+      (
+        "@simd.v128_or_(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    // SIMD S4a: i8x16.swizzle は value（lhs）と indices（rhs）の 2 引数。
+    I8x16Swizzle =>
+      (
+        "@simd.i8x16_swizzle(" +
         expr_str(lhs, 0, false) +
         ", " +
         expr_str(rhs, 0, false) +
@@ -1096,6 +1180,57 @@ fn simd_splat_str(kind : MLaneKind, value : MExpr) -> String {
     I64x2 => recv_str(value) + ".reinterpret_as_uint64()"
   }
   "@simd." + lane_kind_str(kind) + "_splat(" + arg + ")"
+}
+
+///|
+/// SIMD S4a: shuffle の 16 lane 即値を `", "` 区切りの引数列へ描画する。
+/// lane 数と範囲（0..31）は lower が LowerError で保証するが、AST を直接
+/// 組み立てるテスト・将来経路が不正なコードを黙って出さないよう Printer でも
+/// abort する（S2 の `check_lane_range` と同じ方針）。
+fn simd_shuffle_lanes_str(lanes : Array[Int32]) -> String {
+  if lanes.length() != 16 {
+    abort(
+      "moon_ast: i8x16.shuffle requires exactly 16 lane indices, got \{lanes.length()}",
+    )
+  }
+  let sb = StringBuilder()
+  for i, lane in lanes {
+    check_lane_range(lane, 32, "i8x16.shuffle")
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(lane.to_string())
+  }
+  sb.to_string()
+}
+
+///|
+/// SIMD S4a: v128.bitselect(a, b, mask) の描画。実 API の引数順
+/// `v128_bitselect(value, other, mask)` は Wasm のスタック順（a, b, mask）と
+/// 一致し、意味は `(a & mask) | (b & ~mask)`。AST の子も a → b → mask の
+/// 順で保持する。
+fn simd_bitselect_str(a : MExpr, b : MExpr, mask : MExpr) -> String {
+  "@simd.v128_bitselect(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ", " +
+  expr_str(mask, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S4a: i8x16.shuffle(a, b, lanes...) の描画。実 API は
+/// `i8x16_shuffle(value, other, i0, ..., i15)` で、lane は 0..15 が a、
+/// 16..31 が b を選ぶ。
+fn simd_shuffle_str(lanes : Array[Int32], a : MExpr, b : MExpr) -> String {
+  "@simd.i8x16_shuffle(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ", " +
+  simd_shuffle_lanes_str(lanes) +
+  ")"
 }
 
 ///|
@@ -1521,6 +1656,11 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       ")"
     SimdAnyTrue(value) =>
       "@simd.v128_any_true(" + expr_str(value, 0, false) + ")"
+    // SIMD S4a: bitselect の 3 引数と shuffle の 16 lane。
+    // 引数は Wasm のスタック順 a → b → mask（bitselect）、a → b → lane
+    // （shuffle）で描画し、評価順を入れ替えない。
+    SimdBitselect(a, b, mask) => simd_bitselect_str(a, b, mask)
+    SimdShuffle(lanes, a, b) => simd_shuffle_str(lanes, a, b)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

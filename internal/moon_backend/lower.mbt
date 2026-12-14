@@ -78,6 +78,23 @@
 /// - Verifier: addr=i32、vec=V128、lane 範囲（16/8/4/2）、load 出力=V128、
 ///   lane store の値=V128。不正は LowerError。
 ///
+/// SIMD S4a の範囲（v128 の論理・bitselect・shuffle/swizzle 7 命令）:
+/// - `v128.not` は `UnOp::V128Not` を `MUnOp::V128Not` へ、`v128.and` /
+///   `v128.andnot` / `v128.or` / `i8x16.swizzle` は `BinOp` を対応する
+///   `MBinOp` へ 1 対 1 で写す（実 API 名は `v128_and_` / `v128_or_` の
+///   末尾アンダースコア付き）。
+/// - `v128.bitselect(a, b, mask)` は `OpKind::V128Bitselect` を
+///   `MExpr::SimdBitselect(a, b, mask)` へ、`i8x16.shuffle` は
+///   `OpKind::I8x16Shuffle(lanes, a, b)` を `MExpr::SimdShuffle(lanes, a, b)`
+///   へ写す。bitselect は Wasm のスタック順 a, b, mask のまま生成し、
+///   ライブラリの意味 `(a & mask) | (b & ~mask)` と一致する（引数順の
+///   入れ替えはしない）。
+/// - 7 命令はすべて pure（may_trap=false、memory 効果なし）なので、
+///   結果が未使用なら式ごと落とす（DCE 対象）。
+/// - Verifier: not は V128→V128、and/andnot/or/swizzle は V128,V128→V128、
+///   bitselect は V128,V128,V128→V128、shuffle は lanes が 16 個かつ
+///   0..31、a/b/out が V128。不正は LowerError。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -509,8 +526,9 @@ fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
       (F32, F32, F32)
     F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign =>
       (F64, F64, F64)
-    // SIMD S1: v128 ^ v128 -> v128（ビット演算。trap しない）。
-    V128Xor => (V128, V128, V128)
+    // SIMD S1/S4a: v128 のビット演算（xor/and/andnot/or）と swizzle は
+    // v128, v128 -> v128（trap しない）。
+    V128Xor | V128And | V128AndNot | V128Or | I8x16Swizzle => (V128, V128, V128)
   }
 }
 
@@ -548,6 +566,8 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
     I64ReinterpretF64 => (F64, I64)
     F32ReinterpretI32 => (I32, F32)
     F64ReinterpretI64 => (I64, F64)
+    // SIMD S4a: v128.not は v128 -> v128。
+    V128Not => (V128, V128)
   }
 }
 
@@ -788,6 +808,12 @@ fn lower_bin_expr(
     F64Copysign => @moon_ast.Bin(@moon_ast.F64Copysign, lhs, rhs)
     // SIMD S1: 構造化ノード。Printer が `@simd.v128_xor(l, r)` へ描画する。
     V128Xor => @moon_ast.Bin(@moon_ast.V128Xor, lhs, rhs)
+    // SIMD S4a: v128 のビット演算と swizzle。実 API 名は and/or だけ末尾
+    // アンダースコア付き（Printer が variant から確定形を出す）。
+    V128And => @moon_ast.Bin(@moon_ast.V128And, lhs, rhs)
+    V128AndNot => @moon_ast.Bin(@moon_ast.V128AndNot, lhs, rhs)
+    V128Or => @moon_ast.Bin(@moon_ast.V128Or, lhs, rhs)
+    I8x16Swizzle => @moon_ast.Bin(@moon_ast.I8x16Swizzle, lhs, rhs)
   }
 }
 
@@ -852,6 +878,8 @@ fn lower_un_expr(op : @ssa.UnOp, operand : @moon_ast.MExpr) -> @moon_ast.MExpr {
     I64ReinterpretF64 => @moon_ast.I64ReinterpretF64
     F32ReinterpretI32 => @moon_ast.F32ReinterpretI32
     F64ReinterpretI64 => @moon_ast.F64ReinterpretI64
+    // SIMD S4a: v128.not。
+    V128Not => @moon_ast.V128Not
   }
   @moon_ast.Un(unop, operand)
 }

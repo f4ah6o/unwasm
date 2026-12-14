@@ -1791,3 +1791,156 @@ test "printer: simd-s3b function golden" {
     "// wasm func #0: simdmem2\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16x4_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 8))\n  let v_3 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 5)\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 8), v_3, 1)\n  return v_2\n}\n",
   )
 }
+
+///|
+/// SIMD S4a: v128 の論理 5 命令（not/and/andnot/or/swizzle）は、中置演算子を
+/// 持たないため実 API 名そのままの `@simd.*` 呼び出しとして描画する。
+/// and/or だけ末尾アンダースコア付き（`v128_and_` / `v128_or_`）。
+test "printer: simd-s4a logical ops render real API names" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  assert_eq(render_expr(Un(V128Not, a)), "  @simd.v128_not(v_0)")
+  assert_eq(render_expr(Bin(V128And, a, b)), "  @simd.v128_and_(v_0, v_1)")
+  assert_eq(render_expr(Bin(V128AndNot, a, b)), "  @simd.v128_andnot(v_0, v_1)")
+  assert_eq(render_expr(Bin(V128Or, a, b)), "  @simd.v128_or_(v_0, v_1)")
+  assert_eq(
+    render_expr(Bin(I8x16Swizzle, a, b)),
+    "  @simd.i8x16_swizzle(v_0, v_1)",
+  )
+  // 呼び出しは原子式。入れ子でも外側括弧は付かない。
+  assert_eq(
+    render_expr(Un(V128Not, Bin(V128And, a, b))),
+    "  @simd.v128_not(@simd.v128_and_(v_0, v_1))",
+  )
+  assert_eq(
+    render_expr(Bin(V128Or, Bin(V128AndNot, a, b), Un(V128Not, a))),
+    "  @simd.v128_or_(@simd.v128_andnot(v_0, v_1), @simd.v128_not(v_0))",
+  )
+  // 決定性。
+  let e : MExpr = Bin(V128Or, Un(V128Not, a), Bin(V128And, a, b))
+  assert_eq(render_expr(e), render_expr(e))
+}
+
+///|
+/// SIMD S4a: bitselect は 3 引数。Wasm のスタック順（a, b, c=mask）をそのまま
+/// `@simd.v128_bitselect(a, b, mask)` へ描画し、評価順は a → b → mask。
+/// 実 API の意味は `(a & mask) | (b & ~mask)`。
+test "printer: simd-s4a bitselect keeps a, b, mask order" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  let mask : MExpr = Var("v_2")
+  assert_eq(
+    render_expr(SimdBitselect(a, b, mask)),
+    "  @simd.v128_bitselect(v_0, v_1, v_2)",
+  )
+  // 3 引数すべてが複合呼び出しでも、呼び出し引数内なので括弧は付かない。
+  assert_eq(
+    render_expr(
+      SimdBitselect(
+        Bin(V128And, a, b),
+        Un(V128Not, b),
+        Bin(I8x16Swizzle, a, mask),
+      ),
+    ),
+    "  @simd.v128_bitselect(@simd.v128_and_(v_0, v_1), @simd.v128_not(v_1), @simd.i8x16_swizzle(v_0, v_2))",
+  )
+  // 文字列上の出現順が a → b → mask であることを固定する。
+  let s = render_expr(
+    SimdBitselect(Bin(V128And, a, b), Un(V128Not, b), Var("v_3")),
+  )
+  let a_pos = s.find("@simd.v128_and_(v_0, v_1)").unwrap()
+  let b_pos = s.find("@simd.v128_not(v_1)").unwrap()
+  let mask_pos = s.find("v_3").unwrap()
+  assert_true(a_pos < b_pos)
+  assert_true(b_pos < mask_pos)
+}
+
+///|
+/// SIMD S4a: shuffle は 16 個の Int32 lane 即値をカンマ区切りで描画する。
+/// 0..15 が a、16..31 が b を選び、境界 lane（0/15/16/31）もそのまま出る。
+test "printer: simd-s4a shuffle renders 16 lane immediates" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  // 全 lane が a 側（0..15）。
+  assert_eq(
+    render_expr(
+      SimdShuffle([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], a, b),
+    ),
+    "  @simd.i8x16_shuffle(v_0, v_1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)",
+  )
+  // 全 lane が b 側（16..31）。
+  assert_eq(
+    render_expr(
+      SimdShuffle(
+        [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+        a,
+        b,
+      ),
+    ),
+    "  @simd.i8x16_shuffle(v_0, v_1, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)",
+  )
+  // 境界 lane 0/15/16/31 を含む混在。
+  assert_eq(
+    render_expr(
+      SimdShuffle(
+        [0, 31, 15, 16, 17, 14, 1, 30, 2, 29, 3, 28, 4, 27, 5, 26],
+        a,
+        b,
+      ),
+    ),
+    "  @simd.i8x16_shuffle(v_0, v_1, 0, 31, 15, 16, 17, 14, 1, 30, 2, 29, 3, 28, 4, 27, 5, 26)",
+  )
+  // lane 即値は Int32 の十進（`0L` ではない）。先頭 lane が 0 でも欠けない。
+  let s = render_expr(
+    SimdShuffle([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], a, b),
+  )
+  assert_true(s.has_prefix("  @simd.i8x16_shuffle(v_0, v_1, 0, 0, 0,"))
+  assert_false(s.contains("0L"))
+  // 呼び出しは原子式として extract の引数に置ける。
+  assert_eq(
+    render_expr(
+      SimdExtract(
+        I32x4,
+        SimdShuffle(
+          [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+          a,
+          b,
+        ),
+        2,
+      ),
+    ),
+    "  @simd.i32x4_extract_lane(@simd.i8x16_shuffle(v_0, v_1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), 2).reinterpret_as_int()",
+  )
+}
+
+///|
+/// SIMD S4a: 7 命令を含む関数全体の golden。生成式は 1 命令 1 行の `let`。
+test "printer: simd-s4a function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simdvec1"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128), ("p_2", V128)],
+    result: V128,
+    body: [
+      Let("v_3", Un(V128Not, Var("p_0"))),
+      Let("v_4", Bin(V128And, Var("p_0"), Var("p_1"))),
+      Let("v_5", Bin(V128AndNot, Var("p_0"), Var("p_1"))),
+      Let("v_6", Bin(V128Or, Var("v_4"), Var("v_5"))),
+      Let("v_7", Bin(I8x16Swizzle, Var("p_0"), Var("p_1"))),
+      Let("v_8", SimdBitselect(Var("p_0"), Var("p_1"), Var("p_2"))),
+      Let(
+        "v_9",
+        SimdShuffle(
+          [0, 31, 1, 30, 2, 29, 3, 28, 4, 27, 5, 26, 6, 25, 7, 24],
+          Var("p_0"),
+          Var("p_1"),
+        ),
+      ),
+      Return(Some(Bin(V128Or, Var("v_8"), Var("v_9")))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simdvec1\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  let v_3 = @simd.v128_not(p_0)\n  let v_4 = @simd.v128_and_(p_0, p_1)\n  let v_5 = @simd.v128_andnot(p_0, p_1)\n  let v_6 = @simd.v128_or_(v_4, v_5)\n  let v_7 = @simd.i8x16_swizzle(p_0, p_1)\n  let v_8 = @simd.v128_bitselect(p_0, p_1, p_2)\n  let v_9 = @simd.i8x16_shuffle(p_0, p_1, 0, 31, 1, 30, 2, 29, 3, 28, 4, 27, 5, 26, 6, 25, 7, 24)\n  return @simd.v128_or_(v_8, v_9)\n}\n",
+  )
+}

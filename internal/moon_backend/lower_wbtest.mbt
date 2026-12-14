@@ -4631,3 +4631,286 @@ test "lower simd-s3b rejects: lane out of range" {
     "v128.store64_lane lane -1 is out of range 0..1 (in f_0)",
   )
 }
+
+///|
+/// SIMD S4a: 7 命令（v128.not / and / andnot / or / bitselect / shuffle /
+/// swizzle）を含む関数。a=p_0, b=p_1, mask=p_2。
+fn simd_s4a_func() -> @ssa.Func {
+  test_func(
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Un(@ssa.V128Not, test_v(0), test_v(3))),
+      test_op(1, @ssa.Bin(@ssa.V128And, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.V128AndNot, test_v(0), test_v(1), test_v(5))),
+      test_op(3, @ssa.Bin(@ssa.V128Or, test_v(4), test_v(5), test_v(6))),
+      test_op(4, @ssa.Bin(@ssa.I8x16Swizzle, test_v(0), test_v(1), test_v(7))),
+      test_op(5, @ssa.V128Bitselect(test_v(0), test_v(1), test_v(2), test_v(8))),
+      test_op(
+        6,
+        @ssa.I8x16Shuffle(
+          [0, 31, 15, 16, 1, 30, 14, 17, 2, 29, 13, 18, 3, 28, 12, 19],
+          test_v(0),
+          test_v(1),
+          test_v(9),
+        ),
+      ),
+      test_op(7, @ssa.Bin(@ssa.V128Or, test_v(8), test_v(9), test_v(10))),
+    ],
+    @ssa.Return([test_v(10)]),
+  )
+}
+
+///|
+/// SIMD S4a: 7 命令の lower golden。実 API 名（v128_and_ / v128_or_ の
+/// 末尾アンダースコア）、bitselect の a, b, mask 順、shuffle の 16 lane が
+/// そのまま出る。
+test "lower simd-s4a: 7 vector ops golden" {
+  assert_eq(
+    lower_printed(simd_s4a_func()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  let v_8 = @simd.v128_bitselect(p_0, p_1, p_2)\n  let v_9 = @simd.i8x16_shuffle(p_0, p_1, 0, 31, 15, 16, 1, 30, 14, 17, 2, 29, 13, 18, 3, 28, 12, 19)\n  let v_10 = @simd.v128_or_(v_8, v_9)\n  return v_10\n}\n",
+  )
+  // 決定性。
+  assert_eq(lower_printed(simd_s4a_func()), lower_printed(simd_s4a_func()))
+}
+
+///|
+/// SIMD S4a: bitselect は Wasm のスタック順 a→b→mask のまま生成される
+/// （`(a & mask) | (b & ~mask)` を得るための引数順）。文字列上の出現順を
+/// 複合式で固定する。
+test "lower simd-s4a: bitselect argument order is a, b, mask" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Un(@ssa.V128Not, test_v(0), test_v(3))),
+      test_op(1, @ssa.Bin(@ssa.V128And, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.V128Bitselect(test_v(4), test_v(3), test_v(2), test_v(5))),
+    ],
+    @ssa.Return([test_v(5)]),
+  )
+  let s = lower_printed(f)
+  assert_eq(
+    s, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  let v_3 = @simd.v128_not(p_0)\n  let v_4 = @simd.v128_and_(p_0, p_1)\n  let v_5 = @simd.v128_bitselect(v_4, v_3, p_2)\n  return v_5\n}\n",
+  )
+  let a_pos = s.find("@simd.v128_bitselect(v_4").unwrap()
+  let b_pos = s.find("v_3,").unwrap()
+  let mask_pos = s.find("p_2)").unwrap()
+  assert_true(a_pos < b_pos)
+  assert_true(b_pos < mask_pos)
+}
+
+///|
+/// SIMD S4a: 7 命令は pure。未使用の値は入力も含めて DCE され、戻り値の
+/// パラメータだけが残る。
+test "lower simd-s4a: unused pure vector ops are dropped" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Un(@ssa.V128Not, test_v(0), test_v(3))),
+      test_op(1, @ssa.Bin(@ssa.V128And, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.I8x16Swizzle, test_v(0), test_v(1), test_v(5))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+}
+
+///|
+/// SIMD S4a: not/and/andnot/or/swizzle の型エラー（すべて v128 入力・出力）。
+test "lower simd-s4a: logical op type errors are LowerError" {
+  // not の入力が v128 でない。
+  let bad_not_input = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [test_op(0, @ssa.Un(@ssa.V128Not, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_not_input),
+    "un input v_0 has type i32, expected v128 (in f_0)",
+  )
+  // not の出力が v128 でない。
+  let bad_not_output = test_func(
+    [@ssa.V128],
+    [],
+    [@ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Un(@ssa.V128Not, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_not_output),
+    "un result v_1 has type i32, expected v128 (in f_0)",
+  )
+  // and の lhs が v128 でない。
+  let bad_and_lhs = test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.Bin(@ssa.V128And, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_and_lhs),
+    "bin lhs v_0 has type i32, expected v128 (in f_0)",
+  )
+  // swizzle の indices が v128 でない。
+  let bad_swizzle_rhs = test_func(
+    [@ssa.V128, @ssa.F64],
+    [],
+    [@ssa.V128, @ssa.F64, @ssa.V128],
+    [test_op(0, @ssa.Bin(@ssa.I8x16Swizzle, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_swizzle_rhs),
+    "bin rhs v_1 has type f64, expected v128 (in f_0)",
+  )
+  // or の出力が v128 でない。
+  let bad_or_output = test_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Bin(@ssa.V128Or, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_or_output),
+    "bin result v_2 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S4a: bitselect の型エラー（a/b/mask/出力の 4 箇所）。
+test "lower simd-s4a: bitselect type errors are LowerError" {
+  let make = fn(
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    mask_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> @ssa.Func {
+    test_func(
+      [a_ty, b_ty, mask_ty],
+      [],
+      [a_ty, b_ty, mask_ty, out_ty],
+      [
+        test_op(
+          0,
+          @ssa.V128Bitselect(test_v(0), test_v(1), test_v(2), test_v(3)),
+        ),
+      ],
+      @ssa.Return([]),
+    )
+  }
+  assert_eq(
+    lower_error(make(@ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "v128.bitselect a v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(@ssa.V128, @ssa.I64, @ssa.V128, @ssa.V128)),
+    "v128.bitselect b v_1 has type i64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(@ssa.V128, @ssa.V128, @ssa.F32, @ssa.V128)),
+    "v128.bitselect mask v_2 has type f32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(@ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32)),
+    "v128.bitselect output v_3 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S4a: shuffle の lane 数・範囲・型エラー。lane は 16 個の 0..31。
+test "lower simd-s4a: shuffle lane validation and type errors" {
+  let make = fn(
+    lanes : Array[Int32],
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> @ssa.Func {
+    test_func(
+      [a_ty, b_ty],
+      [out_ty],
+      [a_ty, b_ty, out_ty],
+      [test_op(0, @ssa.I8x16Shuffle(lanes, test_v(0), test_v(1), test_v(2)))],
+      @ssa.Return([test_v(2)]),
+    )
+  }
+  let ok_lanes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 31]
+  assert_eq(
+    lower_error(
+      make(
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+        @ssa.V128,
+        @ssa.V128,
+        @ssa.V128,
+      ),
+    ),
+    "i8x16.shuffle requires exactly 16 lanes, got 15 (in f_0)",
+  )
+  let too_many = ok_lanes.copy()
+  too_many.push(0)
+  assert_eq(
+    lower_error(make(too_many, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "i8x16.shuffle requires exactly 16 lanes, got 17 (in f_0)",
+  )
+  let lane32 = ok_lanes.copy()
+  lane32[15] = 32
+  assert_eq(
+    lower_error(make(lane32, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "i8x16.shuffle lane 32 is out of range 0..31 (in f_0)",
+  )
+  let lane_neg = ok_lanes.copy()
+  lane_neg[0] = -1
+  assert_eq(
+    lower_error(make(lane_neg, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "i8x16.shuffle lane -1 is out of range 0..31 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(ok_lanes, @ssa.I32, @ssa.V128, @ssa.V128)),
+    "i8x16.shuffle a v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(ok_lanes, @ssa.V128, @ssa.F64, @ssa.V128)),
+    "i8x16.shuffle b v_1 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(ok_lanes, @ssa.V128, @ssa.V128, @ssa.I32)),
+    "i8x16.shuffle output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // lane 0/15/16/31 の境界は lower できる。
+  let printed = lower_printed(
+    make(
+      [0, 15, 16, 31, 0, 15, 16, 31, 0, 15, 16, 31, 0, 15, 16, 31],
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ),
+  )
+  assert_true(
+    printed.contains(
+      "@simd.i8x16_shuffle(p_0, p_1, 0, 15, 16, 31, 0, 15, 16, 31, 0, 15, 16, 31, 0, 15, 16, 31)",
+    ),
+  )
+}

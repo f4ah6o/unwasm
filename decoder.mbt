@@ -747,6 +747,30 @@ fn Reader::read_instrs(
           0xA4 => V128Bitmask(I32x4)
           0xC4 => V128Bitmask(I64x2)
           0x51 => V128Xor
+          // SIMD S4a: i8x16.shuffle / i8x16.swizzle。
+          // shuffle は 16 バイトの lane index を読み、各 0..31 を検査する。
+          // 16B 欠落・切断は `read_bytes(16)` が DecodeError にする。
+          0x0D => {
+            let bytes = self.read_bytes(16)
+            let lanes : Array[Int32] = []
+            for i = 0; i < 16; i = i + 1 {
+              let lane = bytes[i].to_int()
+              if lane < 0 || lane > 31 {
+                raise DecodeError(
+                  "i8x16.shuffle lane \{lane} out of range 0..31 at \{self.pos}",
+                )
+              }
+              lanes.push(lane)
+            }
+            I8x16Shuffle(lanes)
+          }
+          0x0E => I8x16Swizzle
+          // SIMD S4a: v128 論理・bitselect（0x4D..0x50, 0x52。0x51 xor は S1）。
+          0x4D => V128Not
+          0x4E => V128And
+          0x4F => V128AndNot
+          0x50 => V128Or
+          0x52 => V128Bitselect
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

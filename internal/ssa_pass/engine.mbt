@@ -75,6 +75,9 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S3b: lane load は単一出力、lane store は出力なし。
     @ssa.LoadLane(_, _, _, _, _, out) => Some(out)
     @ssa.StoreLane(_, _, _, _, _) => None
+    // SIMD S4a: bitselect / shuffle は単一出力。
+    @ssa.V128Bitselect(_, _, _, out) => Some(out)
+    @ssa.I8x16Shuffle(_, _, _, out) => Some(out)
     _ => None
   }
 }
@@ -92,6 +95,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.ReplaceLane(_, _, vec, scalar, _) => [vec, scalar]
     @ssa.Splat(_, scalar, _) => [scalar]
     @ssa.Bitmask(_, v, _) | @ssa.AllTrue(_, v, _) | @ssa.AnyTrue(v, _) => [v]
+    // SIMD S4a: bitselect は a, b, mask、shuffle は a, b を入力として辿る。
+    @ssa.V128Bitselect(a, b, mask, _) => [a, b, mask]
+    @ssa.I8x16Shuffle(_, a, b, _) => [a, b]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -136,6 +142,9 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
     @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => false
+    // SIMD S4a: 論理・bitselect・shuffle/swizzle は pure（may_trap=false、
+    // 副作用なし）なので movable として DCE で削除できる。
+    @ssa.V128Bitselect(_, _, _, _) | @ssa.I8x16Shuffle(_, _, _, _) => true
     _ => false
   }
 }
@@ -398,6 +407,17 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     @ssa.Bitmask(kind, v, out) => @ssa.Bitmask(kind, self.resolve(v), out)
     @ssa.AllTrue(kind, v, out) => @ssa.AllTrue(kind, self.resolve(v), out)
     @ssa.AnyTrue(v, out) => @ssa.AnyTrue(self.resolve(v), out)
+    // SIMD S4a: 入力（a, b, mask / a, b）だけを置換写像で解決する
+    // （lanes と入出力の形は変えない）。
+    @ssa.V128Bitselect(a, b, mask, out) =>
+      @ssa.V128Bitselect(
+        self.resolve(a),
+        self.resolve(b),
+        self.resolve(mask),
+        out,
+      )
+    @ssa.I8x16Shuffle(lanes, a, b, out) =>
+      @ssa.I8x16Shuffle(lanes, self.resolve(a), self.resolve(b), out)
     // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
     // （memarg・入出力の形は変えない）。
     @ssa.Load(kind, memarg, addr, out) =>

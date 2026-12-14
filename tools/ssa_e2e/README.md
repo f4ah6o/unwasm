@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -52,6 +52,21 @@ trap 保持、addr→vec の評価順、lane store→load の順序、OOB lane s
 rt の `check_bytes` が `byte_len - width` の検査だけを行うことは E48 と同じく
 静的検査（と trap 後メモリ読み）で確認する。
 
+SIMD S4a は v128 論理・bitselect・shuffle/swizzle の 7 命令
+（`v128.not` / `v128.and` / `v128.andnot` / `v128.or` / `v128.bitselect` /
+`i8x16.shuffle` / `i8x16.swizzle`）の E51 を追加する。data セクション不要で、
+既知の 16 バイトパターンを `v128.const` で積み、結果を extract_lane で取り出して
+i64 チェックサムへ畳む。チェックサムは lane ごとに異なる重み 131^(lane+1)
+（mod 2^64）を掛けて加算するため順序依存で、lane の入れ替わりも検出できる。
+`v128.not` / `and` / `andnot` / `or` は 8 ビット境界を含むパターン A/B、
+`v128.bitselect` は A/B/C で `(a&c)|(b&~c)`、`i8x16.shuffle` は 2 入力 A/B から
+lane 即値 0/15/16/31（A[0]/A[15]/B[0]/B[15]）を選択（全 16 lane 即値と境界即値
+0/31 の交互列）、`i8x16.swizzle` は index 0..15（恒等）と範囲外 index 混在列
+（API 実測の規約どおり index >= 16 は 0。16/17/31/32/127/128/254/255 を含む）を
+検証する。生成コードが `@simd.v128_not` / `v128_and_` / `v128_andnot` /
+`v128_or_` / `v128_bitselect(a, b, mask)` / `i8x16_shuffle(a, b, i0..i15)` /
+`i8x16_swizzle(a, indices)` の形であることは静的検査で固定する。
+
 ## 実行
 
 ```bash
@@ -64,7 +79,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -85,11 +100,15 @@ PASS E48-load (8/8 cells): strict v128.load 16B (LE/lanes/offset/unaligned)
 PASS E48-partial-store-unchanged (10/10 cells): failed 16-byte v128.store does not write memory
 PASS E49-extend (13/13 cells): strict v128.load8x8/16x4/32x2 s/u (8B, unaligned, offset)
 PASS E49-partial-lane-store-unchanged (10/10 cells): failed v128.store64_lane does not write memory
+PASS E51-logic (8/8 cells): strict v128.not/and/andnot/or known bit patterns (i64 checksum)
+PASS E51-bitselect (8/8 cells): strict v128.bitselect (a&mask)|(b&~mask) with 8-bit boundary patterns
+PASS E51-shuffle (8/8 cells): strict i8x16.shuffle selects lanes 0/15/16/31 from two inputs
+PASS E51-swizzle (8/8 cells): strict i8x16.swizzle indices 0..15 and out-of-range (>=16 yields 0)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 586/586 tampered cases detected
-ssa_e2e: cases=153 fixtures=55 passed=153 failed=0 cells=1549/1549
+self_check: 607/607 tampered cases detected
+ssa_e2e: cases=157 fixtures=56 passed=157 failed=0 cells=1581/1581
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -121,7 +140,12 @@ ssa_e2e: cases=153 fixtures=55 passed=153 failed=0 cells=1549/1549
   lane store→load の順序、OOB lane store の不変）を追加（既存 121 ケースは不変）。
   生成パッケージ（E49-extend / E49-lane-store / E49-partial-lane-store-unchanged）は
   native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
-- 内訳: E01-E49（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b、計 126 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S4a 追加後: `cases=157 fixtures=56 passed=157 failed=0 cells=1581/1581`、
+  `self_check=607/607`。E51 系 4 ケース（logic 5 命令、bitselect、shuffle、swizzle）を
+  追加（既存 153 ケースは不変）。生成パッケージ（E51-logic / E51-bitselect /
+  E51-shuffle / E51-swizzle）は native/js/wasm/wasm-gc の全 target で
+  `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E51（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a、計 130 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -246,6 +270,10 @@ ssa_e2e: cases=153 fixtures=55 passed=153 failed=0 cells=1549/1549
 | E49-order-lane-load-addr-before-vec | lane load の addr=`1/0`、vec=OOB `load8_splat` | strict SSA | exit≠0、`trap:divide_by_zero` |
 | E49-lane-store-order | `store8_lane`→`i32.load`、`store32_lane`→`i32.load`、`store64_lane`→`v128.load` | strict SSA | `OK:i64:0x001339dc108eae28` |
 | E49-partial-lane-store-unchanged | OOB 8B `store64_lane` は 1 バイトも書かない | strict SSA | exit≠0、`trap:out_of_bounds` + trap 後メモリ `aabbccddeeff11223344556677889900` |
+| E51-logic | `v128.not` / `v128.and` / `v128.andnot` / `v128.or`（8 ビット境界パターン A/B） | strict SSA | `OK:i64:0xffa1c7d3017d4da7` |
+| E51-bitselect | `v128.bitselect` = `(a&c)|(b&~c)`（8 ビット境界マスク C） | strict SSA | `OK:i64:0x061106516bef132b` |
+| E51-shuffle | `i8x16.shuffle` 2 入力から lane 0/15/16/31 を選択 + 境界即値 0/31 交互列 | strict SSA | `OK:i64:0xecbeeb1a849bef12` |
+| E51-swizzle | `i8x16.swizzle` index 0..15（恒等）と範囲外 index（>=16 は 0） | strict SSA | `OK:i64:0x21bf289ef7cc0cd5` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

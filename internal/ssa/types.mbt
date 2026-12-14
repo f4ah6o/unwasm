@@ -428,6 +428,11 @@ pub(all) enum BinOp {
   F64Copysign
   // SIMD（S1）: v128, v128 -> v128。
   V128Xor
+  // SIMD（S4a）: v128 論理・swizzle（v128, v128 -> v128）。
+  V128And
+  V128AndNot
+  V128Or
+  I8x16Swizzle
 }
 
 ///|
@@ -471,6 +476,8 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => false
     // SIMD（S1）: 純粋（trap なし）。
     V128Xor => false
+    // SIMD（S4a）: 純粋（trap なし）。
+    V128And | V128AndNot | V128Or | I8x16Swizzle => false
   }
 }
 
@@ -644,6 +651,8 @@ pub(all) enum UnOp {
   I64ReinterpretF64
   F32ReinterpretI32
   F64ReinterpretI64
+  // SIMD（S4a）: v128 -> v128 の論理否定。
+  V128Not
 }
 
 ///|
@@ -704,7 +713,8 @@ pub fn UnOp::may_trap(self : UnOp) -> Bool {
     | I32ReinterpretF32
     | I64ReinterpretF64
     | F32ReinterpretI32
-    | F64ReinterpretI64 => false
+    | F64ReinterpretI64
+    | V128Not => false
   }
 }
 
@@ -839,6 +849,12 @@ pub(all) enum OpKind {
   AllTrue(V128LaneKind, ValueId, ValueId)
   // any_true: v128 -> 出力 1（i32）。
   AnyTrue(ValueId, ValueId)
+  // SIMD S4a: v128 論理・bitselect・shuffle/swizzle。
+  // V128Bitselect: a, b, mask -> 出力 1（v128）。意味は (a & mask) | (b & ~mask)。
+  // I8x16Shuffle: lanes（16 要素、各 0..31）, a, b -> 出力 1（v128）。
+  // 効果は pure（may_trap=false、副作用なし、movable）。
+  V128Bitselect(ValueId, ValueId, ValueId, ValueId)
+  I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1012,7 +1028,9 @@ fn op_effect(kind : OpKind) -> Effect {
     | Splat(_, _, _)
     | Bitmask(_, _, _)
     | AllTrue(_, _, _)
-    | AnyTrue(_, _) => pure
+    | AnyTrue(_, _)
+    | V128Bitselect(_, _, _, _)
+    | I8x16Shuffle(_, _, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

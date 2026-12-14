@@ -3366,6 +3366,18 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
+    // SIMD S4a: v128 論理・bitselect・shuffle/swizzle も Legacy は v128 を
+    // 生成できない。命令ごとに明示エラーにする（黙って値を落とさない）。
+    V128Not
+    | V128And
+    | V128AndNot
+    | V128Or
+    | V128Bitselect
+    | I8x16Shuffle(_)
+    | I8x16Swizzle =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
+      )
   }
 }
 

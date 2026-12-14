@@ -146,11 +146,11 @@ test "simd decode: subopcode is unsigned LEB128 (multi-byte 0x0c)" {
 
 ///|
 test "simd decode: unknown subopcode is an explicit DecodeError" {
-  // 0x01（v128.load8x8_s）は S3b で実装済みになったため、未知 subopcode の
-  // 代表を次に未実装の i8x16.shuffle（0x0D = 13、S4）へずらす。
+  // 0x01（v128.load8x8_s）は S3b、0x0D（i8x16.shuffle）は S4a で実装済みに
+  // なったため、未知 subopcode の代表を次に未実装の i8x16.eq（0x23 = 35）へずらす。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x0D, 0x0B]),
-    "unsupported 0xFD sub-opcode 13",
+    simd_module_with_body([0x00, 0xFD, 0x23, 0x0B]),
+    "unsupported 0xFD sub-opcode 35",
   )
   // 0x80 0x02 = 256（relaxed SIMD 域）。複数バイト LEB の未対応も明示エラー。
   simd_expect_decode_error(
@@ -638,12 +638,12 @@ test "simd decode S3a: missing/truncated memarg is an explicit DecodeError" {
 ///|
 test "simd decode S3a: out-of-scope 0xFD subopcodes stay explicit errors" {
   // 0x02（load8x8_u）・0x07（load8_splat）・0x5C（load32_zero）・0x54
-  // （load8_lane）は S3b で実装済みになったため、未知 subopcode の代表を
-  // 次に未実装の i8x16.swizzle（0x0E）・f32x4.splat（0x13）・i8x16.eq（0x23）・
-  // f32x4.eq（0x41）へずらす。
+  // （load8_lane）は S3b、0x0E（i8x16.swizzle）は S4a で実装済みになったため、
+  // 未知 subopcode の代表を次に未実装の f64x2.splat（0x14）・f32x4.splat（0x13）・
+  // i8x16.eq（0x23）・f32x4.eq（0x41）へずらす。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x0E, 0x0B]),
-    "unsupported 0xFD sub-opcode 14",
+    simd_module_with_body([0x00, 0xFD, 0x14, 0x0B]),
+    "unsupported 0xFD sub-opcode 20",
   )
   simd_expect_decode_error(
     simd_module_with_body([0x00, 0xFD, 0x13, 0x0B]),
@@ -989,4 +989,156 @@ test "simd decode S3b: memarg offset is u32 bit-preserved" {
     }
     _ => abort("expected v128.load32_lane")
   }
+}
+
+// ---------------------------------------------------------------------------
+// SIMD S4a: v128 論理・bitselect・shuffle/swizzle（7 命令）。
+// shuffle（0x0D）は 16 バイトの lane index（各 0..31）を読む。
+// ---------------------------------------------------------------------------
+
+///|
+/// shuffle の 16 lane index を body に積む。
+fn simd_push_shuffle(body : Array[Int32], lanes : Array[Int32]) -> Unit {
+  simd_push_sub(body, 0x0D)
+  for lane in lanes {
+    body.push(lane)
+  }
+}
+
+///|
+test "simd decode S4a: 7 logical/bitselect/shuffle/swizzle instructions and mnemonic table" {
+  let body : Array[Int32] = [0x00]
+  // shuffle: lane index の境界 0 / 31 と、2 入力のどちら側も指す値を含める。
+  let lanes : Array[Int32] = [
+    0, 31, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+  ]
+  simd_push_shuffle(body, lanes)
+  simd_push_sub(body, 0x0E) // i8x16.swizzle
+  simd_push_sub(body, 0x4D) // v128.not
+  simd_push_sub(body, 0x4E) // v128.and
+  simd_push_sub(body, 0x4F) // v128.andnot
+  simd_push_sub(body, 0x50) // v128.or
+  simd_push_sub(body, 0x52) // v128.bitselect
+  body.push(0x0B)
+
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 7)
+  match instrs[0] {
+    I8x16Shuffle(got) => {
+      assert_eq(got.length(), 16)
+      for i, lane in lanes {
+        assert_eq(got[i], lane)
+      }
+    }
+    _ => abort("instrs[0]: expected I8x16Shuffle")
+  }
+  match instrs[1] {
+    I8x16Swizzle => ()
+    _ => abort("instrs[1]: expected I8x16Swizzle")
+  }
+  match instrs[2] {
+    V128Not => ()
+    _ => abort("instrs[2]: expected V128Not")
+  }
+  match instrs[3] {
+    V128And => ()
+    _ => abort("instrs[3]: expected V128And")
+  }
+  match instrs[4] {
+    V128AndNot => ()
+    _ => abort("instrs[4]: expected V128AndNot")
+  }
+  match instrs[5] {
+    V128Or => ()
+    _ => abort("instrs[5]: expected V128Or")
+  }
+  match instrs[6] {
+    V128Bitselect => ()
+    _ => abort("instrs[6]: expected V128Bitselect")
+  }
+  assert_eq(instr_mnemonic(instrs[0]), "i8x16.shuffle")
+  assert_eq(instr_mnemonic(instrs[1]), "i8x16.swizzle")
+  assert_eq(instr_mnemonic(instrs[2]), "v128.not")
+  assert_eq(instr_mnemonic(instrs[3]), "v128.and")
+  assert_eq(instr_mnemonic(instrs[4]), "v128.andnot")
+  assert_eq(instr_mnemonic(instrs[5]), "v128.or")
+  assert_eq(instr_mnemonic(instrs[6]), "v128.bitselect")
+}
+
+///|
+test "simd decode S4a: shuffle lane 32 (and 255) is an explicit DecodeError" {
+  // 先頭 lane が 32。
+  let first : Array[Int32] = [0x00, 0xFD, 0x0D]
+  for i = 0; i < 16; i = i + 1 {
+    first.push(if i == 0 { 32 } else { i })
+  }
+  first.push(0x0B)
+  simd_expect_decode_error(
+    simd_module_with_body(first),
+    "i8x16.shuffle lane 32 out of range 0..31",
+  )
+  // 末尾 lane（index 15）が 32。先頭 15 個は合法。
+  let last : Array[Int32] = [0x00, 0xFD, 0x0D]
+  for i = 0; i < 15; i = i + 1 {
+    last.push(i)
+  }
+  last.push(32)
+  last.push(0x0B)
+  simd_expect_decode_error(
+    simd_module_with_body(last),
+    "i8x16.shuffle lane 32 out of range 0..31",
+  )
+  // 1 バイトの最大値 255 も範囲外。
+  let max : Array[Int32] = [0x00, 0xFD, 0x0D]
+  for i = 0; i < 16; i = i + 1 {
+    max.push(if i == 7 { 255 } else { 0 })
+  }
+  max.push(0x0B)
+  simd_expect_decode_error(
+    simd_module_with_body(max),
+    "i8x16.shuffle lane 255 out of range 0..31",
+  )
+}
+
+///|
+test "simd decode S4a: missing/truncated 16-byte shuffle immediates are explicit DecodeError" {
+  // subopcode の直後で EOF（0 バイトも無い）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x0D]),
+    "unexpected EOF reading 16 bytes",
+  )
+  // 15 バイトだけしてモジュールが終わる（16 バイト目欠落）。
+  let body15 : Array[Int32] = [0x00, 0xFD, 0x0D]
+  for i = 0; i < 15; i = i + 1 {
+    body15.push(i)
+  }
+  simd_expect_decode_error(
+    simd_module_with_body(body15),
+    "unexpected EOF reading 16 bytes",
+  )
+  // 3 バイトだけの途中切断も同じ（panic しない）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x0D, 0x00, 0x1F, 0x01]),
+    "unexpected EOF reading 16 bytes",
+  )
+  // 16 バイト揃った後に 0x0B（end）が無い切断も既存どおり DecodeError。
+  let body16 : Array[Int32] = [0x00, 0xFD, 0x0D]
+  for i = 0; i < 16; i = i + 1 {
+    body16.push(i)
+  }
+  simd_expect_decode_error(simd_module_with_body(body16), "unexpected EOF")
+}
+
+///|
+test "simd decode S4a: unknown subopcodes in the S4a range stay explicit errors" {
+  // 0x4C は論理命令群の未使用 subopcode（0x4D not の直前）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x4C, 0x0B]),
+    "unsupported 0xFD sub-opcode 76",
+  )
+  // 0x5E は S4a の範囲外（未実装）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x5E, 0x0B]),
+    "unsupported 0xFD sub-opcode 94",
+  )
 }

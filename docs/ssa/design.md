@@ -723,6 +723,19 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   e2e E50（v128 を block/if/loop で運搬し extract_lane で値比較、Node engine 一致）。
 - 既知の型ゲートはこれで解消。S4 本実装（整数演算・shuffle/swizzle/bitselect）の前提が整った。
 
+### 12.11 S4a（v128 論理・bitselect・shuffle/swizzle 7 命令）
+
+- 追加: `v128.not` / `v128.and` / `v128.andnot` / `v128.or` / `v128.bitselect`（(a&mask)|(b&~mask)）、
+  `i8x16.shuffle`（16 lane 即値 0..31）、`i8x16.swizzle`（index >= 16 は 0）。
+- IR: `UnOp::V128Not`、`BinOp::V128And/V128AndNot/V128Or/I8x16Swizzle`、
+  `OpKind::V128Bitselect(a, b, mask, out)`、`OpKind::I8x16Shuffle(lanes : Array[Int32], a, b, out)`。
+  すべて pure（`may_trap=false`、movable、DCE 可能）。Verifier は V128 型と shuffle lane 0..31。
+- lower: `@simd.v128_not` / `v128_and_` / `v128_andnot` / `v128_or_` / `v128_bitselect` /
+  `i8x16_shuffle(a, b, i0..i15)` / `i8x16_swizzle`。Legacy は 7 命令を明示エラー。
+- 検証: e2e E51（logic / bitselect / shuffle / swizzle、順序依存チェックサム、engine 一致）、wbtest A71-A73。
+- inventory 54/236。
+
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
