@@ -36,6 +36,10 @@ pub(all) enum MBinOp {
   F64Max
   F64Copysign
   V128Xor
+  V128And
+  V128AndNot
+  V128Or
+  I8x16Swizzle
 }
 
 pub(all) struct MBind {
@@ -100,6 +104,8 @@ pub(all) enum MExpr {
   SimdBitmask(MLaneKind, MExpr)
   SimdAllTrue(MLaneKind, MExpr)
   SimdAnyTrue(MExpr)
+  SimdBitselect(MExpr, MExpr, MExpr)
+  SimdShuffle(Array[Int32], MExpr, MExpr)
   MemLoad(MMemLoadKind, MMemArg, MExpr)
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
@@ -272,6 +278,7 @@ pub(all) enum MUnOp {
   I64ReinterpretF64
   F32ReinterpretI32
   F64ReinterpretI64
+  V128Not
 }
 
 // Type aliases

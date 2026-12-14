@@ -594,6 +594,42 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, I32, "v128.any_true output")
       let _ = lower_type(ctx.fname, "v128.any_true output", I32)
     }
+    // SIMD S4a: v128.bitselect は 3 入力（a, b, mask）すべて V128、出力 V128。
+    // 引数順は Wasm のスタック順 a, b, mask をそのまま保持する。
+    @ssa.V128Bitselect(a, b, mask, out) => {
+      check_value_id(a, ctx.n_values, "v128.bitselect a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "v128.bitselect b in \{ctx.fname}")
+      check_value_id(mask, ctx.n_values, "v128.bitselect mask in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "v128.bitselect output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "v128.bitselect a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "v128.bitselect b")
+      check_value_type(ctx.fname, ctx.f, mask, V128, "v128.bitselect mask")
+      check_value_type(ctx.fname, ctx.f, out, V128, "v128.bitselect output")
+      let _ = lower_type(ctx.fname, "v128.bitselect output", V128)
+    }
+    // SIMD S4a: i8x16.shuffle は 16 個の lane 即値（0..31）と 2 入力、出力
+    // V128。lane 数・範囲は LowerError で拒否する。
+    @ssa.I8x16Shuffle(lanes, a, b, out) => {
+      check_value_id(a, ctx.n_values, "i8x16.shuffle a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "i8x16.shuffle b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "i8x16.shuffle output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "i8x16.shuffle a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "i8x16.shuffle b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "i8x16.shuffle output")
+      let _ = lower_type(ctx.fname, "i8x16.shuffle output", V128)
+      if lanes.length() != 16 {
+        raise LowerError(
+          "i8x16.shuffle requires exactly 16 lanes, got \{lanes.length()} (in \{ctx.fname})",
+        )
+      }
+      for lane in lanes {
+        if lane < 0 || lane >= 32 {
+          raise LowerError(
+            "i8x16.shuffle lane \{lane} is out of range 0..31 (in \{ctx.fname})",
+          )
+        }
+      }
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1063,6 +1099,19 @@ fn analyze_op(
     @ssa.AnyTrue(input, out) =>
       if ctx.needed[out.index] {
         ctx.mark_needed(input, "v128.any_true input")
+      }
+    // SIMD S4a: bitselect / shuffle は純粋演算。結果が使われる場合だけ
+    // 3 入力（bitselect）または 2 入力（shuffle）を実体化する。
+    @ssa.V128Bitselect(a, b, mask, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(a, "v128.bitselect a")
+        ctx.mark_needed(b, "v128.bitselect b")
+        ctx.mark_needed(mask, "v128.bitselect mask")
+      }
+    @ssa.I8x16Shuffle(_, a, b, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(a, "i8x16.shuffle a")
+        ctx.mark_needed(b, "i8x16.shuffle b")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で
