@@ -323,6 +323,14 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
       )
       continue
     }
+    if v.index >= 0 && v.index < num_params {
+      ctx.add(
+        Init,
+        [0],
+        -1,
+        "local_inits[\{i}] value v\{v.index} must not be a function argument (params are initialized from arguments)",
+      )
+    }
     match f.local_type(idx) {
       Some(ty) =>
         if v.index < 0 || v.index >= f.values.length() {
@@ -371,6 +379,16 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
         )
       }
     }
+  }
+}
+
+///|
+/// 合成ゼロ初期化リテラルが型のゼロ値か（design §4.4）。
+fn is_zero_init_lit(lit : ConstLit, ty : SType) -> Bool {
+  match (lit, ty) {
+    (I32(0), I32) | (I64(0L), I64) | (F32Bits(0), F32) | (F64Bits(0), F64) =>
+      true
+    _ => false
   }
 }
 
@@ -436,7 +454,7 @@ fn check_local_init_ops(ctx : VerifyCtx) -> Unit {
             )
           }
           match f.local_type(idx) {
-            Some(ty) =>
+            Some(ty) => {
               if f.values[out.index] != ty {
                 ctx.add(
                   Init,
@@ -445,6 +463,15 @@ fn check_local_init_ops(ctx : VerifyCtx) -> Unit {
                   "synthetic init type \{type_name(f.values[out.index])} != local \{idx} type \{type_name(ty)}",
                 )
               }
+              if !is_zero_init_lit(lit, ty) {
+                ctx.add(
+                  Init,
+                  [0],
+                  op_index,
+                  "synthetic init literal for local \{idx} must be the type's zero value",
+                )
+              }
+            }
             None => ()
           }
         }

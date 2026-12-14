@@ -1099,3 +1099,33 @@ test "verify C42 local.get after tee must use the tee value, not the tee output"
   )
   expect_verify_first_code(f, LocalState, "C42")
 }
+
+///|
+test "verify C43 local_inits value must not be a function argument" {
+  // local_inits の値が関数引数 (v0) を指す誤受理（レビュー P1-1）を拒否する。
+  let f = t_func_full(
+    [I32],
+    [I32],
+    [I32],
+    [1],
+    [t_init(1, t_v(0))],
+    [I32],
+    t_body([I32], [t_op(-1, Const(I32(0), t_v(0)))], Yield([t_v(0)])),
+  )
+  expect_verify_first_code(f, Init, "C43")
+}
+
+///|
+test "verify C44 synthetic local init must be the zero value" {
+  // 非ゼロの合成 init（42）は E_SSA_INIT（レビュー P1-1）。
+  let f = t_func_full(
+    [],
+    [I32],
+    [I32],
+    [0],
+    [t_init(0, t_v(0))],
+    [I32],
+    t_body([I32], [t_op(-1, Const(I32(42), t_v(0)))], Yield([t_v(0)])),
+  )
+  expect_verify_first_code(f, Init, "C44")
+}

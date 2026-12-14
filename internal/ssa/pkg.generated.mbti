@@ -71,6 +71,7 @@ pub fn Builder::local_set(Self, Int32, ty? : SType) -> Unit raise BuildError
 pub fn Builder::local_tee(Self, Int32, ty? : SType) -> Unit raise BuildError
 pub fn Builder::new(Array[SType], Array[SType], Array[SType]) -> Self
 pub fn Builder::new_with_mutable_locals(Array[SType], Array[SType], Array[SType], Array[Int32]) -> Self
+pub fn Builder::nop(Self) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError

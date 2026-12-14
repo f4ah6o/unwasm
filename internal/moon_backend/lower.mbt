@@ -408,6 +408,27 @@ pub fn lower_func(
     prev_init_idx = idx
     let init_ty = local_type_at(f, p_count, idx)
     check_value_type(name, f, vid, init_ty, "local init value")
+    if vid.index < p_count {
+      raise LowerError(
+        "local init value v\{vid.index} must not be a function argument in \{name}",
+      )
+    }
+    // 防御: 対応する合成 init Const がゼロ値であること（Verifier と二重検査）。
+    let mut zero_ok = false
+    for op in f.body.ops {
+      match op.kind {
+        @ssa.Const(lit, out) =>
+          if out.index == vid.index {
+            zero_ok = lower_zero_lit_ok(lit)
+          }
+        _ => ()
+      }
+    }
+    if !zero_ok {
+      raise LowerError(
+        "local init value v\{vid.index} must be a zero literal Const in \{name}",
+      )
+    }
     if f.is_mutable_local(idx) {
       init_local[vid.index] = idx
     }
@@ -792,5 +813,14 @@ fn lower_bin_name(op : @ssa.BinOp) -> String {
 pub impl Show for LowerError with fn output(self, logger) {
   match self {
     LowerError(msg) => logger.write_string(msg)
+  }
+}
+
+///|
+/// 合成ゼロ初期化のリテラルがゼロか（design §4.4）。
+fn lower_zero_lit_ok(lit : @ssa.ConstLit) -> Bool {
+  match lit {
+    I32(0) | I64(0L) | F32Bits(0) | F64Bits(0) => true
+    _ => false
   }
 }

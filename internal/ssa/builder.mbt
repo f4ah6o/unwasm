@@ -310,6 +310,13 @@ fn Builder::check_given_type(
 }
 
 ///|
+/// `nop`: 演算を生成しないが、元命令位置を消費する（`pos` を 1 進める）。
+pub fn Builder::nop(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let _ = self.advance()
+}
+
+///|
 pub fn Builder::const_i32(self : Builder, v : Int32) -> Unit raise BuildError {
   self.check_open()
   let out = self.fresh(I32)

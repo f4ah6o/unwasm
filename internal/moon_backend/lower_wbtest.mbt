@@ -955,3 +955,19 @@ test "lower: local.get of a value just stored does not redefine it" {
     "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut l_0 : Int = 0\n  let v_1 = 5\n  l_0 = v_1\n  return v_1\n}\n",
   )
 }
+
+///|
+test "lower: non-zero synthetic local init is rejected" {
+  // Verifier を通さず lower を直接呼んでも、非ゼロ init は拒否する（二重防御）。
+  let f = test_func_full(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(-1, @ssa.Const(@ssa.I32(42), test_v(0)))],
+    @ssa.Yield([test_v(0)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_true(lower_error(f).contains("zero literal"))
+}
