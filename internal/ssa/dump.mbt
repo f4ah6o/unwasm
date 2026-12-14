@@ -213,6 +213,13 @@ fn dump_value(id : ValueId) -> String {
 }
 
 ///|
+/// memarg の即値（u32 ビット保持の Int32）を符号なし 10 進で描画する。
+/// wasm テキストと同じ表記で、0xFFFFFFFF は `4294967295` になる。
+fn dump_u32(v : Int32) -> String {
+  (v.to_int64() & 0xFFFFFFFFL).to_string()
+}
+
+///|
 fn dump_values(values : Array[ValueId]) -> String {
   let sb = StringBuilder()
   for i, v in values {
@@ -432,6 +439,22 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
+    }
+    // Phase 7-memory-1: 行追加のみ（design §7.4）。pos は表示せず、memarg は
+    // wasm テキストと同じ `offset=`/`align=`（u32 10進）で描画する。
+    Load(kind, memarg, addr, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.mnemonic()} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Store(kind, memarg, addr, val) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "store \{kind.mnemonic()} value=\{dump_value(val)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
+      )
     }
     BrIf(cond, target, args) => {
       self.indent(depth)

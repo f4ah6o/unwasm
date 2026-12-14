@@ -72,6 +72,128 @@ fn ssa_test_wasm(
 }
 
 ///|
+/// メモリ付きモジュール（Phase 7-memory-1 の A60-A63 用）。`memory_payload` は
+/// memory セクションの完全なペイロード（例 `[1, 0x00, 1]` = 1 page、
+/// `[1, 0x04, 1]` = memory64、`[2, 0x00, 1, 0x00, 1]` = 2 memories）。
+/// `data` は offset 0 の active data segment（空なら 11 セクションを出さない）。
+fn ssa_test_wasm_mem_payload(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  memory_payload : Array[Int32],
+  data : Array[Int32],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, 0]),
+    (5, memory_payload),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  if data.length() > 0 {
+    let data_payload : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B]
+    data_payload.append(ssa_test_uleb(data.length()))
+    data_payload.append(data)
+    sections.push((11, data_payload))
+  }
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// 1 memory（min pages、max なし、32-bit）のモジュール。
+fn ssa_test_wasm_mem(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  min_pages : Int32,
+  data : Array[Int32],
+) -> Bytes {
+  let memory_payload : Array[Int32] = [1, 0x00]
+  memory_payload.append(ssa_test_uleb(min_pages))
+  ssa_test_wasm_mem_payload(
+    params, results, locals_decl, body, memory_payload, data,
+  )
+}
+
+///|
+/// import セクションにメモリだけを持つモジュール（Phase 7-memory-1 の A63）。
+/// `import_payload` は import セクションの完全なペイロード。関数 import は
+/// 無いので、定義関数は func index 0、export "f" = func 0。
+fn ssa_test_wasm_import_mem_func(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  import_payload : Array[Int32],
+  defined_memory : Array[Int32]?,
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (2, import_payload),
+    (3, [1, 0]),
+  ]
+  match defined_memory {
+    Some(payload) => sections.push((5, payload))
+    None => ()
+  }
+  sections.push((7, [1, 1, 0x66, 0, 0]))
+  sections.push((10, code_payload))
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
 fn ssa_test_find(files : Array[GeneratedFile], suffix : String) -> String {
   for f in files {
     if f.path.has_suffix(suffix) {
@@ -2683,20 +2805,30 @@ test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
 }
 
 ///|
-/// A41: SIMD 関数が他の理由（ここでは Phase 4 時点で未対応の `i32.load`）で
-/// 不適格な場合、
-/// 非 strict でも Legacy へフォールバックせず TranspileError にする（plan §0-2）。
+/// A41: SIMD 関数が他の理由（ここでは Phase 7-memory-1 の対象外である
+/// `memory.size`）で不適格な場合、非 strict でも Legacy へフォールバックせず
+/// TranspileError にする（plan §0-2）。Phase 4 では未対応の `i32.load` を
+/// 代表にしていたが、Phase 7-memory-1 で load が適格になったため、今回の
+/// スコープ外の `memory.size` へ差し替える（非 SIMD 関数の `memory.size` は
+/// A63 で従来どおり Legacy フォールバックすることを固定する）。
 test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [
-    0xFD, 0x0C, // v128.const A
-     0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33, 0x44,
-    0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
-     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-     0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（Phase 4 はメモリ未対応）
-     0x1A, // drop
-     0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
-  ])
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0xFD, 0x0C, // v128.const A
+       0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33, 0x44,
+      0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
+       0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+      0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
+       0x3F, 0x00, // memory.size（Phase 7-memory-1 の対象外）
+       0x1A, // drop
+       0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
+    ],
+    1,
+    [],
+  )
   let msg = try {
     let _ = ssa_test_ssa(bytes, false)
     "no error"
@@ -2705,7 +2837,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
   }
   assert_true(msg.contains("SIMD"))
   assert_true(msg.contains("not eligible"))
-  assert_true(msg.contains("i32.load@4"))
+  assert_true(msg.contains("memory.size@3"))
 }
 
 ///|
@@ -4474,5 +4606,629 @@ test "ssa: A49 dead SIMD drop chunk has no @simd import" {
   assert_eq(
     ssa_test_find(named.files, "chunk_000/moon.pkg"),
     "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7-memory-1: 基本 load/store 23 命令（A60-A63）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A60 の body: 14 load をすべて定数アドレス 0 + 固有の offset/align で実行し、
+/// 各結果を drop する。未使用 load も trap し得るため、lower が `let _ =` で
+/// 残すこと（削除しないこと）を golden で固定する。
+fn ssa_test_a60_load_body() -> Array[Int32] {
+  let body : Array[Int32] = []
+  let loads : Array[(Int32, Int32, Int32)] = [
+    (0x28, 2, 0), // i32.load offset=0 align=2
+    (0x2C, 0, 1), // i32.load8_s offset=1 align=0
+    (0x2D, 0, 2), // i32.load8_u offset=2 align=0
+    (0x2E, 1, 3), // i32.load16_s offset=3 align=1
+    (0x2F, 0, 4), // i32.load16_u offset=4 align=0
+    (0x29, 3, 8), // i64.load offset=8 align=3
+    (0x30, 0, 1), // i64.load8_s offset=1 align=0
+    (0x31, 0, 2), // i64.load8_u offset=2 align=0
+    (0x32, 1, 3), // i64.load16_s offset=3 align=1
+    (0x33, 0, 4), // i64.load16_u offset=4 align=0
+    (0x34, 2, 5), // i64.load32_s offset=5 align=2
+    (0x35, 1, 6), // i64.load32_u offset=6 align=1
+    (0x2A, 2, 7), // f32.load offset=7 align=2
+    (0x2B, 3, 16), // f64.load offset=16 align=3
+  ]
+  for e in loads {
+    let (op, align, offset) = e
+    body.append([0x41, 0x00, op, align])
+    body.append(ssa_test_uleb(offset))
+    body.push(0x1A)
+  }
+  body.append([0x41, 0x00])
+  body
+}
+
+///|
+/// A60: load 14 命令の IR/dump/生成コード golden。offset/align/結果型が
+/// dump と生成コードの両方に出ること、sub-width の符号（load8_s と load8_u
+/// 等）が別の Runtime メソッドへ lower されることを固定する。
+test "ssa: A60 load 14 golden (dump, code, types, offset/align)" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a60_load_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(out.stats.ssa_op_counts, [
+    ("drop", 14),
+    ("f32.load", 1),
+    ("f64.load", 1),
+    ("i32.load", 1),
+    ("i64.load", 1),
+    ("i32.const", 15),
+    ("i32.load8_s", 1),
+    ("i32.load8_u", 1),
+    ("i64.load8_s", 1),
+    ("i64.load8_u", 1),
+    ("i32.load16_s", 1),
+    ("i32.load16_u", 1),
+    ("i64.load16_s", 1),
+    ("i64.load16_u", 1),
+    ("i64.load32_s", 1),
+    ("i64.load32_u", 1),
+  ])
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 0 : i32\n" +
+    "  v1 = i32.load offset=0 align=2 addr=v0 : i32\n" +
+    "  op pos=2 drop v1\n" +
+    "  v2 = const 0 : i32\n" +
+    "  v3 = i32.load8_s offset=1 align=0 addr=v2 : i32\n" +
+    "  op pos=5 drop v3\n" +
+    "  v4 = const 0 : i32\n" +
+    "  v5 = i32.load8_u offset=2 align=0 addr=v4 : i32\n" +
+    "  op pos=8 drop v5\n" +
+    "  v6 = const 0 : i32\n" +
+    "  v7 = i32.load16_s offset=3 align=1 addr=v6 : i32\n" +
+    "  op pos=11 drop v7\n" +
+    "  v8 = const 0 : i32\n" +
+    "  v9 = i32.load16_u offset=4 align=0 addr=v8 : i32\n" +
+    "  op pos=14 drop v9\n" +
+    "  v10 = const 0 : i32\n" +
+    "  v11 = i64.load offset=8 align=3 addr=v10 : i64\n" +
+    "  op pos=17 drop v11\n" +
+    "  v12 = const 0 : i32\n" +
+    "  v13 = i64.load8_s offset=1 align=0 addr=v12 : i64\n" +
+    "  op pos=20 drop v13\n" +
+    "  v14 = const 0 : i32\n" +
+    "  v15 = i64.load8_u offset=2 align=0 addr=v14 : i64\n" +
+    "  op pos=23 drop v15\n" +
+    "  v16 = const 0 : i32\n" +
+    "  v17 = i64.load16_s offset=3 align=1 addr=v16 : i64\n" +
+    "  op pos=26 drop v17\n" +
+    "  v18 = const 0 : i32\n" +
+    "  v19 = i64.load16_u offset=4 align=0 addr=v18 : i64\n" +
+    "  op pos=29 drop v19\n" +
+    "  v20 = const 0 : i32\n" +
+    "  v21 = i64.load32_s offset=5 align=2 addr=v20 : i64\n" +
+    "  op pos=32 drop v21\n" +
+    "  v22 = const 0 : i32\n" +
+    "  v23 = i64.load32_u offset=6 align=1 addr=v22 : i64\n" +
+    "  op pos=35 drop v23\n" +
+    "  v24 = const 0 : i32\n" +
+    "  v25 = f32.load offset=7 align=2 addr=v24 : f32\n" +
+    "  op pos=38 drop v25\n" +
+    "  v26 = const 0 : i32\n" +
+    "  v27 = f64.load offset=16 align=3 addr=v26 : f64\n" +
+    "  op pos=41 drop v27\n" +
+    "  v28 = const 0 : i32\n" +
+    "  yield v28\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 0\n" +
+    "  let _ = rt.mem.load_i32(@rt.mem_addr(v_0, 0))\n" +
+    "  let v_2 = 0\n" +
+    "  let _ = rt.mem.load_i8_s(@rt.mem_addr(v_2, 1))\n" +
+    "  let v_4 = 0\n" +
+    "  let _ = rt.mem.load_i8_u(@rt.mem_addr(v_4, 2))\n" +
+    "  let v_6 = 0\n" +
+    "  let _ = rt.mem.load_i16_s(@rt.mem_addr(v_6, 3))\n" +
+    "  let v_8 = 0\n" +
+    "  let _ = rt.mem.load_i16_u(@rt.mem_addr(v_8, 4))\n" +
+    "  let v_10 = 0\n" +
+    "  let _ = rt.mem.load_i64(@rt.mem_addr(v_10, 8))\n" +
+    "  let v_12 = 0\n" +
+    "  let _ = rt.mem.load_i64_8_s(@rt.mem_addr(v_12, 1))\n" +
+    "  let v_14 = 0\n" +
+    "  let _ = rt.mem.load_i64_8_u(@rt.mem_addr(v_14, 2))\n" +
+    "  let v_16 = 0\n" +
+    "  let _ = rt.mem.load_i64_16_s(@rt.mem_addr(v_16, 3))\n" +
+    "  let v_18 = 0\n" +
+    "  let _ = rt.mem.load_i64_16_u(@rt.mem_addr(v_18, 4))\n" +
+    "  let v_20 = 0\n" +
+    "  let _ = rt.mem.load_i64_32_s(@rt.mem_addr(v_20, 5))\n" +
+    "  let v_22 = 0\n" +
+    "  let _ = rt.mem.load_i64_32_u(@rt.mem_addr(v_22, 6))\n" +
+    "  let v_24 = 0\n" +
+    "  let _ = rt.mem.load_f32(@rt.mem_addr(v_24, 7))\n" +
+    "  let v_26 = 0\n" +
+    "  let _ = rt.mem.load_f64(@rt.mem_addr(v_26, 16))\n" +
+    "  let v_28 = 0\n" +
+    "  return v_28\n}\n",
+  )
+}
+
+///|
+/// A61 の body: 9 store をすべて固有の offset/align と値で実行する。
+/// i32.store8/16 と i64.store8/16/32 は sub-width truncate の golden、
+/// f32/f64.store はビット保持した定数の golden を兼ねる。
+fn ssa_test_a61_store_body() -> Array[Int32] {
+  let body : Array[Int32] = []
+  let stores : Array[(Int32, Int32, Array[Int32])] = [
+    // i32.store(16, 1) offset=0 align=2
+    (0x36, 2, [0x41, 16, 0x41, 1]),
+    // i64.store(24, 2) offset=0 align=3
+    (0x37, 3, [0x41, 24, 0x42, 2]),
+    // f32.store(32, 1.0) offset=0 align=2
+    (0x38, 2, [0x41, 32, 0x43, 0, 0, 0x80, 0x3F]),
+    // f64.store(40, 1.0) offset=0 align=3
+    (0x39, 3, [0x41, 40, 0x44, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F]),
+    // i32.store8(48, 427) offset=0 align=0
+    (0x3A, 0, [0x41, 48, 0x41, 0xAB, 0x03]),
+    // i32.store16(50, 0x10345) offset=0 align=1
+    (0x3B, 1, [0x41, 50, 0x41, 0xC5, 0x86, 0x04]),
+    // i64.store8(52, 511) offset=0 align=0
+    (0x3C, 0, [0x41, 52, 0x42, 0xFF, 0x03]),
+    // i64.store16(54, 0x1ABCD) offset=0 align=1
+    (0x3D, 1, [0x41, 54, 0x42, 0xCD, 0xD7, 0x06]),
+    // i64.store32(56, 0x40989ABCDEF) offset=0 align=2
+    (0x3E, 2, [0x41, 56, 0x42, 0xEF, 0xBD, 0xF7, 0xD1, 0x89, 0x08]),
+  ]
+  for e in stores {
+    let (op, align, operands) = e
+    body.append(operands)
+    body.push(op)
+    body.push(align)
+    body.push(0x00)
+  }
+  body.append([0x41, 0x00])
+  body
+}
+
+///|
+/// A61: store 9 命令の生成 golden。sub-width の truncate（i64 は `.to_int()`）、
+/// addr→val の出現順、未使用（結果なし）store が削除されないことを固定する。
+test "ssa: A61 store 9 golden (truncate, order, no elimination)" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a61_store_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_op_counts, [
+    ("f32.const", 1),
+    ("f32.store", 1),
+    ("f64.const", 1),
+    ("f64.store", 1),
+    ("i32.const", 13),
+    ("i32.store", 1),
+    ("i64.const", 4),
+    ("i64.store", 1),
+    ("i32.store8", 1),
+    ("i64.store8", 1),
+    ("i32.store16", 1),
+    ("i64.store16", 1),
+    ("i64.store32", 1),
+  ])
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 16 : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  store i32.store value=v1 addr=v0 offset=0 align=2\n" +
+    "  v2 = const 24 : i32\n" +
+    "  v3 = const 2L : i64\n" +
+    "  store i64.store value=v3 addr=v2 offset=0 align=3\n" +
+    "  v4 = const 32 : i32\n" +
+    "  v5 = f32.const 0x3f800000 : f32\n" +
+    "  store f32.store value=v5 addr=v4 offset=0 align=2\n" +
+    "  v6 = const 40 : i32\n" +
+    "  v7 = f64.const 0x3ff0000000000000 : f64\n" +
+    "  store f64.store value=v7 addr=v6 offset=0 align=3\n" +
+    "  v8 = const 48 : i32\n" +
+    "  v9 = const 427 : i32\n" +
+    "  store i32.store8 value=v9 addr=v8 offset=0 align=0\n" +
+    "  v10 = const 50 : i32\n" +
+    "  v11 = const 66373 : i32\n" +
+    "  store i32.store16 value=v11 addr=v10 offset=0 align=1\n" +
+    "  v12 = const 52 : i32\n" +
+    "  v13 = const 511L : i64\n" +
+    "  store i64.store8 value=v13 addr=v12 offset=0 align=0\n" +
+    "  v14 = const 54 : i32\n" +
+    "  v15 = const 109517L : i64\n" +
+    "  store i64.store16 value=v15 addr=v14 offset=0 align=1\n" +
+    "  v16 = const 56 : i32\n" +
+    "  v17 = const 277465652975L : i64\n" +
+    "  store i64.store32 value=v17 addr=v16 offset=0 align=2\n" +
+    "  v18 = const 0 : i32\n" +
+    "  yield v18\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 16\n" +
+    "  let v_1 = 1\n" +
+    "  rt.mem.store_i32(@rt.mem_addr(v_0, 0), v_1)\n" +
+    "  let v_2 = 24\n" +
+    "  let v_3 = 2L\n" +
+    "  rt.mem.store_i64(@rt.mem_addr(v_2, 0), v_3)\n" +
+    "  let v_4 = 32\n" +
+    "  let v_5 = Float::reinterpret_from_int(1065353216)\n" +
+    "  rt.mem.store_f32(@rt.mem_addr(v_4, 0), v_5)\n" +
+    "  let v_6 = 40\n" +
+    "  let v_7 = (4607182418800017408L).reinterpret_as_double()\n" +
+    "  rt.mem.store_f64(@rt.mem_addr(v_6, 0), v_7)\n" +
+    "  let v_8 = 48\n" +
+    "  let v_9 = 427\n" +
+    "  rt.mem.store_8(@rt.mem_addr(v_8, 0), v_9)\n" +
+    "  let v_10 = 50\n" +
+    "  let v_11 = 66373\n" +
+    "  rt.mem.store_16(@rt.mem_addr(v_10, 0), v_11)\n" +
+    "  let v_12 = 52\n" +
+    "  let v_13 = 511L\n" +
+    "  rt.mem.store_8(@rt.mem_addr(v_12, 0), v_13.to_int())\n" +
+    "  let v_14 = 54\n" +
+    "  let v_15 = 109517L\n" +
+    "  rt.mem.store_16(@rt.mem_addr(v_14, 0), v_15.to_int())\n" +
+    "  let v_16 = 56\n" +
+    "  let v_17 = 277465652975L\n" +
+    "  rt.mem.store_i32(@rt.mem_addr(v_16, 0), v_17.to_int())\n" +
+    "  let v_18 = 0\n" +
+    "  return v_18\n}\n",
+  )
+}
+
+///|
+/// A61: store の評価順（addr → val）。addr 式が trap する除算、val 式が
+/// 定数乗算のとき、生成コードは addr の定義 → val の定義 → store の順に
+/// 並び、addr 側の trap が先に実行されることを固定する。
+test "ssa: A61 store evaluates address before value" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x01, 0x41, 0x00, 0x6D, // addr = 1 / 0（trap）
+       0x41, 0x04, 0x41, 0x02, 0x6C, // val = 4 * 2
+       0x36, 0x02, 0x00, // i32.store offset=0 align=2
+       0x41, 0x00, // return 0
+    ],
+    1,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 1 : i32\n" +
+    "  v1 = const 0 : i32\n" +
+    "  v2 = i32.div_s v0, v1 : i32\n" +
+    "  v3 = const 4 : i32\n" +
+    "  v4 = const 2 : i32\n" +
+    "  v5 = i32.mul v3, v4 : i32\n" +
+    "  store i32.store value=v5 addr=v2 offset=0 align=2\n" +
+    "  v6 = const 0 : i32\n" +
+    "  yield v6\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 1\n" +
+    "  let v_1 = 0\n" +
+    "  let v_2 = @rt.i32_div_s(v_0, v_1)\n" +
+    "  let v_3 = 4\n" +
+    "  let v_4 = 2\n" +
+    "  let v_5 = v_3 * v_4\n" +
+    "  rt.mem.store_i32(@rt.mem_addr(v_2, 0), v_5)\n" +
+    "  let v_6 = 0\n" +
+    "  return v_6\n}\n",
+  )
+}
+
+///|
+/// A62: load → store → load の順序保持。dump の pos は単調で、生成コードも
+/// 同一順。未使用 load（drop）も削除されない。
+test "ssa: A62 load/store/load keeps source order" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0x28, 0x02, 0x00, // load1(0)
+       0x1A, // drop
+       0x41, 0x00, 0x41, 0xE4, 0x00, 0x36, 0x02, 0x00, // store(0, 100)
+       0x41, 0x00, 0x28, 0x02, 0x00, // load2(0)
+       0x1A, // drop
+       0x41, 0x00, // return 0
+    ],
+    1,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 0 : i32\n" +
+    "  v1 = i32.load offset=0 align=2 addr=v0 : i32\n" +
+    "  op pos=2 drop v1\n" +
+    "  v2 = const 0 : i32\n" +
+    "  v3 = const 100 : i32\n" +
+    "  store i32.store value=v3 addr=v2 offset=0 align=2\n" +
+    "  v4 = const 0 : i32\n" +
+    "  v5 = i32.load offset=0 align=2 addr=v4 : i32\n" +
+    "  op pos=8 drop v5\n" +
+    "  v6 = const 0 : i32\n" +
+    "  yield v6\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 0\n" +
+    "  let _ = rt.mem.load_i32(@rt.mem_addr(v_0, 0))\n" +
+    "  let v_2 = 0\n" +
+    "  let v_3 = 100\n" +
+    "  rt.mem.store_i32(@rt.mem_addr(v_2, 0), v_3)\n" +
+    "  let v_4 = 0\n" +
+    "  let _ = rt.mem.load_i32(@rt.mem_addr(v_4, 0))\n" +
+    "  let v_6 = 0\n" +
+    "  return v_6\n}\n",
+  )
+}
+
+///|
+/// A62: 簡約（r01-r05）をすべて有効にしても、メモリ op は DCE/CSE の対象に
+/// ならず、load/store の行と生成コードが変わらないこと。
+test "ssa: A62 simplify rules never remove memory ops" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0x28, 0x02, 0x00, // load1(0)
+       0x1A, // drop
+       0x41, 0x00, 0x41, 0xE4, 0x00, 0x36, 0x02, 0x00, // store(0, 100)
+       0x41, 0x00, 0x28, 0x02, 0x00, // load2(0)
+       0x1A, // drop
+       0x41, 0x00, // return 0
+    ],
+    1,
+    [],
+  )
+  let plain = ssa_test_ssa(bytes, true)
+  let simplified = ssa_test_ssa_rules(
+    bytes,
+    ["r01", "r02", "r03", "r04", "r05"],
+    SsaOn,
+  )
+  assert_eq(simplified.stats.ssa_functions, 1)
+  assert_eq(simplified.stats.ssa_fallback_functions, 0)
+  assert_eq(simplified.ssa_dump, plain.ssa_dump)
+  assert_eq(
+    ssa_test_find(simplified.files, "chunk_000/funcs.mbt"),
+    ssa_test_find(plain.files, "chunk_000/funcs.mbt"),
+  )
+}
+
+///|
+/// A62: 構造化制御（if の両枝 + join 後の store）の中でも load/store の DFS pos
+/// 順が保たれ、Verifier の効果順序検査と region の lower が通ること。
+test "ssa: A62 memory ops inside if branches keep DFS order" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x01, // cond = 1
+       0x04, 0x40, // if (empty)
+       0x41, 0x00, 0x28, 0x02, 0x00, 0x1A, // load(0); drop
+       0x05, // else
+       0x41, 0x04, 0x28, 0x02, 0x00, 0x1A, // load(4); drop
+       0x0B, // end if
+       0x41, 0x00, 0x41, 0x1F, 0x36, 0x02, 0x00, // store(0, 31)
+       0x41, 0x00, 0x28, 0x02, 0x00, // load(0)
+    ],
+    1,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_true(out.ssa_dump.contains("op pos="))
+  assert_true(out.ssa_dump.contains("i32.load offset=0 align=2"))
+  assert_true(out.ssa_dump.contains("i32.load offset=0 align=2 addr="))
+  assert_true(out.ssa_dump.contains("store i32.store value="))
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(code.contains("rt.mem.load_i32"))
+  assert_true(code.contains("rt.mem.store_i32"))
+}
+
+///|
+/// A63: memory64 は SSA 不適格（理由 `memory64`）。非 strict は従来どおり
+/// Legacy へフォールバックし、strict は明示エラーにする。
+test "ssa: A63 memory64 is ineligible with reason memory64" {
+  let bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x28, 0x02, 0x00],
+    [1, 0x04, 1],
+    [],
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
+  assert_eq(out.ssa_dump, "")
+  let msg = try {
+    let _ = ssa_test_ssa(bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("memory64"))
+}
+
+///|
+/// A63: multi-memory は SSA 不適格（理由 `multi-memory`）。2 memory の
+/// モジュールでも load は decode 済みだが、SSA は memory 0 固定のため回す。
+test "ssa: A63 multi-memory is ineligible with reason multi-memory" {
+  let bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x28, 0x02, 0x00],
+    [2, 0x00, 1, 0x00, 1],
+    [],
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
+  let msg = try {
+    let _ = ssa_test_ssa(bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("multi-memory"))
+}
+
+///|
+/// A63: memory セクション無しの load は不正 Wasm。decoder は受理するが SSA は
+/// `memory-absent` で不適格にする（Legacy のゼロページ OOB へは回さない）。
+test "ssa: A63 load without a memory section is ineligible" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 0x00, 0x28, 0x02, 0x00])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory-absent", 1)])
+  let msg = try {
+    let _ = ssa_test_ssa(bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("memory-absent"))
+}
+
+///|
+/// A63: import された memory 0（32-bit）も適格。メモリ数は定義メモリだけでなく
+/// import メモリも数え、import だけのモジュールを `memory-absent` と誤判定しない。
+test "ssa: A63 imported memory 0 is eligible" {
+  let import_payload : Array[Int32] = [
+    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x00, 1,
+  ]
+  let bytes = ssa_test_wasm_import_mem_func(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x28, 0x02, 0x00],
+    import_payload,
+    None,
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_true(out.ssa_dump.contains("i32.load offset=0 align=2"))
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.mem.load_i32"),
+  )
+}
+
+///|
+/// A63: import された memory64 は不適格（`memory64`）。
+test "ssa: A63 imported memory64 is ineligible" {
+  let import_payload : Array[Int32] = [
+    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x04, 1,
+  ]
+  let bytes = ssa_test_wasm_import_mem_func(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x28, 0x02, 0x00],
+    import_payload,
+    None,
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
+}
+
+///|
+/// A63: import メモリ + 定義メモリ = 2 memories は `multi-memory`。
+test "ssa: A63 imported plus defined memory is multi-memory" {
+  let import_payload : Array[Int32] = [
+    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x00, 1,
+  ]
+  let bytes = ssa_test_wasm_import_mem_func(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x28, 0x02, 0x00],
+    import_payload,
+    Some([1, 0x00, 1]),
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
+}
+
+///|
+/// A63: 対象外のメモリ命令（`memory.size`）は従来ゲートのまま。memory 関数が
+/// 他理由で不適格な場合も非 strict は Legacy へフォールバックする（方針不変）。
+test "ssa: A63 memory.size keeps the legacy fallback" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], [0x3F, 0x00], 1, [])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory.size@0", 1)])
+  let msg = try {
+    let _ = ssa_test_ssa(bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("memory.size@0"))
+}
+
+///|
+/// A63: load を含む memory 関数でも、他に `memory.size` があれば関数全体が
+/// 従来どおり Legacy へフォールバックする（memory 関数だからと方針を変えない）。
+test "ssa: A63 memory function with another unsupported op falls back" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0x28, 0x02, 0x00, // i32.load(0)
+       0x1A, // drop
+       0x3F, 0x00, // memory.size（対象外）
+       0x1A, // drop
+       0x41, 0x00, // return 0
+    ],
+    1,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory.size@3", 1)])
+  // 生成物は Legacy 経路（メモリアクセスを含む）で、空ではない。
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
   )
 }

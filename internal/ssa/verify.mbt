@@ -554,6 +554,9 @@ fn collect_defs(
       AllTrue(_, _, out) =>
         record_def(ctx, out, path, op_index, "all_true output")
       AnyTrue(_, out) => record_def(ctx, out, path, op_index, "any_true output")
+      // Phase 7-memory-1: load は出力 1、store は出力なし。
+      Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
+      Store(_, _, _, _) => ()
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
         for v in out {
@@ -1571,6 +1574,57 @@ fn verify_v128_to_i32(
 }
 
 ///|
+/// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
+/// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
+/// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
+/// ここでは IR 内の型整合のみを検査する（may_trap のため pos 順序は
+/// verify_region の効果順序検査が別途固定する）。
+fn verify_load(
+  ctx : VerifyCtx,
+  kind : LoadKind,
+  addr : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.mnemonic()
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  define_value(
+    ctx,
+    out,
+    Some(kind.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what,
+  )
+}
+
+///|
+/// `Store(kind, memarg, addr, val)`: addr は i32、val は kind の値型
+/// （sub-width store も元の i32/i64。truncate は lower が行う）。出力なし。
+fn verify_store(
+  ctx : VerifyCtx,
+  kind : StoreKind,
+  addr : ValueId,
+  val : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.mnemonic()
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    val,
+    Some(kind.value_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " value",
+  )
+}
+
+///|
 fn verify_op(
   ctx : VerifyCtx,
   op : Op,
@@ -1682,6 +1736,10 @@ fn verify_op(
       verify_v128_to_i32(ctx, "all_true", input, out, path, op_index)
     AnyTrue(input, out) =>
       verify_v128_to_i32(ctx, "any_true", input, out, path, op_index)
+    Load(kind, _, addr, out) =>
+      verify_load(ctx, kind, addr, out, path, op_index)
+    Store(kind, _, addr, val) =>
+      verify_store(ctx, kind, addr, val, path, op_index)
     BrIf(cond, target, args) => {
       use_value(
         ctx,

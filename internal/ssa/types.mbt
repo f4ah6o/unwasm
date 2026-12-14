@@ -43,6 +43,160 @@ pub(all) enum ConstLit {
 }
 
 ///|
+/// メモリ即値（Phase 7-memory-1。memory 0 固定。multi-memory/memory64 は対象外）。
+/// 型は `internal/ssa` が持ち、Root が `ast.MemArg` から変換する
+/// （`docs/ssa/memory-effects.md` §1）。
+///
+/// - `align` は wasm テキストの log2 指数（decode の生値）。非アトミックな
+///   load/store では実行時に検査しない（decode/Verifier の妥当性検査のみ）。
+/// - `offset` は **u32 のビットを Int32 で保持**する（decode の `read_u32` の
+///   ビットそのまま。0xFFFFFFFF は -1）。実効アドレスは Legacy と同じく
+///   u32+u32 を u64 で計算する（`@rt.mem_addr`）。
+#derive(Eq, Debug)
+pub(all) struct MemArg {
+  align : Int32
+  offset : Int32
+}
+
+///|
+/// 基本 load の種別（Phase 7-memory-1 の 14 命令。design §4.3）。
+/// 幅・符号・結果型は variant 名で表し、`width`/`result_type` が唯一の情報源。
+#derive(Eq, Debug)
+pub(all) enum LoadKind {
+  I32Load
+  I64Load
+  F32Load
+  F64Load
+  I32Load8S
+  I32Load8U
+  I32Load16S
+  I32Load16U
+  I64Load8S
+  I64Load8U
+  I64Load16S
+  I64Load16U
+  I64Load32S
+  I64Load32U
+}
+
+///|
+/// アクセス幅（バイト数）。境界検査・lower の checked wrapper 選択・
+/// memarg の妥当性検査に使う。
+pub fn LoadKind::width(self : LoadKind) -> Int32 {
+  match self {
+    I32Load => 4
+    I64Load => 8
+    F32Load => 4
+    F64Load => 8
+    I32Load8S | I32Load8U => 1
+    I32Load16S | I32Load16U => 2
+    I64Load8S | I64Load8U => 1
+    I64Load16S | I64Load16U => 2
+    I64Load32S | I64Load32U => 4
+  }
+}
+
+///|
+/// load の結果型（Wasm の値型）。i32.load8_s/u 等の sub-width は I32、
+/// i64.load8_s/u 等は I64。
+pub fn LoadKind::result_type(self : LoadKind) -> SType {
+  match self {
+    I32Load | I32Load8S | I32Load8U | I32Load16S | I32Load16U => I32
+    I64Load
+    | I64Load8S
+    | I64Load8U
+    | I64Load16S
+    | I64Load16U
+    | I64Load32S
+    | I64Load32U => I64
+    F32Load => F32
+    F64Load => F64
+  }
+}
+
+///|
+/// load の wasm mnemonic（dump・統計キー・lower のデバッグ表記）。
+pub fn LoadKind::mnemonic(self : LoadKind) -> String {
+  match self {
+    I32Load => "i32.load"
+    I64Load => "i64.load"
+    F32Load => "f32.load"
+    F64Load => "f64.load"
+    I32Load8S => "i32.load8_s"
+    I32Load8U => "i32.load8_u"
+    I32Load16S => "i32.load16_s"
+    I32Load16U => "i32.load16_u"
+    I64Load8S => "i64.load8_s"
+    I64Load8U => "i64.load8_u"
+    I64Load16S => "i64.load16_s"
+    I64Load16U => "i64.load16_u"
+    I64Load32S => "i64.load32_s"
+    I64Load32U => "i64.load32_u"
+  }
+}
+
+///|
+/// 基本 store の種別（Phase 7-memory-1 の 9 命令。design §4.3）。
+/// sub-width（store8/16/32）は書き込み幅だけを変え、値型は元の i32/i64 のまま。
+#derive(Eq, Debug)
+pub(all) enum StoreKind {
+  I32Store
+  I64Store
+  F32Store
+  F64Store
+  I32Store8
+  I32Store16
+  I64Store8
+  I64Store16
+  I64Store32
+}
+
+///|
+/// 書き込み幅（バイト数）。sub-width store は値を truncate して書く
+/// （lower は Legacy と同じ checked wrapper を使う）。
+pub fn StoreKind::width(self : StoreKind) -> Int32 {
+  match self {
+    I32Store => 4
+    I64Store => 8
+    F32Store => 4
+    F64Store => 8
+    I32Store8 => 1
+    I32Store16 => 2
+    I64Store8 => 1
+    I64Store16 => 2
+    I64Store32 => 4
+  }
+}
+
+///|
+/// store がスタックから消費する値の型（Wasm の値型）。sub-width store も
+/// 元の幅の型を取る（i32.store8/16 は I32、i64.store8/16/32 は I64）。
+pub fn StoreKind::value_type(self : StoreKind) -> SType {
+  match self {
+    I32Store | I32Store8 | I32Store16 => I32
+    I64Store | I64Store8 | I64Store16 | I64Store32 => I64
+    F32Store => F32
+    F64Store => F64
+  }
+}
+
+///|
+/// store の wasm mnemonic（dump・統計キー・lower のデバッグ表記）。
+pub fn StoreKind::mnemonic(self : StoreKind) -> String {
+  match self {
+    I32Store => "i32.store"
+    I64Store => "i64.store"
+    F32Store => "f32.store"
+    F64Store => "f64.store"
+    I32Store8 => "i32.store8"
+    I32Store16 => "i32.store16"
+    I64Store8 => "i64.store8"
+    I64Store16 => "i64.store16"
+    I64Store32 => "i64.store32"
+  }
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -515,6 +669,12 @@ pub(all) enum OpKind {
   AllTrue(V128LaneKind, ValueId, ValueId)
   // any_true: v128 -> 出力 1（i32）。
   AnyTrue(ValueId, ValueId)
+  // Phase 7-memory-1: memory 0 の基本 load/store。load は kind, memarg,
+  // addr -> 出力 1、store は kind, memarg, addr, val -> 出力なし。
+  // 効果は全種 may_trap（境界検査）で、load は reads_memory、store は
+  // writes_memory（memory-effects.md §1）。
+  Load(LoadKind, MemArg, ValueId, ValueId)
+  Store(StoreKind, MemArg, ValueId, ValueId)
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -695,6 +855,12 @@ fn op_effect(kind : OpKind) -> Effect {
       }
     // 状態更新は元命令順に固定する（movable ではない）。
     LocalSet(_, _) | LocalTee(_, _, _) => { ..pure, writes_local: true, }
+    // Phase 7-memory-1: メモリ op は全て may_trap（u32 境界検査で trap し得る）。
+    // load は読み取りのみ、store は書き込みのみ。メモリには NaN/±0 の自由度が
+    // ないため nan は false。may_trap/read/write により movable ではなく、
+    // 既存の DFS pos 狭義単調検査で元命令順に固定される（design §4.5/§6.2）。
+    Load(_, _, _, _) => { ..pure, may_trap: true, reads_memory: true, }
+    Store(_, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
     // 構造化制御は control エフェクトを持つ（design §6.2 改訂）。
     // 構成順の検査なので、内部領域の演算はこの演算の後（DFS）に続く。
     Block(_, _, _) | Loop(_, _, _) | If(_, _, _, _, _) | BrIf(_, _, _) =>

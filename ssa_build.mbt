@@ -15,6 +15,16 @@
 /// `type:f32` / `type:f64` ゲートは撤廃）。float のメモリ load/store は
 /// Phase 7、SIMD の float lane は S5 のため対象外。
 ///
+/// Phase 7-memory-1 は **memory 0 の基本 load/store 23 命令**
+/// （load 14 + store 9）をホワイトリストへ加える。IR は
+/// `Load(LoadKind, MemArg, addr, out)` / `Store(StoreKind, MemArg, addr, val)`
+/// で、lower は Legacy と同じ checked wrapper（`rt.mem.load_*` / `store_*`）を
+/// `@rt.mem_addr(addr, offset)` 経由で呼ぶ（`*_unchecked` は Phase 9/10 まで
+/// 使わない）。memory 0 固定で、multi-memory / memory64 / memory 無しの
+/// モジュールは SSA 不適格（理由キー `multi-memory` / `memory64` /
+/// `memory-absent`）。`memory.size/grow`・bulk memory・table/call/global は
+/// Phase 7 後続のため従来ゲートのまま Legacy へ回す。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -203,6 +213,55 @@ fn ssa_lane_kind(shape : LaneShape) -> @ssa.V128LaneKind {
 }
 
 ///|
+/// Wasm AST の `MemArg` を SSI の `MemArg` へ写す唯一の変換点（Phase 7）。
+/// `offset` は u32 のビットを Int32 で保持し、`align` は decode の生値
+/// （log2 指数）をそのまま渡す（実行時効果なし。`docs/ssa/memory-effects.md` §1）。
+fn ssa_memarg(ma : MemArg) -> @ssa.MemArg {
+  { align: ma.align, offset: ma.offset, }
+}
+
+///|
+/// Phase 7-memory-1 の load 14 命令を SSI の `LoadKind` へ写す。対象外は None。
+/// 幅・符号・結果型は `LoadKind` 側が唯一の情報源で、ここでは命令の対応だけを持つ。
+fn ssa_load_kind(instr : Instr) -> (@ssa.LoadKind, @ssa.MemArg)? {
+  match instr {
+    I32Load(ma) => Some((@ssa.I32Load, ssa_memarg(ma)))
+    I64Load(ma) => Some((@ssa.I64Load, ssa_memarg(ma)))
+    F32Load(ma) => Some((@ssa.F32Load, ssa_memarg(ma)))
+    F64Load(ma) => Some((@ssa.F64Load, ssa_memarg(ma)))
+    I32Load8S(ma) => Some((@ssa.I32Load8S, ssa_memarg(ma)))
+    I32Load8U(ma) => Some((@ssa.I32Load8U, ssa_memarg(ma)))
+    I32Load16S(ma) => Some((@ssa.I32Load16S, ssa_memarg(ma)))
+    I32Load16U(ma) => Some((@ssa.I32Load16U, ssa_memarg(ma)))
+    I64Load8S(ma) => Some((@ssa.I64Load8S, ssa_memarg(ma)))
+    I64Load8U(ma) => Some((@ssa.I64Load8U, ssa_memarg(ma)))
+    I64Load16S(ma) => Some((@ssa.I64Load16S, ssa_memarg(ma)))
+    I64Load16U(ma) => Some((@ssa.I64Load16U, ssa_memarg(ma)))
+    I64Load32S(ma) => Some((@ssa.I64Load32S, ssa_memarg(ma)))
+    I64Load32U(ma) => Some((@ssa.I64Load32U, ssa_memarg(ma)))
+    _ => None
+  }
+}
+
+///|
+/// Phase 7-memory-1 の store 9 命令を SSI の `StoreKind` へ写す。対象外は None。
+/// sub-width（store8/16/32）は書き込み幅だけを変え、値型は元の i32/i64 のまま。
+fn ssa_store_kind(instr : Instr) -> (@ssa.StoreKind, @ssa.MemArg)? {
+  match instr {
+    I32Store(ma) => Some((@ssa.I32Store, ssa_memarg(ma)))
+    I64Store(ma) => Some((@ssa.I64Store, ssa_memarg(ma)))
+    F32Store(ma) => Some((@ssa.F32Store, ssa_memarg(ma)))
+    F64Store(ma) => Some((@ssa.F64Store, ssa_memarg(ma)))
+    I32Store8(ma) => Some((@ssa.I32Store8, ssa_memarg(ma)))
+    I32Store16(ma) => Some((@ssa.I32Store16, ssa_memarg(ma)))
+    I64Store8(ma) => Some((@ssa.I64Store8, ssa_memarg(ma)))
+    I64Store16(ma) => Some((@ssa.I64Store16, ssa_memarg(ma)))
+    I64Store32(ma) => Some((@ssa.I64Store32, ssa_memarg(ma)))
+    _ => None
+  }
+}
+
+///|
 fn ssa_type(vt : ValType) -> @ssa.SType {
   match vt {
     I32 => @ssa.SType::I32
@@ -229,17 +288,23 @@ fn ssa_stype_name(t : @ssa.SType) -> String {
 }
 
 ///|
-/// Phase 4 の leaf 演算（二項・単項・比較）。`BinOp`/`UnOp`/`CmpOp` への
-/// 写像を 1 か所に集約し、適格性ホワイトリストと構築時の配線がずれない
-/// ようにする（どちらもこの関数を使う）。
+/// Phase 4/6 の leaf 演算（二項・単項・比較）と Phase 7-memory-1 の基本
+/// load/store。`BinOp`/`UnOp`/`CmpOp`/`LoadKind`/`StoreKind` への写像を
+/// 1 か所に集約し、適格性ホワイトリストと構築時の配線がずれないようにする
+/// （どちらもこの関数を使う）。
 priv enum SsaLeaf {
   Bin(@ssa.BinOp)
   Un(@ssa.UnOp)
   Cmp(@ssa.CmpOp)
+  /// Phase 7-memory-1: 基本 load/store。memory 0 の適格性は呼び出し側
+  /// （`ssa_instr_reason`）が確認してから Builder へ渡す。
+  Load(@ssa.LoadKind, @ssa.MemArg)
+  Store(@ssa.StoreKind, @ssa.MemArg)
 }
 
 ///|
-/// Phase 4/6 の leaf 演算を SSI の演算へ写す。対象外は None。
+/// Phase 4/6 の leaf 演算と Phase 7-memory-1 の基本 load/store を SSI の
+/// 演算へ写す。対象外は None。
 /// Phase 6 はスカラー float の二項 14・単項 36（算術 14 + 変換 22）・比較 12 を
 /// 加える。float の変換・trunc・reinterpret はすべて `UnOp`（`Builder::un`）。
 fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
@@ -384,6 +449,39 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I64GeU => Some(Cmp(@ssa.I64GeU))
     // SIMD S1（0xFD）: v128 のビット XOR。
     V128Xor => Some(Bin(@ssa.V128Xor))
+    // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
+    // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
+    I32Load(_)
+    | I64Load(_)
+    | F32Load(_)
+    | F64Load(_)
+    | I32Load8S(_)
+    | I32Load8U(_)
+    | I32Load16S(_)
+    | I32Load16U(_)
+    | I64Load8S(_)
+    | I64Load8U(_)
+    | I64Load16S(_)
+    | I64Load16U(_)
+    | I64Load32S(_)
+    | I64Load32U(_) =>
+      match ssa_load_kind(instr) {
+        Some((kind, ma)) => Some(Load(kind, ma))
+        None => None
+      }
+    I32Store(_)
+    | I64Store(_)
+    | F32Store(_)
+    | F64Store(_)
+    | I32Store8(_)
+    | I32Store16(_)
+    | I64Store8(_)
+    | I64Store16(_)
+    | I64Store32(_) =>
+      match ssa_store_kind(instr) {
+        Some((kind, ma)) => Some(Store(kind, ma))
+        None => None
+      }
     _ => None
   }
 }
@@ -396,6 +494,10 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
 /// （型は Builder がオペランドから解決して検査する）。
 /// 構造命令（`Block`/`Loop`/`If`/`Br`/`BrIf`/`BrTable`）は適格性走査の
 /// 到達性判定と一緒に扱うため、この関数には含めない。
+///
+/// Phase 7-memory-1 の load/store は `SsaLeaf` に載るためここでは true に
+/// なるが、memory 0 などのモジュール条件は `ssa_instr_reason` が先に判定する
+/// （この関数を直接 load/store に使うと memory ゲートを飛ばすので注意）。
 fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
   let local_ok = fn(idx : Int32) { idx >= 0 && idx < num_locals }
   match instr {
@@ -418,6 +520,67 @@ fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
       match SsaLeaf::of(instr) {
         Some(_) => true
         None => false
+      }
+  }
+}
+
+///|
+/// Phase 7-memory-1 のモジュール条件（memory 0 の 32-bit のみ）。
+/// 不適格なら理由キーを返す。理由キーは命令 index を付けないモジュール
+/// レベルの性質なので、`multi-memory` / `memory64` / `memory-absent` を
+/// そのまま統計・strict エラーに出す。
+///
+/// メモリ数は **定義メモリ + import メモリ** で数える（import メモリも
+/// Legacy と同じく `rt.mem` として生成される）。import だけのモジュールを
+/// `memory-absent` と誤判定しない。
+fn ssa_memory_gate(m : WasmModule) -> String? {
+  let mut count = m.memories.length()
+  for imp in m.imports {
+    match imp.desc {
+      Memory(_) => count += 1
+      _ => ()
+    }
+  }
+  if count > 1 {
+    return Some("multi-memory")
+  }
+  for imp in m.imports {
+    match imp.desc {
+      Memory(lim) => if lim.is_memory64 { return Some("memory64") }
+      _ => ()
+    }
+  }
+  for mem in m.memories {
+    if mem.is_memory64 {
+      return Some("memory64")
+    }
+  }
+  if count == 0 {
+    // Wasm としては不正（memory 無しの load/store）だが、decoder は受理する。
+    // Legacy のゼロページ OOB に合わせず、SSA では明確に不適格にする（O7）。
+    return Some("memory-absent")
+  }
+  None
+}
+
+///|
+/// 適格性走査 1 命令分の不適格理由。適格なら None。
+/// - load/store: `multi-memory` / `memory64` / `memory-absent`
+/// - その他: `<wasm mnemonic>@<instr_index>`
+fn ssa_instr_reason(
+  m : WasmModule,
+  instr : Instr,
+  num_locals : Int32,
+  idx : Int32,
+) -> String? {
+  match SsaLeaf::of(instr) {
+    Some(Load(_, _)) | Some(Store(_, _)) => ssa_memory_gate(m)
+    Some(_) => None
+    None =>
+      if ssa_instruction_supported(instr, num_locals) {
+        None
+      } else {
+        Some(instr_mnemonic(instr) + "@" + idx.to_string())
       }
   }
 }
@@ -864,8 +1027,9 @@ fn SsaScan::scan_instrs(
       Unreachable => reachable = false
       Return => reachable = false
       _ =>
-        if !ssa_instruction_supported(instr, num_locals) {
-          self.set_reason(instr_mnemonic(instr) + "@" + idx.to_string())
+        match ssa_instr_reason(m, instr, num_locals, idx) {
+          Some(key) => self.set_reason(key)
+          None => ()
         }
     }
   }
@@ -953,7 +1117,9 @@ fn SsaScan::scan_if(
 /// S2 では v128 を引数・戻り値・宣言 local に使える（lower/Verifier は
 /// internal 側の S2 実装が担う）。多値結果（2 個以上）の拒否は維持する。
 /// 理由キーは `"type:<name>"` / `"multi-value-result"` /
-/// `"<mnemonic>@<instr_index>"`。
+/// `"<mnemonic>@<instr_index>"` / `"multi-memory"` / `"memory64"` /
+/// `"memory-absent"`。load/store は memory 0 の 32-bit のみ適格で、
+/// multi-memory・memory64・memory 無しは命令 index を付けない理由キーにする。
 /// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
 fn ssa_eligibility_reason(
   m : WasmModule,
@@ -1053,6 +1219,18 @@ fn ssa_emit_leaf(
     }
     Some(Cmp(op)) => {
       b.cmp(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // Phase 7-memory-1: load の out は Builder が push する（root では捨ててよい）。
+    Some(Load(kind, ma)) => {
+      let _ = b.load(kind, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // store は addr→val の順でスタックを消費する（Builder が val を先に pop）。
+    Some(Store(kind, ma)) => {
+      b.store(kind, ma)
       stats.record_op(instr_mnemonic(instr))
       true
     }
