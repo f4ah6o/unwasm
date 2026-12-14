@@ -2,7 +2,7 @@
 ## Proving optimization guards
 
 Run `moon prove` from the module root with Z3 on PATH (Ubuntu: `sudo apt install z3`).
-Linux CI requires a successful run with at least one proved goal. Z3 is only
+Linux CI requires a successful run with at least 12 proved goals (ratchet). Z3 is only
 needed for proofs, not for normal builds, tests, or generated programs.
 
 `internal/div_guard` checks the shared i32/i64 signed division guard: success
@@ -18,7 +18,7 @@ truth table used by R03 (Complement). These are **value-level models**: they
 do not prove that the generated code matches the model, that operands are
 evaluated exactly once, that trap/evaluation order is preserved, that the
 range facts (`umax`, `known_zero`, ...) are sound, or that the pass wiring is
-correct. The production code is not allowed to import `internal/lemmas`.
+correct. The production code does not import `internal/lemmas` (checked by review; no import rule enforces this today).
 `moon prove` cannot produce counterexamples: a false theorem ends in a
 timeout/unknown failure, so "no counterexample" also depends on differential
 tests.

@@ -61,7 +61,8 @@ jobs:
           echo "$result"
           # Ratchet: require at least 12 proved goals (div_guard 1 + lemmas 11).
           # Increase this threshold when new proofs are added; never lower it.
-          goals=$(grep -oE '[0-9]+ goals? proved' <<< "$result" | grep -oE '^[0-9]+' | awk '{s+=$1} END {print s+0}')
+          # Use the final summary line only ("N goals proved"); package lines would double count.
+          goals=$(grep -oE '[0-9]+ goals? proved' <<< "$result" | tail -1 | grep -oE '^[0-9]+')
           if [ "${goals:-0}" -lt 12 ]; then
             echo "error: expected at least 12 proved goals, got ${goals:-0}"
             exit 1
