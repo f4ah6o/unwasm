@@ -714,6 +714,15 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   検証: e2e E49（153 cases / 1549 cells / self-check 586）、wbtest A66-A68。これで S3 の 22 命令が完了。
 - O1（4GiB 超未対応）は Phase 7 のまま。
 
+### 12.10 S4 前確認（v128 の構造化制御値）
+
+- `ssa_region_type_ok` に `V128` を追加し、block/loop/if の **パラメータ・結果型**に v128 を許可した
+  （S2 の lower は型付き結果 slot `rs_*_N : V128` を実装済み。Phase 6 で f32/f64 は許可済み）。
+- `type:v128` ゲートは撤廃。ref 型のゲートは不変。
+- 検証: wbtest A69（block 結果 + br 0、if then/else）、A70（loop param/result + br_if backedge）、
+  e2e E50（v128 を block/if/loop で運搬し extract_lane で値比較、Node engine 一致）。
+- 既知の型ゲートはこれで解消。S4 本実装（整数演算・shuffle/swizzle/bitselect）の前提が整った。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
