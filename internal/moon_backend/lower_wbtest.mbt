@@ -3551,3 +3551,344 @@ test "lower phase 6: unused pure float ops are DCE'd" {
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Double) -> Unit {\n  return\n}\n",
   )
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7-memory-1: 基本 load/store の lower
+// ---------------------------------------------------------------------------
+
+///|
+/// テスト補助: メモリ即値。`offset` は u32 ビット保持、`align` は log2 指数。
+fn memarg(align : Int32, offset : Int32) -> @ssa.MemArg {
+  { align, offset, }
+}
+
+///|
+/// テスト補助: 単一 load 関数（param = addr : i32）。
+fn mem_load_func(kind : @ssa.LoadKind, ma : @ssa.MemArg) -> @ssa.Func {
+  test_func(
+    [@ssa.I32],
+    [kind.result_type()],
+    [@ssa.I32, kind.result_type()],
+    [test_op(1, @ssa.Load(kind, ma, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+}
+
+///|
+/// テスト補助: 単一 store 関数（params = addr : i32, value : kind の値型）。
+fn mem_store_func(kind : @ssa.StoreKind, ma : @ssa.MemArg) -> @ssa.Func {
+  let val_ty = kind.value_type()
+  test_func(
+    [@ssa.I32, val_ty],
+    [],
+    [@ssa.I32, val_ty],
+    [test_op(1, @ssa.Store(kind, ma, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+}
+
+///|
+/// Phase 7-memory-1: load 14 命令の lower golden。生成形は Legacy
+/// `emit_mem_load` と同一の checked wrapper（`*_unchecked` は使わない）で、
+/// `rt.mem.load_*(@rt.mem_addr(addr, offset))`。正規化点は Legacy の
+/// `@rt.` 修飾と、offset 0 でも `mem_addr` を残すことの 2 つだけ。
+test "lower phase7-memory-1: load 14 golden" {
+  let cases : Array[(@ssa.LoadKind, String, String)] = [
+    (@ssa.I32Load, "load_i32", "Int"),
+    (@ssa.I64Load, "load_i64", "Int64"),
+    (@ssa.F32Load, "load_f32", "Float"),
+    (@ssa.F64Load, "load_f64", "Double"),
+    (@ssa.I32Load8S, "load_i8_s", "Int"),
+    (@ssa.I32Load8U, "load_i8_u", "Int"),
+    (@ssa.I32Load16S, "load_i16_s", "Int"),
+    (@ssa.I32Load16U, "load_i16_u", "Int"),
+    (@ssa.I64Load8S, "load_i64_8_s", "Int64"),
+    (@ssa.I64Load8U, "load_i64_8_u", "Int64"),
+    (@ssa.I64Load16S, "load_i64_16_s", "Int64"),
+    (@ssa.I64Load16U, "load_i64_16_u", "Int64"),
+    (@ssa.I64Load32S, "load_i64_32_s", "Int64"),
+    (@ssa.I64Load32U, "load_i64_32_u", "Int64"),
+  ]
+  for entry in cases {
+    let (kind, rt_name, ty) = entry
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> " +
+      ty +
+      " {\n  let v_1 = rt.mem." +
+      rt_name +
+      "(@rt.mem_addr(p_0, 4))\n  return v_1\n}\n"
+    assert_eq(lower_printed(mem_load_func(kind, memarg(2, 4))), expected)
+  }
+}
+
+///|
+/// Phase 7-memory-1: store 9 命令の lower golden。i64 の sub-width store は
+/// Legacy `emit_mem_store` と同じ `.to_int()`（下位 32bit truncate）を付け、
+/// フル幅は付けない。値は addr の後（Wasm スタック順）。
+test "lower phase7-memory-1: store 9 golden with sub-width truncation" {
+  let cases : Array[(@ssa.StoreKind, String, String, String)] = [
+    (@ssa.I32Store, "store_i32", "Int", ""),
+    (@ssa.I64Store, "store_i64", "Int64", ""),
+    (@ssa.F32Store, "store_f32", "Float", ""),
+    (@ssa.F64Store, "store_f64", "Double", ""),
+    (@ssa.I32Store8, "store_8", "Int", ""),
+    (@ssa.I32Store16, "store_16", "Int", ""),
+    (@ssa.I64Store8, "store_8", "Int64", ".to_int()"),
+    (@ssa.I64Store16, "store_16", "Int64", ".to_int()"),
+    (@ssa.I64Store32, "store_i32", "Int64", ".to_int()"),
+  ]
+  for entry in cases {
+    let (kind, rt_name, ty, suffix) = entry
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : " +
+      ty +
+      ") -> Unit {\n  rt.mem." +
+      rt_name +
+      "(@rt.mem_addr(p_0, 8), p_1" +
+      suffix +
+      ")\n  return\n}\n"
+    assert_eq(lower_printed(mem_store_func(kind, memarg(2, 8))), expected)
+  }
+}
+
+///|
+/// Phase 7-memory-1: offset は u32 ビット保持の Int32 をそのまま描画する。
+/// offset 0 でも `mem_addr` を残し、align は実行時効果が無いため描画しない。
+test "lower phase7-memory-1: offset/align pass-through" {
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.I32Load, memarg(0, 0))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = rt.mem.load_i32(@rt.mem_addr(p_0, 0))\n  return v_1\n}\n",
+  )
+  // 0xFFFFFFFF（u32）は Int32 -1 のビットとして渡す。
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.I64Load32U, memarg(2, -1))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int64 {\n  let v_1 = rt.mem.load_i64_32_u(@rt.mem_addr(p_0, -1))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_store_func(@ssa.I32Store16, memarg(1, 65535))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit {\n  rt.mem.store_16(@rt.mem_addr(p_0, 65535), p_1)\n  return\n}\n",
+  )
+  // align が違っても生成形は同一（decode 時の妥当性検査のみ）。
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.F32Load, memarg(0, 12))),
+    lower_printed(mem_load_func(@ssa.F32Load, memarg(2, 12))),
+  )
+}
+
+///|
+/// Phase 7-memory-1: load は may_trap のため、結果が未使用でも文を残す
+/// （DCE 対象外）。addr は無条件に実体化される。
+test "lower phase7-memory-1: unused load is kept for its trap" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Load(@ssa.I32Load, memarg(2, 0), test_v(0), test_v(1))),
+      test_op(2, @ssa.Const(@ssa.I32(7), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _ = rt.mem.load_i32(@rt.mem_addr(p_0, 0))\n  let v_2 = 7\n  return v_2\n}\n",
+  )
+  // drop で捨てても load 文は残る。
+  let dropped = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(1, @ssa.Load(@ssa.I64Load, memarg(2, 16), test_v(0), test_v(1))),
+      test_op(2, @ssa.Drop(test_v(1))),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(dropped),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n  let _ = rt.mem.load_i64(@rt.mem_addr(p_0, 16))\n  return\n}\n",
+  )
+}
+
+///|
+/// Phase 7-memory-1: store は may_trap のため、出力も利用者も無くても削除
+/// しない（DCE 対象外）。addr と val は無条件に実体化される。
+test "lower phase7-memory-1: unused store is kept for its trap" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(1, @ssa.Store(@ssa.I32Store, memarg(2, 8), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit {\n  rt.mem.store_i32(@rt.mem_addr(p_0, 8), p_1)\n  return\n}\n",
+  )
+  // 値が複合式（div: may_trap ではないが未使用結果）でも addr が先。
+  let const_val = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(1, @ssa.Store(@ssa.I32Store, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(const_val),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit {\n  rt.mem.store_i32(@rt.mem_addr(p_0, 0), p_1)\n  return\n}\n",
+  )
+}
+
+///|
+/// Phase 7-memory-1: load/store の順序は ops 配列（= 構築順・pos 順）のまま。
+/// store の生成式はアドレスが値より先に現れ、MoonBit は引数を左から評価する
+/// ため、addr の trap が val より先に起きる（Wasm スタック順）。
+test "lower phase7-memory-1: op order and address-before-value" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Load(@ssa.I32Load, memarg(2, 0), test_v(0), test_v(2))),
+      test_op(2, @ssa.Store(@ssa.I32Store, memarg(2, 4), test_v(0), test_v(2))),
+      test_op(3, @ssa.Load(@ssa.I32Load, memarg(2, 8), test_v(1), test_v(3))),
+      test_op(4, @ssa.Store(@ssa.I32Store, memarg(2, 12), test_v(1), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = rt.mem.load_i32(@rt.mem_addr(p_0, 0))\n  rt.mem.store_i32(@rt.mem_addr(p_0, 4), v_2)\n  let v_3 = rt.mem.load_i32(@rt.mem_addr(p_1, 8))\n  rt.mem.store_i32(@rt.mem_addr(p_1, 12), v_3)\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// Phase 7-memory-1: 入れ子領域（block）内の load/store も再帰的に lower
+/// される。ラベル未使用の block はインライン展開され、store 文がそのまま出る。
+test "lower phase7-memory-1: load/store inside a nested region" {
+  let child = phase3_region(
+    None,
+    [],
+    [],
+    [],
+    0,
+    0,
+    [test_op(1, @ssa.Store(@ssa.I32Store, memarg(2, 4), test_v(0), test_v(1)))],
+    @ssa.Yield([]),
+  )
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.Block([], child, []))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit {\n  rt.mem.store_i32(@rt.mem_addr(p_0, 4), p_1)\n  return\n}\n",
+  )
+}
+
+///|
+/// Phase 7-memory-1: 型エラー（LowerError）。addr は i32、load 出力は
+/// kind の結果型、store の値は kind の値型（sub-width も元の i32/i64）。
+test "lower phase7-memory-1 rejects: load address is not i32" {
+  let f = test_func(
+    [@ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I32],
+    [test_op(1, @ssa.Load(@ssa.I32Load, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(f),
+    "i32.load address v_0 has type i64, expected i32 (in f_0)",
+  )
+}
+
+///|
+test "lower phase7-memory-1 rejects: load output type mismatch" {
+  let f32_out = test_func(
+    [@ssa.I32],
+    [@ssa.F32],
+    [@ssa.I32, @ssa.F32],
+    [test_op(1, @ssa.Load(@ssa.I32Load, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(f32_out),
+    "i32.load output v_1 has type f32, expected i32 (in f_0)",
+  )
+  let i64_out = test_func(
+    [@ssa.I32],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I64],
+    [test_op(1, @ssa.Load(@ssa.F32Load, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(i64_out),
+    "f32.load output v_1 has type i64, expected f32 (in f_0)",
+  )
+}
+
+///|
+test "lower phase7-memory-1 rejects: store value type mismatch" {
+  // i32.store に i64 値。
+  let f = test_func(
+    [@ssa.I32, @ssa.I64],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [test_op(1, @ssa.Store(@ssa.I32Store, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(f),
+    "i32.store value v_1 has type i64, expected i32 (in f_0)",
+  )
+  // i64.store32 の値は sub-width でも元の i64（i32 は不正）。
+  let sub = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.Store(@ssa.I64Store32, memarg(2, 0), test_v(0), test_v(1)),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(sub),
+    "i64.store32 value v_1 has type i32, expected i64 (in f_0)",
+  )
+}
+
+///|
+test "lower phase7-memory-1 rejects: store address type mismatch" {
+  let f = test_func(
+    [@ssa.F32, @ssa.I32],
+    [],
+    [@ssa.F32, @ssa.I32],
+    [test_op(1, @ssa.Store(@ssa.I32Store, memarg(2, 0), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(f),
+    "i32.store address v_0 has type f32, expected i32 (in f_0)",
+  )
+}
+
+///|
+test "lower phase7-memory-1 rejects: value id out of range" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(1, @ssa.Load(@ssa.I32Load, memarg(2, 0), test_v(0), test_v(5)))],
+    @ssa.Return([test_v(5)]),
+  )
+  assert_eq(
+    lower_error(f),
+    "i32.load output in f_0: value v_5 is out of range (values=1)",
+  )
+}

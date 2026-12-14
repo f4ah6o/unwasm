@@ -100,6 +100,8 @@ pub(all) enum MExpr {
   SimdBitmask(MLaneKind, MExpr)
   SimdAllTrue(MLaneKind, MExpr)
   SimdAnyTrue(MExpr)
+  MemLoad(MMemLoadKind, MMemArg, MExpr)
+  MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
 }
 
 pub(all) struct MFunc {
@@ -134,6 +136,40 @@ pub(all) enum MLit {
   MF32Bits(Int32)
   MF64Bits(Int64)
   V128Bits(Int64, Int64)
+}
+
+pub(all) struct MMemArg {
+  align : Int32
+  offset : Int32
+}
+
+pub(all) enum MMemLoadKind {
+  I32
+  I64
+  F32
+  F64
+  I32S8
+  I32U8
+  I32S16
+  I32U16
+  I64S8
+  I64U8
+  I64S16
+  I64U16
+  I64S32
+  I64U32
+}
+
+pub(all) enum MMemStoreKind {
+  I32
+  I64
+  F32
+  F64
+  I32_8
+  I32_16
+  I64_8
+  I64_16
+  I64_32
 }
 
 pub(all) enum MStmt {

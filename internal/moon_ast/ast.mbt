@@ -266,6 +266,67 @@ pub(all) enum MLaneExtractKind {
 }
 
 ///|
+/// メモリアクセスの即値（Phase 7-memory-1）。
+///
+/// - `offset` は wasm の u32 オフセットの**ビット**を `Int32` で保持する
+///   （0xFFFFFFFF は `-1`）。Printer は Legacy `emitter_func.mbt` の
+///   `@rt.mem_addr(base, offset)` と同じく符号付き `Int` の十進リテラルと
+///   して描画し、`mem_addr` 側が `reinterpret_as_uint()` で u32 へ戻す。
+/// - `align` は decode 時の妥当性検査専用で実行時効果を持たない
+///   （非アトミックの非アラインは trap しない）。Printer は描画しない。
+///   AST には lower の情報落ちを避けるため保持する。
+pub(all) struct MMemArg {
+  align : Int32
+  offset : Int32
+}
+
+///|
+/// 基本 load 14 命令の形状（Phase 7-memory-1）。結果型と sub-width の
+/// 符号拡張を variant 名で持つ（メソッド名の文字列合成はしない）。
+///
+/// - `I32` / `I64` / `F32` / `F64`: フル幅 load。結果は `Int` / `Int64` /
+///   `Float` / `Double`。
+/// - `I32S8` 等: `i32.load8_s` / `i32.load16_u` 等。結果は `Int`。
+/// - `I64S8` 等: `i64.load8_s` / `i64.load32_u` 等。結果は `Int64`。
+pub(all) enum MMemLoadKind {
+  I32
+  I64
+  F32
+  F64
+  I32S8
+  I32U8
+  I32S16
+  I32U16
+  I64S8
+  I64U8
+  I64S16
+  I64U16
+  I64S32
+  I64U32
+}
+
+///|
+/// 基本 store 9 命令の形状（Phase 7-memory-1）。値の型と書き込み幅を
+/// variant 名で持つ。
+///
+/// - `I32` / `I64` / `F32` / `F64`: フル幅 store。
+/// - `I32_8` / `I32_16`: `i32.store8` / `i32.store16`。値は `Int`。
+/// - `I64_8` / `I64_16` / `I64_32`: `i64.store8` / `i64.store16` /
+///   `i64.store32`。値は `Int64` で、Printer が Legacy と同じ
+///   `.to_int()`（下位 32bit の truncate）を付ける。
+pub(all) enum MMemStoreKind {
+  I32
+  I64
+  F32
+  F64
+  I32_8
+  I32_16
+  I64_8
+  I64_16
+  I64_32
+}
+
+///|
 /// 式。演算は構造化ノードのみで表現する（`Raw(String)` 等の文字列式は禁止）。
 ///
 /// - Phase 1: `Lit` / `Var` / `Bin` / `Abort`。
@@ -280,6 +341,11 @@ pub(all) enum MLaneExtractKind {
 /// - SIMD S1/S2: `SimdExtract` / `SimdReplace` / `SimdSplat` / `SimdBitmask` /
 ///   `SimdAllTrue` / `SimdAnyTrue`。形状は `MLaneKind` / `MLaneExtractKind`、
 ///   lane 即値は `Int32` で保持し、`@simd.*` 呼び出しとして描画する。
+/// - Phase 7-memory-1: `MemLoad` / `MemStore`。アドレス式と即値 `MMemArg` を
+///   構造で保持し、`rt.mem.*(@rt.mem_addr(addr, offset))` として描画する
+///   （`mem` は関数引数 `rt : @rt.Runtime` のフィールド、`mem_addr` は
+///   `@rt` パッケージの自由関数。Legacy `emit_mem_load` と同じ形）。
+///   store はアドレス → 値の順（Wasm のスタック順）に引数を並べる。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
@@ -317,6 +383,13 @@ pub(all) enum MExpr {
   SimdAllTrue(MLaneKind, MExpr)
   // v128.any_true: いずれかのビットが非ゼロ。結果は Bool（all_true と同じ）。
   SimdAnyTrue(MExpr)
+  // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
+  // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
+  MemLoad(MMemLoadKind, MMemArg, MExpr)
+  // Phase 7-memory-1: 基本 store。形状・即値・アドレス式・値式を保持し、
+  // `rt.mem.store_*(@rt.mem_addr(addr, offset), val)` として描画する
+  // （アドレス → 値の順。sub-width の i64 は Legacy と同じ `.to_int()`）。
+  MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
 }
 
 ///|
@@ -968,6 +1041,71 @@ fn simd_splat_str(kind : MLaneKind, value : MExpr) -> String {
 }
 
 ///|
+/// 基本 load の Runtime メソッド名（Phase 7-memory-1）。Legacy
+/// `emitter_func.mbt` の `emit_mem_load` に渡す checked method 名と一致させる
+/// （`*_unchecked` は Phase 9/10 まで使わない）。
+fn mem_load_method(kind : MMemLoadKind) -> String {
+  match kind {
+    I32 => "load_i32"
+    I64 => "load_i64"
+    F32 => "load_f32"
+    F64 => "load_f64"
+    I32S8 => "load_i8_s"
+    I32U8 => "load_i8_u"
+    I32S16 => "load_i16_s"
+    I32U16 => "load_i16_u"
+    I64S8 => "load_i64_8_s"
+    I64U8 => "load_i64_8_u"
+    I64S16 => "load_i64_16_s"
+    I64U16 => "load_i64_16_u"
+    I64S32 => "load_i64_32_s"
+    I64U32 => "load_i64_32_u"
+  }
+}
+
+///|
+/// 基本 store の Runtime メソッド名（Phase 7-memory-1）。Legacy
+/// `emitter_func.mbt` の `emit_mem_store` に渡す checked method 名と一致させる。
+fn mem_store_method(kind : MMemStoreKind) -> String {
+  match kind {
+    I32 => "store_i32"
+    I64 => "store_i64"
+    F32 => "store_f32"
+    F64 => "store_f64"
+    I32_8 => "store_8"
+    I32_16 => "store_16"
+    I64_8 => "store_8"
+    I64_16 => "store_16"
+    I64_32 => "store_i32"
+  }
+}
+
+///|
+/// `@rt.mem_addr(<addr>, <offset>)` の描画（Phase 7-memory-1）。SSA lower は
+/// offset 0 でも `mem_addr` を残す（Legacy `emit_addr_opt` は offset 0 で
+/// 省略するが、意味は同じで、実効アドレスの u64 計算と 0x7FFFFFF0 上限の
+/// 検査を常に通すため）。`offset` は u32 ビットを保持した `Int32` を
+/// 符号付き `Int` リテラルとして出す（Legacy と同じ）。
+fn mem_addr_str(memarg : MMemArg, addr : MExpr) -> String {
+  "@rt.mem_addr(" +
+  expr_str(addr, 0, false) +
+  ", " +
+  memarg.offset.to_string() +
+  ")"
+}
+
+///|
+/// store の値式の描画。i64 の sub-width store（`i64.store8/16/32`）は
+/// Legacy と同じく `.to_int()` で下位 32bit へ truncate する。
+fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
+  let s = expr_str(value, 0, false)
+  match kind {
+    I64_8 | I64_16 | I64_32 => s + ".to_int()"
+    _ => s
+  }
+}
+
+///|
 /// 子式の描画。必要最小限の括弧だけを付ける（契約 §7.3）。
 ///
 /// 規則:
@@ -1140,6 +1278,23 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       ")"
     SimdAnyTrue(value) =>
       "@simd.v128_any_true(" + expr_str(value, 0, false) + ")"
+    // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
+    // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
+    // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。
+    // addr は `mem_addr` の第 1 引数、offset は u32 ビットの Int リテラル。
+    MemLoad(kind, memarg, addr) =>
+      "rt.mem." + mem_load_method(kind) + "(" + mem_addr_str(memarg, addr) + ")"
+    // Phase 7-memory-1: 基本 store。引数はアドレス → 値の順に並べる
+    // （Wasm のスタック順。MoonBit は関数引数を左から評価するため、
+    // アドレス側の trap が値側より先に起きる）。
+    MemStore(kind, memarg, addr, value) =>
+      "rt.mem." +
+      mem_store_method(kind) +
+      "(" +
+      mem_addr_str(memarg, addr) +
+      ", " +
+      mem_store_value_str(kind, value) +
+      ")"
   }
 }
 

@@ -37,6 +37,19 @@
 ///   既存の `@rt.b2i(...)` 経路で i32 化する。lane 範囲外は LowerError。
 /// - v128 global は S2 対象外（SSA IR に global op が無い。Phase 7 で扱う）。
 ///
+/// Phase 7-memory-1 の範囲（memory 0 の基本 load/store 23 命令）:
+/// - IR の `Load` / `Store` を `@moon_ast.MemLoad` / `@moon_ast.MemStore` へ
+///   1 対 1 で写す。生成形は Legacy `emitter_func.mbt` の
+///   `emit_mem_load` / `emit_mem_store` と同じ checked wrapper
+///   （`rt.mem.load_i32` / `store_8` 等。`*_unchecked` は Phase 9/10 まで
+///   使わない）。`MemArg.offset` は u32 ビット保持の `Int32` のまま渡す。
+/// - load/store は全て `may_trap`（実効アドレス計算と幅込み境界検査）なので、
+///   結果が未使用でも文を残す（DCE 対象外）。store は値も無条件に実体化する。
+/// - 評価順は ops 配列（= 構築順・pos 順）のままで、store の生成式は
+///   アドレス → 値の順（Wasm のスタック順。MoonBit は引数を左から評価する）。
+/// - addr は i32、load の出力は kind の結果型、store の値は kind の値型
+///   （sub-width も元の i32/i64）を検証し、不正は LowerError。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -584,6 +597,56 @@ fn lower_extract_kind(kind : @ssa.V128LaneKind) -> @moon_ast.MLaneExtractKind {
     I32x4 => @moon_ast.I32x4
     I64x2 => @moon_ast.I64x2
   }
+}
+
+///|
+/// Phase 7-memory-1: `@ssa.LoadKind` → `@moon_ast.MMemLoadKind` の 1 対 1 写像。
+/// 幅・符号・結果型の情報源は `internal/ssa` の `LoadKind` 側に置き、lower で
+/// 再実装しない（`result_type()` / `width()` は validate_op が使う）。
+fn lower_load_kind(kind : @ssa.LoadKind) -> @moon_ast.MMemLoadKind {
+  match kind {
+    I32Load => @moon_ast.I32
+    I64Load => @moon_ast.I64
+    F32Load => @moon_ast.F32
+    F64Load => @moon_ast.F64
+    I32Load8S => @moon_ast.I32S8
+    I32Load8U => @moon_ast.I32U8
+    I32Load16S => @moon_ast.I32S16
+    I32Load16U => @moon_ast.I32U16
+    I64Load8S => @moon_ast.I64S8
+    I64Load8U => @moon_ast.I64U8
+    I64Load16S => @moon_ast.I64S16
+    I64Load16U => @moon_ast.I64U16
+    I64Load32S => @moon_ast.I64S32
+    I64Load32U => @moon_ast.I64U32
+  }
+}
+
+///|
+/// Phase 7-memory-1: `@ssa.StoreKind` → `@moon_ast.MMemStoreKind` の 1 対 1
+/// 写像。sub-width store の値型 truncate は Printer が Legacy と同じ
+/// `.to_int()` を付ける（i64.store8/16/32）。
+fn lower_store_kind(kind : @ssa.StoreKind) -> @moon_ast.MMemStoreKind {
+  match kind {
+    I32Store => @moon_ast.I32
+    I64Store => @moon_ast.I64
+    F32Store => @moon_ast.F32
+    F64Store => @moon_ast.F64
+    I32Store8 => @moon_ast.I32_8
+    I32Store16 => @moon_ast.I32_16
+    I64Store8 => @moon_ast.I64_8
+    I64Store16 => @moon_ast.I64_16
+    I64Store32 => @moon_ast.I64_32
+  }
+}
+
+///|
+/// Phase 7-memory-1: `@ssa.MemArg` → `@moon_ast.MMemArg`。`offset` は u32
+/// ビット保持の `Int32` のまま渡し、Printer が Legacy と同じ符号付き
+/// `Int` リテラルへ描画する。`align` は実行時効果を持たない（AST には
+/// lower の情報落ちを避けるため保持する）。
+fn lower_memarg(memarg : @ssa.MemArg) -> @moon_ast.MMemArg {
+  { align: memarg.align, offset: memarg.offset, }
 }
 
 ///|

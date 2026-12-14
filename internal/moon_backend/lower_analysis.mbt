@@ -594,6 +594,29 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, I32, "v128.any_true output")
       let _ = lower_type(ctx.fname, "v128.any_true output", I32)
     }
+    // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
+    // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
+    // （`result_type()`）で、lower は再実装しない。
+    @ssa.Load(kind, _, addr, out) => {
+      let name = kind.mnemonic()
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let out_ty = kind.result_type()
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", out_ty)
+    }
+    // Phase 7-memory-1: 基本 store。addr は i32、val は kind の値型
+    // （sub-width store も元の i32/i64。truncate は Printer が行う）。
+    @ssa.Store(kind, _, addr, val) => {
+      let name = kind.mnemonic()
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "\{name} value in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let val_ty = kind.value_type()
+      check_value_type(ctx.fname, ctx.f, val, val_ty, "\{name} value")
+      let _ = lower_type(ctx.fname, "\{name} value", val_ty)
+    }
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
       check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
@@ -1005,6 +1028,15 @@ fn analyze_op(
       if ctx.needed[out.index] {
         ctx.mark_needed(input, "v128.any_true input")
       }
+    // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
+    // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で
+    // 常に文を出すため、addr と val の両方を無条件に実体化する
+    // （評価順は addr → val。lower_op は ops 配列順のまま）。
+    @ssa.Load(_, _, addr, _) => ctx.mark_needed(addr, "load address")
+    @ssa.Store(_, _, addr, val) => {
+      ctx.mark_needed(addr, "store address")
+      ctx.mark_needed(val, "store value")
+    }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")
       analyze_branch_args(ctx, target, args, stack)

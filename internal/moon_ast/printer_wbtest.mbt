@@ -1275,3 +1275,239 @@ test "printer: float function golden" {
     "///|\npub fn f_1(rt : @rt.Runtime, p_0 : Double, p_1 : Int) -> Int {\n  let v_2 = @rt.b2i(p_0 < p_1.to_double())\n  let v_3 = @rt.i32_trunc_f64_s(Float::from_double(p_0).to_double())\n  let v_4 = (v_3 * Float::reinterpret_from_int(0))\n  return v_2\n}\n",
   )
 }
+
+///|
+/// Phase 7-memory-1: メモリアクセスの即値テスト補助。`align` は log2 指数、
+/// `offset` は u32 ビット保持。
+fn memarg(align : Int32, offset : Int32) -> MMemArg {
+  { align, offset, }
+}
+
+///|
+/// Phase 7-memory-1: 基本 load 14 命令の golden。メソッド名・括弧・
+/// `@rt.mem_addr(addr, offset)` の形を Legacy `emit_mem_load` と一致させる。
+test "printer: phase7-memory-1 load 14 forms" {
+  let addr : MExpr = Var("v_0")
+  let ma = memarg(2, 4)
+  assert_eq(
+    render_expr(MemLoad(I32, ma, addr)),
+    "  rt.mem.load_i32(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64, ma, addr)),
+    "  rt.mem.load_i64(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(F32, ma, addr)),
+    "  rt.mem.load_f32(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(F64, ma, addr)),
+    "  rt.mem.load_f64(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32S8, ma, addr)),
+    "  rt.mem.load_i8_s(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32U8, ma, addr)),
+    "  rt.mem.load_i8_u(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32S16, ma, addr)),
+    "  rt.mem.load_i16_s(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32U16, ma, addr)),
+    "  rt.mem.load_i16_u(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64S8, ma, addr)),
+    "  rt.mem.load_i64_8_s(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64U8, ma, addr)),
+    "  rt.mem.load_i64_8_u(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64S16, ma, addr)),
+    "  rt.mem.load_i64_16_s(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64U16, ma, addr)),
+    "  rt.mem.load_i64_16_u(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64S32, ma, addr)),
+    "  rt.mem.load_i64_32_s(@rt.mem_addr(v_0, 4))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64U32, ma, addr)),
+    "  rt.mem.load_i64_32_u(@rt.mem_addr(v_0, 4))",
+  )
+}
+
+///|
+/// Phase 7-memory-1: 基本 store 9 命令の golden。i64 の sub-width store は
+/// Legacy `emit_mem_store` と同じ `.to_int()`（下位 32bit truncate）を付ける。
+/// アドレスは常に値より先に描画する（評価順は MoonBit の左→右）。
+test "printer: phase7-memory-1 store 9 forms and sub-width truncation" {
+  let addr : MExpr = Var("v_0")
+  let value : MExpr = Var("v_1")
+  let ma = memarg(2, 8)
+  assert_eq(
+    render_expr(MemStore(I32, ma, addr, value)),
+    "  rt.mem.store_i32(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  assert_eq(
+    render_expr(MemStore(I64, ma, addr, value)),
+    "  rt.mem.store_i64(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  assert_eq(
+    render_expr(MemStore(F32, ma, addr, value)),
+    "  rt.mem.store_f32(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  assert_eq(
+    render_expr(MemStore(F64, ma, addr, value)),
+    "  rt.mem.store_f64(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  // i32.store8/16 は値が Int のため truncate を付けない。
+  assert_eq(
+    render_expr(MemStore(I32_8, ma, addr, value)),
+    "  rt.mem.store_8(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  assert_eq(
+    render_expr(MemStore(I32_16, ma, addr, value)),
+    "  rt.mem.store_16(@rt.mem_addr(v_0, 8), v_1)",
+  )
+  // i64.store8/16/32 は Int64 → Int の下位 32bit truncate。
+  assert_eq(
+    render_expr(MemStore(I64_8, ma, addr, value)),
+    "  rt.mem.store_8(@rt.mem_addr(v_0, 8), v_1.to_int())",
+  )
+  assert_eq(
+    render_expr(MemStore(I64_16, ma, addr, value)),
+    "  rt.mem.store_16(@rt.mem_addr(v_0, 8), v_1.to_int())",
+  )
+  assert_eq(
+    render_expr(MemStore(I64_32, ma, addr, value)),
+    "  rt.mem.store_i32(@rt.mem_addr(v_0, 8), v_1.to_int())",
+  )
+}
+
+///|
+/// Phase 7-memory-1: offset の描画。offset は u32 ビットを保持した Int32 を
+/// Legacy と同じ符号付き十進で出す（0xFFFFFFFF は -1）。offset 0 でも
+/// `@rt.mem_addr` を残す（Legacy の `emit_addr_opt` は省略するが意味は同じ）。
+test "printer: phase7-memory-1 offset rendering keeps mem_addr" {
+  let addr : MExpr = Var("v_0")
+  assert_eq(
+    render_expr(MemLoad(I32, memarg(2, 0), addr)),
+    "  rt.mem.load_i32(@rt.mem_addr(v_0, 0))",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32, memarg(2, 65535), addr)),
+    "  rt.mem.load_i32(@rt.mem_addr(v_0, 65535))",
+  )
+  // 0x7FFFFFFF（Int の最大値）はそのまま。
+  assert_eq(
+    render_expr(MemLoad(I32, memarg(2, 2147483647), addr)),
+    "  rt.mem.load_i32(@rt.mem_addr(v_0, 2147483647))",
+  )
+  // 0xFFFFFFFF は u32 ビット保持の Int32 -1 として描画する。
+  assert_eq(
+    render_expr(MemLoad(I32, memarg(2, -1), addr)),
+    "  rt.mem.load_i32(@rt.mem_addr(v_0, -1))",
+  )
+  assert_eq(
+    render_expr(MemStore(I32, memarg(2, -1), addr, Var("v_1"))),
+    "  rt.mem.store_i32(@rt.mem_addr(v_0, -1), v_1)",
+  )
+  // offset 0x80000000 は u32 ビット保持の Int32 最小値。
+  assert_eq(
+    render_expr(MemLoad(I64U32, memarg(2, -2147483648), addr)),
+    "  rt.mem.load_i64_32_u(@rt.mem_addr(v_0, -2147483648))",
+  )
+}
+
+///|
+/// Phase 7-memory-1: align は実行時効果を持たないため Printer は描画しない。
+/// 同じ offset なら align が変わっても出力は同一。
+test "printer: phase7-memory-1 align is not rendered" {
+  let addr : MExpr = Var("v_0")
+  let expected = "  rt.mem.load_i64(@rt.mem_addr(v_0, 12))"
+  assert_eq(render_expr(MemLoad(I64, memarg(0, 12), addr)), expected)
+  assert_eq(render_expr(MemLoad(I64, memarg(1, 12), addr)), expected)
+  assert_eq(render_expr(MemLoad(I64, memarg(3, 12), addr)), expected)
+  let se = "  rt.mem.store_16(@rt.mem_addr(v_0, 12), v_1)"
+  assert_eq(render_expr(MemStore(I32_16, memarg(1, 12), addr, Var("v_1"))), se)
+  assert_eq(render_expr(MemStore(I32_16, memarg(2, 12), addr, Var("v_1"))), se)
+  // offset 0 でも mem_addr を残し、align を文字列に混ぜない。
+  let s = render_expr(MemStore(I32, memarg(0, 0), addr, Var("v_1")))
+  assert_eq(s, "  rt.mem.store_i32(@rt.mem_addr(v_0, 0), v_1)")
+  assert_eq(s.contains("align"), false)
+}
+
+///|
+/// Phase 7-memory-1: store の式はアドレスが値より先に現れる（Wasm の
+/// スタック順。MoonBit の関数引数は左→右評価）。複合アドレス式も
+/// `mem_addr` の第 1 引数として括弧なしで埋め込まれる。
+test "printer: phase7-memory-1 store evaluates address before value" {
+  let addr : MExpr = Bin(Add, Var("p_0"), Var("p_1"))
+  assert_eq(
+    render_expr(MemStore(I64_32, memarg(3, 16), addr, Var("p_2"))),
+    "  rt.mem.store_i32(@rt.mem_addr(p_0 + p_1, 16), p_2.to_int())",
+  )
+  // 値が別 load でも、文字列上も評価上も addr が先。
+  let nested_load : MExpr = MemLoad(I32, memarg(2, 4), Var("p_3"))
+  assert_eq(
+    render_expr(MemStore(I32, memarg(2, 8), addr, nested_load)),
+    "  rt.mem.store_i32(@rt.mem_addr(p_0 + p_1, 8), rt.mem.load_i32(@rt.mem_addr(p_3, 4)))",
+  )
+  // load のアドレス式も mem_addr の第 1 引数として描画する。
+  assert_eq(
+    render_expr(MemLoad(F64, memarg(3, 24), Bin(Mul, Var("p_0"), Var("p_1")))),
+    "  rt.mem.load_f64(@rt.mem_addr(p_0 * p_1, 24))",
+  )
+}
+
+///|
+/// Phase 7-memory-1: 未使用 load（`let _ = ...`）と式文 store の描画。
+/// load は may_trap のため lower は結果未使用でも文を残す。
+test "printer: phase7-memory-1 unused load and store statements" {
+  assert_eq(
+    render_stmt(Let("_", MemLoad(I32, memarg(2, 0), Var("p_0")))),
+    "  let _ = rt.mem.load_i32(@rt.mem_addr(p_0, 0))",
+  )
+  assert_eq(
+    render_stmt(Expr(MemStore(I32, memarg(2, 4), Var("p_0"), Lit(MI32(7))))),
+    "  rt.mem.store_i32(@rt.mem_addr(p_0, 4), 7)",
+  )
+  // load の結果を算術で使う（原子的な式として最小括弧）。
+  assert_eq(
+    render_expr(Bin(Add, MemLoad(I32, memarg(2, 0), Var("p_0")), Lit(MI32(1)))),
+    "  rt.mem.load_i32(@rt.mem_addr(p_0, 0)) + 1",
+  )
+}
+
+///|
+/// Phase 7-memory-1: load/store を含む関数全体の golden。store は文、
+/// load は let 束縛として描画され、評価順と生成形が固定される。
+test "printer: phase7-memory-1 function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: mem"],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int64)],
+    result: Int,
+    body: [
+      Let("v_2", MemLoad(I32, memarg(2, 8), Var("p_0"))),
+      Expr(MemStore(I64, memarg(3, 16), Var("p_0"), Var("p_1"))),
+      Expr(MemStore(I32_8, memarg(0, 0), Var("p_0"), Var("v_2"))),
+      Return(Some(Var("v_2"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> Int {\n  let v_2 = rt.mem.load_i32(@rt.mem_addr(p_0, 8))\n  rt.mem.store_i64(@rt.mem_addr(p_0, 16), p_1)\n  rt.mem.store_8(@rt.mem_addr(p_0, 0), v_2)\n  return v_2\n}\n",
+  )
+}
