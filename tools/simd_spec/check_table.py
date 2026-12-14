@@ -46,6 +46,15 @@ STATUS_COLUMNS = ["decode", "verify", "ssa", "scalar", "native"]
 
 
 S1_EXPECTED_MNEMONICS = {"v128.const", "v128.xor", "i32x4.extract_lane"}
+S2_EXPECTED_MNEMONICS = S1_EXPECTED_MNEMONICS | {
+    "i8x16.splat", "i16x8.splat", "i32x4.splat", "i64x2.splat",
+    "i8x16.extract_lane_s", "i8x16.extract_lane_u", "i16x8.extract_lane_s", "i16x8.extract_lane_u",
+    "i32x4.extract_lane", "i64x2.extract_lane",
+    "i8x16.replace_lane", "i16x8.replace_lane", "i32x4.replace_lane", "i64x2.replace_lane",
+    "i8x16.bitmask", "i16x8.bitmask", "i32x4.bitmask", "i64x2.bitmask",
+    "v128.any_true", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
+}
+S2_EXPECTED = {m: {"decode": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "verify": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "ssa": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "scalar": "未実装", "native": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")} for m in S2_EXPECTED_MNEMONICS}
 S1_EXPECTED = {m: {"decode": "S1", "verify": "S1", "ssa": "S1", "scalar": "未実装", "native": "S1"} for m in S1_EXPECTED_MNEMONICS}
 
 def fail(msg: str) -> None:
@@ -119,13 +128,16 @@ def main() -> int:
             two_byte += 1
 
         for col in STATUS_COLUMNS:
-            s1 = S1_EXPECTED.get(r['mnemonic'])
-            expected = s1[col] if s1 else "未実装"
+            s2 = S2_EXPECTED.get(r['mnemonic'])
+            expected = s2[col] if s2 else "未実装"
             if r[col] != expected:
                 fail(f"{r['mnemonic']}: {col} must be {expected}, got {r[col]}")
         if r["mnemonic"] in S1_EXPECTED_MNEMONICS:
             if "E41" not in r["test_id"]:
                 fail(f"{r['mnemonic']}: S1 test_id must reference E41, got {r['test_id']}")
+        elif r["mnemonic"] in S2_EXPECTED_MNEMONICS:
+            if "E43" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S2 test_id must reference E43, got {r['test_id']}")
         elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:
@@ -237,8 +249,8 @@ def main() -> int:
     print(f"  unused subopcode holes  : {len(HOLES)}")
     print(f"  LEB128 1-byte / 2-byte  : {one_byte} / {two_byte}")
     print(f"  memory-effect commands  : {memory_ops}")
-    impl = sum(1 for r in rows if r["mnemonic"] in S1_EXPECTED_MNEMONICS)
-    print(f"  status columns          : {impl} implemented (S1) / {len(rows) - impl} 未実装")
+    impl = sum(1 for r in rows if r["mnemonic"] in S2_EXPECTED_MNEMONICS)
+    print(f"  status columns          : {impl} implemented (S1/S2) / {len(rows) - impl} 未実装")
     print(f"  spec tests              : {len(manifest)} files, "
           f"{sum(int(m['assert_return']) for m in manifest)} assert_return / "
           f"{sum(int(m['assert_trap']) for m in manifest)} assert_trap")

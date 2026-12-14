@@ -653,6 +653,18 @@ pub fn transpile_with_ssa(
 - 送り: R01 clz/ctz（新規定数合成が必要）、R03 単発 `xor(x,-1)`（not op 不在）、R04 非ゼロ定数シフト
   （Phase 9 の定数/代数簡約）、値 ID compaction（独立パス）。
 
+### 12.5 Phase S2（v128 の受け渡しと整数 lane 操作・SIMD トラック）
+
+- v128 を関数の**引数・戻り値・local（可変含む）・select** で受け渡せる。v128 global は Phase 7
+  （global の SSA 移行）まで両モードで明示 `TranspileError`。Legacy は v128 型を使う到達関数も拒否する。
+- 整数 lane 23 命令（splat 4 / extract 6 / replace 4 / bitmask 4 / any_true 1 / all_true 4）を decode → SSA →
+  `@simd.*` lower。lane 即値は 1 バイトで範囲外は decode エラー。
+- Instr の S1 `I32x4ExtractLane(lane)` は `V128ExtractLane(shape, lane)` に統一（decode 0x1B は shape=I32x4）。
+  このため S1 の decode テスト 1 件・「v128 local 未対応」テスト 1 件・B12 の Legacy フォールバック期待を
+  S2 仕様へ更新した（他は加算のみ）。
+- 検証: e2e E42（v128 引数→local→xor→戻り、runner が v128 を構築）と E43（23 命令のチェックサム）を
+  Node engine と比較。wbtest A42-A47。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
