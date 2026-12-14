@@ -102,6 +102,21 @@ test "phase7 memory builder: all 14 loads type-check and verify" {
       I32Load16S | I32Load16U | I64Load16S | I64Load16U => 2
       // v128.load は S3a のテスト（simd_wbtest.mbt）が担当する。
       V128Load => abort("phase7 load #\{i}: unexpected v128.load fixture")
+      // S3b の widen/splat/zero load 12 種は simd_wbtest.mbt の S3b テストが
+      // 担当する（このテストの 14 種リストには含めない）。
+      V128Load8x8S
+      | V128Load8x8U
+      | V128Load16x4S
+      | V128Load16x4U
+      | V128Load32x2S
+      | V128Load32x2U
+      | V128Load8Splat
+      | V128Load16Splat
+      | V128Load32Splat
+      | V128Load64Splat
+      | V128Load32Zero
+      | V128Load64Zero =>
+        abort("phase7 load #\{i}: unexpected S3b v128 load fixture")
     }
     assert_eq(kind.width(), expected_width)
     // i32.load 系は I32、i64.load 系は I64（f32/f64 はその型）。
@@ -118,6 +133,19 @@ test "phase7 memory builder: all 14 loads type-check and verify" {
       F32Load => assert_eq(result_ty, F32)
       F64Load => assert_eq(result_ty, F64)
       V128Load => abort("phase7 load #\{i}: unexpected v128.load fixture")
+      V128Load8x8S
+      | V128Load8x8U
+      | V128Load16x4S
+      | V128Load16x4U
+      | V128Load32x2S
+      | V128Load32x2U
+      | V128Load8Splat
+      | V128Load16Splat
+      | V128Load32Splat
+      | V128Load64Splat
+      | V128Load32Zero
+      | V128Load64Zero =>
+        abort("phase7 load #\{i}: unexpected S3b v128 load fixture")
     }
     expect_verify_ok(f, "phase7-load-\{i}")
   }

@@ -27,6 +27,15 @@
 /// OOB store の「1 バイトも書かない」は E47 と同じ Node の trap 後メモリ読みと
 /// 生成コードの `check_v128` 検査順（16B 幅）の静的検査で確認する。
 ///
+/// SIMD S3b の E49 は残り 20 命令（拡張 load 6・splat 4・zero 2・lane load/store 8）
+/// を同じ経路で検証する。拡張 load はすべて 8B 読みで、符号拡張/ゼロ拡張の
+/// lane 値、splat の全 lane 複製、zero の上位ゼロ、lane 命令の指定 lane のみ
+/// 更新（他 lane・前後バイト不変）と lane 範囲境界、幅ごと（1/2/4/8B）の
+/// 最終有効位置成功と 1B 超過 OOB、未使用 lane store の trap 保持、addr→vec の
+/// 評価順、lane store→load の順序を engine オラクルと比較する。生成コードが
+/// `check_bytes(..., width)` を正しい幅で経由すること、rt の `check_bytes` が
+/// 幅込み境界式（`byte_len - width`）で書き込みを持たないことも静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -283,6 +292,83 @@ fn e2e_expected_ops(id : String) -> Array[String] {
     "E48-order-addr-before-val" => ["i32.div_s", "v128.load", "v128.store"]
     "E48-load-store-order" => ["v128.load", "v128.store", "i32x4.extract_lane"]
     "E48-partial-store-unchanged" => ["v128.store", "v128.const"]
+    // E49: SIMD S3b の 20 命令。各ケースで実行される命令を固定する。
+    "E49-extend" =>
+      [
+        "v128.load8x8_s", "v128.load8x8_u", "v128.load16x4_s", "v128.load16x4_u",
+        "v128.load32x2_s", "v128.load32x2_u", "i16x8.extract_lane_u", "i32x4.extract_lane",
+        "i64x2.extract_lane", "i64.extend_i32_u",
+      ]
+    "E49-splat" =>
+      [
+        "v128.load8_splat", "v128.load16_splat", "v128.load32_splat", "v128.load64_splat",
+        "i8x16.extract_lane_u", "i16x8.extract_lane_u", "i32x4.extract_lane", "i64x2.extract_lane",
+      ]
+    "E49-zero" =>
+      [
+        "v128.load32_zero", "v128.load64_zero", "i32x4.extract_lane", "i64x2.extract_lane",
+      ]
+    "E49-lane-load" =>
+      [
+        "v128.load8_lane", "v128.load16_lane", "v128.load32_lane", "v128.load64_lane",
+        "v128.const", "i8x16.extract_lane_u", "i16x8.extract_lane_u", "i32x4.extract_lane",
+        "i64x2.extract_lane",
+      ]
+    "E49-lane-store" =>
+      [
+        "v128.store8_lane", "v128.store16_lane", "v128.store32_lane", "v128.store64_lane",
+        "v128.load", "v128.const", "i32x4.extract_lane",
+      ]
+    "E49-last-valid-1" =>
+      ["v128.load8_splat", "i8x16.extract_lane_u", "i64.extend_i32_u"]
+    "E49-oob-1" => ["v128.load8_splat", "i32x4.extract_lane"]
+    "E49-last-valid-2" => ["v128.load16_splat", "i16x8.extract_lane_u"]
+    "E49-oob-2" => ["v128.load16_splat", "i32x4.extract_lane"]
+    "E49-last-valid-4" =>
+      ["v128.load32_zero", "v128.load32_splat", "i32x4.extract_lane"]
+    "E49-oob-4-zero" => ["v128.load32_zero", "i32x4.extract_lane"]
+    "E49-oob-4-splat" => ["v128.load32_splat", "i32x4.extract_lane"]
+    "E49-last-valid-8" =>
+      [
+        "v128.load8x8_s", "v128.load8x8_u", "v128.load16x4_s", "v128.load16x4_u",
+        "v128.load32x2_s", "v128.load32x2_u", "v128.load64_splat", "v128.load64_zero",
+        "i16x8.extract_lane_u", "i32x4.extract_lane", "i64x2.extract_lane",
+      ]
+    "E49-oob-8-extend" => ["v128.load8x8_s", "i32x4.extract_lane"]
+    "E49-oob-8-splat" => ["v128.load64_splat", "i32x4.extract_lane"]
+    "E49-oob-8-zero" => ["v128.load64_zero", "i32x4.extract_lane"]
+    "E49-last-valid-lane" =>
+      [
+        "v128.load8_lane", "v128.load16_lane", "v128.load32_lane", "v128.load64_lane",
+        "v128.store8_lane", "v128.store16_lane", "v128.store32_lane", "v128.store64_lane",
+        "v128.load", "v128.const", "i32x4.extract_lane", "i8x16.extract_lane_u",
+        "i16x8.extract_lane_u", "i64x2.extract_lane",
+      ]
+    "E49-oob-lane-load-8" =>
+      ["v128.load8_lane", "v128.const", "i32x4.extract_lane"]
+    "E49-oob-lane-load-16" =>
+      ["v128.load16_lane", "v128.const", "i32x4.extract_lane"]
+    "E49-oob-lane-load-32" =>
+      ["v128.load32_lane", "v128.const", "i32x4.extract_lane"]
+    "E49-oob-lane-load-64" =>
+      ["v128.load64_lane", "v128.const", "i32x4.extract_lane"]
+    "E49-oob-lane-store-8" => ["v128.store8_lane", "v128.const"]
+    "E49-oob-lane-store-16" => ["v128.store16_lane", "v128.const"]
+    "E49-oob-lane-store-32" => ["v128.store32_lane", "v128.const"]
+    "E49-oob-lane-store-64" => ["v128.store64_lane", "v128.const"]
+    "E49-oob-lane-store-unused" => ["v128.store8_lane", "v128.const"]
+    "E49-oob-extend-unused" => ["v128.load8x8_s", "drop"]
+    "E49-oob-offset-huge" => ["v128.load16x4_u", "i32x4.extract_lane"]
+    "E49-order-addr-before-vec" =>
+      ["i32.div_s", "v128.load8x8_s", "v128.store8_lane"]
+    "E49-order-lane-load-addr-before-vec" =>
+      ["i32.div_s", "v128.load8_splat", "v128.load8_lane", "i32x4.extract_lane"]
+    "E49-lane-store-order" =>
+      [
+        "v128.store8_lane", "v128.store32_lane", "v128.store64_lane", "i32.load",
+        "v128.load", "v128.const", "i32x4.extract_lane", "i64.extend_i32_u",
+      ]
+    "E49-partial-lane-store-unchanged" => ["v128.store64_lane", "v128.const"]
     _ => []
   }
 }
@@ -473,6 +559,123 @@ fn e2e_check_v128_guard_ok(rt_src : String) -> Bool {
     }
     None => false
   }
+}
+
+///|
+/// E49: 生成された chunk の `@simd.<call>(rt.mem.data, rt.mem.check_bytes(`
+/// 呼び出しが正しいアクセス幅を渡していることの静的検査。`lane` が true なら
+/// lane 命令（`check_bytes(@rt.mem_addr(...), <width>), vec, lane)`）の形、
+/// false なら幅付き load（`check_bytes(@rt.mem_addr(...), <width>))`）の形を
+/// 要求する。
+fn e2e_e49_call_checked(
+  src : String,
+  call : String,
+  width : Int32,
+  lane : Bool,
+) -> Bool {
+  let key = "@simd." + call + "(rt.mem.data, rt.mem.check_bytes("
+  match src.find(key) {
+    Some(start) => {
+      let tail = src.unsafe_substring(
+        start=start + key.length(),
+        end=src.length(),
+      )
+      let line_end = match tail.find("\n") {
+        Some(i) => i
+        None => tail.length()
+      }
+      let rest = tail.unsafe_substring(start=0, end=line_end)
+      let suffix = if lane {
+        "), " + width.to_string() + "), "
+      } else {
+        "), " + width.to_string() + "))"
+      }
+      match rest.find(suffix) {
+        Some(_) => true
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+///|
+/// E49: ケースごとに生成コードへ現れるべき `check_bytes` 経由の `@simd.*`
+/// 呼び出しと幅・lane 形の一覧。空配列なら静的検査なし。
+fn e2e_e49_expected_checked_calls(id : String) -> Array[(String, Int32, Bool)] {
+  match id {
+    "E49-extend" =>
+      [
+        ("v128_load8x8_s", 8, false),
+        ("v128_load8x8_u", 8, false),
+        ("v128_load16x4_s", 8, false),
+        ("v128_load16x4_u", 8, false),
+        ("v128_load32x2_s", 8, false),
+        ("v128_load32x2_u", 8, false),
+      ]
+    "E49-splat" =>
+      [
+        ("v128_load8_splat", 1, false),
+        ("v128_load16_splat", 2, false),
+        ("v128_load32_splat", 4, false),
+        ("v128_load64_splat", 8, false),
+      ]
+    "E49-zero" =>
+      [("v128_load32_zero", 4, false), ("v128_load64_zero", 8, false)]
+    "E49-lane-load" =>
+      [
+        ("v128_load8_lane", 1, true),
+        ("v128_load16_lane", 2, true),
+        ("v128_load32_lane", 4, true),
+        ("v128_load64_lane", 8, true),
+      ]
+    "E49-lane-store" | "E49-last-valid-lane" =>
+      [
+        ("v128_store8_lane", 1, true),
+        ("v128_store16_lane", 2, true),
+        ("v128_store32_lane", 4, true),
+        ("v128_store64_lane", 8, true),
+      ]
+    "E49-partial-lane-store-unchanged" => [("v128_store64_lane", 8, true)]
+    _ => []
+  }
+}
+
+///|
+/// E49: 生成された `rt/memory.mbt` の `Memory::check_bytes` が
+/// 「幅込み境界式（`byte_len - width`）→ OOB abort → アドレス返却」の順で、
+/// メモリへの書き込みを一切含まないことの静的検査。
+fn e2e_check_bytes_guard_ok(rt_src : String) -> Bool {
+  let decl = "pub fn Memory::check_bytes(self : Memory, addr : Int, width : Int) -> Int32 {"
+  match rt_src.find(decl) {
+    Some(start) => {
+      let tail = rt_src.unsafe_substring(
+        start=start + decl.length(),
+        end=rt_src.length(),
+      )
+      let end = match tail.find("pub fn Memory::") {
+        Some(rel) => start + decl.length() + rel
+        None => rt_src.length()
+      }
+      let block = rt_src.unsafe_substring(start~, end~)
+      let limit_idx = block.find("self.byte_len - width")
+      let abort_idx = block.find("wasm trap: out of bounds memory access")
+      let writes = block.contains("unsafe_set(") || block.contains("self.data[")
+      match (limit_idx, abort_idx) {
+        (Some(l), Some(a)) => l < a && !writes
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
+///|
+/// E49 部分 lane store 不変ケースの trap 後メモリ期待値（65520..65535 の 16 バイト）。
+/// OOB な v128.store64_lane(65529) は 8B のどこか 1 バイトでもはみ出すため、
+/// 初期データが 1 バイトも変わらない。
+fn e2e_e49_partial_expected_mem() -> String {
+  "aabbccddeeff11223344556677889900"
 }
 
 ///|
@@ -684,6 +887,48 @@ fn e2e_run_exec(
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
   }
+  // E49: 生成された chunk の `@simd.*` が `check_bytes(..., width)` を正しい
+  // アクセス幅で経由していることの静的検査（拡張 load は 8B、splat/zero/lane は
+  // 1/2/4/8B）。境界検査の取りこぼし・幅の取り違えを検出する。
+  let expected_calls = e2e_e49_expected_checked_calls(c.id)
+  if expected_calls.length() > 0 {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        for entry in expected_calls {
+          let (call, width, lane) = entry
+          o.check(
+            e2e_e49_call_checked(src, call, width, lane),
+            "generated @simd." +
+            call +
+            " goes through check_bytes with width " +
+            width.to_string(),
+          )
+        }
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
+  // E49: OOB な lane store の部分書き込み不変。E48 と同じく runner は abort で
+  // trap 後メモリを観測できないため、Node の trap 後メモリで 16 バイトが不変で
+  // あること、rt の check_bytes が幅込み境界検査だけを行うことを確認する。
+  if c.id == "E49-partial-lane-store-unchanged" {
+    match
+      oracle_run_engine_mem_after_trap(wasm_path, "f", 65520, 16, case_dir) {
+      Ok(hex) =>
+        o.check(
+          e2e_mem_hex_match(hex, e2e_e49_partial_expected_mem()),
+          "post-trap memory expected=\{e2e_e49_partial_expected_mem()} actual=\{hex}",
+        )
+      Err(e) => o.check(false, "post-trap memory oracle: \{e}")
+    }
+    match e2e_find_generated(out.files, "rt/memory.mbt") {
+      Some(rt_src) =>
+        o.check(
+          e2e_check_bytes_guard_ok(rt_src),
+          "generated rt check_bytes checks width bytes before returning the address",
+        )
+      None => o.check(false, "generated rt/memory.mbt not found")
+    }
+  }
 }
 
 ///|
@@ -866,6 +1111,51 @@ fn e2e_self_check(
             "}\n"
           total += 1
           if !e2e_check_v128_guard_ok(tampered_rt) {
+            detected += 1
+          }
+        }
+        // (h) SIMD S3b: E49 の trap 後メモリ hex 比較、check_bytes 経由・幅の
+        // 静的検査、rt check_bytes の幅式検査が改ざんを検出できること。
+        if c.id == "E49-partial-lane-store-unchanged" {
+          total += 1
+          if !e2e_mem_hex_match(
+              e2e_e49_partial_expected_mem(),
+              e2e_tamper_hex(e2e_e49_partial_expected_mem()),
+            ) {
+            detected += 1
+          }
+          // check_bytes を経由しない store64_lane（plain mem_addr）は不合格。
+          total += 1
+          if !e2e_e49_call_checked(
+              "@simd.v128_store64_lane(rt.mem.data, @rt.mem_addr(v_0, 0), v_1, 1)",
+              "v128_store64_lane", 8, true,
+            ) {
+            detected += 1
+          }
+          // 幅違い（8B のはずが 16B）を渡す生成コードは不合格。
+          total += 1
+          if !e2e_e49_call_checked(
+              "@simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16), v_1, 1)",
+              "v128_store64_lane", 8, true,
+            ) {
+            detected += 1
+          }
+          // 拡張 load の幅取り違え（8B のはずが 16B）も不合格。
+          total += 1
+          if !e2e_e49_call_checked(
+              "@simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16))",
+              "v128_load8x8_s", 8, false,
+            ) {
+            detected += 1
+          }
+          // rt check_bytes の幅式を固定値（16）にした実装は不合格。
+          let tampered_rt = "pub fn Memory::check_bytes(self : Memory, addr : Int, width : Int) -> Int32 {\n" +
+            "  let limit = self.byte_len - 16\n" +
+            "  if limit < 0 { abort(\"wasm trap: out of bounds memory access\") }\n" +
+            "  addr\n" +
+            "}\n"
+          total += 1
+          if !e2e_check_bytes_guard_ok(tampered_rt) {
             detected += 1
           }
         }

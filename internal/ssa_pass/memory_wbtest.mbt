@@ -245,3 +245,161 @@ test "simd s3a simplify: unused v128.load survives dce" {
   }
   assert_eq(t_error_codes(result.func), "")
 }
+
+// ---------------------------------------------------------------------------
+// SIMD S3b: 残り 20 メモリ命令（widen/splat/zero/lane load/lane store）。
+// ---------------------------------------------------------------------------
+
+///|
+/// S3b の widen/splat/zero load と lane load/store も Phase 7/S3a と同じ
+/// `op_inputs`/`op_is_removable`/`rebuild_kind` の網羅 arm を通り、R01-R05 で
+/// 書換え・削除・並べ替えされない（パス後 IR の dump が byte 一致）。
+test "simd s3b simplify: lane and widen/splat/zero loads are never rewritten, removed or reordered" {
+  let f = t_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.Load(@ssa.V128Load8x8S, m7p_memarg(3, 0), t_v(0), t_v(2))),
+      t_op(1, @ssa.Load(@ssa.V128Load8Splat, m7p_memarg(0, 4), t_v(0), t_v(3))),
+      t_op(2, @ssa.Load(@ssa.V128Load32Zero, m7p_memarg(2, 8), t_v(0), t_v(4))),
+      t_op(
+        3,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          m7p_memarg(0, 16),
+          3,
+          t_v(0),
+          t_v(1),
+          t_v(5),
+        ),
+      ),
+      t_op(
+        4,
+        @ssa.StoreLane(
+          @ssa.V128Store16Lane,
+          m7p_memarg(0, 20),
+          2,
+          t_v(0),
+          t_v(1),
+        ),
+      ),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let before = t_dump(f)
+  let result = simplify(f, PassConfig::all())
+  assert_eq(t_applied_total(result), 0)
+  assert_eq(t_positions(result.func), [0, 1, 2, 3, 4])
+  assert_eq(t_dump(result.func), before)
+  let text = t_dump(result.func)
+  assert_true(
+    text.contains("v2 = v128.load8x8_s offset=0 align=3 addr=v0 : v128"),
+  )
+  assert_true(
+    text.contains("v3 = v128.load8_splat offset=4 align=0 addr=v0 : v128"),
+  )
+  assert_true(
+    text.contains("v4 = v128.load32_zero offset=8 align=2 addr=v0 : v128"),
+  )
+  assert_true(
+    text.contains("v5 = v128.load8_lane 3 offset=16 align=0 addr=v0, v1 : v128"),
+  )
+  assert_true(
+    text.contains(
+      "store v128.store16_lane 2 value=v1 addr=v0 offset=20 align=0",
+    ),
+  )
+  assert_eq(t_error_codes(result.func), "")
+}
+
+///|
+/// S3b の lane load / splat load が未使用になっても movable でない（may_trap +
+/// メモリ効果）ため DCE は削除しない。R01 で不要になった extend/popcnt だけが
+/// 削除される。lane store も常に残る。
+test "simd s3b simplify: unused lane load and splat load survive dce" {
+  let f = t_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128, @ssa.I64, @ssa.I64, @ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.Un(@ssa.I64ExtendI32U, t_v(0), t_v(2))),
+      t_op(1, @ssa.Un(@ssa.I64Popcnt, t_v(2), t_v(3))),
+      t_op(2, @ssa.Un(@ssa.I32WrapI64, t_v(3), t_v(4))),
+      t_op(
+        3,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          m7p_memarg(0, 24),
+          5,
+          t_v(0),
+          t_v(1),
+          t_v(5),
+        ),
+      ),
+      t_op(
+        4,
+        @ssa.Load(@ssa.V128Load64Splat, m7p_memarg(3, 32), t_v(0), t_v(6)),
+      ),
+      t_op(
+        5,
+        @ssa.StoreLane(
+          @ssa.V128Store8Lane,
+          m7p_memarg(0, 40),
+          7,
+          t_v(0),
+          t_v(1),
+        ),
+      ),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let result = simplify(f, PassConfig::all())
+  assert_eq(t_applied(result, "r01"), 1)
+  let ops = result.func.body.ops
+  // 書き換えた i32.popcnt（pos 2）+ lane load + splat load + lane store。
+  assert_eq(ops.length(), 4)
+  assert_eq(t_positions(result.func), [2, 3, 4, 5])
+  match ops[0].kind {
+    @ssa.Un(op, v, out) => {
+      assert_eq(op, @ssa.I32Popcnt)
+      assert_eq(v.index, 0)
+      assert_eq(out.index, 4)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected rewritten i32.popcnt")
+  }
+  match ops[1].kind {
+    @ssa.LoadLane(kind, ma, lane, addr, vec, out) => {
+      assert_eq(kind, @ssa.V128Load8Lane)
+      assert_eq(ma, m7p_memarg(0, 24))
+      assert_eq(lane, 5)
+      assert_eq(addr.index, 0)
+      assert_eq(vec.index, 1)
+      assert_eq(out.index, 5)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected load8_lane to survive DCE")
+  }
+  match ops[2].kind {
+    @ssa.Load(kind, ma, addr, out) => {
+      assert_eq(kind, @ssa.V128Load64Splat)
+      assert_eq(ma, m7p_memarg(3, 32))
+      assert_eq(addr.index, 0)
+      assert_eq(out.index, 6)
+    }
+    _ =>
+      abort("simd-s3b-simplify-lane-dce: expected load64_splat to survive DCE")
+  }
+  match ops[3].kind {
+    @ssa.StoreLane(kind, ma, lane, addr, vec) => {
+      assert_eq(kind, @ssa.V128Store8Lane)
+      assert_eq(ma, m7p_memarg(0, 40))
+      assert_eq(lane, 7)
+      assert_eq(addr.index, 0)
+      assert_eq(vec.index, 1)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected store8_lane to survive")
+  }
+  assert_eq(t_error_codes(result.func), "")
+}

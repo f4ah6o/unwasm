@@ -146,10 +146,11 @@ test "simd decode: subopcode is unsigned LEB128 (multi-byte 0x0c)" {
 
 ///|
 test "simd decode: unknown subopcode is an explicit DecodeError" {
-  // v128.load8x8_s (0x01) は S3b の対象で、S3a では未対応。
+  // 0x01（v128.load8x8_s）は S3b で実装済みになったため、未知 subopcode の
+  // 代表を次に未実装の i8x16.shuffle（0x0D = 13、S4）へずらす。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 1",
+    simd_module_with_body([0x00, 0xFD, 0x0D, 0x0B]),
+    "unsupported 0xFD sub-opcode 13",
   )
   // 0x80 0x02 = 256（relaxed SIMD 域）。複数バイト LEB の未対応も明示エラー。
   simd_expect_decode_error(
@@ -230,6 +231,36 @@ fn simd_push_sub(body : Array[Int32], sub : Int32) -> Unit {
 /// lane 即値つき命令（extract/replace）を body に積む。
 fn simd_push_lane_sub(body : Array[Int32], sub : Int32, lane : Int32) -> Unit {
   simd_push_sub(body, sub)
+  body.push(lane)
+}
+
+///|
+/// memarg 付き 0xFD 命令（subopcode + align + offset、u32 LEB128）を積む。
+fn simd_push_memarg_sub(
+  body : Array[Int32],
+  sub : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Unit {
+  simd_push_sub(body, sub)
+  for b in simd_uleb(align) {
+    body.push(b)
+  }
+  for b in simd_uleb(offset) {
+    body.push(b)
+  }
+}
+
+///|
+/// lane 即値付き memarg 命令（subopcode + memarg + lane のバイナリ順）を積む。
+fn simd_push_lane_memarg_sub(
+  body : Array[Int32],
+  sub : Int32,
+  align : Int32,
+  offset : Int32,
+  lane : Int32,
+) -> Unit {
+  simd_push_memarg_sub(body, sub, align, offset)
   body.push(lane)
 }
 
@@ -606,22 +637,356 @@ test "simd decode S3a: missing/truncated memarg is an explicit DecodeError" {
 
 ///|
 test "simd decode S3a: out-of-scope 0xFD subopcodes stay explicit errors" {
-  // v128.load8x8_u (0x02)、v128.load8_splat (0x07)、v128.load32_zero (0x5C)、
-  // v128.load8_lane (0x54) は S3b まで未対応。
+  // 0x02（load8x8_u）・0x07（load8_splat）・0x5C（load32_zero）・0x54
+  // （load8_lane）は S3b で実装済みになったため、未知 subopcode の代表を
+  // 次に未実装の i8x16.swizzle（0x0E）・f32x4.splat（0x13）・i8x16.eq（0x23）・
+  // f32x4.eq（0x41）へずらす。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x02, 0x00, 0x00, 0x0B]),
-    "unsupported 0xFD sub-opcode 2",
+    simd_module_with_body([0x00, 0xFD, 0x0E, 0x0B]),
+    "unsupported 0xFD sub-opcode 14",
   )
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x07, 0x00, 0x00, 0x0B]),
-    "unsupported 0xFD sub-opcode 7",
+    simd_module_with_body([0x00, 0xFD, 0x13, 0x0B]),
+    "unsupported 0xFD sub-opcode 19",
   )
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x5C, 0x00, 0x00, 0x0B]),
-    "unsupported 0xFD sub-opcode 92",
+    simd_module_with_body([0x00, 0xFD, 0x23, 0x0B]),
+    "unsupported 0xFD sub-opcode 35",
   )
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x54, 0x00, 0x00, 0x00, 0x0B]),
-    "unsupported 0xFD sub-opcode 84",
+    simd_module_with_body([0x00, 0xFD, 0x41, 0x0B]),
+    "unsupported 0xFD sub-opcode 65",
   )
+}
+
+// ---------------------------------------------------------------------------
+// SIMD S3b: 残り 20 メモリ命令（widen 6 / splat 4 / zero 2 / lane load 4 /
+// lane store 4）。memarg は read_memarg、lane は memarg 直後の 1 バイト。
+// ---------------------------------------------------------------------------
+
+///|
+test "simd decode S3b: 20 memory instructions and mnemonic table" {
+  let body : Array[Int32] = [0x00]
+  // widen load 6（すべて 8B 読み）: 0x01..0x06
+  simd_push_memarg_sub(body, 0x01, 3, 0)
+  simd_push_memarg_sub(body, 0x02, 3, 8)
+  simd_push_memarg_sub(body, 0x03, 2, 16)
+  simd_push_memarg_sub(body, 0x04, 1, 24)
+  simd_push_memarg_sub(body, 0x05, 3, 32)
+  simd_push_memarg_sub(body, 0x06, 0, 40)
+  // splat load 4: 0x07..0x0A
+  simd_push_memarg_sub(body, 0x07, 0, 1)
+  simd_push_memarg_sub(body, 0x08, 1, 2)
+  simd_push_memarg_sub(body, 0x09, 2, 4)
+  simd_push_memarg_sub(body, 0x0A, 3, 8)
+  // lane load 4: 0x54..0x57（memarg の後に lane、最大 lane を受理）
+  simd_push_lane_memarg_sub(body, 0x54, 0, 100, 15)
+  simd_push_lane_memarg_sub(body, 0x55, 1, 102, 7)
+  simd_push_lane_memarg_sub(body, 0x56, 2, 104, 3)
+  simd_push_lane_memarg_sub(body, 0x57, 3, 108, 1)
+  // lane store 4: 0x58..0x5B
+  simd_push_lane_memarg_sub(body, 0x58, 0, 200, 14)
+  simd_push_lane_memarg_sub(body, 0x59, 1, 202, 6)
+  simd_push_lane_memarg_sub(body, 0x5A, 2, 204, 2)
+  simd_push_lane_memarg_sub(body, 0x5B, 3, 208, 0)
+  // zero load 2: 0x5C..0x5D
+  simd_push_memarg_sub(body, 0x5C, 2, 300)
+  simd_push_memarg_sub(body, 0x5D, 3, 308)
+  body.push(0x0B)
+
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 20)
+  // widen load
+  match instrs[0] {
+    V128LoadExtend(I8x8S, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 0)
+    }
+    _ => abort("instrs[0]: expected v128.load8x8_s")
+  }
+  match instrs[1] {
+    V128LoadExtend(I8x8U, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 8)
+    }
+    _ => abort("instrs[1]: expected v128.load8x8_u")
+  }
+  match instrs[2] {
+    V128LoadExtend(I16x4S, ma) => {
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, 16)
+    }
+    _ => abort("instrs[2]: expected v128.load16x4_s")
+  }
+  match instrs[3] {
+    V128LoadExtend(I16x4U, ma) => {
+      assert_eq(ma.align, 1)
+      assert_eq(ma.offset, 24)
+    }
+    _ => abort("instrs[3]: expected v128.load16x4_u")
+  }
+  match instrs[4] {
+    V128LoadExtend(I32x2S, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 32)
+    }
+    _ => abort("instrs[4]: expected v128.load32x2_s")
+  }
+  match instrs[5] {
+    V128LoadExtend(I32x2U, ma) => {
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, 40)
+    }
+    _ => abort("instrs[5]: expected v128.load32x2_u")
+  }
+  // splat load
+  match instrs[6] {
+    V128LoadSplat(W8, ma) => {
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, 1)
+    }
+    _ => abort("instrs[6]: expected v128.load8_splat")
+  }
+  match instrs[7] {
+    V128LoadSplat(W16, ma) => {
+      assert_eq(ma.align, 1)
+      assert_eq(ma.offset, 2)
+    }
+    _ => abort("instrs[7]: expected v128.load16_splat")
+  }
+  match instrs[8] {
+    V128LoadSplat(W32, ma) => {
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, 4)
+    }
+    _ => abort("instrs[8]: expected v128.load32_splat")
+  }
+  match instrs[9] {
+    V128LoadSplat(W64, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 8)
+    }
+    _ => abort("instrs[9]: expected v128.load64_splat")
+  }
+  // lane load
+  match instrs[10] {
+    V128LoadLane(W8, lane, ma) => {
+      assert_eq(lane, 15)
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, 100)
+    }
+    _ => abort("instrs[10]: expected v128.load8_lane")
+  }
+  match instrs[11] {
+    V128LoadLane(W16, lane, ma) => {
+      assert_eq(lane, 7)
+      assert_eq(ma.align, 1)
+      assert_eq(ma.offset, 102)
+    }
+    _ => abort("instrs[11]: expected v128.load16_lane")
+  }
+  match instrs[12] {
+    V128LoadLane(W32, lane, ma) => {
+      assert_eq(lane, 3)
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, 104)
+    }
+    _ => abort("instrs[12]: expected v128.load32_lane")
+  }
+  match instrs[13] {
+    V128LoadLane(W64, lane, ma) => {
+      assert_eq(lane, 1)
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 108)
+    }
+    _ => abort("instrs[13]: expected v128.load64_lane")
+  }
+  // lane store
+  match instrs[14] {
+    V128StoreLane(W8, lane, ma) => {
+      assert_eq(lane, 14)
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, 200)
+    }
+    _ => abort("instrs[14]: expected v128.store8_lane")
+  }
+  match instrs[15] {
+    V128StoreLane(W16, lane, ma) => {
+      assert_eq(lane, 6)
+      assert_eq(ma.align, 1)
+      assert_eq(ma.offset, 202)
+    }
+    _ => abort("instrs[15]: expected v128.store16_lane")
+  }
+  match instrs[16] {
+    V128StoreLane(W32, lane, ma) => {
+      assert_eq(lane, 2)
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, 204)
+    }
+    _ => abort("instrs[16]: expected v128.store32_lane")
+  }
+  match instrs[17] {
+    V128StoreLane(W64, lane, ma) => {
+      assert_eq(lane, 0)
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 208)
+    }
+    _ => abort("instrs[17]: expected v128.store64_lane")
+  }
+  // zero load
+  match instrs[18] {
+    V128LoadZero(W32, ma) => {
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, 300)
+    }
+    _ => abort("instrs[18]: expected v128.load32_zero")
+  }
+  match instrs[19] {
+    V128LoadZero(W64, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, 308)
+    }
+    _ => abort("instrs[19]: expected v128.load64_zero")
+  }
+  // mnemonic 表（20 件、仕様名順）。
+  let expected : Array[String] = [
+    "v128.load8x8_s", "v128.load8x8_u", "v128.load16x4_s", "v128.load16x4_u", "v128.load32x2_s",
+    "v128.load32x2_u", "v128.load8_splat", "v128.load16_splat", "v128.load32_splat",
+    "v128.load64_splat", "v128.load8_lane", "v128.load16_lane", "v128.load32_lane",
+    "v128.load64_lane", "v128.store8_lane", "v128.store16_lane", "v128.store32_lane",
+    "v128.store64_lane", "v128.load32_zero", "v128.load64_zero",
+  ]
+  assert_eq(expected.length(), 20)
+  for i, name in expected {
+    assert_eq(instr_mnemonic(instrs[i]), name)
+  }
+}
+
+///|
+test "simd decode S3b: lane immediates accept max values and reject out-of-range" {
+  // store lane の最大 lane は 8→15 / 16→7 / 32→3 / 64→1。
+  let body : Array[Int32] = [0x00]
+  simd_push_lane_memarg_sub(body, 0x58, 0, 0, 15)
+  simd_push_lane_memarg_sub(body, 0x59, 0, 0, 7)
+  simd_push_lane_memarg_sub(body, 0x5A, 0, 0, 3)
+  simd_push_lane_memarg_sub(body, 0x5B, 0, 0, 1)
+  body.push(0x0B)
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 4)
+  match instrs[0] {
+    V128StoreLane(W8, lane, _) => assert_eq(lane, 15)
+    _ => abort("expected v128.store8_lane 15")
+  }
+  match instrs[1] {
+    V128StoreLane(W16, lane, _) => assert_eq(lane, 7)
+    _ => abort("expected v128.store16_lane 7")
+  }
+  match instrs[2] {
+    V128StoreLane(W32, lane, _) => assert_eq(lane, 3)
+    _ => abort("expected v128.store32_lane 3")
+  }
+  match instrs[3] {
+    V128StoreLane(W64, lane, _) => assert_eq(lane, 1)
+    _ => abort("expected v128.store64_lane 1")
+  }
+
+  // 範囲外は 8 命令すべて明示 DecodeError（panic しない）。
+  let cases : Array[(Int32, Int32, String)] = [
+    (0x54, 16, "v128.load8_lane lane 16 out of range 0..15"),
+    (0x55, 8, "v128.load16_lane lane 8 out of range 0..7"),
+    (0x56, 4, "v128.load32_lane lane 4 out of range 0..3"),
+    (0x57, 2, "v128.load64_lane lane 2 out of range 0..1"),
+    (0x58, 16, "v128.store8_lane lane 16 out of range 0..15"),
+    (0x59, 8, "v128.store16_lane lane 8 out of range 0..7"),
+    (0x5A, 4, "v128.store32_lane lane 4 out of range 0..3"),
+    (0x5B, 2, "v128.store64_lane lane 2 out of range 0..1"),
+  ]
+  for case in cases {
+    let (sub, lane, msg) = case
+    let bad : Array[Int32] = [0x00]
+    simd_push_lane_memarg_sub(bad, sub, 0, 0, lane)
+    bad.push(0x0B)
+    simd_expect_decode_error(simd_module_with_body(bad), msg)
+  }
+}
+
+///|
+test "simd decode S3b: missing/truncated memarg and lane are explicit DecodeError" {
+  // widen load: align 欠落・offset 欠落。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x01]),
+    "unexpected EOF",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x01, 0x03]),
+    "unexpected EOF",
+  )
+  // splat load: align のみ。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x07, 0x00]),
+    "unexpected EOF",
+  )
+  // zero load: offset 欠落。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x5C, 0x02]),
+    "unexpected EOF",
+  )
+  // lane load: memarg 欠落。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x54]),
+    "unexpected EOF",
+  )
+  // lane load: memarg はあるが lane 即値が欠落。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x54, 0x00, 0x00]),
+    "unexpected EOF",
+  )
+  // lane store: memarg はあるが lane 即値が欠落。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x58, 0x00, 0x00]),
+    "unexpected EOF",
+  )
+  // lane 即値の直後で切れた（終端 0x0B が無い）場合も panic しない。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x54, 0x00, 0x00, 0x03]),
+    "unexpected EOF",
+  )
+  // memarg の LEB128 が途中で切れる。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x03, 0x80]),
+    "unexpected EOF",
+  )
+  // memarg の LEB128 が u32 の上限を超える。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x5D, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]),
+    "u32 LEB128 overflow",
+  )
+}
+
+///|
+test "simd decode S3b: memarg offset is u32 bit-preserved" {
+  // offset = 0xFFFFFFFF（5 バイト LEB）。widen load と lane load の両方。
+  let body : Array[Int32] = [
+    0x00, 0xFD, 0x01, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, // load8x8_s align=3
+     0xFD, 0x56, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x01, // load32_lane lane=1
+     0x0B,
+  ]
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 2)
+  match instrs[0] {
+    V128LoadExtend(I8x8S, ma) => {
+      assert_eq(ma.align, 3)
+      assert_eq(ma.offset, -1) // 0xFFFFFFFF
+    }
+    _ => abort("expected v128.load8x8_s")
+  }
+  match instrs[1] {
+    V128LoadLane(W32, lane, ma) => {
+      assert_eq(lane, 1)
+      assert_eq(ma.align, 2)
+      assert_eq(ma.offset, -1)
+    }
+    _ => abort("expected v128.load32_lane")
+  }
 }

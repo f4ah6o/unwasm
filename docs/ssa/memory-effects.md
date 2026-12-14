@@ -8,7 +8,8 @@
 ## 1. 決定
 
 1. **IR**: `Load(LoadKind, MemArg, addr, out)` / `Store(StoreKind, MemArg, addr, val)` を基本とし、
-   lane 系は `LoadLane`/`StoreLane`。`MemArg { align : Int32; offset : Int32 }` は `internal/ssa` に定義し、
+   lane 系は `LoadLane(kind, memarg, lane, addr, vec, out)` / `StoreLane(kind, memarg, lane, addr, vec)`
+   （S3b で 4/4 命令。lane 数 16/8/4/2、addr と vec の 2 入力）。`MemArg { align : Int32; offset : Int32 }` は `internal/ssa` に定義し、
    root の `ast.MemArg` から変換する。**memory 0 のみ**（multi-memory/memory64 は対象外）。
 2. **効果**: すべてのメモリ op は `may_trap = true` かつ read/write のいずれか。`Call` は全リソースの
    読み書き + `calls` + `host_reentry` + `may_trap` の保守的バリア（ホスト import は `Runtime` を受けて
@@ -19,8 +20,9 @@
 4. **境界検査/トラップ**: Legacy と同じ語彙 `wasm trap: out of bounds memory access`、同じ順
    （operand 評価 → 実効アドレス → 幅込み境界検査 → アクセス）。非アトミックな非アラインは許容（trap しない）。
    `mem_addr` の `0x7FFFFFF0` 上限と MoonBit `Int`（32-bit）により **4GiB 超は未対応**（O1 は本 PR で確定。Int64 化は別 PR）。
-5. **S3**: 22 命令（load 17 / store 5、lane 8 含む）は本モデルで表現可能。runtime は `Memory::*` の checked
-   wrapper から `@simd.v128_load*`（`FixedArray[Byte]` + offset、境界検査は呼び出し側）を呼ぶ。
+5. **S3（完了）**: 22 命令（v128.load/store、拡張 load 6、splat 4、zero 2、lane load/store 8）を本モデルで実装。
+   runtime は `Memory::check_v128` / `Memory::check_bytes(addr, width)` で境界検査し、`@simd.v128_load*` /
+   `@simd.v128_store*`（`FixedArray[Byte]` + offset）を呼ぶ。`rt` は `@simd` 非依存、chunk のみ import する。
 6. **段階**: Phase7-memory-1（基本 load/store + 効果/Verifier/dump + e2e）→ call バリア →
    S3-SIMD-memory → global/table/call/多値 → bulk memory → Phase 8 atomics → Phase 9/10 最適化。
 

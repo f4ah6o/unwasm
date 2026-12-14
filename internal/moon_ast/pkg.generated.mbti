@@ -102,6 +102,8 @@ pub(all) enum MExpr {
   SimdAnyTrue(MExpr)
   MemLoad(MMemLoadKind, MMemArg, MExpr)
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
+  MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
+  MemStoreLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
 }
 
 pub(all) struct MFunc {
@@ -143,6 +145,13 @@ pub(all) struct MMemArg {
   offset : Int32
 }
 
+pub(all) enum MMemLaneKind {
+  Lane8
+  Lane16
+  Lane32
+  Lane64
+}
+
 pub(all) enum MMemLoadKind {
   I32
   I64
@@ -159,6 +168,18 @@ pub(all) enum MMemLoadKind {
   I64S32
   I64U32
   V128
+  V128Load8x8S
+  V128Load8x8U
+  V128Load16x4S
+  V128Load16x4U
+  V128Load32x2S
+  V128Load32x2U
+  V128Load8Splat
+  V128Load16Splat
+  V128Load32Splat
+  V128Load64Splat
+  V128Load32Zero
+  V128Load64Zero
 }
 
 pub(all) enum MMemStoreKind {

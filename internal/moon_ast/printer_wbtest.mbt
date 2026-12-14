@@ -1615,3 +1615,179 @@ test "printer: simd-s3a function golden" {
     "// wasm func #0: v128mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_2)\n  return v_2\n}\n",
   )
 }
+
+///|
+/// SIMD S3b: 拡張 load 6 / splat 4 / zero 2 の 12 命令の生成形（確定）。
+/// 実 API 名と `check_bytes` に渡す幅は wasm 仕様どおり（拡張 load は 6 命令
+/// すべて 8B、splat は 1/2/4/8B、zero は 4/8B）。align は実行時効果を持たず
+/// 描画しない。
+test "printer: simd-s3b load/splat/zero forms" {
+  let addr : MExpr = Var("v_0")
+  let ma = memarg(2, 4)
+  let cases : Array[(MMemLoadKind, String, Int32)] = [
+    (V128Load8x8S, "v128_load8x8_s", 8),
+    (V128Load8x8U, "v128_load8x8_u", 8),
+    (V128Load16x4S, "v128_load16x4_s", 8),
+    (V128Load16x4U, "v128_load16x4_u", 8),
+    (V128Load32x2S, "v128_load32x2_s", 8),
+    (V128Load32x2U, "v128_load32x2_u", 8),
+    (V128Load8Splat, "v128_load8_splat", 1),
+    (V128Load16Splat, "v128_load16_splat", 2),
+    (V128Load32Splat, "v128_load32_splat", 4),
+    (V128Load64Splat, "v128_load64_splat", 8),
+    (V128Load32Zero, "v128_load32_zero", 4),
+    (V128Load64Zero, "v128_load64_zero", 8),
+  ]
+  for entry in cases {
+    let (kind, api, width) = entry
+    let expected = "  @simd." +
+      api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), " +
+      width.to_string() +
+      "))"
+    assert_eq(render_expr(MemLoad(kind, ma, addr)), expected)
+  }
+}
+
+///|
+/// SIMD S3b: 拡張 load / splat / zero の offset と align。offset は u32 ビット
+/// 保持の Int32 を符号付き十進で描画し、offset 0 でも `mem_addr` を残す。
+/// align が違っても出力は同一。
+test "printer: simd-s3b load offset and align rendering" {
+  let addr : MExpr = Var("v_0")
+  assert_eq(
+    render_expr(MemLoad(V128Load8x8S, memarg(0, 0), addr)),
+    "  @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 8))",
+  )
+  assert_eq(
+    render_expr(MemLoad(V128Load64Zero, memarg(3, 65535), addr)),
+    "  @simd.v128_load64_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 65535), 8))",
+  )
+  // 0xFFFFFFFF は u32 ビット保持の Int32 -1 として描画する。
+  assert_eq(
+    render_expr(MemLoad(V128Load32Splat, memarg(2, -1), addr)),
+    "  @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 4))",
+  )
+  let s = render_expr(MemLoad(V128Load16x4U, memarg(0, 12), addr))
+  assert_eq(s, render_expr(MemLoad(V128Load16x4U, memarg(3, 12), addr)))
+  assert_eq(s.contains("align"), false)
+}
+
+///|
+/// SIMD S3b: lane load 4 命令と lane store 4 命令の生成形（確定）。
+/// 実 API の引数順は bytes → offset → value → lane。lane 範囲は幅ごとに
+/// 16/8/4/2 で、境界（0 と最大 lane）も描画できる。
+test "printer: simd-s3b lane load/store forms" {
+  let addr : MExpr = Var("v_0")
+  let vec : MExpr = Var("v_1")
+  let cases : Array[(MMemLaneKind, String, String, Int32, Int32)] = [
+    (Lane8, "v128_load8_lane", "v128_store8_lane", 1, 16),
+    (Lane16, "v128_load16_lane", "v128_store16_lane", 2, 8),
+    (Lane32, "v128_load32_lane", "v128_store32_lane", 4, 4),
+    (Lane64, "v128_load64_lane", "v128_store64_lane", 8, 2),
+  ]
+  for entry in cases {
+    let (kind, load_api, store_api, width, count) = entry
+    let ma = memarg(3, 8)
+    let lane = count - 1
+    let expected_load = "  @simd." +
+      load_api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
+      width.to_string() +
+      "), v_1, " +
+      lane.to_string() +
+      ")"
+    assert_eq(
+      render_expr(MemLoadLane(kind, ma, lane, addr, vec)),
+      expected_load,
+    )
+    let expected_store = "  @simd." +
+      store_api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
+      width.to_string() +
+      "), v_1, " +
+      lane.to_string() +
+      ")"
+    assert_eq(
+      render_expr(MemStoreLane(kind, ma, lane, addr, vec)),
+      expected_store,
+    )
+  }
+  // lane 0 と offset 0 でも mem_addr / check_bytes を残す。
+  assert_eq(
+    render_expr(MemLoadLane(Lane8, memarg(0, 0), 0, addr, vec)),
+    "  @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 1), v_1, 0)",
+  )
+  // offset は u32 ビット保持の Int32 -1 をそのまま描画する。
+  assert_eq(
+    render_expr(MemStoreLane(Lane64, memarg(3, -1), 1, addr, vec)),
+    "  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 8), v_1, 1)",
+  )
+  // align が違っても生成形は同一。
+  let s = render_expr(MemLoadLane(Lane32, memarg(0, 16), 2, addr, vec))
+  assert_eq(s, render_expr(MemLoadLane(Lane32, memarg(2, 16), 2, addr, vec)))
+  assert_eq(s.contains("align"), false)
+}
+
+///|
+/// SIMD S3b: lane load / lane store の評価順。生成式は
+/// `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
+/// で、addr が現れてから vec、最後に lane 即値が現れる。複合アドレス式・
+/// 複合ベクタ式も括弧の付与規則どおりに埋め込まれる。
+test "printer: simd-s3b lane evaluation order is addr then vec then lane" {
+  let addr : MExpr = Bin(Add, Var("p_0"), Var("p_1"))
+  let vec : MExpr = SimdSplat(I32x4, Var("p_2"))
+  assert_eq(
+    render_expr(MemLoadLane(Lane16, memarg(1, 4), 2, addr, vec)),
+    "  @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 4), 2), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 2)",
+  )
+  assert_eq(
+    render_expr(MemStoreLane(Lane32, memarg(2, 8), 3, addr, vec)),
+    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 8), 4), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 3)",
+  )
+  // 複合 addr の検査式が vec の式より先に現れる。
+  let s = render_expr(MemLoadLane(Lane8, memarg(0, 0), 1, addr, vec))
+  let addr_pos = s.find("@rt.mem_addr(p_0 + p_1, 0)").unwrap()
+  let vec_pos = s.find("@simd.i32x4_splat(p_2.reinterpret_as_uint())").unwrap()
+  let lane_pos = s.find("reinterpret_as_uint()), 1)").unwrap()
+  assert_true(addr_pos < vec_pos)
+  assert_true(vec_pos < lane_pos)
+}
+
+///|
+/// SIMD S3b: 未使用 load は `let _ = ...`、lane store は式文で描画される
+/// （lower は may_trap のため文を残す）。
+test "printer: simd-s3b unused load and lane store statements" {
+  assert_eq(
+    render_stmt(Let("_", MemLoad(V128Load8x8U, memarg(3, 0), Var("p_0")))),
+    "  let _ = @simd.v128_load8x8_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))",
+  )
+  assert_eq(
+    render_stmt(
+      Expr(MemStoreLane(Lane32, memarg(2, 16), 1, Var("p_0"), Var("v_2"))),
+    ),
+    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 4), v_2, 1)",
+  )
+}
+
+///|
+/// SIMD S3b: 20 命令を含む関数全体の golden。V128 の load は let 束縛、
+/// lane store は式文、戻り値は `V128` 型として描画される。
+test "printer: simd-s3b function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simdmem2"],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", V128)],
+    result: V128,
+    body: [
+      Let("v_2", MemLoad(V128Load16x4S, memarg(3, 4), Var("p_0"))),
+      Let("v_3", MemLoadLane(Lane8, memarg(0, 0), 5, Var("p_0"), Var("p_1"))),
+      Expr(MemStoreLane(Lane64, memarg(3, 8), 1, Var("p_0"), Var("v_3"))),
+      Return(Some(Var("v_2"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simdmem2\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16x4_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 8))\n  let v_3 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 5)\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 8), v_3, 1)\n  return v_2\n}\n",
+  )
+}

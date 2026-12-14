@@ -1176,6 +1176,499 @@ fn e2e_e48_store_offset_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S3b: 拡張 load 6 + splat 4 + zero 2 + lane load/store 8（E49）。
+// ---------------------------------------------------------------------------
+
+///|
+/// E49 の主データ（offset 0 に 96 バイト）。
+/// [0..7]   = 80 FF 7F 00 81 FE 01 02（load8x8/load16x4 の符号・ゼロ拡張境界）
+/// [8..15]  = 10 20 30 40 50 60 70 80（splat/拡張の非アライン・offset 用）
+/// [16..23] = EF CD AB 89 67 45 23 01（load32x2 と splat32/64 の符号境界）
+/// [24..31] = FF FF FF FF 00 00 00 80（zero/64 系の下位・上位境界）
+/// [32..95] = 0x5A（lane store の非上書き検査用センチネル）
+fn e2e_e49_data() -> Array[Int32] {
+  let d : Array[Int32] = [
+    0x80, 0xFF, 0x7F, 0x00, 0x81, 0xFE, 0x01, 0x02, 0x10, 0x20, 0x30, 0x40, 0x50,
+    0x60, 0x70, 0x80, 0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01, 0xFF, 0xFF,
+    0xFF, 0xFF, 0x00, 0x00, 0x00, 0x80,
+  ]
+  while d.length() < 96 {
+    d.push(0x5A)
+  }
+  d
+}
+
+///|
+/// E49 のレーン検査用ベクタ V（0x10..0x1F の連番 16 バイト）。
+/// i8x16 lane15 = 0x1F、i16x8 lane7 = 0x1F1E、i32x4 lane3 = 0x1F1E1D1C、
+/// i64x2 lane1 = 0x1F1E1D1C1B1A1918。
+fn e2e_e49_vec() -> Array[Int32] {
+  e2e_e48_bytes16(0x10)
+}
+
+///|
+/// E49 の幅 1/2/4/8 の最終有効位置用データ（65528..65535）。
+/// 65528..65535 = F0 DE BC 9A 78 56 34 92（u64 = 0x923456789ABCDEF0）、
+/// 65532..65535 = 78 56 34 92（u32 = 0x92345678）、
+/// 65534..65535 = 34 92（u16 = 0x9234）、65535 = 0x92。
+fn e2e_e49_end8_data() -> Array[Int32] {
+  [0xF0, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x92]
+}
+
+///|
+/// E49 の最終有効位置（lane）用データ（65520..65535 に 0x80..0x8F）。
+fn e2e_e49_last_data() -> Array[Int32] {
+  e2e_e48_bytes16(0x80)
+}
+
+///|
+/// E49: `i32.const addr; 0xFD <sub> align offset` の列を返す
+/// （拡張 load / splat / zero / v128.load 用）。
+fn e2e_e49_load_seq(
+  sub : Int32,
+  addr : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Array[Int32] {
+  let s : Array[Int32] = []
+  e2e_i32_const(s, addr)
+  s.append([0xFD])
+  s.append(e2e_uleb(sub))
+  s.push(align)
+  s.append(e2e_uleb(offset))
+  s
+}
+
+///|
+/// E49: `i32.const addr; v128.const V; 0xFD <sub> align offset; lane` の列を
+/// 返す（lane load / lane store 用。Wasm のオペランド順 addr → vec、即値は
+/// memarg の後ろの lane）。
+fn e2e_e49_lane_seq(
+  sub : Int32,
+  addr : Int32,
+  align : Int32,
+  offset : Int32,
+  lane : Int32,
+  vec : Array[Int32],
+) -> Array[Int32] {
+  let s : Array[Int32] = []
+  e2e_i32_const(s, addr)
+  e2e_e43_const(s, vec)
+  s.append([0xFD])
+  s.append(e2e_uleb(sub))
+  s.push(align)
+  s.append(e2e_uleb(offset))
+  s.push(lane)
+  s
+}
+
+///|
+/// E49: スタック上の v128 から `kind` 幅（8/16/32/64）の lane を 1 個取り出し、
+/// i64 チェックサムへ畳む（8/16/32 は i64.extend_i32_u でゼロ拡張、64 はそのまま）。
+/// extract はすべて zero 拡張版（`_u` / i32x4 / i64x2）を使い、lane の生ビットを
+/// 観測する。
+fn e2e_e49_acc_lane(b : Array[Int32], kind : Int32, lane : Int32) -> Unit {
+  if kind == 8 {
+    b.append([0xFD, 0x16, lane]) // i8x16.extract_lane_u
+    b.push(0xAD) // i64.extend_i32_u
+  } else if kind == 16 {
+    b.append([0xFD, 0x19, lane]) // i16x8.extract_lane_u
+    b.push(0xAD)
+  } else if kind == 32 {
+    b.append([0xFD, 0x1B, lane]) // i32x4.extract_lane
+    b.push(0xAD)
+  } else {
+    b.append([0xFD, 0x1D, lane]) // i64x2.extract_lane
+  }
+  e2e_e44_mix(b)
+}
+
+///|
+/// E49: `load_bytes` が積む v128 の全 lane を (再ロード + 抽出 + 畳み込み) で
+/// 検査する。`kind` は lane 幅、`nlanes` は lane 数。再ロードは各 lane で
+/// 同じ命令を繰り返す（E48 の load ケースと同じ検査方式）。
+fn e2e_e49_acc_all(
+  b : Array[Int32],
+  load_bytes : Array[Int32],
+  kind : Int32,
+  nlanes : Int32,
+) -> Unit {
+  for lane = 0; lane < nlanes; lane = lane + 1 {
+    b.append(load_bytes)
+    e2e_e49_acc_lane(b, kind, lane)
+  }
+}
+
+///|
+/// E49: スタック上の v128 から i32x4 lane を 1 個取り出し、i64 チェックサムへ
+/// 畳む。
+fn e2e_e49_acc_i32x4_lane(b : Array[Int32], lane : Int32) -> Unit {
+  b.append([0xFD, 0x1B, lane]) // i32x4.extract_lane
+  b.push(0xAD) // i64.extend_i32_u
+  e2e_e44_mix(b)
+}
+
+///|
+/// E49: 拡張 load 6 命令（load8x8_s/u, load16x4_s/u, load32x2_s/u）。
+/// すべて 8B 読みで、8/16/32 ビットの符号拡張・ゼロ拡張を lane 値で区別する。
+/// 非アライン（addr=1 / offset=3）と offset=15（addr=1 → 実効 16）を含む。
+fn e2e_e49_extend_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  // load8x8_s addr=0 align=3 offset=0（i16x8 lane 8 個）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x01, 0, 3, 0), 16, 8)
+  // load8x8_u offset=3 align=0（非アライン、bytes 3..10）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x02, 0, 0, 3), 16, 8)
+  // load16x4_s addr=0 align=3 offset=0（i32x4 lane 4 個）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x03, 0, 3, 0), 32, 4)
+  // load16x4_u addr=1 align=0 offset=0（非アライン）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x04, 1, 0, 0), 32, 4)
+  // load32x2_s addr=16 align=3 offset=0（i64x2 lane 2 個）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x05, 16, 3, 0), 64, 2)
+  // load32x2_u addr=1 align=0 offset=15（実効 16）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x06, 1, 0, 15), 64, 2)
+  b
+}
+
+///|
+/// E49: splat 4 命令（load8/16/32/64_splat）。読み込んだスカラーが全 lane に
+/// 複製されることを全 lane 抽出で確認する。16 と 32 は非アライン。
+fn e2e_e49_splat_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  // load8_splat: addr=0 offset=1 → data[1]=0xFF を 16 lane に複製
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x07, 0, 0, 1), 8, 16)
+  // load16_splat: addr=9 → data[9..10]=20 30 → 0x3020 を 8 lane に複製
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x08, 9, 0, 0), 16, 8)
+  // load32_splat: addr=16 → 0x89ABCDEF を 4 lane に複製
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x09, 16, 2, 0), 32, 4)
+  // load64_splat: addr=24 → 0x80000000FFFFFFFF を 2 lane に複製
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x0A, 24, 3, 0), 64, 2)
+  b
+}
+
+///|
+/// E49: zero 2 命令（load32_zero / load64_zero）。下位 lane に読み込んだ値が
+/// 入り、上位 lane がゼロになることを全 lane 抽出で確認する。offset と
+/// 非アラインの実効アドレスも含む。
+fn e2e_e49_zero_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  // load32_zero: addr=16 → lane0 0x89ABCDEF、lane1..3 は 0
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5C, 16, 2, 0), 32, 4)
+  // load32_zero: addr=0 offset=17（非アライン、bytes 17..20 = CD AB 89 67）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5C, 0, 0, 17), 32, 4)
+  // load64_zero: addr=24 → lane0 0x80000000FFFFFFFF、lane1 は 0
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5D, 24, 3, 0), 64, 2)
+  // load64_zero: addr=1 offset=23（実効 24）
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5D, 1, 0, 23), 64, 2)
+  b
+}
+
+///|
+/// E49: lane load 4 命令（load8/16/32/64_lane）。指定 lane だけが読み込んだ
+/// 値に変わり、他の lane は入力ベクタ V のままであることを全 lane 抽出で
+/// 確認する。各幅で lane 0 と最大 lane（15/7/3/1）の境界を検査し、16/32/64 は
+/// 非アラインのアドレスも含む。
+fn e2e_e49_lane_load_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i64_const(b, 0L)
+  // load8_lane: lane0@addr=1(0xFF)、lane15@addr=24(0xFF)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x54, 1, 0, 0, 0, v), 8, 16)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x54, 24, 0, 0, 15, v), 8, 16)
+  // load16_lane: lane0@addr=8(0x2010)、lane7@addr=11(非アライン 0x5040)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x55, 8, 1, 0, 0, v), 16, 8)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x55, 11, 0, 0, 7, v), 16, 8)
+  // load32_lane: lane0@addr=16(0x89ABCDEF)、lane3@addr=17(非アライン 0x6789ABCD)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x56, 16, 2, 0, 0, v), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x56, 17, 0, 0, 3, v), 32, 4)
+  // load64_lane: lane0@addr=24(0x80000000FFFFFFFF)、
+  //              lane1@addr=17(非アライン 0xFF0123456789ABCD)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x57, 24, 3, 0, 0, v), 64, 2)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x57, 17, 0, 0, 1, v), 64, 2)
+  b
+}
+
+///|
+/// E49: lane store 4 命令（store8/16/32/64_lane）。各幅で lane 0 と最大 lane を
+/// センチネル領域（[32..95] = 0x5A）へ書き込み、直後に v128.load で全 lane を
+/// 読み戻して、指定 lane の幅だけが書き換わり他のバイトが 0x5A のままであること、
+/// および入力ベクタ V が壊れないことを確認する。
+fn e2e_e49_lane_store_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i64_const(b, 0L)
+  // 8 lane store: lane0→32 (0x10)、lane15→34 (0x1F)
+  b.append(e2e_e49_lane_seq(0x58, 32, 0, 0, 0, v))
+  b.append(e2e_e49_lane_seq(0x58, 34, 0, 0, 15, v))
+  // 16 lane store: lane0→35 (非アライン 0x1110)、lane7→38 (0x1F1E)
+  b.append(e2e_e49_lane_seq(0x59, 35, 0, 0, 0, v))
+  b.append(e2e_e49_lane_seq(0x59, 38, 1, 0, 7, v))
+  // 32 lane store: lane0→41 (非アライン 0x13121110)、lane3→46 (0x1F1E1D1C)
+  b.append(e2e_e49_lane_seq(0x5A, 41, 0, 0, 0, v))
+  b.append(e2e_e49_lane_seq(0x5A, 46, 2, 0, 3, v))
+  // 64 lane store: lane0→51 (非アライン 0x1716151413121110)、
+  //                lane1→60 (0x1F1E1D1C1B1A1918)
+  b.append(e2e_e49_lane_seq(0x5B, 51, 0, 0, 0, v))
+  b.append(e2e_e49_lane_seq(0x5B, 60, 3, 0, 1, v))
+  // 書き込み後のメモリ [16..79] を v128.load 4 回で全 lane 検査する
+  // （前後 [16..31] と [68..79] の不変も含む）。
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 16, 0, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 32, 0, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 48, 0, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 64, 0, 0), 32, 4)
+  // 入力ベクタ V が store で壊れていないことを再確認する。
+  e2e_e43_const(b, v)
+  e2e_e49_acc_i32x4_lane(b, 0)
+  e2e_e43_const(b, v)
+  e2e_e49_acc_i32x4_lane(b, 1)
+  e2e_e43_const(b, v)
+  e2e_e49_acc_i32x4_lane(b, 2)
+  e2e_e43_const(b, v)
+  e2e_e49_acc_i32x4_lane(b, 3)
+  b
+}
+
+///|
+/// E49: 1B 幅（load8_splat）の最終有効位置 65535（data[65535] = 0x92）。
+fn e2e_e49_last_valid_1_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x07, 65535, 0, 0), 8, 16)
+  b
+}
+
+///|
+/// E49: 1B 幅の 1 バイト超過（65536）の load8_splat は OOB trap。
+fn e2e_e49_oob_load_splat_body(
+  sub : Int32,
+  addr : Int32,
+  align : Int32,
+) -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, addr)
+  b.append([0xFD])
+  b.append(e2e_uleb(sub))
+  b.push(align)
+  b.push(0) // offset=0
+  b.append([0xFD, 0x1B, 0x00]) // i32x4.extract_lane 0
+  b
+}
+
+///|
+/// E49: 2B 幅（load16_splat）の最終有効位置 65534（data[65534..65535] = 0x9234）。
+fn e2e_e49_last_valid_2_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x08, 65534, 1, 0), 16, 8)
+  b
+}
+
+///|
+/// E49: 4B 幅（load32_zero と load32_splat）の最終有効位置 65532
+/// （data[65532..65535] = 0x92345678）。
+fn e2e_e49_last_valid_4_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5C, 65532, 2, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x09, 65532, 2, 0), 32, 4)
+  b
+}
+
+///|
+/// E49: 8B 幅の最終有効位置 65528（data[65528..65535] = 0x923456789ABCDEF0）。
+/// 拡張 load 6 命令 + load64_splat + load64_zero のすべてが成功する。
+fn e2e_e49_last_valid_8_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x01, 65528, 3, 0), 16, 8)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x02, 65528, 3, 0), 16, 8)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x03, 65528, 3, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x04, 65528, 3, 0), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x05, 65528, 3, 0), 64, 2)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x06, 65528, 3, 0), 64, 2)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x0A, 65528, 3, 0), 64, 2)
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x5D, 65528, 3, 0), 64, 2)
+  b
+}
+
+///|
+/// E49: lane 命令の最終有効位置。まず各幅の lane load（最大 lane）を最終有効
+/// 位置（8→65535、16→65534、32→65532、64→65528）で行い、次に各幅の lane store
+/// （最大 lane）を同じ位置へ行って直後に v128.load(65520) で全 lane を検査する。
+fn e2e_e49_last_valid_lane_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i64_const(b, 0L)
+  // 最終有効位置の lane load（最大 lane に読み込み、他 lane は V のまま）。
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x54, 65535, 0, 0, 15, v), 8, 16)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x55, 65534, 1, 0, 7, v), 16, 8)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x56, 65532, 2, 0, 3, v), 32, 4)
+  e2e_e49_acc_all(b, e2e_e49_lane_seq(0x57, 65528, 3, 0, 1, v), 64, 2)
+  // 最終有効位置の lane store（最大 lane）→ v128.load(65520) の 4 lane を検査。
+  b.append(e2e_e49_lane_seq(0x58, 65535, 0, 0, 15, v))
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 65520, 4, 0), 32, 4)
+  b.append(e2e_e49_lane_seq(0x59, 65534, 1, 0, 7, v))
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 65520, 4, 0), 32, 4)
+  b.append(e2e_e49_lane_seq(0x5A, 65532, 2, 0, 3, v))
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 65520, 4, 0), 32, 4)
+  b.append(e2e_e49_lane_seq(0x5B, 65528, 3, 0, 1, v))
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 65520, 4, 0), 32, 4)
+  b
+}
+
+///|
+/// E49: lane load の 1 バイト超過 OOB。addr は幅ごとの最終有効位置 + 1、
+/// 結果を i32x4.extract_lane 0 で使用する（未使用最適化の影響を受けない）。
+fn e2e_e49_oob_lane_load_body(
+  sub : Int32,
+  addr : Int32,
+  align : Int32,
+) -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i32_const(b, addr)
+  e2e_e43_const(b, v)
+  b.append([0xFD])
+  b.append(e2e_uleb(sub))
+  b.push(align)
+  b.push(0) // offset=0
+  b.push(0) // lane=0
+  b.append([0xFD, 0x1B, 0x00])
+  b
+}
+
+///|
+/// E49: lane store の 1 バイト超過 OOB。addr は幅ごとの最終有効位置 + 1。
+fn e2e_e49_oob_lane_store_body(
+  sub : Int32,
+  addr : Int32,
+  align : Int32,
+  lane : Int32,
+) -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i32_const(b, addr)
+  e2e_e43_const(b, v)
+  b.append([0xFD])
+  b.append(e2e_uleb(sub))
+  b.push(align)
+  b.push(0) // offset=0
+  b.push(lane)
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E49: 未使用 lane store の trap 保持。`store8_lane` を addr=0,
+/// offset=0x80000000（u32 上位ビット）で行い、結果を使わずに i32.const 0 を
+/// 返す。実効アドレス計算の OOB で trap する。
+fn e2e_e49_oob_lane_store_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 0)
+  e2e_e43_const(b, e2e_e49_vec())
+  b.append([0xFD, 0x58, 0x00]) // store8_lane, align=0
+  b.append([0x80, 0x80, 0x80, 0x80, 0x08]) // offset=0x80000000
+  b.push(0x00) // lane=0
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E49: 未使用の OOB 拡張 load の trap 保持（drop しても削除されない）。
+fn e2e_e49_oob_extend_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 65529)
+  b.append([0xFD, 0x01, 0x03, 0x00]) // load8x8_s align=3 offset=0
+  b.push(0x1A) // drop
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E49: offset=0x80000000（u32 上位ビット）の load16x4_u。実効アドレス計算で
+/// 0x7FFFFFF0 を超えるため OOB trap。
+fn e2e_e49_oob_offset_huge_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 0)
+  b.append([0xFD, 0x04, 0x00]) // load16x4_u, align=0
+  b.append([0x80, 0x80, 0x80, 0x80, 0x08]) // offset=0x80000000
+  b.append([0xFD, 0x1B, 0x00]) // i32x4.extract_lane 0
+  b
+}
+
+///|
+/// E49: lane store の評価順 addr → vec。addr は 1/0（divide_by_zero）、
+/// vec は OOB の load8x8_s（65536）。addr が先に評価されれば divide_by_zero で
+/// trap し、vec が先なら out_of_bounds になる。
+fn e2e_e49_order_addr_before_vec_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.push(0x6D) // i32.div_s（addr）
+  e2e_i32_const(b, 65536)
+  b.append([0xFD, 0x01, 0x03, 0x00]) // load8x8_s（vec、OOB）
+  b.append([0xFD, 0x58, 0x00, 0x00, 0x00]) // store8_lane align=0 offset=0 lane=0
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E49: lane load の評価順 addr → vec。addr は 1/0、vec は OOB の
+/// load8_splat（65536）。addr が先なら divide_by_zero で trap する。
+fn e2e_e49_order_lane_load_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.push(0x6D) // i32.div_s（addr）
+  e2e_i32_const(b, 65536)
+  b.append([0xFD, 0x07, 0x00, 0x00]) // load8_splat（vec、OOB）
+  b.append([0xFD, 0x54, 0x00, 0x00, 0x00]) // load8_lane align=0 offset=0 lane=0
+  b.append([0xFD, 0x1B, 0x00]) // i32x4.extract_lane 0
+  b
+}
+
+///|
+/// E49: lane store → load の順序。store8_lane → i32.load(0)、
+/// store32_lane → i32.load(0)、store64_lane → v128.load(0) と i32.load(8) で
+/// 直前の lane store が後続の load に見えること、幅外のバイトが変わらないことを
+/// 確認する。
+fn e2e_e49_lane_store_order_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let v = e2e_e49_vec()
+  e2e_i64_const(b, 0L)
+  // store8_lane lane0(0x10) → addr 0。i32.load(0) は bytes [10 FF 7F 00]。
+  b.append(e2e_e49_lane_seq(0x58, 0, 0, 0, 0, v))
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // store32_lane lane1(0x17161514) → addr 0。i32.load(0) = 0x17161514。
+  b.append(e2e_e49_lane_seq(0x5A, 0, 0, 0, 1, v))
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // store64_lane lane0(0x1716151413121110) → addr 0。v128.load(0) の 4 lane と
+  // i32.load(8)（bytes 8..11 = 0x40302010 のまま）を検査。
+  b.append(e2e_e49_lane_seq(0x5B, 0, 0, 0, 0, v))
+  e2e_e49_acc_all(b, e2e_e49_load_seq(0x00, 0, 4, 0), 32, 4)
+  e2e_mem_load(b, 0x28, 8, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  b
+}
+
+///|
+/// E49: OOB な store64_lane（addr=65529, width=8 → 65529+8 > 65536）の body。
+/// 1 バイトも書かずに trap することを Node の trap 後メモリで検査する。
+fn e2e_e49_oob_store64_lane_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append(e2e_e49_lane_seq(0x5B, 65529, 3, 0, 1, e2e_e49_vec()))
+  e2e_i32_const(b, 0)
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -3149,6 +3642,735 @@ fn e2e_cases() -> Array[E2eCase] {
         [0x7F],
         [0],
         e2e_e48_oob_store_body(65521),
+        1,
+        None,
+        [(65520, e2e_e48_partial_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: SIMD S3b の拡張 load 6 命令。8B 読みの符号拡張・ゼロ拡張を
+    // i16x8 / i32x4 / i64x2 の全 lane で区別し、非アラインと offset も見る。
+    {
+      id: "E49-extend",
+      fixture: "E49",
+      title: "strict v128.load8x8/16x4/32x2 s/u (8B, unaligned, offset)",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e49_extend_body(), 1, None, [
+        (0, e2e_e49_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x001fceb03c65322a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: splat 4 命令。読み込んだスカラーが全 lane に複製されることを
+    // 全 lane 抽出で確認する（1/2/4/8B の全幅）。
+    {
+      id: "E49-splat",
+      fixture: "E49",
+      title: "strict v128.load8/16/32/64_splat replicates into all lanes",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e49_splat_body(), 1, None, [
+        (0, e2e_e49_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x003f576b75f6587e",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: zero 2 命令。下位 lane に値、上位 lane がゼロであることを全 lane で
+    // 確認する（offset・非アライン含む）。
+    {
+      id: "E49-zero",
+      fixture: "E49",
+      title: "strict v128.load32_zero/64_zero zero the upper lanes",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e49_zero_body(), 1, None, [
+        (0, e2e_e49_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x002ce5170c46cfae",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane load 4 命令。指定 lane だけが読み込み値に変わり、他の lane は
+    // 入力ベクタ V のままであることを全 lane 抽出で確認する。
+    {
+      id: "E49-lane-load",
+      fixture: "E49",
+      title: "strict v128.load8/16/32/64_lane updates only the target lane",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_lane_load_body(),
+        1,
+        None,
+        [(0, e2e_e49_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x2f081066830e4ccf",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane store 4 命令。指定 lane の幅だけが書き換わり、前後のバイトと
+    // 他の lane・入力ベクタ V が不変であることを v128.load で読み戻して確認する。
+    {
+      id: "E49-lane-store",
+      fixture: "E49",
+      title: "strict v128.store8/16/32/64_lane writes only the lane bytes",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_lane_store_body(),
+        1,
+        None,
+        [(0, e2e_e49_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0045f0b2fdedc283",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 1B 幅の最終有効位置 65535（byte_len - 1）は成功する。
+    {
+      id: "E49-last-valid-1",
+      fixture: "E49",
+      title: "v128.load8_splat at the last valid 1-byte offset (65535) succeeds",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_last_valid_1_body(),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x000000008b3ca360",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 1B 幅の 1B 超過（65536）は OOB trap。
+    {
+      id: "E49-oob-1",
+      fixture: "E49",
+      title: "v128.load8_splat one byte past the end traps (out_of_bounds)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x07, 65536, 0),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 2B 幅の最終有効位置 65534（byte_len - 2）は成功する。
+    {
+      id: "E49-last-valid-2",
+      fixture: "E49",
+      title: "v128.load16_splat at the last valid 2-byte offset (65534) succeeds",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_last_valid_2_body(),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x00000045b71d5ce0",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 2B 幅の 1B 超過（65535 + 2 > 65536）は OOB trap。
+    {
+      id: "E49-oob-2",
+      fixture: "E49",
+      title: "v128.load16_splat crossing the end traps (65535 + 2 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x08, 65535, 1),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 4B 幅（load32_zero / load32_splat）の最終有効位置 65532 は成功する。
+    {
+      id: "E49-last-valid-4",
+      fixture: "E49",
+      title: "v128.load32_zero/splat at the last valid 4-byte offset (65532) succeed",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_last_valid_4_body(),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x002b928c1f1bd708",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 4B 幅の 1B 超過（65533 + 4 > 65536）の load32_zero は OOB trap。
+    {
+      id: "E49-oob-4-zero",
+      fixture: "E49",
+      title: "v128.load32_zero crossing the end traps (65533 + 4 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x5C, 65533, 2),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 4B 幅の 1B 超過（65533）の load32_splat は OOB trap。
+    {
+      id: "E49-oob-4-splat",
+      fixture: "E49",
+      title: "v128.load32_splat crossing the end traps (65533 + 4 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x09, 65533, 2),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B 幅の最終有効位置 65528 は、拡張 load 6 + load64_splat +
+    // load64_zero のすべてが成功する。
+    {
+      id: "E49-last-valid-8",
+      fixture: "E49",
+      title: "v128 8-byte loads at the last valid offset (65528) succeed",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_last_valid_8_body(),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x795f824b75652240",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B 幅の 1B 超過（65529 + 8 > 65536）の拡張 load は OOB trap。
+    {
+      id: "E49-oob-8-extend",
+      fixture: "E49",
+      title: "v128.load8x8_s crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x01, 65529, 3),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B 幅の 1B 超過（65529）の load64_splat は OOB trap。
+    {
+      id: "E49-oob-8-splat",
+      fixture: "E49",
+      title: "v128.load64_splat crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x0A, 65529, 3),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B 幅の 1B 超過（65529）の load64_zero は OOB trap。
+    {
+      id: "E49-oob-8-zero",
+      fixture: "E49",
+      title: "v128.load64_zero crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_load_splat_body(0x5D, 65529, 3),
+        1,
+        None,
+        [(65528, e2e_e49_end8_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane 命令の最終有効位置。各幅の lane load と lane store が
+    // byte_len - width で成功する。
+    {
+      id: "E49-last-valid-lane",
+      fixture: "E49",
+      title: "v128 lane load/store at the last valid offset per width succeed",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_last_valid_lane_body(),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x96dba1564e74a480",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B lane load の 1B 超過（65536）は OOB trap。
+    {
+      id: "E49-oob-lane-load-8",
+      fixture: "E49",
+      title: "v128.load8_lane one byte past the end traps",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_load_body(0x54, 65536, 0),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 16B lane load の 1B 超過（65535 + 2 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-load-16",
+      fixture: "E49",
+      title: "v128.load16_lane crossing the end traps (65535 + 2 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_load_body(0x55, 65535, 1),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 32 lane load の 1B 超過（65533 + 4 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-load-32",
+      fixture: "E49",
+      title: "v128.load32_lane crossing the end traps (65533 + 4 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_load_body(0x56, 65533, 2),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 64 lane load の 1B 超過（65529 + 8 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-load-64",
+      fixture: "E49",
+      title: "v128.load64_lane crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_load_body(0x57, 65529, 3),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 8B lane store の 1B 超過（65536）は OOB trap。
+    {
+      id: "E49-oob-lane-store-8",
+      fixture: "E49",
+      title: "v128.store8_lane one byte past the end traps",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_store_body(0x58, 65536, 0, 15),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 16B lane store の 1B 超過（65535 + 2 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-store-16",
+      fixture: "E49",
+      title: "v128.store16_lane crossing the end traps (65535 + 2 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_store_body(0x59, 65535, 1, 7),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 32 lane store の 1B 超過（65533 + 4 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-store-32",
+      fixture: "E49",
+      title: "v128.store32_lane crossing the end traps (65533 + 4 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_store_body(0x5A, 65533, 2, 3),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 64 lane store の 1B 超過（65529 + 8 > 65536）は OOB trap。
+    {
+      id: "E49-oob-lane-store-64",
+      fixture: "E49",
+      title: "v128.store64_lane crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_store_body(0x5B, 65529, 3, 1),
+        1,
+        None,
+        [(65520, e2e_e49_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 未使用 lane store の trap 保持（offset=0x80000000 の実効アドレス OOB）。
+    {
+      id: "E49-oob-lane-store-unused",
+      fixture: "E49",
+      title: "unused v128.store8_lane still traps at the effective address",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_lane_store_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: 未使用の OOB 拡張 load の trap 保持（drop しても削除されない）。
+    {
+      id: "E49-oob-extend-unused",
+      fixture: "E49",
+      title: "unused OOB v128.load8x8_s still traps (not DCE'd)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_extend_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: offset=0x80000000（u32 上位ビット）の load16x4_u は実効アドレス OOB。
+    {
+      id: "E49-oob-offset-huge",
+      fixture: "E49",
+      title: "v128.load16x4_u with offset=0x80000000 traps at the effective address",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_offset_huge_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane store の評価順 addr → vec。addr の 1/0 が vec の OOB load より
+    // 先に trap する。
+    {
+      id: "E49-order-addr-before-vec",
+      fixture: "E49",
+      title: "v128.store8_lane evaluates the address before the vector (divide_by_zero first)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_order_addr_before_vec_body(),
+        1,
+        None,
+        [(0, e2e_e49_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane load の評価順 addr → vec。addr の 1/0 が vec の OOB load より
+    // 先に trap する。
+    {
+      id: "E49-order-lane-load-addr-before-vec",
+      fixture: "E49",
+      title: "v128.load8_lane evaluates the address before the vector (divide_by_zero first)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_order_lane_load_body(),
+        1,
+        None,
+        [(0, e2e_e49_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: lane store → load の順序。store8/32/64_lane が直後の load に見え、
+    // 幅外のバイトが変わらないことを確認する。
+    {
+      id: "E49-lane-store-order",
+      fixture: "E49",
+      title: "v128.store lane updates are visible to following loads in program order",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e49_lane_store_order_body(),
+        1,
+        None,
+        [(0, e2e_e49_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x001339dc108eae28",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E49: OOB な 64 lane store は 1 バイトも書かない（Node の trap 後メモリと
+    // 生成コードの check_bytes 経由の静的検査で確認）。
+    {
+      id: "E49-partial-lane-store-unchanged",
+      fixture: "E49",
+      title: "failed v128.store64_lane does not write memory",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e49_oob_store64_lane_body(),
         1,
         None,
         [(65520, e2e_e48_partial_data())],

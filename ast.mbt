@@ -139,6 +139,32 @@ pub(all) enum LaneShape {
 }
 
 ///|
+/// SIMD S3b: 拡張 load の種別（widen load 6 命令）。
+/// `v128.load8x8_s/u` / `v128.load16x4_s/u` / `v128.load32x2_s/u` に対応し、
+/// 6 命令すべて 8 バイトを読んで 16 バイトの v128 へ拡張する。
+#derive(Eq, Debug)
+pub(all) enum ExtendKind {
+  I8x8S
+  I8x8U
+  I16x4S
+  I16x4U
+  I32x2S
+  I32x2U
+}
+
+///|
+/// SIMD S3b: メモリ命令の lane 幅（8/16/32/64 bit）。
+/// `v128.loadN_splat` / `v128.loadN_zero` / `v128.loadN_lane` /
+/// `v128.storeN_lane` の幅を表す（zero は W32/W64 のみ decode される）。
+#derive(Eq, Debug)
+pub(all) enum LaneWidth {
+  W8
+  W16
+  W32
+  W64
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -466,6 +492,16 @@ pub(all) enum Instr {
   // 検査と trap は SSA IR/lower が担う。
   V128Load(MemArg)
   V128Store(MemArg)
+
+  // SIMD (0xFD) S3b: 残り 20 メモリ命令。memarg に加え、lane 系
+  // （load/store lane）は 1 バイトの lane 即値を持つ（引数順は width, lane,
+  // memarg）。lane 範囲は decode で検査済み（8→0..15 / 16→0..7 /
+  // 32→0..3 / 64→0..1）。
+  V128LoadExtend(ExtendKind, MemArg)
+  V128LoadSplat(LaneWidth, MemArg)
+  V128LoadZero(LaneWidth, MemArg)
+  V128LoadLane(LaneWidth, Int32, MemArg)
+  V128StoreLane(LaneWidth, Int32, MemArg)
 }
 
 ///|

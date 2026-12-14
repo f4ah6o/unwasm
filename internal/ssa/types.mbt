@@ -59,7 +59,8 @@ pub(all) struct MemArg {
 }
 
 ///|
-/// 基本 load の種別（Phase 7-memory-1 の 14 命令 + SIMD S3a の `v128.load`。
+/// 基本 load の種別（Phase 7-memory-1 の 14 命令 + SIMD S3a の `v128.load` +
+/// SIMD S3b の 12 命令。
 /// design §4.3）。
 /// 幅・符号・結果型は variant 名で表し、`width`/`result_type` が唯一の情報源。
 #derive(Eq, Debug)
@@ -80,6 +81,20 @@ pub(all) enum LoadKind {
   I64Load32U
   // SIMD S3a: 16B load。結果は V128。
   V128Load
+  // SIMD S3b: widen load 6（すべて 8B 読み）、splat load 4（1/2/4/8B）、
+  // zero load 2（4/8B）。結果はすべて V128（幅はアクセス幅）。
+  V128Load8x8S
+  V128Load8x8U
+  V128Load16x4S
+  V128Load16x4U
+  V128Load32x2S
+  V128Load32x2U
+  V128Load8Splat
+  V128Load16Splat
+  V128Load32Splat
+  V128Load64Splat
+  V128Load32Zero
+  V128Load64Zero
 }
 
 ///|
@@ -97,6 +112,21 @@ pub fn LoadKind::width(self : LoadKind) -> Int32 {
     I64Load16S | I64Load16U => 2
     I64Load32S | I64Load32U => 4
     V128Load => 16
+    // S3b: widen load 6 種はすべて 8B（16B の v128 へ拡張する）。
+    V128Load8x8S
+    | V128Load8x8U
+    | V128Load16x4S
+    | V128Load16x4U
+    | V128Load32x2S
+    | V128Load32x2U => 8
+    // splat load: 1/2/4/8B。
+    V128Load8Splat => 1
+    V128Load16Splat => 2
+    V128Load32Splat => 4
+    V128Load64Splat => 8
+    // zero load: 4/8B。
+    V128Load32Zero => 4
+    V128Load64Zero => 8
   }
 }
 
@@ -116,6 +146,18 @@ pub fn LoadKind::result_type(self : LoadKind) -> SType {
     F32Load => F32
     F64Load => F64
     V128Load => V128
+    V128Load8x8S
+    | V128Load8x8U
+    | V128Load16x4S
+    | V128Load16x4U
+    | V128Load32x2S
+    | V128Load32x2U
+    | V128Load8Splat
+    | V128Load16Splat
+    | V128Load32Splat
+    | V128Load64Splat
+    | V128Load32Zero
+    | V128Load64Zero => V128
   }
 }
 
@@ -138,6 +180,18 @@ pub fn LoadKind::mnemonic(self : LoadKind) -> String {
     I64Load32S => "i64.load32_s"
     I64Load32U => "i64.load32_u"
     V128Load => "v128.load"
+    V128Load8x8S => "v128.load8x8_s"
+    V128Load8x8U => "v128.load8x8_u"
+    V128Load16x4S => "v128.load16x4_s"
+    V128Load16x4U => "v128.load16x4_u"
+    V128Load32x2S => "v128.load32x2_s"
+    V128Load32x2U => "v128.load32x2_u"
+    V128Load8Splat => "v128.load8_splat"
+    V128Load16Splat => "v128.load16_splat"
+    V128Load32Splat => "v128.load32_splat"
+    V128Load64Splat => "v128.load64_splat"
+    V128Load32Zero => "v128.load32_zero"
+    V128Load64Zero => "v128.load64_zero"
   }
 }
 
@@ -205,6 +259,110 @@ pub fn StoreKind::mnemonic(self : StoreKind) -> String {
     I64Store16 => "i64.store16"
     I64Store32 => "i64.store32"
     V128Store => "v128.store"
+  }
+}
+
+///|
+/// SIMD S3b: lane load の種別（`v128.load8/16/32/64_lane`）。
+/// アクセス幅は 1/2/4/8B、置換対象 lane の数は 16/8/4/2。入力は addr と vec、
+/// 結果は V128（指定 lane だけを置換し、他 lane は入力 vec を保つ）。
+#derive(Eq, Debug)
+pub(all) enum LoadLaneKind {
+  V128Load8Lane
+  V128Load16Lane
+  V128Load32Lane
+  V128Load64Lane
+}
+
+///|
+/// lane load のアクセス幅（1/2/4/8 バイト）。
+pub fn LoadLaneKind::width(self : LoadLaneKind) -> Int32 {
+  match self {
+    V128Load8Lane => 1
+    V128Load16Lane => 2
+    V128Load32Lane => 4
+    V128Load64Lane => 8
+  }
+}
+
+///|
+/// lane load が合法な lane 添字の個数（8bit=16 / 16bit=8 / 32bit=4 / 64bit=2）。
+pub fn LoadLaneKind::lane_count(self : LoadLaneKind) -> Int32 {
+  match self {
+    V128Load8Lane => 16
+    V128Load16Lane => 8
+    V128Load32Lane => 4
+    V128Load64Lane => 2
+  }
+}
+
+///|
+/// lane load の結果型（常に V128）。
+pub fn LoadLaneKind::result_type(self : LoadLaneKind) -> SType {
+  ignore(self)
+  V128
+}
+
+///|
+/// lane load の wasm mnemonic。
+pub fn LoadLaneKind::mnemonic(self : LoadLaneKind) -> String {
+  match self {
+    V128Load8Lane => "v128.load8_lane"
+    V128Load16Lane => "v128.load16_lane"
+    V128Load32Lane => "v128.load32_lane"
+    V128Load64Lane => "v128.load64_lane"
+  }
+}
+
+///|
+/// SIMD S3b: lane store の種別（`v128.store8/16/32/64_lane`）。
+/// アクセス幅は 1/2/4/8B、対象 lane の数は 16/8/4/2。入力は addr と vec、
+/// 出力なし。
+#derive(Eq, Debug)
+pub(all) enum StoreLaneKind {
+  V128Store8Lane
+  V128Store16Lane
+  V128Store32Lane
+  V128Store64Lane
+}
+
+///|
+/// lane store の書き込み幅（1/2/4/8 バイト）。
+pub fn StoreLaneKind::width(self : StoreLaneKind) -> Int32 {
+  match self {
+    V128Store8Lane => 1
+    V128Store16Lane => 2
+    V128Store32Lane => 4
+    V128Store64Lane => 8
+  }
+}
+
+///|
+/// lane store が合法な lane 添字の個数（8bit=16 / 16bit=8 / 32bit=4 / 64bit=2）。
+pub fn StoreLaneKind::lane_count(self : StoreLaneKind) -> Int32 {
+  match self {
+    V128Store8Lane => 16
+    V128Store16Lane => 8
+    V128Store32Lane => 4
+    V128Store64Lane => 2
+  }
+}
+
+///|
+/// lane store が消費する値の型（常に V128）。
+pub fn StoreLaneKind::value_type(self : StoreLaneKind) -> SType {
+  ignore(self)
+  V128
+}
+
+///|
+/// lane store の wasm mnemonic。
+pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
+  match self {
+    V128Store8Lane => "v128.store8_lane"
+    V128Store16Lane => "v128.store16_lane"
+    V128Store32Lane => "v128.store32_lane"
+    V128Store64Lane => "v128.store64_lane"
   }
 }
 
@@ -682,12 +840,20 @@ pub(all) enum OpKind {
   // any_true: v128 -> 出力 1（i32）。
   AnyTrue(ValueId, ValueId)
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
-  // v128.load/v128.store を含む）。load は kind, memarg, addr -> 出力 1、
+  // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
+  // load は kind, memarg, addr -> 出力 1、
   // store は kind, memarg, addr, val -> 出力なし。効果は全種 may_trap
   // （境界検査）で、load は reads_memory、store は writes_memory
   // （memory-effects.md §1）。
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
+  // SIMD S3b: lane load/store。
+  // LoadLane: kind, memarg, lane, addr, vec -> 出力 1（v128）。
+  // StoreLane: kind, memarg, lane, addr, vec -> 出力なし。
+  // 効果は may_trap +（load は reads_memory / store は writes_memory）、
+  // nan=false、pos 順序固定（memory-effects.md §1/§3）。
+  LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
+  StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -874,6 +1040,10 @@ fn op_effect(kind : OpKind) -> Effect {
     // 既存の DFS pos 狭義単調検査で元命令順に固定される（design §4.5/§6.2）。
     Load(_, _, _, _) => { ..pure, may_trap: true, reads_memory: true, }
     Store(_, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
+    // SIMD S3b: lane load/store も同じ効果（may_trap + read/write、nan=false）。
+    LoadLane(_, _, _, _, _, _) =>
+      { ..pure, may_trap: true, reads_memory: true, }
+    StoreLane(_, _, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
     // 構造化制御は control エフェクトを持つ（design §6.2 改訂）。
     // 構成順の検査なので、内部領域の演算はこの演算の後（DFS）に続く。
     Block(_, _, _) | Loop(_, _, _) | If(_, _, _, _, _) | BrIf(_, _, _) =>

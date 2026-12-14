@@ -4061,3 +4061,573 @@ test "lower simd-s3a rejects: v128.store address type mismatch" {
     "v128.store address v_0 has type f32, expected i32 (in f_0)",
   )
 }
+
+// ---------------------------------------------------------------------------
+// SIMD S3b: 拡張 load / splat / zero / lane load / lane store の lower
+// ---------------------------------------------------------------------------
+
+///|
+/// テスト補助: 単一 lane load 関数（params = addr : i32, vec : v128）。
+fn mem_load_lane_func(
+  kind : @ssa.LoadLaneKind,
+  ma : @ssa.MemArg,
+  lane : Int32,
+) -> @ssa.Func {
+  test_func(
+    [@ssa.I32, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128, @ssa.V128],
+    [test_op(1, @ssa.LoadLane(kind, ma, lane, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+}
+
+///|
+/// テスト補助: 単一 lane store 関数（params = addr : i32, value : v128）。
+fn mem_store_lane_func(
+  kind : @ssa.StoreLaneKind,
+  ma : @ssa.MemArg,
+  lane : Int32,
+) -> @ssa.Func {
+  test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [test_op(1, @ssa.StoreLane(kind, ma, lane, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+}
+
+///|
+/// SIMD S3b: 拡張 load 6 / splat 4 / zero 2 の 12 命令 lower golden。
+/// 生成形は
+/// `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
+/// 拡張 load 6 命令はすべて幅 8、splat は 1/2/4/8、zero は 4/8。
+test "lower simd-s3b: load/splat/zero 12 golden" {
+  let cases : Array[(@ssa.LoadKind, String, Int32)] = [
+    (@ssa.V128Load8x8S, "v128_load8x8_s", 8),
+    (@ssa.V128Load8x8U, "v128_load8x8_u", 8),
+    (@ssa.V128Load16x4S, "v128_load16x4_s", 8),
+    (@ssa.V128Load16x4U, "v128_load16x4_u", 8),
+    (@ssa.V128Load32x2S, "v128_load32x2_s", 8),
+    (@ssa.V128Load32x2U, "v128_load32x2_u", 8),
+    (@ssa.V128Load8Splat, "v128_load8_splat", 1),
+    (@ssa.V128Load16Splat, "v128_load16_splat", 2),
+    (@ssa.V128Load32Splat, "v128_load32_splat", 4),
+    (@ssa.V128Load64Splat, "v128_load64_splat", 8),
+    (@ssa.V128Load32Zero, "v128_load32_zero", 4),
+    (@ssa.V128Load64Zero, "v128_load64_zero", 8),
+  ]
+  for entry in cases {
+    let (kind, api, width) = entry
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd." +
+      api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
+      width.to_string() +
+      "))\n  return v_1\n}\n"
+    assert_eq(lower_printed(mem_load_func(kind, memarg(2, 4))), expected)
+  }
+}
+
+///|
+/// SIMD S3b: lane load 4 命令 lower golden。実 API の引数順は
+/// bytes → offset → value → lane、生成式は addr → vec → lane の順。
+/// 生成式の addr 側に `check_bytes` が付く。
+test "lower simd-s3b: lane load 4 golden" {
+  let cases : Array[(@ssa.LoadLaneKind, String, Int32, Int32)] = [
+    (@ssa.V128Load8Lane, "v128_load8_lane", 1, 15),
+    (@ssa.V128Load16Lane, "v128_load16_lane", 2, 7),
+    (@ssa.V128Load32Lane, "v128_load32_lane", 4, 3),
+    (@ssa.V128Load64Lane, "v128_load64_lane", 8, 1),
+  ]
+  for entry in cases {
+    let (kind, api, width, lane) = entry
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd." +
+      api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
+      width.to_string() +
+      "), p_1, " +
+      lane.to_string() +
+      ")\n  return v_2\n}\n"
+    assert_eq(
+      lower_printed(mem_load_lane_func(kind, memarg(0, 4), lane)),
+      expected,
+    )
+  }
+  // lane 0 の生成形。
+  assert_eq(
+    lower_printed(mem_load_lane_func(@ssa.V128Load8Lane, memarg(0, 4), 0)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 1), p_1, 0)\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// SIMD S3b: lane store 4 命令 lower golden。値は V128 のまま渡し、
+/// 生成式は式文として残る。
+test "lower simd-s3b: lane store 4 golden" {
+  let cases : Array[(@ssa.StoreLaneKind, String, Int32, Int32)] = [
+    (@ssa.V128Store8Lane, "v128_store8_lane", 1, 15),
+    (@ssa.V128Store16Lane, "v128_store16_lane", 2, 7),
+    (@ssa.V128Store32Lane, "v128_store32_lane", 4, 3),
+    (@ssa.V128Store64Lane, "v128_store64_lane", 8, 1),
+  ]
+  for entry in cases {
+    let (kind, api, width, lane) = entry
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd." +
+      api +
+      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), " +
+      width.to_string() +
+      "), p_1, " +
+      lane.to_string() +
+      ")\n  return\n}\n"
+    assert_eq(
+      lower_printed(mem_store_lane_func(kind, memarg(2, 8), lane)),
+      expected,
+    )
+  }
+}
+
+///|
+/// SIMD S3b: offset は u32 ビット保持の Int32 をそのまま描画し、offset 0 でも
+/// `mem_addr` と `check_bytes` を残す。align は実行時効果が無いため描画せず、
+/// 値が違っても生成形は同一。
+test "lower simd-s3b: offset and align pass-through" {
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load8x8S, memarg(0, 0))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load32Splat, memarg(2, -1))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 4))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_load_lane_func(@ssa.V128Load16Lane, memarg(0, 0), 0)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 2), p_1, 0)\n  return v_2\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_store_lane_func(@ssa.V128Store64Lane, memarg(3, -1), 1)),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 8), p_1, 1)\n  return\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load16x4U, memarg(0, 12))),
+    lower_printed(mem_load_func(@ssa.V128Load16x4U, memarg(3, 12))),
+  )
+  assert_eq(
+    lower_printed(mem_load_lane_func(@ssa.V128Load64Lane, memarg(0, 12), 0)),
+    lower_printed(mem_load_lane_func(@ssa.V128Load64Lane, memarg(3, 12), 0)),
+  )
+}
+
+///|
+/// SIMD S3b: 未使用の拡張 load / lane load は may_trap のため文を残し、
+/// 結果は `let _ = ...` で捨てる（`vec` の評価も落とさない）。未使用の
+/// lane store は式文で残す。
+test "lower simd-s3b: unused loads and lane store are kept for their traps" {
+  let load_f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.Load(@ssa.V128Load8x8S, memarg(3, 0), test_v(0), test_v(1)),
+      ),
+      test_op(2, @ssa.Const(@ssa.I32(7), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(load_f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _ = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  let v_2 = 7\n  return v_2\n}\n",
+  )
+  let lane_load_f = test_func(
+    [@ssa.I32, @ssa.V128],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          memarg(0, 0),
+          3,
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+      test_op(2, @ssa.Const(@ssa.I32(7), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(lane_load_f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Int {\n  let _ = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 3)\n  let v_3 = 7\n  return v_3\n}\n",
+  )
+  let lane_store_f = test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.StoreLane(
+          @ssa.V128Store32Lane,
+          memarg(2, 8),
+          1,
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(lane_store_f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 4), p_1, 1)\n  return\n}\n",
+  )
+}
+
+///|
+/// SIMD S3b: 未使用 lane load / lane store でも、複合 addr / vec の評価を
+/// 落とさない（needed 解析が両方を無条件に実体化する）。addr は先に let 束縛され、
+/// 生成式では addr → vec → lane の順に現れる。
+test "lower simd-s3b: unused lane ops keep compound addr and vec" {
+  let unused_load = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
+    [@ssa.I32],
+    [
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+    ],
+    [
+      test_op(1, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(2), test_v(3), test_v(5))),
+      test_op(
+        3,
+        @ssa.LoadLane(
+          @ssa.V128Load32Lane,
+          memarg(2, 4),
+          2,
+          test_v(4),
+          test_v(5),
+          test_v(6),
+        ),
+      ),
+      test_op(4, @ssa.Const(@ssa.I32(9), test_v(7))),
+    ],
+    @ssa.Return([test_v(7)]),
+  )
+  assert_eq(
+    lower_printed(unused_load),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Int {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let _ = @simd.v128_load32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 4), v_5, 2)\n  let v_7 = 9\n  return v_7\n}\n",
+  )
+  let unused_store = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.I32, @ssa.V128],
+    [
+      test_op(1, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(2), test_v(3), test_v(5))),
+      test_op(
+        3,
+        @ssa.StoreLane(
+          @ssa.V128Store16Lane,
+          memarg(1, 2),
+          3,
+          test_v(4),
+          test_v(5),
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(unused_store),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Unit {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  @simd.v128_store16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 2), 2), v_5, 3)\n  return\n}\n",
+  )
+}
+
+///|
+/// SIMD S3b: 順序と評価順。ops 配列（pos 順）のまま文が並び、lane load の
+/// 生成式は addr（`mem_addr` + `check_bytes`）→ vec → lane の順に現れる。
+/// 複合 addr / 複合 vec は先に let 束縛され、その順で引数に埋め込まれる。
+test "lower simd-s3b: op order and addr-before-vec" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      test_op(1, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(1), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(2), test_v(3), test_v(5))),
+      test_op(
+        3,
+        @ssa.LoadLane(
+          @ssa.V128Load16Lane,
+          memarg(1, 4),
+          7,
+          test_v(4),
+          test_v(5),
+          test_v(6),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(6)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> V128 {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let v_6 = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 2), v_5, 7)\n  return v_6\n}\n",
+  )
+  // 拡張 load → lane store → 拡張 load の順序を固定する。
+  let ordered = test_func(
+    [@ssa.I32, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.Load(@ssa.V128Load16x4U, memarg(3, 0), test_v(0), test_v(2)),
+      ),
+      test_op(
+        2,
+        @ssa.StoreLane(
+          @ssa.V128Store64Lane,
+          memarg(3, 16),
+          1,
+          test_v(0),
+          test_v(2),
+        ),
+      ),
+      test_op(
+        3,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          memarg(0, 32),
+          15,
+          test_v(0),
+          test_v(2),
+          test_v(3),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(ordered),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16x4_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 8), v_2, 1)\n  let v_3 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 32), 1), v_2, 15)\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// SIMD S3b: 型エラー（LowerError）。拡張 load/splat/zero の出力は V128、
+/// addr は i32。エラーメッセージの mnemonic は `@ssa.LoadKind` 側の
+/// `mnemonic()` を使う。
+test "lower simd-s3b rejects: extended load output/address types" {
+  let bad_out = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.Load(@ssa.V128Load32Zero, memarg(2, 0), test_v(0), test_v(1)),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(bad_out),
+    "v128.load32_zero output v_1 has type i32, expected v128 (in f_0)",
+  )
+  let bad_addr = test_func(
+    [@ssa.I64],
+    [@ssa.V128],
+    [@ssa.I64, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.Load(@ssa.V128Load64Splat, memarg(3, 0), test_v(0), test_v(1)),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(bad_addr),
+    "v128.load64_splat address v_0 has type i64, expected i32 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S3b: lane load の型エラー（addr=i32、vec=V128、out=V128）。
+test "lower simd-s3b rejects: lane load types" {
+  let bad_addr = test_func(
+    [@ssa.I64, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.I64, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          memarg(0, 0),
+          0,
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_error(bad_addr),
+    "v128.load8_lane address v_0 has type i64, expected i32 (in f_0)",
+  )
+  let bad_vec = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.I32, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          memarg(0, 0),
+          0,
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_error(bad_vec),
+    "v128.load8_lane vector v_1 has type i32, expected v128 (in f_0)",
+  )
+  let bad_out = test_func(
+    [@ssa.I32, @ssa.V128],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.LoadLane(
+          @ssa.V128Load8Lane,
+          memarg(0, 0),
+          0,
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_error(bad_out),
+    "v128.load8_lane output v_2 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S3b: lane store の型エラー（addr=i32、value=V128）。
+test "lower simd-s3b rejects: lane store types" {
+  let bad_addr = test_func(
+    [@ssa.F32, @ssa.V128],
+    [],
+    [@ssa.F32, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.StoreLane(
+          @ssa.V128Store8Lane,
+          memarg(0, 0),
+          0,
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_addr),
+    "v128.store8_lane address v_0 has type f32, expected i32 (in f_0)",
+  )
+  let bad_val = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        1,
+        @ssa.StoreLane(
+          @ssa.V128Store8Lane,
+          memarg(0, 0),
+          0,
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_val),
+    "v128.store8_lane value v_1 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S3b: lane 範囲エラー（LowerError）。範囲は幅ごとに 16/8/4/2。
+/// 負の lane も範囲外として拒否する。
+test "lower simd-s3b rejects: lane out of range" {
+  assert_eq(
+    lower_error(mem_load_lane_func(@ssa.V128Load8Lane, memarg(0, 0), 16)),
+    "v128.load8_lane lane 16 is out of range 0..15 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_load_lane_func(@ssa.V128Load16Lane, memarg(0, 0), 8)),
+    "v128.load16_lane lane 8 is out of range 0..7 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_load_lane_func(@ssa.V128Load32Lane, memarg(0, 0), 4)),
+    "v128.load32_lane lane 4 is out of range 0..3 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_load_lane_func(@ssa.V128Load64Lane, memarg(0, 0), 2)),
+    "v128.load64_lane lane 2 is out of range 0..1 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_load_lane_func(@ssa.V128Load8Lane, memarg(0, 0), -1)),
+    "v128.load8_lane lane -1 is out of range 0..15 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_store_lane_func(@ssa.V128Store8Lane, memarg(0, 0), 16)),
+    "v128.store8_lane lane 16 is out of range 0..15 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_store_lane_func(@ssa.V128Store16Lane, memarg(0, 0), 8)),
+    "v128.store16_lane lane 8 is out of range 0..7 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_store_lane_func(@ssa.V128Store32Lane, memarg(0, 0), 4)),
+    "v128.store32_lane lane 4 is out of range 0..3 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_store_lane_func(@ssa.V128Store64Lane, memarg(0, 0), 2)),
+    "v128.store64_lane lane 2 is out of range 0..1 (in f_0)",
+  )
+  assert_eq(
+    lower_error(mem_store_lane_func(@ssa.V128Store64Lane, memarg(0, 0), -1)),
+    "v128.store64_lane lane -1 is out of range 0..1 (in f_0)",
+  )
+}
