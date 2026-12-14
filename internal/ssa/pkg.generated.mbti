@@ -49,6 +49,20 @@ pub(all) enum BinOp {
   I64ShrU
   I64Rotl
   I64Rotr
+  F32Add
+  F32Sub
+  F32Mul
+  F32Div
+  F32Min
+  F32Max
+  F32Copysign
+  F64Add
+  F64Sub
+  F64Mul
+  F64Div
+  F64Min
+  F64Max
+  F64Copysign
   V128Xor
 }
 pub fn BinOp::may_trap(Self) -> Bool
@@ -99,6 +113,8 @@ pub fn Builder::br(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::cmp(Self, CmpOp) -> Unit raise BuildError
+pub fn Builder::const_f32_bits(Self, Int32) -> Unit raise BuildError
+pub fn Builder::const_f64_bits(Self, Int64) -> Unit raise BuildError
 pub fn Builder::const_i32(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
 pub fn Builder::const_v128(Self, Int64, Int64) -> Unit raise BuildError
@@ -176,6 +192,18 @@ pub(all) enum CmpOp {
   I64LeU
   I64GeS
   I64GeU
+  F32Eq
+  F32Ne
+  F32Lt
+  F32Gt
+  F32Le
+  F32Ge
+  F64Eq
+  F64Ne
+  F64Lt
+  F64Gt
+  F64Le
+  F64Ge
 }
 
 #derive(Eq, @debug.Debug)
@@ -296,7 +324,44 @@ pub(all) enum UnOp {
   I64Extend32S
   I64ExtendI32S
   I64ExtendI32U
+  F32Abs
+  F32Neg
+  F32Ceil
+  F32Floor
+  F32Trunc
+  F32Nearest
+  F32Sqrt
+  F64Abs
+  F64Neg
+  F64Ceil
+  F64Floor
+  F64Trunc
+  F64Nearest
+  F64Sqrt
+  F32ConvertI32S
+  F32ConvertI32U
+  F32ConvertI64S
+  F32ConvertI64U
+  F64ConvertI32S
+  F64ConvertI32U
+  F64ConvertI64S
+  F64ConvertI64U
+  I32TruncF32S
+  I32TruncF32U
+  I32TruncF64S
+  I32TruncF64U
+  I64TruncF32S
+  I64TruncF32U
+  I64TruncF64S
+  I64TruncF64U
+  F32DemoteF64
+  F64PromoteF32
+  I32ReinterpretF32
+  I64ReinterpretF64
+  F32ReinterpretI32
+  F64ReinterpretI64
 }
+pub fn UnOp::may_trap(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum V128LaneKind {

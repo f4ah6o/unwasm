@@ -148,11 +148,11 @@ pub(all) struct Op { pos : Int; kind : OpKind }
 pub(all) enum OpKind {
   // Phase 1 で構築する演算
   Const(ConstLit, ValueId)                        // 出力 1
-  Bin(BinOp, ValueId, ValueId, ValueId)           // Phase 1: I32Add/I32Mul、Phase 2a: I32DivS/U, I64DivS/U
+  Bin(BinOp, ValueId, ValueId, ValueId)           // Phase 1-4: i32/i64 30 種。Phase 6: f32/f64 14 種
   // Phase 1 は型のみ（構造検査用）。Builder の構築 API と lower は Phase 2/3
   // 以降の Phase で追加（variant を増やす。文字列・catch-all の抜け道は不可）
-  Un(UnOp, ValueId, ValueId)                      // Phase 4: clz/ctz/popcnt/eqz/wrap/extend（16 種）
-  Cmp(CmpOp, ValueId, ValueId, ValueId)           // Phase 4: eq/ne/lt_s..ge_u（20 種。結果は常に I32）
+  Un(UnOp, ValueId, ValueId)                      // Phase 4: 16 種。Phase 6: float 単項 14 + 変換 22 = 36 種
+  Cmp(CmpOp, ValueId, ValueId, ValueId)           // Phase 4: 20 種。Phase 6: f32/f64 12 種（結果は常に I32）
   Select(ValueId, ValueId, ValueId, ValueId)      // Phase 2a: cond, a, b -> out（両辺は評価済み = ANF）
   Drop(ValueId)                                   // Phase 2a: 効果は消さない（lower は no-op。値の定義は残す）
   LocalGet(Int32, ValueId)                        // Phase 2a: 可変 local の現在値取得（不変 param は直接利用）
@@ -171,10 +171,11 @@ pub(all) enum OpKind {
 }
 ```
 
-- Phase 4 の enum（`pub(all)`）: `BinOp` 30 種（i32/i64 の add/sub/mul/div_s/div_u/rem_s/rem_u/and/or/xor/
-  shl/shr_s/shr_u/rotl/rotr）、`UnOp` 16 種（i32/i64 の clz/ctz/popcnt/eqz、i32.wrap_i64、
-  i32/i64 の extend8_s/16_s（i64 は 32_s）、i64.extend_i32_s/u）、`CmpOp` 20 種
-  （i32/i64 の eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u）。`BinOp::may_trap` は div/rem 8 種のみ true。
+- Phase 6 の enum（`pub(all)`）: `BinOp` 45 種（i32 15 + i64 15 + f32 7 + f64 7 + v128 1）、
+  `UnOp` 52 種（i32/i64 16 + float 単項 14 + 変換 22）、`CmpOp` 32 種（i32/i64 20 + f32/f64 12）、
+  float 定数は `ConstLit::F32Bits(Int32)` / `F64Bits(Int64)` のビット保持。
+  `BinOp::may_trap` は div/rem 8 種のみ true、`UnOp::may_trap` は trunc 8 種のみ true。
+  `UnOp` の変換 22: convert 8・trunc 8・demote/promote 2・reinterpret 4。f32/f64 は型付きで混在不可。
   型遷移は Builder/Verifier 共有の表で決める（bin: 同型→同型 15 種ずつ、un: `un_types`、cmp: オペランド同型→I32）。
 - 出力は常に新しい `ValueId`。定義元は関数引数・領域引数・演算結果のいずれか 1 つ。
 - `Block`/`Loop`/`If` の出力数 = 領域 results 数。状態出力は Builder の状態写像更新に使う（後続の `LocalGet` は状態値ではなく SSA 値で表される）。
@@ -444,7 +445,7 @@ pub(all) struct MFunc {
 - 浮動小数点: ビットを失わない表現で描画する（既存の `Float::reinterpret_from_int(bits)` と `(<bits>L).reinterpret_as_double()` に合わせる）。十進小数への変換でビットが変わる場合は使わない。
 - 既存の生成コードスタイル（`pub fn ...`, 2 スペースインデント, 末尾改行）を維持し、golden test で固定する。
 
-### 7.4 dump スキーマ v1（Phase 1 で凍結）
+### 7.4 dump スキーマ v1（Phase 1 で凍結、Phase 6 で float 行を追加）
 
 `--dump-ssa` と `dump(Func)` の出力形式。決定論的であり、同一 IR から常に同一文字列を返す。
 
@@ -664,6 +665,19 @@ pub fn transpile_with_ssa(
   S2 仕様へ更新した（他は加算のみ）。
 - 検証: e2e E42（v128 引数→local→xor→戻り、runner が v128 を構築）と E43（23 命令のチェックサム）を
   Node engine と比較。wbtest A42-A47。
+
+### 12.6 Phase 6（f32/f64 全命令）
+
+- 定数 2・比較 12・単項 14・二項 14・変換 22 の計 64 命令を SSA strict → MoonBit lower。
+- 定数はビット保持（`Float::reinterpret_from_int` / `(<bits>L).reinterpret_as_double`）で NaN payload・-0.0 を保存。
+  abs/neg/copysign/min/max/nearest/ceil/floor/trunc は Legacy と同じ `@rt.*` ヘルパ、add/sub/mul/div/sqrt は
+  MoonBit の Float/Double 演算。trunc 変換は Legacy と同じ helper で trap（語彙は Legacy の `wasm trap:` に一致）。
+- `UnOp::may_trap` を導入（trunc 8 種）。未使用でも trap を DCE しない。float 値生成 op は `nan=true`（**将来の定数折り畳み・最適化のための契約**。Phase 6 時点では flag の設定と
+  テストのみで、折り畳みを実装する Phase 9 以降の消費者は未実装）。
+  簡約パス R03 は float 比較を書き換えない（NaN で dual が成立しないため）。
+- 検証: e2e E44/E45（非 NaN はビット一致、NaN は種別、trunc trap）。wbtest A50-A53（dump/生成/変換、SSA と Legacy の
+  式正規化比較、非 strict フォールバック不変）。A52 の比較契約は「シグネチャはバイト一致、式は `l_N→p_N` と
+  外側括弧 1 段の正規化で一致、slot/let 構造は対象外」（Legacy は `let mut s_*` 経由のため全文一致は不可）。
 
 ## 13. 未決事項
 

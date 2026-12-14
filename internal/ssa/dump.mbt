@@ -91,6 +91,20 @@ fn dump_bin(op : BinOp) -> String {
     I64ShrU => "i64.shr_u"
     I64Rotl => "i64.rotl"
     I64Rotr => "i64.rotr"
+    F32Add => "f32.add"
+    F32Sub => "f32.sub"
+    F32Mul => "f32.mul"
+    F32Div => "f32.div"
+    F32Min => "f32.min"
+    F32Max => "f32.max"
+    F32Copysign => "f32.copysign"
+    F64Add => "f64.add"
+    F64Sub => "f64.sub"
+    F64Mul => "f64.mul"
+    F64Div => "f64.div"
+    F64Min => "f64.min"
+    F64Max => "f64.max"
+    F64Copysign => "f64.copysign"
     V128Xor => "v128.xor"
   }
 }
@@ -115,6 +129,42 @@ fn dump_un(op : UnOp) -> String {
     I64Extend32S => "i64.extend32_s"
     I64ExtendI32S => "i64.extend_i32_s"
     I64ExtendI32U => "i64.extend_i32_u"
+    F32Abs => "f32.abs"
+    F32Neg => "f32.neg"
+    F32Ceil => "f32.ceil"
+    F32Floor => "f32.floor"
+    F32Trunc => "f32.trunc"
+    F32Nearest => "f32.nearest"
+    F32Sqrt => "f32.sqrt"
+    F64Abs => "f64.abs"
+    F64Neg => "f64.neg"
+    F64Ceil => "f64.ceil"
+    F64Floor => "f64.floor"
+    F64Trunc => "f64.trunc"
+    F64Nearest => "f64.nearest"
+    F64Sqrt => "f64.sqrt"
+    F32ConvertI32S => "f32.convert_i32_s"
+    F32ConvertI32U => "f32.convert_i32_u"
+    F32ConvertI64S => "f32.convert_i64_s"
+    F32ConvertI64U => "f32.convert_i64_u"
+    F64ConvertI32S => "f64.convert_i32_s"
+    F64ConvertI32U => "f64.convert_i32_u"
+    F64ConvertI64S => "f64.convert_i64_s"
+    F64ConvertI64U => "f64.convert_i64_u"
+    I32TruncF32S => "i32.trunc_f32_s"
+    I32TruncF32U => "i32.trunc_f32_u"
+    I32TruncF64S => "i32.trunc_f64_s"
+    I32TruncF64U => "i32.trunc_f64_u"
+    I64TruncF32S => "i64.trunc_f32_s"
+    I64TruncF32U => "i64.trunc_f32_u"
+    I64TruncF64S => "i64.trunc_f64_s"
+    I64TruncF64U => "i64.trunc_f64_u"
+    F32DemoteF64 => "f32.demote_f64"
+    F64PromoteF32 => "f64.promote_f32"
+    I32ReinterpretF32 => "i32.reinterpret_f32"
+    I64ReinterpretF64 => "i64.reinterpret_f64"
+    F32ReinterpretI32 => "f32.reinterpret_i32"
+    F64ReinterpretI64 => "f64.reinterpret_i64"
   }
 }
 
@@ -142,6 +192,18 @@ fn dump_cmp(op : CmpOp) -> String {
     I64LeU => "i64.le_u"
     I64GeS => "i64.ge_s"
     I64GeU => "i64.ge_u"
+    F32Eq => "f32.eq"
+    F32Ne => "f32.ne"
+    F32Lt => "f32.lt"
+    F32Gt => "f32.gt"
+    F32Le => "f32.le"
+    F32Ge => "f32.ge"
+    F64Eq => "f64.eq"
+    F64Ne => "f64.ne"
+    F64Lt => "f64.lt"
+    F64Gt => "f64.gt"
+    F64Le => "f64.le"
+    F64Ge => "f64.ge"
   }
 }
 
@@ -259,8 +321,12 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       // 合成ゼロ初期化（pos<0）は `init` 行として dump(f) が先に描画する。
       if op.pos >= 0 {
         self.indent(depth)
+        // Phase 6: float 定数は wasm mnemonic で描画する（i32/i64 の `const` 行は
+        // Phase 1 の golden を壊さないため不変）。
         let what = match lit {
           V128(_, _) => "v128.const"
+          F32Bits(_) => "f32.const"
+          F64Bits(_) => "f64.const"
           _ => "const"
         }
         self.sb.write_string("\{dump_value(out)} = \{what} \{dump_lit(lit)} : ")

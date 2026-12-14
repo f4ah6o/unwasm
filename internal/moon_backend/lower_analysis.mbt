@@ -460,7 +460,6 @@ fn validate_op(
           "const output v_\{out.index} has type \{ssa_type_name(ctx.f.values[out.index])}, expected \{ssa_type_name(ty)} (in \{ctx.fname})",
         )
       }
-      let _ = lower_const(ctx.fname, lit)
     }
     @ssa.Bin(binop, lhs, rhs, out) => {
       check_value_id(lhs, ctx.n_values, "bin lhs in \{ctx.fname}")
@@ -941,10 +940,12 @@ fn analyze_op(
         ctx.mark_needed(lhs, "bin lhs")
         ctx.mark_needed(rhs, "bin rhs")
       }
-    // Phase 4: 単項・比較は trap しない純粋演算。結果が使われる場合だけ
+    // Phase 4/6: 単項・比較は trap しない純粋演算。結果が使われる場合だけ
     // オペランドを実体化する（未使用なら式ごと落とす）。
-    @ssa.Un(_, input, out) =>
-      if ctx.needed[out.index] {
+    // 例外は Phase 6 の trunc 変換（`UnOp::may_trap`）で、結果が未使用でも
+    // trap を残すため入力を実体化する（Bin の div/rem と同じ）。
+    @ssa.Un(unop, input, out) =>
+      if un_may_trap(unop) || ctx.needed[out.index] {
         ctx.mark_needed(input, "un input")
       }
     @ssa.Cmp(_, lhs, rhs, out) =>

@@ -35,6 +35,18 @@ fn e2e_sanitize(s : String) -> String {
 /// export "f" の関数型から runner の結果整形方法を決める。
 /// e2e は 0/1 値結果のみ（fixtures §7.2 補足）。
 fn e2e_detect_result_kind(bytes : Bytes) -> Result[String, String] {
+  e2e_detect_result_kind_for(bytes, "f")
+}
+
+///|
+/// 指定した export 名の関数型から結果整形方法を決める。E42 のように
+/// runner の export（v128 戻り "f"）と Node オラクルの export（i32 戻り "g"）が
+/// 異なる場合は、それぞれの戻り型を個別に解決する（Phase 6 の float 追加で
+/// f32/f64 も対象）。
+fn e2e_detect_result_kind_for(
+  bytes : Bytes,
+  export_name : String,
+) -> Result[String, String] {
   let m = @w2m.decode(bytes) catch { e => return Err("decode failed: \{e}") }
   let mut num_import_funcs = 0
   let import_type_indices : Array[Int32] = []
@@ -49,13 +61,13 @@ fn e2e_detect_result_kind(bytes : Bytes) -> Result[String, String] {
   }
   let mut exported : Int32? = None
   for exp in m.exports {
-    if exp.name == "f" && exp.kind == Func {
+    if exp.name == export_name && exp.kind == Func {
       exported = Some(exp.index)
     }
   }
   let idx = match exported {
     Some(i) => i
-    None => return Err("export 'f' not found in wasm module")
+    None => return Err("export '\{export_name}' not found in wasm module")
   }
   let tidx = if idx < num_import_funcs {
     if idx < import_type_indices.length() {
@@ -81,13 +93,19 @@ fn e2e_detect_result_kind(bytes : Bytes) -> Result[String, String] {
         Ok("i32")
       } else if ft.results[0] == I64 {
         Ok("i64")
+      } else if ft.results[0] == F32 {
+        // Phase 6: f32/f64 戻りはビット（IEEE 754）で表示し、非 NaN はビット一致・
+        // NaN は `nan:f32`/`nan:f64` 種別で比較する（plan §10）。
+        Ok("f32")
+      } else if ft.results[0] == F64 {
+        Ok("f64")
       } else if ft.results[0] == V128 {
         // S2: v128 戻りは runner が i32x4 lane 3 を取り出して i32 として表示する
         // （E42 の契約。JS engine は v128 を境界で受け渡せないため、Node オラクルは
         // 同じ演算を行う i32 戻り関数を別 export で実行する）。
         Ok("v128")
       } else {
-        Err("ssa_e2e supports only i32/i64/v128 results")
+        Err("ssa_e2e supports only i32/i64/f32/f64/v128 results")
       }
     _ => Err("ssa_e2e does not support multi-value results")
   }
@@ -124,6 +142,45 @@ fn e2e_h64_src() -> String {
 }
 
 ///|
+/// Phase 6: f32 の結果を IEEE 754 のビットで表示する（`f32:0x%08x`）。
+/// NaN は payload 非決定のため種別 `nan:f32` に正規化する（plan §10）。
+fn e2e_hf32_src() -> String {
+  "fn hf32(v : Float) -> String {\n" +
+  "  if v.is_nan() {\n" +
+  "    return \"nan:f32\"\n" +
+  "  }\n" +
+  "  let u = v.reinterpret_as_int().reinterpret_as_uint()\n" +
+  "  let hex = \"0123456789abcdef\"\n" +
+  "  let sb = StringBuilder()\n" +
+  "  sb.write_string(\"f32:0x\")\n" +
+  "  for shift = 28; shift >= 0; shift = shift - 4 {\n" +
+  "    let nib = ((u >> shift) & 0xFU).reinterpret_as_int()\n" +
+  "    sb.write_char(hex[nib].to_int().unsafe_to_char())\n" +
+  "  }\n" +
+  "  sb.to_string()\n" +
+  "}\n"
+}
+
+///|
+/// Phase 6: f64 の結果を IEEE 754 のビットで表示する（`f64:0x%016x`）。
+fn e2e_hf64_src() -> String {
+  "fn hf64(v : Double) -> String {\n" +
+  "  if v.is_nan() {\n" +
+  "    return \"nan:f64\"\n" +
+  "  }\n" +
+  "  let u = v.reinterpret_as_int64().reinterpret_as_uint64()\n" +
+  "  let hex = \"0123456789abcdef\"\n" +
+  "  let sb = StringBuilder()\n" +
+  "  sb.write_string(\"f64:0x\")\n" +
+  "  for shift = 60; shift >= 0; shift = shift - 4 {\n" +
+  "    let nib = ((u >> shift) & 0xFUL).to_int()\n" +
+  "    sb.write_char(hex[nib].to_int().unsafe_to_char())\n" +
+  "  }\n" +
+  "  sb.to_string()\n" +
+  "}\n"
+}
+
+///|
 /// runner の main。fixtures §7.1.4 の正規化（`OK:i32:0x..` / `OK:void`）で 1 行出力。
 fn e2e_runner_source(kind : String, arg_exprs : Array[String]) -> String {
   let call_args = @common.join_strings(arg_exprs, ", ")
@@ -131,6 +188,10 @@ fn e2e_runner_source(kind : String, arg_exprs : Array[String]) -> String {
     e2e_h32_src()
   } else if kind == "i64" {
     e2e_h64_src()
+  } else if kind == "f32" {
+    e2e_hf32_src()
+  } else if kind == "f64" {
+    e2e_hf64_src()
   } else if kind == "v128" {
     e2e_h32_src()
   } else {
@@ -144,6 +205,16 @@ fn e2e_runner_source(kind : String, arg_exprs : Array[String]) -> String {
   } else if kind == "i64" {
     "  let m = @boot.Module::new()\n" +
     "  println(\"OK:\" + h64(m.f(" +
+    call_args +
+    ")))\n"
+  } else if kind == "f32" {
+    "  let m = @boot.Module::new()\n" +
+    "  println(\"OK:\" + hf32(m.f(" +
+    call_args +
+    ")))\n"
+  } else if kind == "f64" {
+    "  let m = @boot.Module::new()\n" +
+    "  println(\"OK:\" + hf64(m.f(" +
     call_args +
     ")))\n"
   } else if kind == "v128" {

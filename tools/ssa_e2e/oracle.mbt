@@ -44,14 +44,20 @@ fn oracle_parse_json_obj(j : Json) -> Result[OracleResult, String] {
 /// 呼び出しは 1 回（fixtures E の実行契約）。`export_name` は通常 "f" で、
 /// S2 の E42 だけ "g"（v128 引数を JS 境界で渡せないため、同じ演算を行う
 /// i32 戻り関数をオラクルにする）。
+/// `result_kind` は export の戻り型（`i32`/`i64`/`f32`/`f64`/`void`）。
+/// f32/f64 は IEEE 754 のビットで整形し、NaN は `nan:f32`/`nan:f64` 種別へ
+/// 正規化する（Phase 6 plan §10）。JS の Number は f32/f64 を区別できないため、
+/// 戻り型をオラクルへ明示する。
 fn oracle_run_engine(
   wasm_path : String,
   arg_specs : Array[String],
   export_name : String,
+  result_kind : String,
   work_dir : String,
 ) -> Result[OracleResult, String] {
   let js_path = @common.path_join(work_dir, "engine_oracle.mjs")
   let args_json = Json::array(arg_specs.map(fn(s) { Json::string(s) })).stringify()
+  let kind_json = Json::string(result_kind).stringify()
   let script = "import { readFileSync } from 'node:fs';\n" +
     "const bytes = readFileSync(" +
     Json::string(wasm_path).stringify() +
@@ -59,14 +65,43 @@ fn oracle_run_engine(
     "const argSpecs = " +
     args_json +
     ";\n" +
+    "const resultKind = " +
+    kind_json +
+    ";\n" +
     "let hostCalls = 0;\n" +
     "const imports = {};\n" +
+    "function f32FromBits(hex) {\n" +
+    "  const dv = new DataView(new ArrayBuffer(4));\n" +
+    "  dv.setUint32(0, Number(BigInt.asUintN(32, BigInt(hex))), true);\n" +
+    "  return dv.getFloat32(0, true);\n" +
+    "}\n" +
+    "function f64FromBits(hex) {\n" +
+    "  const dv = new DataView(new ArrayBuffer(8));\n" +
+    "  dv.setBigUint64(0, BigInt.asUintN(64, BigInt(hex)), true);\n" +
+    "  return dv.getFloat64(0, true);\n" +
+    "}\n" +
     "function parseArg(spec) {\n" +
     "  if (spec.startsWith('i32:')) return (Number(BigInt(spec.slice(4))) | 0);\n" +
     "  if (spec.startsWith('i64:')) return BigInt.asIntN(64, BigInt(spec.slice(4)));\n" +
+    "  if (spec.startsWith('f32:')) return f32FromBits(spec.slice(4));\n" +
+    "  if (spec.startsWith('f64:')) return f64FromBits(spec.slice(4));\n" +
     "  throw new Error('unsupported arg spec: ' + spec);\n" +
     "}\n" +
+    "function f32Result(v) {\n" +
+    "  if (Number.isNaN(v)) return 'nan:f32';\n" +
+    "  const dv = new DataView(new ArrayBuffer(4));\n" +
+    "  dv.setFloat32(0, v, true);\n" +
+    "  return 'f32:0x' + dv.getUint32(0, true).toString(16).padStart(8, '0');\n" +
+    "}\n" +
+    "function f64Result(v) {\n" +
+    "  if (Number.isNaN(v)) return 'nan:f64';\n" +
+    "  const dv = new DataView(new ArrayBuffer(8));\n" +
+    "  dv.setFloat64(0, v, true);\n" +
+    "  return 'f64:0x' + dv.getBigUint64(0, true).toString(16).padStart(16, '0');\n" +
+    "}\n" +
     "function fmtVal(v) {\n" +
+    "  if (resultKind === 'f32') return f32Result(v);\n" +
+    "  if (resultKind === 'f64') return f64Result(v);\n" +
     "  if (typeof v === 'bigint') return 'i64:0x' + BigInt.asUintN(64, v).toString(16).padStart(16, '0');\n" +
     "  if (typeof v === 'number') return 'i32:0x' + (v >>> 0).toString(16).padStart(8, '0');\n" +
     "  return 'void';\n" +
@@ -170,6 +205,19 @@ fn oracle_classify_runner(
       value: "trap:indirect_call_type_mismatch",
       host_calls,
     }
+  }
+  // Phase 6: float→整数の trunc は rt ヘルパが NaN・範囲外で abort する。
+  // Node engine の "float unrepresentable in integer range" と同じ分類
+  // （trap:integer_overflow）へ正規化し、runner とオラクルの語彙を一致させる。
+  if combined.contains("wasm trap: i32.trunc_f32_s") ||
+    combined.contains("wasm trap: i32.trunc_f32_u") ||
+    combined.contains("wasm trap: i32.trunc_f64_s") ||
+    combined.contains("wasm trap: i32.trunc_f64_u") ||
+    combined.contains("wasm trap: i64.trunc_f32_s") ||
+    combined.contains("wasm trap: i64.trunc_f32_u") ||
+    combined.contains("wasm trap: i64.trunc_f64_s") ||
+    combined.contains("wasm trap: i64.trunc_f64_u") {
+    return { status: "trap", value: "trap:integer_overflow", host_calls, }
   }
   {
     status: "harness_error",

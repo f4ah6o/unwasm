@@ -3,6 +3,9 @@
 /// Phase 1 の対応形状（add/mul/const/identity/unit/unreachable）、決定性、
 /// 生成フォーマット golden、LowerError の形状検査を固定する。
 ///
+/// Phase 6 で f32/f64 の全 64 命令（定数・二項・単項・比較・変換）の lower
+/// golden、trunc の trap 保持、float 型エラー、float local/select/block を追加。
+///
 /// 手組み IR の生成は `test_func_ex` に集約する（`internal/ssa` の型変更時は
 /// ここだけを直せばよい）。
 
@@ -191,7 +194,9 @@ test "lower: unreachable lowers to the wasm trap abort" {
 }
 
 ///|
-test "lower: rejects Float/Double/ref typed values" {
+/// Phase 6: f32/f64 は `Float`/`Double` へ lower できる。参照型だけが
+/// 引き続き LowerError（黙って Int 等へ写像しない）。
+test "lower: Float/Double typed values are lowerable; refs are rejected" {
   let f32_param = test_func(
     [@ssa.F32],
     [@ssa.F32],
@@ -199,12 +204,15 @@ test "lower: rejects Float/Double/ref typed values" {
     [],
     @ssa.Return([test_v(0)]),
   )
-  let msg32 = lower_error(f32_param)
-  assert_true(msg32.contains("f32 typed param 0"))
-  assert_true(msg32.contains("f_0"))
-  let f64_result = test_func([], [@ssa.F64], [@ssa.F64], [], @ssa.Return([]))
-  let msg64 = lower_error(f64_result)
-  assert_true(msg64.contains("f64 typed result"))
+  assert_eq(
+    lower_printed(f32_param),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Float) -> Float {\n  return p_0\n}\n",
+  )
+  let f64_result = test_func([], [@ssa.F64], [@ssa.F64], [], @ssa.Unreachable)
+  assert_eq(
+    lower_printed(f64_result),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Double {\n  abort(\"wasm trap: unreachable\")\n}\n",
+  )
   let ref_param = test_func(
     [@ssa.FuncRef],
     [],
@@ -214,8 +222,8 @@ test "lower: rejects Float/Double/ref typed values" {
   )
   let ref_msg = lower_error(ref_param)
   assert_true(ref_msg.contains("funcref typed param 0"))
-  // v128 は S2 で lower 可能（param/return/local/select）。ここでは
-  // 参照型が引き続き LowerError であることだけを固定する。
+  // v128/f32/f64 は lower 可能。参照型が引き続き LowerError であることだけを
+  // 固定する。
   let externref_result = test_func(
     [],
     [@ssa.ExternRef],
@@ -339,30 +347,45 @@ test "lower: multi-value function results become a tuple return" {
 }
 
 ///|
-test "lower: rejects f32/f64 constants with type and value" {
-  // 注: f32/f64 のパラメータ・結果は lower_type が先に拒否するため、
-  // 定数 lower 自体の拒否メッセージは i32 署名の手組み IR で検査する。
-  // 定数の value 表型を f32/f64 にしておき、Const の lower で拒否させる。
+/// Phase 6: f32/f64 定数はビット保持リテラルへ lower する。NaN payload・
+/// -0.0 もそのまま（`Float::reinterpret_from_int` /
+/// `(<bits>L).reinterpret_as_double()`）。
+test "lower: f32/f64 constants preserve bits" {
   let f32_const = test_func(
     [],
-    [],
+    [@ssa.F32],
     [@ssa.F32],
     [test_op(0, @ssa.Const(@ssa.F32Bits(1065353216), test_v(0)))],
-    @ssa.Unreachable,
+    @ssa.Return([test_v(0)]),
   )
-  let msg32 = lower_error(f32_const)
-  assert_true(msg32.contains("f32 constants"))
-  assert_true(msg32.contains("F32Bits(1065353216)"))
+  assert_eq(
+    lower_printed(f32_const),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Float {\n  let v_0 = Float::reinterpret_from_int(1065353216)\n  return v_0\n}\n",
+  )
+  // -0.0 の f32 ビット（0x80000000）。
+  let f32_neg_zero = test_func(
+    [],
+    [@ssa.F32],
+    [@ssa.F32],
+    [test_op(0, @ssa.Const(@ssa.F32Bits(-2147483648), test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f32_neg_zero),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Float {\n  let v_0 = Float::reinterpret_from_int(-2147483648)\n  return v_0\n}\n",
+  )
+  // qNaN（payload 0x1）の f64 ビット（0x7FF8000000000001）。
   let f64_const = test_func(
     [],
-    [],
     [@ssa.F64],
-    [test_op(0, @ssa.Const(@ssa.F64Bits(0L), test_v(0)))],
-    @ssa.Unreachable,
+    [@ssa.F64],
+    [test_op(0, @ssa.Const(@ssa.F64Bits(9221120237041090561L), test_v(0)))],
+    @ssa.Return([test_v(0)]),
   )
-  let msg64 = lower_error(f64_const)
-  assert_true(msg64.contains("f64 constants"))
-  assert_true(msg64.contains("F64Bits(0)"))
+  assert_eq(
+    lower_printed(f64_const),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Double {\n  let v_0 = (9221120237041090561L).reinterpret_as_double()\n  return v_0\n}\n",
+  )
 }
 
 ///|
@@ -1648,7 +1671,7 @@ test "lower phase 3 rejects: unsupported region result type" {
     Some(0),
     [],
     [],
-    [@ssa.F32],
+    [@ssa.FuncRef],
     0,
     1,
     [],
@@ -1657,13 +1680,13 @@ test "lower phase 3 rejects: unsupported region result type" {
   let f = test_func(
     [],
     [],
-    [@ssa.F32, @ssa.F32],
+    [@ssa.FuncRef, @ssa.FuncRef],
     [test_op(0, @ssa.Block([], child, [test_v(1)]))],
     @ssa.Unreachable,
   )
   assert_true(
     lower_error(f).contains(
-      "region result type f32 is not lowerable in phase 4",
+      "region result type funcref is not lowerable in phase 4",
     ),
   )
 }
@@ -3004,5 +3027,527 @@ test "lower simd s2: mutable v128 parameter becomes a slot" {
     "  let v_1 = l_0\n" +
     "  let v_2 = @simd.i32x4_extract_lane(v_1, 0).reinterpret_as_int()\n" +
     "  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 6 テスト補助: 単項 op だけの関数を lower して golden 比較する。
+/// 入力 v_0 は param、出力 v_1 は Return で使う。
+fn phase6_assert_un(
+  op : @ssa.UnOp,
+  in_ty : @ssa.SType,
+  out_ty : @ssa.SType,
+  expected_expr : String,
+) -> Unit raise {
+  let f = test_func(
+    [in_ty],
+    [out_ty],
+    [in_ty, out_ty],
+    [test_op(1, @ssa.Un(op, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  let in_name = match in_ty {
+    I32 => "Int"
+    I64 => "Int64"
+    F32 => "Float"
+    F64 => "Double"
+    _ => "?"
+  }
+  let out_name = match out_ty {
+    I32 => "Int"
+    I64 => "Int64"
+    F32 => "Float"
+    F64 => "Double"
+    _ => "?"
+  }
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : " +
+    in_name +
+    ") -> " +
+    out_name +
+    " {\n  let v_1 = " +
+    expected_expr +
+    "\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// Phase 6 テスト補助: 二項 op だけの関数を lower して golden 比較する。
+fn phase6_assert_bin(
+  op : @ssa.BinOp,
+  ty : @ssa.SType,
+  expected_expr : String,
+) -> Unit raise {
+  let f = test_func(
+    [ty, ty],
+    [ty],
+    [ty, ty, ty],
+    [test_op(2, @ssa.Bin(op, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  let ty_name = match ty {
+    F32 => "Float"
+    F64 => "Double"
+    _ => "?"
+  }
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : " +
+    ty_name +
+    ", p_1 : " +
+    ty_name +
+    ") -> " +
+    ty_name +
+    " {\n  let v_2 = " +
+    expected_expr +
+    "\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 6 テスト補助: 比較 op だけの関数を lower して golden 比較する。
+fn phase6_assert_cmp(
+  op : @ssa.CmpOp,
+  ty : @ssa.SType,
+  expected_expr : String,
+) -> Unit raise {
+  let f = test_func(
+    [ty, ty],
+    [@ssa.I32],
+    [ty, ty, @ssa.I32],
+    [test_op(2, @ssa.Cmp(op, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  let ty_name = match ty {
+    F32 => "Float"
+    F64 => "Double"
+    _ => "?"
+  }
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : " +
+    ty_name +
+    ", p_1 : " +
+    ty_name +
+    ") -> Int {\n  let v_2 = " +
+    expected_expr +
+    "\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 6: f32/f64 の二項 14 命令の lower golden（Legacy と同じ式形）。
+test "lower phase 6: float binary ops golden" {
+  phase6_assert_bin(@ssa.F32Add, @ssa.F32, "(p_0 + p_1)")
+  phase6_assert_bin(@ssa.F32Sub, @ssa.F32, "(p_0 - p_1)")
+  phase6_assert_bin(@ssa.F32Mul, @ssa.F32, "(p_0 * p_1)")
+  phase6_assert_bin(@ssa.F32Div, @ssa.F32, "(p_0 / p_1)")
+  phase6_assert_bin(@ssa.F32Min, @ssa.F32, "@rt.f32_min(p_0, p_1)")
+  phase6_assert_bin(@ssa.F32Max, @ssa.F32, "@rt.f32_max(p_0, p_1)")
+  phase6_assert_bin(@ssa.F32Copysign, @ssa.F32, "@rt.f32_copysign(p_0, p_1)")
+  phase6_assert_bin(@ssa.F64Add, @ssa.F64, "(p_0 + p_1)")
+  phase6_assert_bin(@ssa.F64Sub, @ssa.F64, "(p_0 - p_1)")
+  phase6_assert_bin(@ssa.F64Mul, @ssa.F64, "(p_0 * p_1)")
+  phase6_assert_bin(@ssa.F64Div, @ssa.F64, "(p_0 / p_1)")
+  phase6_assert_bin(@ssa.F64Min, @ssa.F64, "@rt.f64_min(p_0, p_1)")
+  phase6_assert_bin(@ssa.F64Max, @ssa.F64, "@rt.f64_max(p_0, p_1)")
+  phase6_assert_bin(@ssa.F64Copysign, @ssa.F64, "@rt.f64_copysign(p_0, p_1)")
+}
+
+///|
+/// Phase 6: f32/f64 の単項算術 14 命令の lower golden。
+test "lower phase 6: float unary ops golden" {
+  phase6_assert_un(@ssa.F32Abs, @ssa.F32, @ssa.F32, "@rt.f32_abs(p_0)")
+  phase6_assert_un(@ssa.F32Neg, @ssa.F32, @ssa.F32, "@rt.f32_neg(p_0)")
+  phase6_assert_un(
+    @ssa.F32Ceil,
+    @ssa.F32,
+    @ssa.F32,
+    "Float::from_double(@rt.f64_ceil(p_0.to_double()))",
+  )
+  phase6_assert_un(
+    @ssa.F32Floor,
+    @ssa.F32,
+    @ssa.F32,
+    "Float::from_double(@rt.f64_floor(p_0.to_double()))",
+  )
+  phase6_assert_un(
+    @ssa.F32Trunc,
+    @ssa.F32,
+    @ssa.F32,
+    "Float::from_double(@rt.f64_trunc(p_0.to_double()))",
+  )
+  phase6_assert_un(@ssa.F32Nearest, @ssa.F32, @ssa.F32, "@rt.f32_nearest(p_0)")
+  phase6_assert_un(@ssa.F32Sqrt, @ssa.F32, @ssa.F32, "p_0.sqrt()")
+  phase6_assert_un(@ssa.F64Abs, @ssa.F64, @ssa.F64, "@rt.f64_abs(p_0)")
+  phase6_assert_un(@ssa.F64Neg, @ssa.F64, @ssa.F64, "@rt.f64_neg(p_0)")
+  phase6_assert_un(@ssa.F64Ceil, @ssa.F64, @ssa.F64, "@rt.f64_ceil(p_0)")
+  phase6_assert_un(@ssa.F64Floor, @ssa.F64, @ssa.F64, "@rt.f64_floor(p_0)")
+  phase6_assert_un(@ssa.F64Trunc, @ssa.F64, @ssa.F64, "@rt.f64_trunc(p_0)")
+  phase6_assert_un(@ssa.F64Nearest, @ssa.F64, @ssa.F64, "@rt.f64_nearest(p_0)")
+  phase6_assert_un(@ssa.F64Sqrt, @ssa.F64, @ssa.F64, "p_0.sqrt()")
+}
+
+///|
+/// Phase 6: 変換 22 命令の lower golden（Legacy と同じヘルパ・メソッド）。
+test "lower phase 6: float conversions golden" {
+  phase6_assert_un(
+    @ssa.F32ConvertI32S,
+    @ssa.I32,
+    @ssa.F32,
+    "Float::from_int(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.F32ConvertI32U,
+    @ssa.I32,
+    @ssa.F32,
+    "@rt.f32_convert_i32_u(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.F32ConvertI64S,
+    @ssa.I64,
+    @ssa.F32,
+    "@rt.f32_convert_i64_s(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.F32ConvertI64U,
+    @ssa.I64,
+    @ssa.F32,
+    "@rt.f32_convert_i64_u(p_0)",
+  )
+  phase6_assert_un(@ssa.F64ConvertI32S, @ssa.I32, @ssa.F64, "p_0.to_double()")
+  phase6_assert_un(
+    @ssa.F64ConvertI32U,
+    @ssa.I32,
+    @ssa.F64,
+    "@rt.f64_convert_i32_u(p_0)",
+  )
+  phase6_assert_un(@ssa.F64ConvertI64S, @ssa.I64, @ssa.F64, "p_0.to_double()")
+  phase6_assert_un(
+    @ssa.F64ConvertI64U,
+    @ssa.I64,
+    @ssa.F64,
+    "@rt.f64_convert_i64_u(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.I32TruncF32S,
+    @ssa.F32,
+    @ssa.I32,
+    "@rt.i32_trunc_f64_s(p_0.to_double())",
+  )
+  phase6_assert_un(
+    @ssa.I32TruncF32U,
+    @ssa.F32,
+    @ssa.I32,
+    "@rt.i32_trunc_f64_u(p_0.to_double())",
+  )
+  phase6_assert_un(
+    @ssa.I32TruncF64S,
+    @ssa.F64,
+    @ssa.I32,
+    "@rt.i32_trunc_f64_s(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.I32TruncF64U,
+    @ssa.F64,
+    @ssa.I32,
+    "@rt.i32_trunc_f64_u(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.I64TruncF32S,
+    @ssa.F32,
+    @ssa.I64,
+    "@rt.i64_trunc_f64_s(p_0.to_double())",
+  )
+  phase6_assert_un(
+    @ssa.I64TruncF32U,
+    @ssa.F32,
+    @ssa.I64,
+    "@rt.i64_trunc_f64_u(p_0.to_double())",
+  )
+  phase6_assert_un(
+    @ssa.I64TruncF64S,
+    @ssa.F64,
+    @ssa.I64,
+    "@rt.i64_trunc_f64_s(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.I64TruncF64U,
+    @ssa.F64,
+    @ssa.I64,
+    "@rt.i64_trunc_f64_u(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.F32DemoteF64,
+    @ssa.F64,
+    @ssa.F32,
+    "Float::from_double(p_0)",
+  )
+  phase6_assert_un(@ssa.F64PromoteF32, @ssa.F32, @ssa.F64, "p_0.to_double()")
+  phase6_assert_un(
+    @ssa.I32ReinterpretF32,
+    @ssa.F32,
+    @ssa.I32,
+    "p_0.reinterpret_as_int()",
+  )
+  phase6_assert_un(
+    @ssa.I64ReinterpretF64,
+    @ssa.F64,
+    @ssa.I64,
+    "p_0.reinterpret_as_int64()",
+  )
+  phase6_assert_un(
+    @ssa.F32ReinterpretI32,
+    @ssa.I32,
+    @ssa.F32,
+    "Float::reinterpret_from_int(p_0)",
+  )
+  phase6_assert_un(
+    @ssa.F64ReinterpretI64,
+    @ssa.I64,
+    @ssa.F64,
+    "p_0.reinterpret_as_double()",
+  )
+}
+
+///|
+/// Phase 6: float 比較 12 命令の lower golden。結果は `@rt.b2i(...)` の i32。
+test "lower phase 6: float comparisons golden" {
+  phase6_assert_cmp(@ssa.F32Eq, @ssa.F32, "@rt.b2i(p_0 == p_1)")
+  phase6_assert_cmp(@ssa.F32Ne, @ssa.F32, "@rt.b2i(p_0 != p_1)")
+  phase6_assert_cmp(@ssa.F32Lt, @ssa.F32, "@rt.b2i(p_0 < p_1)")
+  phase6_assert_cmp(@ssa.F32Gt, @ssa.F32, "@rt.b2i(p_0 > p_1)")
+  phase6_assert_cmp(@ssa.F32Le, @ssa.F32, "@rt.b2i(p_0 <= p_1)")
+  phase6_assert_cmp(@ssa.F32Ge, @ssa.F32, "@rt.b2i(p_0 >= p_1)")
+  phase6_assert_cmp(@ssa.F64Eq, @ssa.F64, "@rt.b2i(p_0 == p_1)")
+  phase6_assert_cmp(@ssa.F64Ne, @ssa.F64, "@rt.b2i(p_0 != p_1)")
+  phase6_assert_cmp(@ssa.F64Lt, @ssa.F64, "@rt.b2i(p_0 < p_1)")
+  phase6_assert_cmp(@ssa.F64Gt, @ssa.F64, "@rt.b2i(p_0 > p_1)")
+  phase6_assert_cmp(@ssa.F64Le, @ssa.F64, "@rt.b2i(p_0 <= p_1)")
+  phase6_assert_cmp(@ssa.F64Ge, @ssa.F64, "@rt.b2i(p_0 >= p_1)")
+}
+
+///|
+/// Phase 6: trunc 変換は may_trap。結果が未使用でも `let _ = ...` を残し、
+/// 入力を実体化する（整数 div/rem と同じ DCE 規則）。
+test "lower phase 6: trunc trap is kept when the result is unused" {
+  let f = test_func(
+    [@ssa.F64],
+    [],
+    [@ssa.F64, @ssa.I32],
+    [test_op(1, @ssa.Un(@ssa.I32TruncF64S, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Double) -> Unit {\n  let _ = @rt.i32_trunc_f64_s(p_0)\n  return\n}\n",
+  )
+  // 8 種すべてが may_trap、他の単項は trap しない。
+  let trunc_ops : Array[@ssa.UnOp] = [
+    @ssa.I32TruncF32S,
+    @ssa.I32TruncF32U,
+    @ssa.I32TruncF64S,
+    @ssa.I32TruncF64U,
+    @ssa.I64TruncF32S,
+    @ssa.I64TruncF32U,
+    @ssa.I64TruncF64S,
+    @ssa.I64TruncF64U,
+  ]
+  for op in trunc_ops {
+    assert_true(op.may_trap())
+  }
+  for
+    op in [
+      @ssa.F32Abs,
+      @ssa.F32Sqrt,
+      @ssa.F64Neg,
+      @ssa.F32ConvertI32S,
+      @ssa.F64PromoteF32,
+      @ssa.I32ReinterpretF32,
+      @ssa.F64ReinterpretI64,
+    ] {
+    assert_true(!op.may_trap())
+  }
+}
+
+///|
+/// Phase 6: float の型エラーは LowerError（panic や誤変換にしない）。
+test "lower phase 6: float type mismatches are LowerError" {
+  // 二項 rhs の型不一致。
+  let bin = test_func(
+    [@ssa.F32, @ssa.F64],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.F64, @ssa.F32],
+    [test_op(2, @ssa.Bin(@ssa.F32Add, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bin).contains("bin rhs v_1 has type f64, expected f32"),
+  )
+  // 単項入力の型不一致。
+  let un = test_func(
+    [@ssa.F64],
+    [@ssa.F32],
+    [@ssa.F64, @ssa.F32],
+    [test_op(1, @ssa.Un(@ssa.F32Sqrt, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(un).contains("un input v_0 has type f64, expected f32"),
+  )
+  // 変換の出力型不一致（F32ConvertI32S の結果は f32）。
+  let convert = test_func(
+    [@ssa.I32],
+    [@ssa.F32],
+    [@ssa.I32, @ssa.F64],
+    [test_op(1, @ssa.Un(@ssa.F32ConvertI32S, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(convert).contains("un result v_1 has type f64, expected f32"),
+  )
+  // 比較の結果型不一致（結果は i32）。
+  let cmp = test_func(
+    [@ssa.F32, @ssa.F32],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.F32, @ssa.F32],
+    [test_op(2, @ssa.Cmp(@ssa.F32Lt, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(cmp).contains("cmp result v_2 has type f32, expected i32"),
+  )
+  // trunc の入力型不一致。
+  let trunc = test_func(
+    [@ssa.F64],
+    [@ssa.I32],
+    [@ssa.F64, @ssa.I32],
+    [test_op(1, @ssa.Un(@ssa.I32TruncF32S, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(trunc).contains("un input v_0 has type f64, expected f32"),
+  )
+}
+
+///|
+/// Phase 6: f32/f64 の mutable local は +0.0 のゼロ初期化を持つ。wasm の
+/// local 初期値は +0.0 なので、-0.0 を synthetic init に使うのは LowerError。
+test "lower phase 6: float mutable locals use a +0.0 zero init" {
+  let f = test_func_full(
+    [],
+    [@ssa.F32],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.F32],
+    [
+      test_op(-1, @ssa.Const(@ssa.F32Bits(0), test_v(0))),
+      test_op(0, @ssa.LocalGet(0, test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Float {\n  let mut l_0 : Float = Float::reinterpret_from_int(0)\n  let v_1 = l_0\n  return v_1\n}\n",
+  )
+  // -0.0 のビットは synthetic zero-init として拒否する。
+  let neg_zero = test_func_full(
+    [],
+    [@ssa.F64],
+    [@ssa.F64],
+    [@ssa.F64, @ssa.F64],
+    [
+      test_op(-1, @ssa.Const(@ssa.F64Bits(-9223372036854775808L), test_v(0))),
+      test_op(0, @ssa.LocalGet(0, test_v(1))),
+    ],
+    @ssa.Return([test_v(1)]),
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_true(lower_error(neg_zero).contains("must be a zero literal"))
+}
+
+///|
+/// Phase 6: select は float でも値返し if へ lower する。
+test "lower phase 6: float select lowers to a value-returning if" {
+  let f = test_func(
+    [@ssa.I32, @ssa.F32, @ssa.F32],
+    [@ssa.F32],
+    [@ssa.I32, @ssa.F32, @ssa.F32, @ssa.F32],
+    [test_op(3, @ssa.Select(test_v(0), test_v(1), test_v(2), test_v(3)))],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Float, p_2 : Float) -> Float {\n  let v_3 = if p_0 != 0 { p_1 } else { p_2 }\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// Phase 6: block の float 結果 slot は `Float` で宣言され、+0.0 で初期化される。
+test "lower phase 6: float block results use typed result slots" {
+  let child = phase3_region(
+    None,
+    [],
+    [],
+    [@ssa.F32],
+    0,
+    1,
+    [],
+    @ssa.Yield([test_v(0)]),
+  )
+  let f = test_func(
+    [@ssa.F32],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.F32],
+    [test_op(1, @ssa.Block([], child, [test_v(1)]))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Float) -> Float {\n  let mut rs_1_0 : Float = Float::reinterpret_from_int(0)\n  rs_1_0 = p_0\n  let v_1 = rs_1_0\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// Phase 6: float 関数の lower は決定的（2 回で同一）。
+test "lower phase 6: float output is deterministic" {
+  let f = test_func(
+    [@ssa.F32, @ssa.F32],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.F32, @ssa.F32],
+    [test_op(2, @ssa.Bin(@ssa.F32Min, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(lower_printed(f), lower_printed(f))
+}
+
+///|
+/// Phase 6: trap しない純粋な float 演算（二項・単項）は、結果が未使用なら
+/// 既存 DCE と同じく文ごと落とす。trap する trunc だけは残る（上のテスト）。
+test "lower phase 6: unused pure float ops are DCE'd" {
+  let bin = test_func(
+    [@ssa.F32, @ssa.F32],
+    [],
+    [@ssa.F32, @ssa.F32, @ssa.F32],
+    [test_op(2, @ssa.Bin(@ssa.F32Mul, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(bin),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Float, p_1 : Float) -> Unit {\n  return\n}\n",
+  )
+  let un = test_func(
+    [@ssa.F64],
+    [],
+    [@ssa.F64, @ssa.F64],
+    [test_op(1, @ssa.Un(@ssa.F64Sqrt, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(un),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Double) -> Unit {\n  return\n}\n",
   )
 }

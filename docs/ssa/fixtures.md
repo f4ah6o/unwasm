@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v8 総数 **168**（A40 / B21 / C24 / P5 / D8 / E43 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2。決定は §9。
+- v9 総数 **174**（A44 / B21 / C24 / P5 / D8 / E45 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6（A50-A53 / E44-E45）。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -125,14 +125,14 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 | 分類 | 件数 | 内訳 |
 |---|---|---|
-| A Wasm 入力の正常系 | 40 | A01-A40 |
+| A Wasm 入力の正常系 | 44 | A01-A40 / A50-A53 |
 | B Builder 負例・モード判定 | 21 | B01-B21（B05 は (a) 成功/(b) underflow、B06-B21 はモード・適格性） |
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 43 | E01-E43（E10 は 3 variant、E41 は SIMD S1、E42/E43 は SIMD S2） |
+| E e2e（実行） | 45 | E01-E45（E10 は 3 variant、E41-E43 は SIMD、E44/E45 は Phase 6 float） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **168** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2（§8） |
+| **合計** | **174** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -184,6 +184,10 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A38 | 二項演算の統計件数 | 複数 op | `ssa_op_counts` | op 名と件数 | 4 |
 | A39 | i64 算術のラップ | (i64,i64)→i64 | add/mul | 2^64 ラップ | 4 |
 | A40 | 算術 + 構造制御の混在 | block 内で div | `block` + div | 効果順序・trap | 4 |
+| A50 | f32/f64 の二項・単項・比較の混在 | f32,f64→i32 | 特殊 | 全 64 命令の dump/生成式を固定（A50-A52） | dump/生成 golden、A50 | 6 |
+| A51 | 変換 22（convert/trunc/demote/promote/reinterpret） | i32,i64,f32,f64→i32/i64/f32/f64 | 特殊 | trunc は未使用でも trap 保持（`let _ = ...`） | dump/生成 golden、A51 | 6 |
+| A52 | kitchen-sink 1 関数（64 命令） | i32,i64,f32,f64→i64 | 特殊 | SSA strict/Legacy 両方成功・統計 64 mnemonic・式正規化一致・rt 全ファイル一致 | A52 | 6 |
+| A53 | float 不適格（trunc_sat）の非 strict フォールバック | —→— | 特殊 | `ssa_fallback_reasons=[("i32.trunc_sat_f32_s@5",1)]`、生成物は Legacy 一致 | A53 | 6 |
 
 A10 の特殊形:
 
@@ -433,6 +437,8 @@ func params=[] results=[i32] locals=[]
 | E41 | SIMD S1（v128.const / v128.xor / i32x4.extract_lane） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（A xor B の lane 3）。strict SSA・生成パッケージ native 実行・engine 一致 | S1 |
 | E42 | SIMD S2（v128 引数→local.set/get→`v128.const`→xor→v128 戻り） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（runner が v128 を構築し lane 3 を比較） | S2 |
 | E43 | SIMD S2（整数 lane 23 命令のチェックサム） | A41 相当（S0 inventory） | なし | `OK:i64:0x090076e96735a075`（splat/extract/replace/bitmask/any_true/all_true） | S2 |
+| E44 | Phase 6 float 演算・比較・rounding・min/max/copysign（NaN/-0 含む） | strict SSA | `i64:0x11064b55cf6928b5`（非 NaN ビット、NaN 種別、-0 ビット） |
+| E45 | Phase 6 変換 22・trunc trap | strict SSA | `i64:0x87d44fc8c2d8969e`、trap は `trap:integer_overflow` |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 

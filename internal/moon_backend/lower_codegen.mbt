@@ -668,10 +668,10 @@ fn lower_op(
           if ctx.init_local[out.index] >= 0 {
             @moon_ast.Var(local_name(ctx.init_local[out.index]))
           } else {
-            @moon_ast.Lit(lower_const(ctx.fname, lit))
+            @moon_ast.Lit(lower_const(lit))
           }
         } else {
-          @moon_ast.Lit(lower_const(ctx.fname, lit))
+          @moon_ast.Lit(lower_const(lit))
         }
         emit_let(ctx, out_stmts, out, expr)
       }
@@ -694,24 +694,33 @@ fn lower_op(
       }
       true
     }
-    // Phase 4: 単項（計数・eqz・幅変換・符号拡張）。
-    // - 結果が使われる場合だけ let を出す（trap しない純粋演算なので、
-    //   未使用なら式ごと落とす = §8.5 の DCE）。
+    // Phase 4/6: 単項（計数・eqz・幅変換・符号拡張・float 演算・変換）。
+    // - trap しない純粋演算は、結果が使われる場合だけ let を出す
+    //   （未使用なら式ごと落とす = §8.5 の DCE）。
+    // - Phase 6 の trunc 変換（`UnOp::may_trap`）は、結果が未使用でも
+    //   trap を消さないため文を残す（Bin の div/rem と同じ規則）。
     // - eqz は Bool を返すため、i32 値として `@rt.b2i(...)` で 0/1 にする
     //   （Legacy と同じ）。
     @ssa.Un(unop, input, out) => {
-      if ctx.needed[out.index] {
+      let keep = un_may_trap(unop) || ctx.needed[out.index]
+      if keep {
         let raw = lower_un_expr(unop, use_expr(ctx, input, "un input"))
         let expr : @moon_ast.MExpr = if un_result_is_bool(unop) {
           rt_call("@rt.b2i", [raw])
         } else {
           raw
         }
-        emit_let(ctx, out_stmts, out, expr)
+        if ctx.needed[out.index] {
+          emit_let(ctx, out_stmts, out, expr)
+        } else {
+          // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
+          out_stmts.push(@moon_ast.Let("_", expr))
+        }
       }
       true
     }
-    // Phase 4: 比較（結果は i32 0/1）。Bool 式を `@rt.b2i(...)` で i32 化する。
+    // Phase 4/6: 比較（結果は i32 0/1）。Bool 式を `@rt.b2i(...)` で i32 化する。
+    // float 比較も同じ経路（IEEE 準拠の Bool をそのまま使う）。
     @ssa.Cmp(cmpop, lhs, rhs, out) => {
       if ctx.needed[out.index] {
         let cmp_expr = lower_cmp_expr(
@@ -934,13 +943,16 @@ fn lower_body_region(
 ///|
 /// SSI Func → 型付き MoonBit AST。
 ///
-/// # 対応範囲（Phase 1-4 / SIMD S2）
-/// - 対応型: `i32` / `i64` / `v128`（関数 params/results、mutable local、
-///   領域 params/results、分岐引数、`Cmp` の結果）。`v128` は MoonBit builtin の
-///   `V128` へ lower する（S2）。それ以外（f32/f64/ref）は LowerError。
-/// - 対応命令: `const`（i32/i64）/ 全 i32/i64 二項算術（add/sub/mul/div/rem/
-///   and/or/xor/shl/shr/rot）/ 単項（clz/ctz/popcnt/eqz/wrap/extend 系）/
-///   全 i32/i64 比較 / `local.get/set/tee` / `select` / `drop` /
+/// # 対応範囲（Phase 1-4 / Phase 6 / SIMD S2）
+/// - 対応型: `i32` / `i64` / `f32` / `f64` / `v128`（関数 params/results、
+///   mutable local、領域 params/results、分岐引数、`Cmp` の結果）。`f32` は
+///   `Float`、`f64` は `Double`、`v128` は MoonBit builtin の `V128` へ lower
+///   する。それ以外（ref）は LowerError。
+/// - 対応命令: `const`（i32/i64/f32/f64。float はビット保持）/ 全 i32/i64
+///   二項算術（add/sub/mul/div/rem/and/or/xor/shl/shr/rot）/ 単項（clz/ctz/
+///   popcnt/eqz/wrap/extend 系）/ 全 i32/i64 比較 / Phase 6 の float 全 64
+///   命令（二項 14・単項 14・比較 12・変換 22。trunc は trap を保持）/
+///   `local.get/set/tee` / `select` / `drop` /
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable` /
 ///   SIMD: `v128.const` / `v128.xor` / `v128.any_true` / 整数 lane 23 命令

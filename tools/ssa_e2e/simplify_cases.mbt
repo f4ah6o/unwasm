@@ -258,9 +258,16 @@ fn e2e_run_simplify_case(
     return o
   }
   // 1. オラクル（variant ごとに独立実行）
+  let oracle_kind = match e2e_detect_result_kind(c.bytes) {
+    Ok(k) => k
+    Err(e) => {
+      o.check(false, "oracle-result-kind: \{e}")
+      return o
+    }
+  }
   let mut oracle_ok = true
   for i, v in c.variants {
-    match oracle_run_engine(wasm_path, v.args, "f", case_dir) {
+    match oracle_run_engine(wasm_path, v.args, "f", oracle_kind, case_dir) {
       Ok(r) => {
         o.oracle_values.push(r)
         o.check(
