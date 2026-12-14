@@ -571,7 +571,7 @@ Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細
 | 12 | **ネスト return**: `Return` は任意の領域の終端として許可。終端別検査に変更し、Return した領域は results を親へ渡さない。 | P1-02 修正 |
 | 13 | **関数本体の状態**: body は `params=[]`・`results=Func.results`（状態なし）、fallthrough = `Yield(Func.results)`。状態運搬は block/loop/if のみ。 | P1-03 修正 |
 | 14 | **領域引数 ID**: `Region.param_values : Array[ValueId>` を追加し、定義点を明示する。 | P1-04 修正 |
-| 15 | **Phase 1 範囲の統一**: 7 命令（Unreachable 含む）。inventory の Unreachable は Phase 1 へ、i64.const は Phase 2/4 のまま、fixtures A11/A12/E04/E05 は Phase 2 ゲーティングとして扱う。 | P1-05 修正 |
+| 15 | **Phase 1 範囲の統一**: 7 命令（Unreachable 含む）。inventory の Unreachable は Phase 1 へ、`i64.const` は Phase 2/4 のまま。fixtures では **A11/A12 は Phase 2 の入力**として扱い、**E04/E05 は Phase 1 の fallback モード**（非 strict）で実行する。A09（到達不能 block）は Phase 1 適格。 | P1-05 修正 |
 | 16 | **適格性**: 型（i32/i64 のみ）・結果個数・可変 local・非パラメータ local.get を関数レベルで判定し、理由キーを記録する。 | P1-06 修正 |
 | 17 | **効果順序**: movable でない演算（制御を含む）の DFS pos を狭義単調検査。`pos` の振り直しは禁止。`Effect.nan` を追加（順序制約ではなくビット保持・定数畳み込みの制約）。 | P1-07/P2-12 修正 |
 | 18 | **dump v1**: 平坦行を凍結し、構造 op の入れ子行形式も v1 に含める（§7.4）。 | P2-04 修正 |

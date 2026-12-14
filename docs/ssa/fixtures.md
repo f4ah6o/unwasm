@@ -63,25 +63,25 @@ Verifier（design §6 の「(code, message, 位置)」の code。位置は `regi
 |---|---|---|
 | `E_SSA_UNDEF_VALUE` | 値 ID が `Func.values` の範囲外・未定義 | §6.1.1 |
 | `E_SSA_TYPE_MISMATCH` | 値型と使用側要求の不一致 | §6.1.2 |
-| `E_SSA_DUP_DEF` | 同一 ValueId の二重定義 | §6.1.2 |
-| `E_SSA_USE_BEFORE_DEF` | 同一領域内で定義前の使用 | §6.1.1 |
-| `E_SSA_OUT_OF_SCOPE` | 子領域の値を親で使用（語彙スコープ） | §6.1.1 |
+| `E_SSA_DUP_DEF` | 同一 ValueId の二重定義 | §6.1.1 |
+| `E_SSA_USE_BEFORE_DEF` | 同一領域内で定義前の使用 | §6.1.3 |
+| `E_SSA_OUT_OF_SCOPE` | 子領域の値を親で使用（語彙スコープ） | §6.1.3 |
 | `E_SSA_BAD_LABEL` | 分岐先が未知、または子孫ラベル（自己/外側は許可） | §6.1.8 |
-| `E_SSA_BR_ARITY` | Br/BrIf/BrTable の引数個数不一致 | §6.1.4 |
-| `E_SSA_BR_TYPE` | 分岐引数の型不一致（loop は params、block/if は results） | §4.2, §6.1.4 |
-| `E_SSA_BRTABLE_TYPE` | br_table ターゲット間の型列不一致 | §6.1.4 |
-| `E_SSA_IF_ARM` | If 両枝の結果（および params）不一致 | §6.1.3 |
-| `E_SSA_YIELD_ARITY` | Yield の arity・型が領域 results と不一致 | §6.1.5 |
-| `E_SSA_RET_ARITY` | Return の arity・型が Func.results と不一致 | §6.1.6 |
-| `E_SSA_STATE_ARITY` | 状態引数/結果の個数が mutable_locals と不一致 | §6.1.7, §6.1.8 |
-| `E_SSA_STATE_TYPE` | 状態引数/結果の型が mutable_locals の型と不一致 | §6.1.7 |
-| `E_SSA_STATE_ORDER` | mutable_locals が昇順・一意でない | §6.1.7 |
+| `E_SSA_BR_ARITY` | Br/BrIf/BrTable の引数個数不一致 | §6.1.8-10 |
+| `E_SSA_BR_TYPE` | 分岐引数の型不一致（Wasm 型列 ++ 状態値列） | §4.2, §6.1.8-10 |
+| `E_SSA_BRTABLE_TYPE` | br_table ターゲット間の Wasm 型列不一致 | §6.1.10 |
+| `E_SSA_IF_ARM` | If 両枝の params/results 不一致 | §6.1.5 |
+| `E_SSA_YIELD_ARITY` | Yield の arity・型が領域 results と不一致 | §6.1.7 |
+| `E_SSA_RET_ARITY` | Return の arity・型が Func.results と不一致 | §6.1.11 |
+| `E_SSA_STATE_ARITY` | 状態引数/結果の個数が mutable_locals と不一致 | §6.1.14, §6.1.16 |
+| `E_SSA_STATE_TYPE` | 状態引数/結果の型が mutable_locals の型と不一致 | §6.1.14 |
+| `E_SSA_STATE_ORDER` | mutable_locals が昇順・一意でない | §6.1.14 |
 | `E_SSA_EFFECT_ORDER` | 効果演算の pos が実行順に狭義単調増加でない | §6.2 |
 | `E_SSA_BLOCK_INPUT` | Block 入口引数が領域 params と不一致 | §6.1.5 |
 | `E_SSA_BLOCK_OUT` | `Block`/`Loop`/`If` の出力 ValueId の個数・型が領域 results と不一致 | §6.1.6 |
 | `E_SSA_STATE_LAYOUT` | `value_param_count`/`value_result_count` と mutable_locals の整合不正 | §6.1.14 |
 | `E_SSA_PARAM_TYPE` | `param_values` の型・個数が params と不一致 | §6.1.4 |
-| `E_SSA_TERM_MISSING` | 領域終端欠落（**型で表現不能**、到達しない） | §6.4 |
+
 
 Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_build.mbt` が返す）:
 
@@ -90,8 +90,9 @@ Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_b
 | `E_SSA_BUILD_STACK_UNDERFLOW` | オペランドスタック不足 |
 | `E_SSA_BUILD_TYPE_MISMATCH` | オペランド型不一致 |
 | `E_SSA_BUILD_BAD_BRANCH` | 分岐深さが領域数を超える |
-| `E_SSA_BUILD_BAD_LOCAL` | local 添字が範囲外 |
-| `E_SSA_BUILD_RET_ARITY` | return の値個数が関数 results と不一致 |
+| `E_SSA_BUILD_BAD_LOCAL` | local 添字が範囲外・非パラメータ（Phase 1） |
+| `E_SSA_BUILD_TERM_MISSING` | 終端未設定（`Region.term` は非 Optional のため型では表現不能。`Builder::finish()` が返す） |
+| `E_SSA_BUILD_RET_ARITY` | return/yield の値個数が関数 results と不一致 |
 
 モード・フォールバック（`TranspileError(String)` を維持し、メッセージ先頭にコードを置く提案）:
 
@@ -180,10 +181,10 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 
 | ID | 目的 | 入力 | 設定 | 期待結果 | Phase |
 |---|---|---|---|---|---|
-| B06 | 未対応命令 → 関数単位フォールバック | A03 系に `i32.div_s` を追加: params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x0b]` | `ssa_mode=SsaOn`（非 strict） | `transpile` 成功。`ssa_functions=0`, `ssa_fallback_functions=1`, `ssa_fallback_reasons` に `i32.div_s@2` が 1。生成ファイルは `ssa_mode=Legacy` と全一致（関数単位で丸ごと Legacy） | 1 |
-| B07 | strict モードで不適格関数はエラー（フォールバック禁止） | B06 と同一 | `ssa_mode=SsaOn, ssa_strict=true` | `TranspileError` を raise。メッセージに `strict SSA`・`i32.div_s@2` を含む（`E_SSA_*` 接頭辞は Verifier エラー専用で、事前判定エラーには付けない）。出力パッケージは書かれない | 1 |
-| B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（div_s→rem_s） | `ssa_mode=SsaOn` | `ssa_fallback_reasons` は `i32.div_s@2` のみ（`i32.rem_s` は報告しない）。理由マップの件数 1 | 1 |
-| B09 | 可変 local を含む関数（Phase 1 はフォールバック） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `ssa_mode=SsaOn` | 非 strict: `ssa_functions=0`, `ssa_fallback_functions=1`, 理由 `mutable-local`。strict: TranspileError。Legacy 出力は従来表示どおり | 1 |
+| B06 | 未対応命令 → 関数単位フォールバック | A03 系に `i32.div_s` を追加: params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x0b]` | `SsaOptions{ mode: SsaOn }`（非 strict） | `transpile` 成功。`ssa_functions=0`, `ssa_fallback_functions=1`, `ssa_fallback_reasons` に `i32.div_s@2` が 1。生成ファイルは `ssa_mode=Legacy` と全一致（関数単位で丸ごと Legacy） | 1 |
+| B07 | strict モードで不適格関数はエラー（フォールバック禁止） | B06 と同一 | `SsaOptions{ mode: SsaOn, strict: true }` | `TranspileError` を raise。メッセージに `strict SSA`・`i32.div_s@2` を含む（`E_SSA_*` 接頭辞は Verifier エラー専用で、事前判定エラーには付けない）。出力パッケージは書かれない | 1 |
+| B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（div_s→rem_s） | `SsaOptions{ mode: SsaOn }` | `ssa_fallback_reasons` は `i32.div_s@2` のみ（`i32.rem_s` は報告しない）。理由マップの件数 1 | 1 |
+| B09 | 可変 local を含む関数（Phase 1 はフォールバック） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | 非 strict: `ssa_functions=0`, `ssa_fallback_functions=1`, 理由 `mutable-local`。strict: TranspileError。Legacy 出力は従来表示どおり | 1 |
 | B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
 | B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
 | B12 | v128 identity（型で不適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:v128`。strict: TranspileError（V128 は既存未対応） | 1 |
@@ -319,7 +320,10 @@ func params=[] results=[i32] locals=[]
 
 ### 7.1 実行契約
 
-1. fixture の Wasm を `ssa_mode=SsaOn, ssa_strict=true` で `transpile`。`ssa_functions` が対象関数数と一致し、`ssa_fallback_functions=0` を assert（strict の断言、design §9）。
+1. fixture の Wasm を `SsaOptions{ mode: SsaOn, strict: true }` で `transpile`。`ssa_functions` が対象関数数と一致し、`ssa_fallback_functions=0` を assert（strict の断言、design §9）。
+   例外: **E04/E05（i64.const。A11/A12 は Phase 2/4 の不適格入力）と E10-fallback は §9.1 の fallback モード**
+   （`strict: false`）で実行し、`ssa_fallback_functions=1` と理由キーを assert する。strict の断言は
+   E01/E02/E03/E06/E07/E08/E09 と E10-strict に適用する。
 2. 生成パッケージに runner を 1 つ追加し、`moon build --target native --release runner` → 実行。
 3. runner は生成された boot API（`@boot.Module::new()`、export 名呼び出し）を使う。**生成関数名は `f_<wasm_func_index>`（例 `f_0`）、引数名は `p_0`, `p_1`、シグネチャは `pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int`**（design §8.1、`emitter_func.mbt` の命名）。
 4. 実行結果の正規化（`tools/roundtrip` の既存規約をそのまま使う）:
@@ -348,7 +352,7 @@ func params=[] results=[i32] locals=[]
 | E09 | unreachable trap | A08 | なし | exit≠0、stderr に `wasm trap: unreachable`、stdout に `OK:` なし。オラクル `trap:unreachable` | 1 |
 | E10 | strict フォールバック禁止 + 非 strict フォールバック | B06 の div_s モジュール | なし | strict: `strict SSA: function #0 is not eligible: i32.div_s@2` で失敗・出力空。非 strict: `ssa_fallback_functions=1`、生成物は Legacy と一致、runner `OK:i32:0x00000003`（7/2=3） | 1 |
 
-- E01〜E08 は先に `ssa_functions=1` / `ssa_fallback_functions=0` を assert してから実行（「strict SSA で生成されたこと」の検査）。
+- E01/E02/E03/E06/E07/E08/E09 は先に `ssa_functions=1` / `ssa_fallback_functions=0` を assert してから実行（「strict SSA で生成されたこと」の検査）。E04/E05 は §9.1 の fallback モードで `ssa_fallback_functions=1` を assert する。
 - E10 は strict 経路と非 strict 経路を 1 fixture の 2 変種として持つ。
 - 複数値返却・タプル lower は Phase 1 の範囲外（design §13-3）。Phase 2 で `OK:(i32:.., i32:..)` 形式の追加を検討する（本目録では扱わない）。
 

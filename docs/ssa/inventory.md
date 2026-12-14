@@ -591,7 +591,7 @@ opcodes 265 / rows 265 / missingOpcode []
 
 ## 9. Phase 別の含意・次手順
 
-- **Phase 1**（6 件）: Nop/Return/LocalGet/I32Const/I32Add/I32Mul。最小関数 e2e の範囲。`i32.add/mul` の fact 更新（I32Fact::add/mul）と b2i/pred はまだ不要。
+- **Phase 1**（7 件）: Nop/Unreachable/Return/LocalGet/I32Const/I32Add/I32Mul。最小関数 e2e の範囲（Unreachable は design §15-4）。`i32.add/mul` の fact 更新（I32Fact::add/mul）と b2i/pred はまだ不要。
 - **Phase 2**（5 件）: If/Drop/Select/LocalSet/LocalTee。trap 順序（Drop の flush_trapping_stack、Select の eager operand、If 条件の bind）が最初の関門。
 - **Phase 3**（5 件）: Block/Loop/Br/BrIf/BrTable。多値・入れ子・ParallelCopy（eval_ir）を含む。到達不能（Unreachable）は Phase 1。
 - **Phase 4**（65 件）: i32/i64 整数系 + 符号拡張 + wrap/extend。opt_range の fact と div トラップ省略、R01-R05 の RecoverExpr が密集。
