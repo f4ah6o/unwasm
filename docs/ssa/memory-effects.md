@@ -18,7 +18,7 @@
    メモリ版数・エイリアス解析は Phase 9/10 の解析側に置く。
 4. **境界検査/トラップ**: Legacy と同じ語彙 `wasm trap: out of bounds memory access`、同じ順
    （operand 評価 → 実効アドレス → 幅込み境界検査 → アクセス）。非アトミックな非アラインは許容（trap しない）。
-   `mem_addr` の `0x7FFFFFF0` 上限と MoonBit `Int`（32-bit）による実効メモリ上限は Phase 7-memory-1 の未決 O1。
+   `mem_addr` の `0x7FFFFFF0` 上限と MoonBit `Int`（32-bit）により **4GiB 超は未対応**（O1 は本 PR で確定。Int64 化は別 PR）。
 5. **S3**: 22 命令（load 17 / store 5、lane 8 含む）は本モデルで表現可能。runtime は `Memory::*` の checked
    wrapper から `@simd.v128_load*`（`FixedArray[Byte]` + offset、境界検査は呼び出し側）を呼ぶ。
 6. **段階**: Phase7-memory-1（基本 load/store + 効果/Verifier/dump + e2e）→ call バリア →
@@ -40,11 +40,11 @@
   store8/16/32）、`v128.load` と `v128.store`。各幅で境界（最終有効位置/1B 超過）、非アライン、巨大 offset、
   部分 store 失敗時のメモリ不変、他関数・再入との順序。
 - S3 の 22 命令は同じ checked wrapper と効果モデルを使う。lane 命令の lane 即値範囲は decode/Verifier で検査。
-- 未実装・未検証を合格にしない。O1（4GiB 超の扱い）は Phase 7-memory-1 で明示的に決める。
+- 未実装・未検証を合格にしない。O1 は「4GiB 超は未対応（`0x7FFFFFF0` 超で OOB trap）」で確定済み。
 
 ## 4. PR 分割案
 
-1. Phase7-memory-1: 基本 load/store の IR・効果・Verifier・dump・root 配線・e2e（O1 の決定を含む）
+1. Phase7-memory-1: 基本 load/store の IR・効果・Verifier・dump・root 配線・e2e（O1 確定済み）
 2. Phase7-call-barrier: call/call_indirect の効果と順序、ホスト再入のテスト
 3. S3-SIMD-memory: v128 load/store、extend/splat/zero/lane 22 命令
 4. Phase7-global/table/多値、5. bulk memory、6. Phase 8 atomics、7. Phase 9/10 最適化
