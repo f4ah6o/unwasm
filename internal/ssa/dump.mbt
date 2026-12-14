@@ -1,0 +1,282 @@
+///|
+/// 決定的な IR dump（design §7.4 スキーマ v1）。
+///
+/// 平坦関数（Phase 1 の全対象）の行は凍結されており、root の golden と
+/// byte 一致させる必要がある（param 行・const/bin 行・終端行の形式を変えない）。
+/// 構造 op は追加行として「op pos=N block ...」の後に深さ +1 の region 行、
+/// その中に op 行・終端行を出力する。
+priv struct DumpState {
+  f : Func
+  sb : StringBuilder
+}
+
+///|
+fn dump_type(ty : SType) -> String {
+  match ty {
+    I32 => "i32"
+    I64 => "i64"
+    F32 => "f32"
+    F64 => "f64"
+    V128 => "v128"
+    FuncRef => "funcref"
+    ExternRef => "externref"
+  }
+}
+
+///|
+fn hex_u32(v : Int32) -> String {
+  let x = v.to_int64() & 0xFFFFFFFFL
+  pad_left(x.reinterpret_as_uint64().to_string(radix=16), 8)
+}
+
+///|
+fn hex_u64(v : Int64) -> String {
+  pad_left(v.reinterpret_as_uint64().to_string(radix=16), 16)
+}
+
+///|
+fn pad_left(s : String, width : Int32) -> String {
+  let sb = StringBuilder()
+  let mut i = s.length()
+  while i < width {
+    sb.write_char('0')
+    i = i + 1
+  }
+  sb.write_string(s)
+  sb.to_string()
+}
+
+///|
+fn dump_lit(lit : ConstLit) -> String {
+  match lit {
+    I32(v) => "\{v}"
+    I64(v) => "\{v}L"
+    F32Bits(v) => "0x" + hex_u32(v)
+    F64Bits(v) => "0x" + hex_u64(v)
+  }
+}
+
+///|
+fn dump_bin(op : BinOp) -> String {
+  match op {
+    I32Add => "i32.add"
+    I32Mul => "i32.mul"
+  }
+}
+
+///|
+fn dump_value(id : ValueId) -> String {
+  "v\{id.index}"
+}
+
+///|
+fn dump_values(values : Array[ValueId]) -> String {
+  let sb = StringBuilder()
+  for i, v in values {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(dump_value(v))
+  }
+  sb.to_string()
+}
+
+///|
+fn dump_args(values : Array[ValueId]) -> String {
+  if values.length() == 0 {
+    ""
+  } else {
+    " " + dump_values(values)
+  }
+}
+
+///|
+fn dump_types(types : Array[SType]) -> String {
+  let sb = StringBuilder()
+  for i, ty in types {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(dump_type(ty))
+  }
+  sb.to_string()
+}
+
+///|
+/// `params=[i32 : v6]` 形式（型 : 値 ID）。
+fn dump_typed_values(types : Array[SType], values : Array[ValueId]) -> String {
+  let sb = StringBuilder()
+  for i, ty in types {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(dump_type(ty))
+    if i < values.length() {
+      sb.write_string(" : ")
+      sb.write_string(dump_value(values[i]))
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// region の results の値 ID は通常出口（Yield）の引数から取る。
+/// Yield 以外の終端では型のみ表示する。
+fn region_result_values(region : Region) -> Array[ValueId] {
+  match region.term {
+    Yield(args) =>
+      if args.length() == region.results.length() {
+        args
+      } else {
+        []
+      }
+    _ => []
+  }
+}
+
+///|
+fn dump_label(label : LabelId?) -> String {
+  match label {
+    Some(l) => "L\{l.index}"
+    None => "none"
+  }
+}
+
+///|
+fn dump_target(target : BranchTarget) -> String {
+  match target {
+    Label(l) => "L\{l.index}"
+    Function => "fn"
+  }
+}
+
+///|
+fn dump_targets(targets : Array[BranchTarget]) -> String {
+  let sb = StringBuilder()
+  for i, target in targets {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(dump_target(target))
+  }
+  sb.to_string()
+}
+
+///|
+fn DumpState::indent(self : DumpState, depth : Int32) -> Unit {
+  let mut i = 0
+  while i < depth {
+    self.sb.write_string("  ")
+    i = i + 1
+  }
+}
+
+///|
+fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
+  match op.kind {
+    Const(lit, out) => {
+      self.indent(depth)
+      self.sb.write_string("\{dump_value(out)} = const \{dump_lit(lit)} : ")
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Bin(binop, lhs, rhs, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{dump_bin(binop)} \{dump_value(lhs)}, \{dump_value(rhs)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Drop(v) => {
+      self.indent(depth)
+      self.sb.write_string("op pos=\{op.pos} drop \{dump_value(v)}\n")
+    }
+    BrIf(cond, target, args) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} br_if cond=\{dump_value(cond)} target=\{dump_target(target)} args=[\{dump_values(args)}]\n",
+      )
+    }
+    Block(entry, region, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} block entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+      )
+      self.region(region, depth + 1)
+    }
+    Loop(entry, region, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} loop entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+      )
+      self.region(region, depth + 1)
+    }
+    If(cond, entry, then_region, else_region, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "op pos=\{op.pos} if cond=\{dump_value(cond)} entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+      )
+      self.region(then_region, depth + 1)
+      self.region(else_region, depth + 1)
+    }
+  }
+}
+
+///|
+fn DumpState::ops(self : DumpState, ops : Array[Op], depth : Int32) -> Unit {
+  for op in ops {
+    self.op(op, depth)
+  }
+}
+
+///|
+fn DumpState::term(self : DumpState, term : Terminator, depth : Int32) -> Unit {
+  self.indent(depth)
+  match term {
+    Yield(args) => self.sb.write_string("yield\{dump_args(args)}\n")
+    Br(label, args) =>
+      self.sb.write_string("br L\{label.index}\{dump_args(args)}\n")
+    BrTable(index, targets, args) =>
+      self.sb.write_string(
+        "br_table [\{dump_targets(targets)}] \{dump_value(index)}\{dump_args(args)}\n",
+      )
+    Return(args) => self.sb.write_string("return\{dump_args(args)}\n")
+    Unreachable => self.sb.write_string("unreachable\n")
+  }
+}
+
+///|
+fn DumpState::region(self : DumpState, region : Region, depth : Int32) -> Unit {
+  self.indent(depth)
+  self.sb.write_string("region label=\{dump_label(region.label)} params=[")
+  self.sb.write_string(dump_typed_values(region.params, region.param_values))
+  self.sb.write_string("] results=[")
+  self.sb.write_string(
+    dump_typed_values(region.results, region_result_values(region)),
+  )
+  self.sb.write_string("]\n")
+  self.ops(region.ops, depth + 1)
+  self.term(region.term, depth + 1)
+}
+
+///|
+/// 決定的な IR dump。同一 IR から常に同一文字列（design §7.4）。
+/// 関数ヘッダ（`// func #<fidx> <name>`）は呼び出し側（Root）が付与する。
+pub fn dump(f : Func) -> String {
+  let sb = StringBuilder()
+  sb.write_string("func params=[")
+  sb.write_string(dump_types(f.params))
+  sb.write_string("] results=[")
+  sb.write_string(dump_types(f.results))
+  sb.write_string("] locals=[")
+  sb.write_string(dump_types(f.locals))
+  sb.write_string("]\n")
+  for i, ty in f.params {
+    sb.write_string("  v\{i}: param : \{dump_type(ty)}\n")
+  }
+  let state = { f, sb, }
+  state.ops(f.body.ops, 1)
+  state.term(f.body.term, 1)
+  sb.to_string()
+}
