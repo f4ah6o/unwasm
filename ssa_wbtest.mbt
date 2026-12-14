@@ -8,7 +8,10 @@
 /// （design.md §12）に合わせ、fixtures.md の Phase 1 区分のうち実際に
 /// 実行可能なものだけをここで固定する。i64.const は design.md §12 により
 /// Phase 2/4 送りのため、A11/A12 は「Phase 2 ゲーティング（fallback/strict
-/// 拒否）の固定」として扱う。Phase 2a の A13-A18 / B13-B15 を末尾に追加した。
+/// 拒否）の固定」として扱う。Phase 2a の A13-A18 / B13-B15 を追加し、
+/// Phase 3 の構造化制御 A19-A26 と B16-B18 を末尾に追加した。
+/// A19-A26 は IR/dump の構造（設計 §7.4）と統計を固定し、実行意味論は
+/// tools/ssa_e2e の E17-E24 が native 実行 + engine オラクルで比較する。
 
 ///|
 fn ssa_test_uleb(n : Int32) -> Array[Int32] {
@@ -1119,9 +1122,11 @@ test "ssa: A16 drop keeps the trapping div but DCEs a dropped const" {
   // drop 自体は no-op（評価を捨てる構文を新設しない）。div は may_trap なので残る。
   assert_eq(
     funcs,
+    // Phase 3 lower では未使用の trap 除算を `let _ = ...` で残す
+    // （未使用値警告を出さないための変更。trap の意味は同一）。
     "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
     "  let v_0 = 7\n  let v_1 = 0\n" +
-    "  let v_2 = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 1\n  return v_3\n}\n",
+    "  let _ = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 1\n  return v_3\n}\n",
   )
   // (2) f() = { 5 ; 1 } → drop された const は DCE で消える。
   let dce_bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 5, 0x1A, 0x41, 1])
@@ -1268,23 +1273,57 @@ test "ssa: B13 non-i32/i64 declared local falls back with type reason" {
 }
 
 ///|
-/// B14: 未対応の構造型命令（block）は非 strict で関数単位フォールバック。
-/// 生成物は Legacy と全一致し、dump には現れない（明示的に未対応の命令のみが理由）。
-test "ssa: B14 structural instruction falls back to legacy with reason" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x40, 0x0B, 0x41, 1])
+/// B14: Phase 3 で構造命令 `block` が SSA 適格になった。
+/// Phase 2a では「block は未対応命令として Legacy フォールバック」を期待して
+/// いたが、Phase 3 でホワイトリストに入ったため期待値を変更した（理由:
+/// 構造化制御の実装。block は IR の Block op として構築され dump に現れる）。
+test "ssa: B14 block is SSA-eligible in Phase 3" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x7F, 0x41, 0x07, 0x0B])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
+  assert_true(out.ssa_dump.contains("block entry="))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// B15: strict モードでも構造命令が通る（Phase 2a の「strict で block を拒否」
+/// 期待を変更。理由: B14 と同じく Phase 3 の構造化制御対応）。
+test "ssa: B15 strict mode accepts a structural instruction" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x7F, 0x41, 0x07, 0x0B])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
+}
+
+///|
+/// B16: 未対応命令が構造内にあっても非 strict は関数単位フォールバック。
+/// 理由キーの `<instr_index>` は AST の深さ優先通し位置
+/// （block@0, const@1, const@2, rem_s@3）。生成物は Legacy と全一致し、
+/// dump には現れない。
+test "ssa: B16 unsupported instruction inside block falls back with DFS index" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x02, 0x7F, 0x41, 0x07, 0x41, 0x02, 0x6F, 0x0B,
+  ])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("block@0", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("i32.rem_s@3", 1)])
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_true(ssa_test_files_equal(out.files, legacy.files))
   assert_eq(out.ssa_dump, "")
 }
 
 ///|
-/// B15: strict モードは未対応の構造型命令でも TranspileError（フォールバック禁止）。
-test "ssa: B15 strict mode rejects a structural instruction" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x40, 0x0B, 0x41, 1])
+/// B17: strict モードは構造内の未対応命令でも TranspileError（フォールバック禁止）。
+test "ssa: B17 strict mode rejects an unsupported instruction inside block" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x02, 0x7F, 0x41, 0x07, 0x41, 0x02, 0x6F, 0x0B,
+  ])
   try {
     let _ = ssa_test_ssa(bytes, true)
     assert_true(false)
@@ -1293,7 +1332,333 @@ test "ssa: B15 strict mode rejects a structural instruction" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("block@0"))
+      assert_true(msg.contains("i32.rem_s@3"))
     }
   }
+}
+
+///|
+/// B18: 到達不能コード内の未対応命令はフォールバック理由にならない（設計 §5.5）。
+/// if の then 枝が return で終わり、その後ろの rem_s は走査しない。else 枝は
+/// 到達可能なので If の後続も到達可能で、strict で SSA 生成できる。
+test "ssa: B18 unsupported instruction after return in if branch is ignored" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0x00, // local.get 0（cond）
+     0x04, 0x7F, // if (result i32)
+     0x41, 0x01, 0x0F, // i32.const 1; return
+     0x41, 0x07, 0x41, 0x02, 0x6F, // i32.rem_s（到達不能）
+     0x05, // else
+     0x41, 0x02, // i32.const 2
+     0x0B, // end
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "return"), 1)
+  assert_true(!out.ssa_dump.contains("rem"))
+  // 変種: if の両枝が return するため If の後続も到達不能。後続の未対応命令は
+  // 走査も構築もしない（関数本体の term は Unreachable になる）。
+  let dead_bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0x00, // local.get 0（cond）
+     0x04, 0x7F, // if (result i32)
+     0x41, 0x01, 0x0F, // then: i32.const 1; return
+     0x05, // else
+     0x41, 0x02, 0x0F, // else: i32.const 2; return
+     0x0B, // end if（両枝 Return → 後続は到達不能）
+     0x41, 0x07, 0x41, 0x02, 0x6F, // i32.rem_s（到達不能）
+  ])
+  let dead_out = ssa_test_ssa(dead_bytes, true)
+  assert_eq(dead_out.stats.ssa_functions, 1)
+  assert_eq(dead_out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "if"), 1)
+  assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "return"), 2)
+  assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "i32.const"), 2)
+  assert_true(dead_out.ssa_dump.contains("unreachable"))
+  assert_true(!dead_out.ssa_dump.contains("rem"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: 構造化制御（A19-A26）。IR dump は設計 §7.4 の構造 op/region 行、
+// 生成コードは 1 行シグネチャ + `lbl~:` 系の構造化コード（意味論の実行確認は
+// tools/ssa_e2e E17-E24 が担う）。
+// ---------------------------------------------------------------------------
+
+///|
+/// 複数 type を持つテスト用 Wasm（Phase 3 の `TypeIdx` ブロック型用）。
+/// `types` の添字がそのまま type index、関数（func 0）の型は `func_type_idx`。
+fn ssa_test_wasm_ex(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_idx : Int32,
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (params, results) = entry
+    type_sec.push(0x60)
+    type_sec.push(params.length())
+    type_sec.append(params)
+    type_sec.push(results.length())
+    type_sec.append(results)
+  }
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, func_type_idx]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A19: 値を返す if。f(c, a, b) = if c { a * 2 } else { b * 3 }。
+/// If op と then/else の 2 領域が dump に現れ、生成コードは if 式になる。
+test "ssa: A19 value-returning if builds an If op with two regions" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F, 0x7F], [0x7F], [0], [
+    0x20, 0x00, // local.get c
+     0x04, 0x7F, // if (result i32)
+     0x20, 0x01, 0x41, 0x02, 0x6C, // a * 2
+     0x05, // else
+     0x20, 0x02, 0x41, 0x03, 0x6C, // b * 3
+     0x0B, // end
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 2)
+  assert_true(out.ssa_dump.contains("if cond="))
+  assert_true(out.ssa_dump.contains("region label="))
+  assert_true(out.ssa_dump.contains("yield v"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(funcs.contains("if "))
+  assert_true(funcs.contains(" else "))
+  assert_true(!funcs.contains("s_i32_"))
+  // 決定性。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A20: block 脱出。f(x) = block (result i32) { x + 1; br 0; 99 }。
+/// 自己ラベルへの br は領域の結果で脱出し、br 後の 99 は構築しない。
+test "ssa: A20 block self-branch exits with the result values" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x02, 0x7F, // block (result i32)
+     0x20, 0x00, 0x41, 0x01, 0x6A, // x + 1
+     0x0C, 0x00, // br 0
+     0x41, 0x63, // i32.const 99（到達不能）
+     0x0B, // end
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br"), 1)
+  // 到達不能な const 99 は IR に現れない。
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 1)
+  assert_true(out.ssa_dump.contains("block entry="))
+  assert_true(out.ssa_dump.contains("br L"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+  assert_true(!funcs.contains("99"))
+}
+
+///|
+/// A21: loop の運搬引数 + continue + 状態 local。E19 と同じ形で
+/// f(n, acc0) は v 列 n, n/2, … の合計を返す。dump に loop region と
+/// br_if（continue）が出る。
+test "ssa: A21 loop carries params through br_if continue" {
+  let bytes = ssa_test_wasm_ex(
+    [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7F])],
+    0,
+    [2, 1, 0x7F, 1, 0x7F],
+    [
+      0x20, 0x01, 0x21, 0x03, // acc (local3) = acc0
+       0x20, 0x00, // loop 入口引数 = n
+       0x03, 0x01, // loop (type1: param i32, result i32)
+       0x21, 0x02, // v (local2) = loop param
+       0x20, 0x03, 0x20, 0x02, 0x6A, 0x21, 0x03, // acc += v
+       0x20, 0x02, 0x41, 0x02, 0x6E, 0x22, 0x02, // v = v / 2; tee
+       0x20, 0x02, // cond = v
+       0x0D, 0x00, // br_if 0（continue）
+       0x0B, // end loop
+       0x1A, // drop
+       0x20, 0x03, // acc
+    ],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "loop"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.div_u"), 1)
+  assert_true(out.ssa_dump.contains("loop entry="))
+  assert_true(out.ssa_dump.contains("br_if cond="))
+  assert_true(out.ssa_dump.contains("init l3"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// A22: br_table dispatch。f(sel, x) は 2 段 block で default 側へ分岐し、
+/// x + 100 を返す。dump に br_table のターゲット列が出る。
+test "ssa: A22 br_table dispatches to the default label" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x02, 0x7F, // block (result i32) L1
+     0x02, 0x7F, // block (result i32) L0
+     0x20, 0x01, // x（分岐引数）
+     0x20, 0x00, // sel（index）
+     0x0E, 0x01, 0x01, 0x00, // br_table [1] default 0
+     0x0B, // end L0
+     0x41, 0xE4, 0x00, 0x6A, // x + 100（i32.const は signed LEB）
+     0x0C, 0x00, // br 0（L1 脱出）
+     0x0B, // end L1
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_table"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br"), 1)
+  assert_true(out.ssa_dump.contains("br_table ["))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// A23: 入れ子。f(c, x) = block { if c { x + 1 } else { block { x * 3 } } }。
+/// dump には外側 block・if の両枝・内側 block の 4 領域が現れる。
+test "ssa: A23 nested block/if builds nested regions" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x02, 0x7F, // block (result i32)
+     0x20, 0x00, // c
+     0x04, 0x7F, // if (result i32)
+     0x20, 0x01, 0x41, 0x01, 0x6A, // x + 1
+     0x05, // else
+     0x02, 0x7F, // block (result i32)
+     0x20, 0x01, 0x41, 0x03, 0x6C, // x * 3
+     0x0B, // end block
+     0x0B, // end if
+     0x0B, // end block
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
+  // 入れ子の深さ: if の else 枝の中の block region は深さ 3 以上に現れる。
+  assert_true(out.ssa_dump.contains("        region label="))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// A24: 多値ブロック。`TypeIdx` ブロック型 ()->(i32,i32) で 20, 22 を出し、
+/// ブロック脱出後に add する。dump の region results に 2 値が出る。
+test "ssa: A24 multi-value block builds two result values" {
+  let bytes = ssa_test_wasm_ex(
+    [([0x7F, 0x7F], [0x7F]), ([], [0x7F, 0x7F])],
+    0,
+    [0],
+    [
+      0x02, 0x01, // block (type1: () -> (i32, i32))
+       0x41, 0x14, // i32.const 20
+       0x41, 0x16, // i32.const 22
+       0x0B, // end block
+       0x6A, // i32.add
+    ],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
+  assert_true(out.ssa_dump.contains("results=[i32 :"))
+  assert_true(out.ssa_dump.contains(", i32 :"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// A25: 早期 return + 到達不能。f(c, x) = block { if c { return x + 1;
+/// i32.const 99; drop } }; x * 2。return 後（と br 後）の到達不能命令は
+/// 構築しない（dump に drop が現れない）。
+test "ssa: A25 early return discards unreachable code in the branch" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x02, 0x40, // block
+     0x20, 0x00, // c
+     0x04, 0x40, // if
+     0x20, 0x01, 0x41, 0x01, 0x6A, // x + 1
+     0x0F, // return
+     0x41, 0x63, 0x1A, // i32.const 99; drop（到達不能）
+     0x0B, // end if
+     0x0B, // end block
+     0x20, 0x01, 0x41, 0x02, 0x6C, // x * 2
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "return"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 2)
+  assert_true(out.ssa_dump.contains("return v"))
+  assert_true(!out.ssa_dump.contains("drop"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(!funcs.contains("99"))
+  assert_true(!funcs.contains("s_i32_"))
+}
+
+///|
+/// A26: 構造化制御をまたぐ状態 join。f(c, a, b) は可変 local 1 を
+/// if の両枝で更新し、if の後で読む（状態は領域の params/results として
+/// join される）。dump の領域行に状態 slot が現れ、生成コードは
+/// `let mut l_3` と両枝の代入を持つ。
+test "ssa: A26 mutable local state joins across structured control" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F, 0x7F], [0x7F], [1, 1, 0x7F], [
+    0x20, 0x00, // c
+     0x04, 0x40, // if
+     0x20, 0x01, 0x41, 0x02, 0x6C, 0x21, 0x03, // local3 = a * 2
+     0x05, // else
+     0x20, 0x02, 0x41, 0x03, 0x6C, 0x21, 0x03, // local3 = b * 3
+     0x0B, // end if
+     0x20, 0x03, // local.get 3
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 2)
+  assert_true(out.ssa_dump.contains("init l3"))
+  // 領域の状態引数・状態結果（i32 の slot）が dump に現れる。
+  assert_true(out.ssa_dump.contains("params=[i32"))
+  assert_true(out.ssa_dump.contains("results=[i32"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(funcs.contains("let mut l_3"))
+  assert_true(!funcs.contains("s_i32_"))
 }

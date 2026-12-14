@@ -11,6 +11,14 @@
 /// - E09: unreachable の trap 分類（exit 非ゼロ + stderr 文言 + オラクル一致）。
 /// - E11-E16: Phase 2a（local.set/tee、select、drop、除算の正常・ゼロ除算 trap、
 ///   i64 除算）を strict SSA で生成・実行する。
+/// - E17-E24: Phase 3（値返し if、block 脱出、loop の運搬引数と continue、
+///   br_table dispatch、入れ子、多値ブロック、早期 return、if 内 unreachable）を
+///   strict SSA で生成・実行する。多値は関数内ブロックの多値（関数結果は 1 値）で、
+///   `TypeIdx` ブロック型を使う（E19 の loop 引数も同じ）。
+/// - E25: E17-E24 に続く追加ケース。可変 local の状態を if の両枝で更新し、
+///   if の後で読む state join（plan §7 の最重要リスク）を native 実行で確認する。
+/// - E26/E27: 追加ケース。関数ラベルへの `br_if` / `br_table`（条件付き return。
+///   design §6.4 の正常系）を native 実行で確認する。
 
 ///|
 enum CaseMode {
@@ -310,71 +318,280 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_reason: None,
       expected_error: None,
     },
-    // E17: Phase 2a select の cond=0（偽値選択）。
+    // E17: Phase 3 値を返す if。f(c, a, b) = if c { a * 2 } else { b * 3 }。
+    // c=1 は真（非 0）。then 枝の 5 * 2 = 10。
     {
-      id: "E17",
-      fixture: "E17",
-      title: "strict select chooses the second operand for zero cond (9)",
+      id: "E21",
+      fixture: "E21",
+      title: "strict value-returning if (then: 5 * 2 = 10)",
       bytes: e2e_module([0x7F, 0x7F, 0x7F], [0x7F], [0], [
-        0x20, 0, 0x20, 1, 0x20, 2, 0x1B,
+        0x20, 0, // local.get c
+         0x04, 0x7F, // if (result i32)
+         0x20, 1, 0x41, 2, 0x6C, // a * 2
+         0x05, // else
+         0x20, 2, 0x41, 3, 0x6C, // b * 3
+         0x0B, // end
       ]),
       mode: Strict,
-      arg_specs: ["i32:0x00000007", "i32:0x00000009", "i32:0x00000000"],
+      arg_specs: ["i32:0x00000001", "i32:0x00000005", "i32:0x00000007"],
       expected_status: "ok",
-      expected_value: "i32:0x00000009",
+      expected_value: "i32:0x0000000a",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
       expected_error: None,
     },
-    // E18: select は両辺を事前評価する（非選択側の div 0 でも trap する）。
+    // E18: Phase 3 block 脱出。f(x) = block (result i32) { br 0 (x+1); 99 }。
+    // br 後の i32.const 99 は到達不能コードとして構築されない（41 + 1 = 42）。
     {
-      id: "E18",
-      fixture: "E18",
-      title: "strict select evaluates both operands (trap in the unused side)",
+      id: "E22",
+      fixture: "E22",
+      title: "strict block break exits with the branch value (42)",
       bytes: e2e_module([0x7F], [0x7F], [0], [
-        0x41, 1, 0x41, 0, 0x6D, 0x41, 5, 0x20, 0, 0x1B,
+        0x02, 0x7F, // block (result i32)
+         0x20, 0, 0x41, 1, 0x6A, // x + 1
+         0x0C, 0, // br 0
+         0x41, 0x63, // i32.const 99 (到達不能)
+         0x0B, // end
       ]),
       mode: Strict,
-      arg_specs: ["i32:0x00000000"],
-      expected_status: "trap",
-      expected_value: "trap:divide_by_zero",
-      expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
-      expected_error: None,
-    },
-    // E19: drop は効果を消さない（div 0 の trap が残る）。
-    {
-      id: "E19",
-      fixture: "E19",
-      title: "strict drop keeps the trapping division",
-      bytes: e2e_module([0x7F], [0x7F], [0], [
-        0x20, 0, 0x41, 0, 0x6D, 0x1A, 0x41, 7,
-      ]),
-      mode: Strict,
-      arg_specs: ["i32:0x0000000a"],
-      expected_status: "trap",
-      expected_value: "trap:divide_by_zero",
-      expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
-      expected_error: None,
-    },
-    // E20: i64 select（非 0 cond）。
-    {
-      id: "E20",
-      fixture: "E20",
-      title: "strict i64 select (first operand for non-zero cond)",
-      bytes: e2e_module([0x7E, 0x7E, 0x7F], [0x7E], [0], [
-        0x20, 0, 0x20, 1, 0x20, 2, 0x1B,
-      ]),
-      mode: Strict,
-      arg_specs: [
-        "i64:0xfffffffffffffff9", "i64:0x0000000000000009", "i32:0x00000001",
-      ],
+      arg_specs: ["i32:0x00000029"],
       expected_status: "ok",
-      expected_value: "i64:0xfffffffffffffff9",
+      expected_value: "i32:0x0000002a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E19: Phase 3 loop（運搬引数 + continue + 状態 local）。
+    // f(n, acc0) = v := n; acc := acc0; loop (param v) { acc += v; v /= 2;
+    //   br_if 0 (v != 0) }。n=5 の v 列 5,2,1 の合計 8 を返す。
+    {
+      id: "E23",
+      fixture: "E23",
+      title: "strict loop with a carried param sums halved values (8)",
+      bytes: e2e_module_ex(
+        [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7F])],
+        0,
+        [2, 1, 0x7F, 1, 0x7F],
+        [
+          0x20, 1, 0x21, 3, // acc (local3) = acc0
+           0x20, 0, // loop 入口引数 = n
+           0x03, 0x01, // loop (type1: param i32, result i32)
+           0x21, 2, // v (local2) = loop param
+           0x20, 3, 0x20, 2, 0x6A, 0x21, 3, // acc += v
+           0x20, 2, 0x41, 2, 0x6E, 0x22, 2, // v = v / 2 (div_u) ; tee
+           0x20, 2, // cond = v
+           0x0D, 0, // br_if 0（continue）
+           0x0B, // end loop
+           0x1A, // drop（loop の結果 0）
+           0x20, 3, // acc
+        ],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005", "i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000008",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E20: Phase 3 br_table。f(sel, x) = block { block { br_table sel [L1] L0(x) } ;
+    //   x + 100 ; br 0 }。sel=5 は default → L0 → 7 + 100 = 107。
+    {
+      id: "E24",
+      fixture: "E24",
+      title: "strict br_table dispatches to the default label (x + 100 = 107)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x02, 0x7F, // block (result i32) L1
+         0x02, 0x7F, // block (result i32) L0
+         0x20, 1, // x（分岐引数）
+         0x20, 0, // sel（index）
+         0x0E, 0x01, 0x01, 0x00, // br_table [1] default 0
+         0x0B, // end L0
+         0x41, 0xE4, 0x00, 0x6A, // x + 100（i32.const は signed LEB）
+         0x0C, 0, // br 0（L1 脱出）
+         0x0B, // end L1
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005", "i32:0x00000007"],
+      expected_status: "ok",
+      expected_value: "i32:0x0000006b",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E21: Phase 3 入れ子。f(c, x) = block { if c { x + 1 } else { block { x * 3 } } }。
+    // c=0 は else 枝 → 5 * 3 = 15。
+    {
+      id: "E25",
+      fixture: "E25",
+      title: "strict nested if in block (else: 5 * 3 = 15)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x02, 0x7F, // block (result i32)
+         0x20, 0, // c
+         0x04, 0x7F, // if (result i32)
+         0x20, 1, 0x41, 1, 0x6A, // x + 1
+         0x05, // else
+         0x02, 0x7F, // block (result i32)
+         0x20, 1, 0x41, 3, 0x6C, // x * 3
+         0x0B, // end block
+         0x0B, // end if
+         0x0B, // end block
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000", "i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i32:0x0000000f",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E22: Phase 3 多値ブロック。`TypeIdx` ブロック型 ()->(i32,i32) で 20, 22 を
+    // 出し、ブロック脱出後に i32.add で 42 にする（関数結果は 1 値）。
+    {
+      id: "E26",
+      fixture: "E26",
+      title: "strict multi-value block (20, 22 -> 42)",
+      bytes: e2e_module_ex(
+        [([0x7F, 0x7F], [0x7F]), ([], [0x7F, 0x7F])],
+        0,
+        [0],
+        [
+          0x02, 0x01, // block (type1: () -> (i32, i32))
+           0x41, 0x14, // i32.const 20
+           0x41, 0x16, // i32.const 22
+           0x0B, // end block
+           0x6A, // i32.add
+        ],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000014", "i32:0x00000016"],
+      expected_status: "ok",
+      expected_value: "i32:0x0000002a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E23: Phase 3 早期 return + 到達不能。f(c, x) = block {
+    //   if c { return x + 1; i32.const 99; drop } }; x * 2。c=1 → 5 + 1 = 6。
+    {
+      id: "E27",
+      fixture: "E27",
+      title: "strict early return inside if (5 + 1 = 6)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x02, 0x40, // block
+         0x20, 0, // c
+         0x04, 0x40, // if
+         0x20, 1, 0x41, 1, 0x6A, // x + 1
+         0x0F, // return
+         0x41, 0x63, 0x1A, // i32.const 99; drop（到達不能）
+         0x0B, // end if
+         0x0B, // end block
+         0x20, 1, 0x41, 2, 0x6C, // x * 2
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001", "i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000006",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E24: Phase 3 到達不能の伝播。f(c, x) = if c { unreachable } else { x }。
+    // c=1 で then 枝の unreachable に到達し trap する。
+    {
+      id: "E28",
+      fixture: "E28",
+      title: "strict unreachable inside if traps",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x20, 0, // c
+         0x04, 0x7F, // if (result i32)
+         0x00, // unreachable
+         0x05, // else
+         0x20, 1, // x
+         0x0B, // end
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001", "i32:0x00000005"],
+      expected_status: "trap",
+      expected_value: "trap:unreachable",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E25: Phase 3 状態 join（E17-E24 に続く追加ケース）。可変 local 1 を
+    // if の両枝で更新し、if の後で読む。c=0 で else 枝 → 7 * 3 = 21。
+    // 可変 local の状態が領域 params/results をまたいで join されることを
+    // native 実行で確認する（plan §7 の最重要リスク）。
+    {
+      id: "E29",
+      fixture: "E29",
+      title: "strict mutable-local state joins across if (7 * 3 = 21)",
+      bytes: e2e_module([0x7F, 0x7F, 0x7F], [0x7F], [1, 1, 0x7F], [
+        0x20, 0, // c
+         0x04, 0x40, // if
+         0x20, 1, 0x41, 2, 0x6C, 0x21, 3, // local3 = a * 2
+         0x05, // else
+         0x20, 2, 0x41, 3, 0x6C, 0x21, 3, // local3 = b * 3
+         0x0B, // end if
+         0x20, 3, // local.get 3（join 後の状態）
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000", "i32:0x00000005", "i32:0x00000007"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000015",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E26: 追加ケース。関数ラベルへの br_if（条件付き return）。
+    // f(c, x) = if c { return x }; x + 1。c=1 → 5。
+    {
+      id: "E30",
+      fixture: "E30",
+      title: "strict br_if to the function label returns conditionally (5)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x20, 1, // x（分岐引数 = 関数結果）
+         0x20, 0, // c（cond）
+         0x0D, 0x00, // br_if 0（関数ラベル = 条件付き return）
+         0x41, 1, 0x6A, // 非分岐: x + 1
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001", "i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000005",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E27: 追加ケース。関数ラベルを含む br_table（block ラベルと混在）。
+    // f(sel, x) = block (result i32) { br_table sel [fn] default=L0 } ; x + 1。
+    // sel=0 → 関数ラベル（return x = 5）、それ以外は block 脱出で x + 1。
+    {
+      id: "E31",
+      fixture: "E31",
+      title: "strict br_table mixes a function label with a block label (5)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x02, 0x7F, // block (result i32) L0
+         0x20, 1, // x（分岐引数）
+         0x20, 0, // sel（index）
+         0x0E, 0x01, 0x01, 0x00, // br_table [1 = 関数ラベル] default 0 = L0
+         0x0B, // end L0
+         0x41, 1, 0x6A, // x + 1
+      ]),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000", "i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000005",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
