@@ -59,7 +59,8 @@ pub(all) struct MemArg {
 }
 
 ///|
-/// 基本 load の種別（Phase 7-memory-1 の 14 命令。design §4.3）。
+/// 基本 load の種別（Phase 7-memory-1 の 14 命令 + SIMD S3a の `v128.load`。
+/// design §4.3）。
 /// 幅・符号・結果型は variant 名で表し、`width`/`result_type` が唯一の情報源。
 #derive(Eq, Debug)
 pub(all) enum LoadKind {
@@ -77,6 +78,8 @@ pub(all) enum LoadKind {
   I64Load16U
   I64Load32S
   I64Load32U
+  // SIMD S3a: 16B load。結果は V128。
+  V128Load
 }
 
 ///|
@@ -93,6 +96,7 @@ pub fn LoadKind::width(self : LoadKind) -> Int32 {
     I64Load8S | I64Load8U => 1
     I64Load16S | I64Load16U => 2
     I64Load32S | I64Load32U => 4
+    V128Load => 16
   }
 }
 
@@ -111,6 +115,7 @@ pub fn LoadKind::result_type(self : LoadKind) -> SType {
     | I64Load32U => I64
     F32Load => F32
     F64Load => F64
+    V128Load => V128
   }
 }
 
@@ -132,11 +137,13 @@ pub fn LoadKind::mnemonic(self : LoadKind) -> String {
     I64Load16U => "i64.load16_u"
     I64Load32S => "i64.load32_s"
     I64Load32U => "i64.load32_u"
+    V128Load => "v128.load"
   }
 }
 
 ///|
-/// 基本 store の種別（Phase 7-memory-1 の 9 命令。design §4.3）。
+/// 基本 store の種別（Phase 7-memory-1 の 9 命令 + SIMD S3a の `v128.store`。
+/// design §4.3）。
 /// sub-width（store8/16/32）は書き込み幅だけを変え、値型は元の i32/i64 のまま。
 #derive(Eq, Debug)
 pub(all) enum StoreKind {
@@ -149,6 +156,8 @@ pub(all) enum StoreKind {
   I64Store8
   I64Store16
   I64Store32
+  // SIMD S3a: 16B store。値は V128。
+  V128Store
 }
 
 ///|
@@ -165,6 +174,7 @@ pub fn StoreKind::width(self : StoreKind) -> Int32 {
     I64Store8 => 1
     I64Store16 => 2
     I64Store32 => 4
+    V128Store => 16
   }
 }
 
@@ -177,6 +187,7 @@ pub fn StoreKind::value_type(self : StoreKind) -> SType {
     I64Store | I64Store8 | I64Store16 | I64Store32 => I64
     F32Store => F32
     F64Store => F64
+    V128Store => V128
   }
 }
 
@@ -193,6 +204,7 @@ pub fn StoreKind::mnemonic(self : StoreKind) -> String {
     I64Store8 => "i64.store8"
     I64Store16 => "i64.store16"
     I64Store32 => "i64.store32"
+    V128Store => "v128.store"
   }
 }
 
@@ -669,10 +681,11 @@ pub(all) enum OpKind {
   AllTrue(V128LaneKind, ValueId, ValueId)
   // any_true: v128 -> 出力 1（i32）。
   AnyTrue(ValueId, ValueId)
-  // Phase 7-memory-1: memory 0 の基本 load/store。load は kind, memarg,
-  // addr -> 出力 1、store は kind, memarg, addr, val -> 出力なし。
-  // 効果は全種 may_trap（境界検査）で、load は reads_memory、store は
-  // writes_memory（memory-effects.md §1）。
+  // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
+  // v128.load/v128.store を含む）。load は kind, memarg, addr -> 出力 1、
+  // store は kind, memarg, addr, val -> 出力なし。効果は全種 may_trap
+  // （境界検査）で、load は reads_memory、store は writes_memory
+  // （memory-effects.md §1）。
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   // 構造（Phase 1 は型と Verifier 検査のみ）

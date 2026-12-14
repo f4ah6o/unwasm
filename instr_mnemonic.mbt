@@ -27,9 +27,10 @@ fn lane_shape_extract_mnemonic(shape : LaneShape) -> String {
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
-/// （`v128.const`/`v128.xor`/`i32x4.extract_lane`）と S2 の整数 lane 命令 23 を
-/// 含む（`i32x4.extract_lane` は S1 の `I32x4ExtractLane` から S2 の
-/// `V128ExtractLane(I32x4, lane)` へ統合した）。フォールバック理由キーの
+/// （`v128.const`/`v128.xor`/`i32x4.extract_lane`）、S2 の整数 lane 命令 23、
+/// S3a の `v128.load`/`v128.store` を含む（`i32x4.extract_lane` は S1 の
+/// `I32x4ExtractLane` から S2 の `V128ExtractLane(I32x4, lane)` へ統合した）。
+/// フォールバック理由キーの
 /// `<mnemonic>@<instr_index>` と `ssa_op_counts` のキーはこの表に従う。
 fn instr_mnemonic(instr : Instr) -> String {
   match instr {
@@ -306,5 +307,8 @@ fn instr_mnemonic(instr : Instr) -> String {
     V128Bitmask(shape) => lane_shape_name(shape) + ".bitmask"
     V128AllTrue(shape) => lane_shape_name(shape) + ".all_true"
     V128AnyTrue => "v128.any_true"
+    // SIMD S3a: 16B メモリ load/store。
+    V128Load(_) => "v128.load"
+    V128Store(_) => "v128.store"
   }
 }

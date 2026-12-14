@@ -267,6 +267,7 @@ pub(all) enum LoadKind {
   I64Load16U
   I64Load32S
   I64Load32U
+  V128Load
 }
 pub fn LoadKind::mnemonic(Self) -> String
 pub fn LoadKind::result_type(Self) -> SType
@@ -340,6 +341,7 @@ pub(all) enum StoreKind {
   I64Store8
   I64Store16
   I64Store32
+  V128Store
 }
 pub fn StoreKind::mnemonic(Self) -> String
 pub fn StoreKind::value_type(Self) -> SType

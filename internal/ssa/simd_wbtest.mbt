@@ -462,3 +462,187 @@ test "ssa simd: builder rejects splat scalar type mismatch (i64x2 with i32)" {
     b.splat(I64x2)
   })
 }
+
+// ---------------------------------------------------------------------------
+// S3a: v128.load / v128.store（16B メモリ op。効果は Phase 7 と同じ）。
+// ---------------------------------------------------------------------------
+
+///|
+fn simd_s3a_memarg(align : Int32, offset : Int32) -> MemArg {
+  { align, offset, }
+}
+
+///|
+/// S3a の kind 表: 幅 16・結果/値型 V128・wasm mnemonic。
+test "ssa simd S3a: v128.load/store kind table" {
+  assert_eq(V128Load.width(), 16)
+  assert_eq(V128Load.result_type(), V128)
+  assert_eq(V128Load.mnemonic(), "v128.load")
+  assert_eq(V128Store.width(), 16)
+  assert_eq(V128Store.value_type(), V128)
+  assert_eq(V128Store.mnemonic(), "v128.store")
+}
+
+///|
+/// Builder の型・dump golden: load は addr(i32) → v128、store は
+/// addr(i32) + value(v128) → 出力なし。dump 行は Phase 7 と同じ memarg 表記。
+test "ssa simd S3a: builder load/store dump golden" {
+  let load = Builder::new([I32], [V128], [])
+  load.local_get(0)
+  let out = load.load(V128Load, simd_s3a_memarg(4, 4))
+  assert_eq(out.index, 1)
+  load.fallthrough()
+  let lf = load.finish()
+  assert_eq(lf.values[out.index], V128)
+  expect_verify_ok(lf, "simd-s3a-load")
+  assert_eq(
+    dump(lf),
+    "func params=[i32] results=[v128] locals=[]\n  v0: param : i32\n  v1 = v128.load offset=4 align=4 addr=v0 : v128\n  yield v1\n",
+  )
+
+  let store = Builder::new([I32, V128], [], [])
+  store.local_get(0)
+  store.local_get(1)
+  store.store(V128Store, simd_s3a_memarg(4, 0))
+  store.fallthrough()
+  let sf = store.finish()
+  expect_verify_ok(sf, "simd-s3a-store")
+  assert_eq(
+    dump(sf),
+    "func params=[i32, v128] results=[] locals=[]\n  v0: param : i32\n  v1: param : v128\n  store v128.store value=v1 addr=v0 offset=0 align=4\n  yield\n",
+  )
+}
+
+///|
+/// 効果フラグ: S3a の load/store も Phase 7 と同じ（may_trap + read/write、
+/// nan=false、orders_ops=true で pos 順序固定）。
+test "ssa simd S3a: op_effect trap/read/write flags" {
+  let load = op_effect(Load(V128Load, simd_s3a_memarg(4, 4), t_v(0), t_v(1)))
+  assert_true(load.may_trap)
+  assert_true(load.reads_memory)
+  assert_true(!load.writes_memory)
+  assert_true(!load.writes_local)
+  assert_true(!load.calls)
+  assert_true(!load.control)
+  assert_true(!load.nan)
+  assert_true(load.orders_ops())
+
+  let store = op_effect(Store(V128Store, simd_s3a_memarg(4, 0), t_v(0), t_v(1)))
+  assert_true(store.may_trap)
+  assert_true(store.writes_memory)
+  assert_true(!store.reads_memory)
+  assert_true(!store.writes_local)
+  assert_true(!store.calls)
+  assert_true(!store.control)
+  assert_true(!store.nan)
+  assert_true(store.orders_ops())
+}
+
+///|
+/// Verifier: v128.load の addr は i32、出力は V128（負例は TypeMismatch）。
+test "ssa simd S3a: verifier rejects load address/output type mismatch" {
+  let bad_addr = t_func(
+    [I64],
+    [V128],
+    [I64, V128],
+    t_body(
+      [V128],
+      [t_op(0, Load(V128Load, simd_s3a_memarg(4, 0), t_v(0), t_v(1)))],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(bad_addr, TypeMismatch, "simd-s3a-load-addr")
+  let bad_out = t_func(
+    [I32],
+    [I64],
+    [I32, I64],
+    t_body(
+      [I64],
+      [t_op(0, Load(V128Load, simd_s3a_memarg(4, 0), t_v(0), t_v(1)))],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(bad_out, TypeMismatch, "simd-s3a-load-out")
+}
+
+///|
+/// Verifier: v128.store の val は V128、addr は i32（負例は TypeMismatch）。
+test "ssa simd S3a: verifier rejects store address/value type mismatch" {
+  let bad_value = t_func(
+    [I32, I32],
+    [],
+    [I32, I32],
+    t_body(
+      [],
+      [t_op(0, Store(V128Store, simd_s3a_memarg(4, 0), t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(bad_value, TypeMismatch, "simd-s3a-store-value")
+  let bad_addr = t_func(
+    [I64, V128],
+    [],
+    [I64, V128],
+    t_body(
+      [],
+      [t_op(0, Store(V128Store, simd_s3a_memarg(4, 0), t_v(0), t_v(1)))],
+      Yield([]),
+    ),
+  )
+  expect_verify_first_code(bad_addr, TypeMismatch, "simd-s3a-store-addr")
+}
+
+///|
+/// Builder の型規則: addr/value の型不一致とスタック不足。
+test "ssa simd S3a: builder rejects wrong types and underflow" {
+  let i64_addr = Builder::new([I64], [V128], [])
+  i64_addr.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s3a-load-i64-addr", fn() raise BuildError {
+    let _ = i64_addr.load(V128Load, simd_s3a_memarg(4, 0))
+  })
+
+  let i32_value = Builder::new([I32, I32], [], [])
+  i32_value.local_get(0)
+  i32_value.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s3a-store-i32-value", fn() raise BuildError {
+    i32_value.store(V128Store, simd_s3a_memarg(4, 0))
+  })
+
+  let empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s3a-load-underflow", fn() raise BuildError {
+    let _ = empty.load(V128Load, simd_s3a_memarg(4, 0))
+  })
+
+  let empty_store = Builder::new([], [], [])
+  expect_build_error(StackUnderflow, "simd-s3a-store-underflow", fn() raise BuildError {
+    empty_store.store(V128Store, simd_s3a_memarg(4, 0))
+  })
+}
+
+///|
+/// dump 契約の例（plan §実装 3）を行単位で固定する:
+/// `v2 = v128.load offset=4 align=4 addr=v0 : v128` /
+/// `store v128.store value=v2 addr=v0 offset=0 align=4`。
+test "ssa simd S3a: dump rows match the contract examples" {
+  let load = Builder::new([I32, I32], [V128], [])
+  // v1（第 2 引数）は未使用のまま。out を例の v2 に合わせる。
+  load.local_get(0) // v0
+  let _ = load.load(V128Load, simd_s3a_memarg(4, 4)) // v2
+  load.fallthrough()
+  let lf = load.finish()
+  expect_verify_ok(lf, "simd-s3a-contract-load")
+  assert_true(
+    dump(lf).contains("v2 = v128.load offset=4 align=4 addr=v0 : v128"),
+  )
+
+  let store = Builder::new([I32, V128], [], [])
+  store.local_get(0) // v0
+  store.const_v128(0L, 0L) // v2（addr → value の Wasm スタック順）
+  store.store(V128Store, simd_s3a_memarg(4, 0))
+  store.fallthrough()
+  let sf = store.finish()
+  expect_verify_ok(sf, "simd-s3a-contract-store")
+  assert_true(
+    dump(sf).contains("store v128.store value=v2 addr=v0 offset=0 align=4"),
+  )
+}
