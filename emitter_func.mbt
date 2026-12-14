@@ -690,6 +690,25 @@ priv struct ValueRef {
 }
 
 ///|
+// Identity rewrites preserve the original expression node. Only the result
+// fact survives: local origins and recovery hints may now be stale.
+fn FuncEmitter::reuse_operand(
+  self : FuncEmitter,
+  id : ExprId,
+  ty : ValType,
+  fact : ValFact,
+) -> Unit raise TranspileError {
+  if id.ty != ty {
+    raise TranspileError("invalid recovered operand type")
+  }
+  self.stack.push({
+    ty,
+    pending: Some(id),
+    meta: { ..StackMeta::top(), fact, },
+  })
+}
+
+///|
 fn FuncEmitter::push_ref(
   self : FuncEmitter,
   ty : ValType,
@@ -3200,17 +3219,9 @@ fn FuncEmitter::emit_instr(
             return
           }
           Some(I64ExtendI32S(x)) | Some(I64ExtendI32U(x)) => {
-            let x = self.expr_text(x, I32)
             self.opt_stats.recover_candidates += 1
             self.opt_stats.recover_r02_applied += 1
-            self.push_val_full(
-              I32,
-              x,
-              out_fact,
-              None,
-              None,
-              may_trap=ameta.may_trap,
-            )
+            self.reuse_operand(x, I32, out_fact)
             return
           }
           _ => ()
@@ -3264,18 +3275,10 @@ fn FuncEmitter::emit_instr(
       if self.plan.enable_recover {
         match ameta.recover {
           Some(I32WrapI64(orig, orig_fact)) => {
-            let orig = self.expr_text(orig, I64)
             self.opt_stats.recover_candidates += 1
             if i64_fact_upper32_zero(orig_fact) {
               self.opt_stats.recover_r05_applied += 1
-              self.push_val_full(
-                I64,
-                orig,
-                out_fact,
-                None,
-                None,
-                may_trap=ameta.may_trap,
-              )
+              self.reuse_operand(orig, I64, out_fact)
               return
             } else {
               self.opt_stats.recover_rejected += 1
