@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- 総数 **57**（正常系 30 / 負例 27）。Phase 1 で実行可能 **43**、Phase 2 以降へ送るもの **10**、Root 決定待ち **4**（§8）。
+- v2 総数 **71**（A12 / B12 / C24 / P5 / D8 / E10）。Phase 1 で実行可能 **68**、Phase 2 で扱う **3**（A11/A12 = i64.const、B03 = Builder の block/br 構築）。Phase 0 レビューの決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -66,7 +66,7 @@ Verifier（design §6 の「(code, message, 位置)」の code。位置は `regi
 | `E_SSA_DUP_DEF` | 同一 ValueId の二重定義 | §6.1.2 |
 | `E_SSA_USE_BEFORE_DEF` | 同一領域内で定義前の使用 | §6.1.1 |
 | `E_SSA_OUT_OF_SCOPE` | 子領域の値を親で使用（語彙スコープ） | §6.1.1 |
-| `E_SSA_BAD_LABEL` | 分岐先が外側領域に存在しない（自己・子孫・未知） | §6.1.4 |
+| `E_SSA_BAD_LABEL` | 分岐先が未知、または子孫ラベル（自己/外側は許可） | §6.1.8 |
 | `E_SSA_BR_ARITY` | Br/BrIf/BrTable の引数個数不一致 | §6.1.4 |
 | `E_SSA_BR_TYPE` | 分岐引数の型不一致（loop は params、block/if は results） | §4.2, §6.1.4 |
 | `E_SSA_BRTABLE_TYPE` | br_table ターゲット間の型列不一致 | §6.1.4 |
@@ -94,7 +94,10 @@ Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_b
 
 | code | 検査 |
 |---|---|
-| `E_SSA_UNSUPPORTED_INSTR` | strict モードで未対応命令に遭遇（`<mnemonic>@<instr_index>` を含む） |
+| `E_SSA_BLOCK_OUT` | `Block`/`Loop`/`If` の出力 ValueId の個数・型が領域 results と不一致（§6.1.6） |
+| `E_SSA_STATE_LAYOUT` | `value_param_count`/`value_result_count` と mutable_locals の整合不正（§6.1.14） |
+| `E_SSA_PARAM_TYPE` | `param_values` の型・個数が params と不一致（§6.1.4） |
+| `E_SSA_BAD_LABEL`（子孫） | 子孫ラベルへの分岐（設計 §6.1.8）。自己ラベルは正例 P01/P02 |
 
 - Verifier の message 本文は golden 化しない（code と位置のみ assert）。文言変更でテストが壊れないようにする。
 - `BuildError` は `internal/ssa` ではなく Root（早見判定を持つ側）に置く案を第一候補とする。Builder 自体を `internal/ssa` に置くなら型は `internal/ssa` に置き、Root が包む。
@@ -138,7 +141,7 @@ B のうち B06〜B08 は「エラーでなくモード判定（フォールバ�
 | A06 | 0 引数・0 戻り | —→— | `[0x00, 0x0b]` | ops=[] / `Yield([])`、`-> Unit` 生成 | IR assert、E06（OK:void） | 1 |
 | A07 | 定数 + mul/add の組み合わせ | i32→i32 | `[0x00, 0x20, 0x00, 0x41, 0x05, 0x6c, 0x41, 0x07, 0x6a, 0x0b]` | Const5, BinMul, Const7, BinAdd の順で pos 昇順 / `Yield([v4])` | IR assert、E03（5→32） | 1 |
 | A08 | `unreachable` 後の未到達コード破棄 | —→i32 | `[0x00, 0x00, 0x41, 0x01, 0x0b]` | ops=[] / `Terminator::Unreachable`。後続 `i32.const 1` は構築しない | D05 golden、E09（trap） | 1（§15-4 で確定） |
-| A09 | 到達不能ブロック（`return` 後の Wasm `block`） | —→i32 | `[0x00, 0x41, 0x01, 0x0f, 0x02, 0x7f, 0x41, 0x02, 0x0b, 0x0b]` | ops=[Const(v0,1)] / `Return([v0])`。block は到達不能なので IR に現れない（Block op は生成しない） | IR assert（Block op 0 個）。Phase 1 は事前判定が `block` を未対応扱いし **Legacy へフォールバック**（理由 `block@3`） | 2/3（Phase 1 はフォールバック） |
+| A09 | 到達不能ブロック（`return` 後の Wasm `block`） | —→i32 | `[0x00, 0x41, 0x01, 0x0f, 0x02, 0x7f, 0x41, 0x02, 0x0b, 0x0b]` | ops=[Const(v0,1)] / `Return([v0])`。`return` で事前判定の走査を打ち切るため `block` は不適格理由にならず、IR にも現れない（design §5.5/§15-4） | IR assert（Block op 0 個）、strict SSA 成功 | 1 |
 | A10 | 複数関数 + DCE 対象 | ()→i32 と (i32)→i32 | 特殊（下記） | DCE on: func #0 のみ / off: func #0,#1 昇順 | IR assert、D06、生成物に f_1 が無いこと | 1 |
 | A11 | `i64.const`（正の小値） | —→i64 | `[0x00, 0x42, 0x05, 0x0b]` | Phase 1 は不適格（ホワイトリスト外）。非 strict は理由 `i64.const@0` で Legacy フォールバック、strict は TranspileError。Phase 2/4 で IR assert に切替 | B 系と同じモード検査。E04 は非 strict 実行 | 2 ゲーティング |
 | A12 | `i64.const`（-1、符号・ビット保持） | —→i64 | `[0x00, 0x42, 0x7f, 0x0b]` | Phase 1 は不適格（A11 と同じ）。i64 定数のビット保持は Phase 4 の golden で固定 | E05（非 strict 実行で OK:i64:0xffffffffffffffff） | 2 ゲーティング |
@@ -165,8 +168,8 @@ B-1 は `ssa_build` が `Err(BuildError)` を返すこと（panic・無限ルー
 | B01 | スタック不足 | —→i32 | `[0x00, 0x6a, 0x0b]` | `E_SSA_BUILD_STACK_UNDERFLOW`（pos=0） | 1 |
 | B02 | 型不一致（2 変種） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x42, 0x02, 0x6a, 0x0b]` (b) `[0x00, 0x42, 0x01, 0x0b]` | どちらも `E_SSA_BUILD_TYPE_MISMATCH`（(a) は add の i32/i64、(b) は暗黙 Yield の i64→i32） | 1 |
 | B03 | 分岐深さ範囲外 | —→i32 | `[0x00, 0x02, 0x40, 0x0c, 0x02, 0x0b, 0x41, 0x2a, 0x0b]` | `E_SSA_BUILD_BAD_BRANCH`（block 1 段 + 関数ラベル 1 段の有効深さ 1 に対し `br 2`） | 2 |
-| B04 | 非パラメータ `local.get`（Phase 1 適格性で不適格） | —→i32 | `[0x00, 0x20, 0x05, 0x0b]` | Phase 1 は事前判定で不適格: 非 strict は理由 `local.get@1` でフォールバック、strict は TranspileError。Builder の `E_SSA_BUILD_BAD_LOCAL` は Phase 2 以降 | 1（適格性として） |
-| B05 | return arity 不一致（2 変種） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x41, 0x02, 0x0f, 0x0b]` (b) `[0x00, 0x0f, 0x0b]` | どちらも `E_SSA_BUILD_RET_ARITY`（(a) 2 個 ≠ 1、(b) 0 個 ≠ 1） | 1 |
+| B04 | 非パラメータ `local.get`（Phase 1 適格性で不適格） | —→i32 | `[0x00, 0x20, 0x05, 0x0b]` | Phase 1 は事前判定で不適格: 非 strict は理由 `local.get@0`（命令位置は 0 始まり）でフォールバック、strict は TranspileError。Builder の `E_SSA_BUILD_BAD_LOCAL` は Phase 2 以降 | 1（適格性として） |
+| B05 | return arity（(a) 余剰スタックは仕様どおり破棄、(b) underflow） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x41, 0x02, 0x0f, 0x0b]` (b) `[0x00, 0x0f, 0x0b]` | (a) 成功: トップの `2` を返す（`return` は余剰スタックを破棄してよい）。(b) `E_SSA_BUILD_RET_ARITY`（文言に `underflow` を含む） | 1 |
 
 - B03 は Phase 2（Builder が `block`/`br` を実装後）。Phase 1 では同じ Wasm が事前判定 `ssa_supported` で未対応扱いになり Legacy 出力へフォールバックする（B06 と同じ経路）ため、Builder の負例としては実行できない。**Phase 1 で Inspector/Builder に「深さ検査だけ先行実装」するなら B03 を Phase 1 へ前倒しできる**（§9-1 と同根）。
 
@@ -226,7 +229,7 @@ design §6.4 の 15 項目に一対一対応させ、§6.1 由来の補完 4 項
 | ID | 目的 | 手組み IR の要点 | 検査 |
 |---|---|---|---|
 | P01 | Block 自己ラベル Br（脱出） | `Block(entry=[], R(label=L0, results=[i32], ops=[Const(v1,7)], term=Br(L0,[v1])), out=[v2])`、body term=`Yield([v2])` | Verifier 0、dump に `br L0` が出る |
-| P02 | Loop 自己ラベル Br（continue） | `Loop(entry=[], R(label=L1, params=[i32], results=[], ops=[BrIf(v_cond, Label(L1), [v_x])], term=Yield([])), out=[])` | Verifier 0 |
+| P02 | Loop 自己ラベル Br（continue） | `Loop(entry=[v_in], R(label=L1, params=[i32], param_values=[v_p], results=[], ops=[BrIf(v_cond, Label(L1), [v_x])], term=Yield([])), out=[])`（entry と params の個数・型を一致させる） | Verifier 0 |
 | P03 | 関数ラベルへの br_if（条件付き return） | body ops=`[BrIf(v_cond, Function, [v_res])]`、term=`Yield([v_fall])` | Verifier 0 |
 | P04 | 関数ラベルを含む br_table | `BrTable(v_idx, [Label(L0), Function], [v_res])`（L0 と Function の型列一致） | Verifier 0 |
 | P05 | ネストした return（If の else 枝） | `If` の then 枝 term=`Yield([v_i32])`、else 枝 term=`Return([v_i64])`、Func.results=[i64]、If results=[i32] | Verifier 0（Return した枝は結果を渡さない） |
@@ -302,7 +305,7 @@ func params=[] results=[i32] locals=[]
 | D03 | add の golden（pos と値 ID） | A03 | 上記 D03 | Root wbtest の golden assert | 1 |
 | D04 | 早期 return と pos スキップ | A05 | 上記 D04（pos=4 が無い） | Root wbtest の golden assert | 1 |
 | D05 | unreachable term の golden | A08 | 上記 D05 | Root wbtest の golden assert | 1 |
-| D06 | 複数関数と DCE の dump 順序 | A10 | DCE on: `func #0` のみ。DCE off: `func #0` → `func #1` の昇順、func #1 は `params=[i32] ... term yield [v0]`（ops なし） | Root wbtest の dump assert | 1 |
+| D06 | 複数関数と DCE の dump 順序 | A10 | DCE on: `func #0` のみ。DCE off: `func #0` → `func #1` の昇順、func #1 は `params=[i32] ... yield v0`（ops なし） | Root wbtest の dump assert | 1 |
 | D07 | `--dump-ssa` のファイル決定性 | A03 を `moon run cmd/main` で 2 回（別 cwd）生成 | 2 ファイル byte 一致、絶対パス・時刻を含まない、末尾改行 1 個、LF のみ | CLI 実行 + 文字列 assert | 1 |
 | D08 | 生成パッケージの決定性（dump 以外） | A03 と A10 を `SsaOff`/`SsaOn` で 2 回 `transpile` | `out.files` の (path, content) が全一致。`data_bin` の有無も一致 | wbtest | 1 |
 
@@ -339,8 +342,8 @@ func params=[] results=[i32] locals=[]
 | E06 | 0 引数・0 戻り | A06 | なし | `OK:void`、生成関数は `-> Unit` | 1 |
 | E07 | 引数 identity | A01 | `i32:0x0000002a` | `OK:i32:0x0000002a` | 1 |
 | E08 | 早期 return と到達不能コード | A05 | `i32:0x00000005` | `OK:i32:0x00000006` | 1 |
-| E09 | unreachable trap | A08 | なし | exit≠0、stderr に `wasm trap: unreachable`、stdout に `OK:` なし。オラクル `trap:unreachable` | 1 推奨 / 要決定（§9-4） |
-| E10 | strict フォールバック禁止 + 非 strict フォールバック | B06 の div_s モジュール | なし | strict: `E_SSA_UNSUPPORTED_INSTR` で失敗・出力空。非 strict: `ssa_fallback_functions=1`、生成物は Legacy と一致、runner `OK:i32:0x00000003`（7/2=3） | 1 |
+| E09 | unreachable trap | A08 | なし | exit≠0、stderr に `wasm trap: unreachable`、stdout に `OK:` なし。オラクル `trap:unreachable` | 1 |
+| E10 | strict フォールバック禁止 + 非 strict フォールバック | B06 の div_s モジュール | なし | strict: `strict SSA: function #0 is not eligible: i32.div_s@2` で失敗・出力空。非 strict: `ssa_fallback_functions=1`、生成物は Legacy と一致、runner `OK:i32:0x00000003`（7/2=3） | 1 |
 
 - E01〜E08 は先に `ssa_functions=1` / `ssa_fallback_functions=0` を assert してから実行（「strict SSA で生成されたこと」の検査）。
 - E10 は strict 経路と非 strict 経路を 1 fixture の 2 変種として持つ。
@@ -366,14 +369,14 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 
 | Phase | 件数 | ID |
 |---|---|---|
-| Phase 1 に置く | 65 | A01-A08,A10 / B01,B02,B04-B12 / C01-C24 / P01-P05 / D01-D08 / E01-E10 |
-| Phase 2 以降へ送る | 4 | A09（到達不能 block）、A11/A12（i64.const）、B03（Builder の block/br 構築） |
+| Phase 1 に置く | 68 | A01-A10（A09 含む） / B01,B02,B04-B12 / C01-C24 / P01-P05 / D01-D08 / E01-E10 |
+| Phase 2 以降へ送る | 3 | A11,A12（i64.const） / B03（Builder の block/br 構築） |
 
-- v1 からの変更: OpKind の構造型と Verifier の構造検査を Phase 1 に含めたため C05/C07-C10/C13-C24・P01-P05 が Phase 1 へ移動。
-  Phase 1 の関数適格性（型・多値・可変 local）で B10-B12 を追加、B09 はフォールバック期待で確定。
-  A11/A12（i64.const）と A09（到達不能 block）は Phase 2/4 送り、B03 は Builder 未実装のため Phase 2。
-- 合計 fixture 数: 57（v1）+ 3（B10-B12）+ 4（C19-C22）+ 3（C23-C24,P系のうち新規 5 件） = 69。
-  Phase 1 65 + Phase 2 4 = 69。
+- v1 からの変更: 構造 op の型と Verifier 検査を Phase 1 に含めたため C05/C07-C24・P01-P05 が Phase 1 へ移動。
+  Phase 1 の関数適格性（型・多値・可変 local）で B10-B12 を追加し、B09 は `mutable-local` フォールバックで確定。
+  A09 は `return` 後の到達不能 block を走査しない規則（§5.5/§15-4）により Phase 1 適格（IR に block は現れない）。
+  A11/A12（i64.const）は Phase 2/4、B03 は Builder 未実装のため Phase 2。
+- 合計: 68 + 3 = **71**（A12 / B12 / C24 / P5 / D8 / E10）。
 
 ## 9. 未決事項（Phase 0 レビュー後にすべて決定）
 
@@ -391,6 +394,21 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 8. `OK:void` は `ssa_e2e` 内で扱う（§15-8）。roundtrip runner は変更しない。
 9. `--dump-ssa` は SSI 生成関数のみ（§15-9）。
 10. 状態は関数終了で破棄し、body の results は `Func.results` のみ。fallthrough は `Yield(Func.results)`（§15-10、§15-13）。
+
+### 9.1 Phase 1 e2e の実行モード（strict / fallback）
+
+`tools/ssa_e2e` は次を区別する（E の区分はこれに従う）:
+
+- **strict モード**: `transpile_with_ssa(..., { mode: SsaOn, strict: true })`。全生成関数が SSA 経由であることを
+  `stats.ssa_functions` で断言し、`ssa_fallback_functions == 0` を検査する。E01/E02/E03/E06/E07/E08/E09/E10-strict。
+- **fallback モード**: `{ mode: SsaOn, strict: false }` で不適格関数が理由付きで Legacy にフォールバックし、
+  生成パッケージが正しく実行できることを検査する。E04/E05（i64.const）と E10-fallback。
+
+`--self-check` は検査器自身の有効性を確認するフラグ:
+1. 期待値を 1 ビット改ざんしたケースを比較器に通し、不一致として検出できること
+2. runner の出力を改ざんしたケースでオラクル不一致として検出できること
+3. strict 期待エラーを成功扱いに変更したケースで失敗すること
+を検査し、`self_check: N/N` を出力する（生成・ビルドは再実行しない）。
 
 ## 10. 既存資産の再利用箇所と非改変の約束
 

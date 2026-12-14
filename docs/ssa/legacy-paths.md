@@ -16,7 +16,7 @@
 | 項目 | 実測 |
 |---|---|
 | `Instr` variant 総数 | **265**（`emit_instr` 未処理 0） |
-| `emit_instr` 行数 / 区間 | 1,791 行（裁制御行 `emitter_func.mbt:1544–3334`。関数本体は 1544–3332 の 1,789 行） |
+| `emit_instr` 行数 / 区間 | 1,791 行（関数定義を含む区間 `emitter_func.mbt:1544–3334`。関数本体は 1544–3332 の 1,789 行） |
 | `emit_instr` 内の文字列補間 | **342**（`emitter_func.mbt` 全体で 402） |
 | `self.line(` 呼び出し（→ `Emit(String)`） | **58** |
 | `push_val*` / `push_mat*` 呼び出し（式文字列） | **60** |
@@ -42,7 +42,7 @@
 | A-23/A-24 | `emitter_func.mbt:1131` `emit_branch` / `:1190` `emit_return_stmt` | 分岐・return の文字列生成 | 中 |
 | A-25〜A-31 | `emitter_func.mbt:1218–1523` | アドレス式・load/store・atomic・呼び出し式・多値束縛の文字列生成 | 中 |
 | A-32 | `emitter_func.mbt:3335–3442` `emit_un/bin/i32_cmp/i64_cmp` | **`f : (String) -> String` コールバック**で式を生成（100 呼び出し）。Phase 14 が名指しする「コールバック」 | 最高 |
-| A-33 | `emitter_func.mbt:1544–3334` `emit_instr` | 1,791 行（裁制御行）・265 variant の最大経路。closure family へ委譲 100 variant、直書き 165 variant（監査スクリプト §8） | 最高 |
+| A-33 | `emitter_func.mbt:1544–3334` `emit_instr` | 1,791 行（関数定義を含む区間）・265 variant の最大経路。closure family へ委譲 100 variant、直書き 165 variant（監査スクリプト §8） | 最高 |
 | A-34 | `emitter_func.mbt:1083` `try_emit_pure_if_branch` | 値を返す `if` 式を文字列連結で生成 | 中 |
 | A-35 | `emitter_func.mbt:3556` `is_trivially_pure_atom(expr : String)` | **生成済みコード文字列を字句走査して純粋性を判定**（`select_operand` から）。テキスト再解釈による意味判断 | 最高 |
 | A-36 | `emitter_func.mbt:3637` `recover_not` | `arg.length()+9 > 240` で分岐し `"(\{arg}).lnot()"` | 中 |

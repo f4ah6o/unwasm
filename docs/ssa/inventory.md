@@ -593,7 +593,7 @@ opcodes 265 / rows 265 / missingOpcode []
 
 - **Phase 1**（6 件）: Nop/Return/LocalGet/I32Const/I32Add/I32Mul。最小関数 e2e の範囲。`i32.add/mul` の fact 更新（I32Fact::add/mul）と b2i/pred はまだ不要。
 - **Phase 2**（5 件）: If/Drop/Select/LocalSet/LocalTee。trap 順序（Drop の flush_trapping_stack、Select の eager operand、If 条件の bind）が最初の関門。
-- **Phase 3**（6 件）: Unreachable/Block/Loop/Br/BrIf/BrTable。多値・入れ子・到達不能・ParallelCopy（eval_ir）を含む。
+- **Phase 3**（5 件）: Block/Loop/Br/BrIf/BrTable。多値・入れ子・ParallelCopy（eval_ir）を含む。到達不能（Unreachable）は Phase 1。
 - **Phase 4**（65 件）: i32/i64 整数系 + 符号拡張 + wrap/extend。opt_range の fact と div トラップ省略、R01-R05 の RecoverExpr が密集。
 - **Phase 6**（72 件）: float 系 + 変換/飽和。**Q2 のテスト空白を先に埋める**（f32/f64 の spec 追加または differential fixture）。NaN payload/±0/丸めの契約を決める。
 - **Phase 7**（44 件）: メモリ・テーブル・参照・グローバル・call。**Q4/Q5/Q6/Q12** の前提整備（テスト、trap 表現、memory64/multi-memory の明示拒否、const-expr 一本化）が必要。
@@ -615,7 +615,7 @@ opcodes 265 / rows 265 / missingOpcode []
 ```bash
 # 1. ast.mbt の Instr variant 名（順序どおり）
 awk 'BEGIN{in_enum=0} /^pub\(all\) enum Instr \{/{in_enum=1; next} in_enum && /^\}/{exit} in_enum {
-  line=$0; sub(//.*/, "", line); gsub(/^  +| +$/, "", line);
+  line=$0; sub(/\/\/.*/, "", line); gsub(/^  +| +$/, "", line);
   if (line == "") next;
   name=line; sub(/\(.*/, "", name); sub(/ .*/, "", name); print name
 }' ast.mbt > /tmp/ast_variants.txt

@@ -70,7 +70,7 @@ Phase 1 で SSA 経路の出力が入った後、同条件で比較する。
 
 control run の current/base は、変換 wall 0.778〜1.087（中央値、プロセス起動込み 3.3〜5.3 ms）、
 生成パッケージビルド wall 0.963〜1.057（65〜72 ms）、ピーク RSS は変換 2.27〜2.43 MiB・ビルド 29.0〜29.3 MiB。
-いずれも base/current が同一ソースの control run であり、差は harness ノイズとして扱う。絶対値の再現コマンドは plan.md §4 に固定した。
+いずれも base/current が同一ソースの control run であり、差は harness ノイズとして扱う。絶対値の再現コマンドは [perf.md](perf.md) §5 に固定した。
 
 ## 3. 既存の差分検証ツール（変更せず利用する）
 

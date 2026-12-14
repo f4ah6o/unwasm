@@ -178,6 +178,10 @@ pub(all) enum OpKind {
   `I32 → 0`、`I64 → 0L`、`F32 → F32Bits(0)`、`F64 → F64Bits(0)`、参照型 → null（Legacy の `-1` sentinel と同値）。
   非パラメータ**不変** local の `local.get` は、Legacy と同じゼロ値（参照型は null）を返す
   （Phase 1 の適格性では非パラメータ local.get は対象外）。
+- 関数入口で合成するゼロ初期化 `Const` は「元の命令位置を持たない合成演算」であり、
+  その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では `init` 行として表現し、
+  最適化パスの効果順序検査（実際の命令由来の op のみ対象）には含めない。Phase 1 は可変 local が
+  無いため発生しない。
 - 領域へ入るときは状態写像を領域の状態引数（新しい `ValueId`）へ束縛する。出口・分岐では現在の状態値を引数として渡す。領域出力の状態部分で写像を更新する。
 - ループ運搬 local はループ領域の状態引数/結果として表される。`continue` 相当の `Br(loop)` は次反復の全引数（params + 状態）を渡す。
 - 並列コピー: Backend が分岐・出口で結果 slot へ書くとき、全ソースを一時変数へ退避してから slot へ書く（同一値の重複参照・交差があっても安全）。Legacy `ParallelCopy` の意味論を後継する。
@@ -220,11 +224,20 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
 5. **return / unreachable**: `return` は任意の領域で `Terminator::Return`。
    `unreachable` は `Terminator::Unreachable`。到達不能が確定した時点でその領域の残り命令は
    構築しない（実行不能コードの破棄。Wasm 検証上のスタック多相は実行意味論に影響しない）。
-   **到達不能の親への伝播**: 領域が `Return`・`Unreachable`・外側ラベルへの `Br`/`BrTable` で
-   終わる場合、その領域を抜けた後に親領域の後続へ到達する経路は無い。Block の `Br` で自身の
-   ラベルへ抜ける場合は退出口であり、親の後続は到達可能。If は両枝が到達不能なら親の後続は
-   到達不能。Loop は `Br`（自身）で永久ループ、fallthrough が無ければ後続は到達不能。
-   Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装）。
+   **到達不能の親への伝播（終端・ターゲット別）**。領域の `term` が次のとき、親の後続への到達性は:
+
+   | term | 親の後続 | 理由 |
+   |---|---|---|
+   | `Yield` | 到達可能 | 正常 fallthrough |
+   | `Br(self)`（Block/If） | 到達可能 | 自身のラベルへの脱出は正常出口 |
+   | `Br(self)`（Loop） | 到達不能（この経路では） | continue であり脱出ではない。他の出口で決まる |
+   | `Br(outer)` / `Return` / `Unreachable` | 到達不能 | 親の外へ移る |
+   | `BrTable(targets)` | **いずれかのターゲットが self(Block/If) なら到達可能**。self(Loop) のみ・outer のみ・Function のみなら到達不能 | 脱出経路の有無で決まる |
+   | `If` の枝 | 両枝とも到達不能なら親も到達不能、片方でも到達可能なら到達可能 | 選択枝 |
+   | Block/Loop op の後続 | Block: その領域への正常出口（Yield/self Br）が存在すれば到達可能。Loop: self 以外の出口（Yield/outer Br/Return）が存在すれば到達可能 | 構造的出口 |
+
+   Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装）。Phase 1 の平坦関数は
+   「無条件終端後の同一命令列を捨てる」だけで足りる。
 6. **select**: 3 オペランド（真値・偽値は評価済みの値）を消費し `OpKind::Select`。両辺を遅延評価しない構造にする。
 7. **drop**: `OpKind::Drop`。値生成演算が効果・trap を持つ場合は演算列に残るため、drop が効果を消さない。
 8. **浮動小数点定数**: `F32Bits`/`F64Bits` を保持。`F32Nearest` 等の丸めは演算として表現し、定数折り畳み時も Wasm 仕様の NaN 自由度を尊重する。
@@ -250,9 +263,9 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
 1. `ValueId` は `Func.values` の範囲内。値の定義点は関数引数・`Region.param_values`・
    演算出力のいずれか 1 つだけ（一意）。
 2. `Func.values[id]` の型は、定義点（関数引数型・領域 params 型・演算出力型）と一致する。
-3. 使用は定義に支配される: 使用してよい値は「同じ領域で先行して定義された値」「可視な外側領域で
-   先行して定義された値」「現在および外側領域の `param_values`」のみ。子領域で定義した値は親・
-   兄弟領域では使えない。
+3. 使用は定義に支配される: 使用してよい値は「**関数引数（Func.params の値 ID。関数全体で可視）**」
+   「同じ領域で先行して定義された値」「可視な外側領域で先行して定義された値」「現在および外側領域の
+   `param_values`」のみ。子領域で定義した値は親・兄弟領域では使えない。
 4. `param_values` の長さは `params` と同数・同順。型一致・一意定義。
 
 **B. 領域シグネチャと終端（終端別に検査する）**
@@ -260,12 +273,17 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
    `If` の両枝の `params`/`results` は一致する（関数本体領域は対象外）。
 6. 演算出力の個数・型: `Block`/`Loop`/`If` の `out` = 領域 `results`。
 7. `Yield` の引数型 = その領域の `results`（関数本体では `Func.results`）。
-8. `Br(Label, args)`: ターゲットは現在の領域自身か外側の領域（子孫は不可）。引数型は
-   ターゲットが Loop なら `params`、Block/If なら `results`。
-9. `BrIf(cond, target, args)`: `cond` は i32。`target` の型は 8 と同じ規則。
-   `BranchTarget::Function` なら `Func.results`。
-10. `BrTable(index, targets, args)`: `index` は i32。全 `targets` の型列は互いに一致し、
-    `args` の型と一致する。`BranchTarget::Function` を含めてよい。
+8. `Br(Label, args)`: ターゲットは現在の領域自身か外側の領域（子孫は不可）。
+   **分岐引数は「ターゲットの Wasm 型列 ++ 現在の状態値列」**で、状態は全分岐ターゲットに
+   対して同一の現在値列を渡す（関数本体を除く領域のみ。関数本体に状態は無い）。
+   Wasm 型列は、ターゲットが Loop なら `params[0..value_param_count]`、Block/If なら
+   `results[0..value_result_count]`。
+9. `BrIf(cond, target, args)`: `cond` は i32。型規則は 8 と同じ。
+   `BranchTarget::Function` の場合、Wasm 型列 = `Func.results`、args = `Func.results ++ 現在の状態値列`
+   （状態部分は関数終了時に破棄される）。
+10. `BrTable(index, targets, args)`: `index` は i32。全 `targets` の **Wasm 型列（状態部分を除く）** は
+    互いに一致し、`args` 先頭部分の型と一致する。状態部分は同一の現在値列なので自動的に一致する
+    （stateful な関数で block ラベルと function ラベルを混在させてよい）。`BranchTarget::Function` を含めてよい。
 11. `Return(args)`: 任意の領域で許可。引数型 = `Func.results`。
     **Return した領域は `results` を親へ渡さない**（当該領域の通常出口は到達不能）。
 12. `Unreachable`: 引数なし。領域の通常出口は到達不能。
@@ -278,7 +296,7 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
     状態部分の型列が `mutable_locals` の型と一致する。関数本体には状態 arity 検査を適用しない。
 15. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意で、
     定義する領域は 1 つ。
-16. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`Return` は対象外）。
+16. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`BranchTarget::Function` も状態部分を運び、関数終了時に破棄する。`Return` は状態を運ばない）。
 
 ### 6.2 効果順序検査
 
@@ -406,8 +424,16 @@ func params=[i32, i32] results=[i32] locals=[]
 
 - `region` 行は深さ +1 のインデントで、`params`/`results` は「型 : 値 ID」を並べる
   （関数本体領域は `label=fn`）。
+- 構造 op の行形式:
+  `  op pos=N block entry=[v..] out=[v..]` / `  op pos=N loop entry=[v..] out=[v..]` /
+  `  op pos=N if v<cond> entry=[v..] then=region#K else=region#M out=[v..]` /
+  `  op pos=N br_if v<cond> -> L<n>|fn [args]` / `  op pos=N br_table v<index> -> [L.., fn] [args]` /
+  `  op pos=N drop v<id>`。
 - 終端行は `yield <args>` / `br L<n> <args>` / `br fn <args>` / `br_table [L.., fn] <args>` /
   `return <args>` / `unreachable` を表示する。
+- 関数本体の `func` 行は `params`/`results`/`locals` のみ（関数本体に状態・mutable は無い）。
+  入れ子 `region` 行は `label`/`params`/`results`（`"<ty>:v<id>"` 形式）のみで、
+  `value_param_count`/`value_result_count` は状態の有無が自明でない場合のみ `vp=`/`vr=` を付す。
 - スキーマ v1 の変更（行の意味変更）は v2 として独立 PR で行う。行の追加のみの拡張は v1 の範囲とする。
 
 ## 8. Lowering 規約（`internal/moon_backend`）
@@ -458,7 +484,9 @@ pub fn transpile_with_ssa(
 
 ### 9.2 関数適格性とフォールバック
 
-- 関数適格性は命令ホワイトリスト（Phase 1: `nop`/`unreachable`/`return`/`local.get`（パラメータのみ）/`i32.const`/`i32.add`/`i32.mul`）で判定し、`SsaOff`/`SsaOn` では「明示的に未対応の命令を含む関数だけ」Legacy 出力へ切り替える。
+- 関数適格性は §5.9 の `ssa_eligibility_reason`（シグネチャ型 `i32`/`i64` のみ・結果個数 ≤1・可変 local なし・
+  命令ホワイトリスト `nop`/`unreachable`/`return`/`local.get`（パラメータのみ）/`i32.const`/`i32.add`/`i32.mul`）で判定し、
+  `SsaOff`/`SsaOn` では「明示的に不適格な関数だけ」Legacy 出力へ切り替える。
 - 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由にフォールバックしない（実行不能コードは意味論に影響しない）。
 - フォールバック理由キーは `"<mnemonic>@<instr_index>"`（深さ優先の命令位置）。`ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
 - strict: 未対応命令・Verifier 失敗・lower 失敗で `TranspileError`。フォールバック禁止。全関数が新経路で生成されたことを統計で断言できる。
@@ -493,7 +521,7 @@ pub fn transpile_with_ssa(
   **構造（`Block`/`Loop`/`If`/`BrIf`/`BrTable` の型と Verifier の構造検査）は Phase 1 に含める**。Builder の構築 API と lower は Phase 2/3。
 - `internal/moon_ast`: Phase 1 最小集合（`Unit`/`Int`/`Int64` 型、`Lit`/`Var`/`Bin`、`Let`/`Return`、`MFunc`）と Pretty Printer。`Call`/`MethodCall`/`If`/`Abort` 等は Phase 2 で variant 追加（`callee` は `Expr` としておき破壊的変更を避ける）。
 - `internal/moon_backend`: 引数・`i32.const`・`local.get`（不変）・`i32.add`・`i32.mul`・`return`・`unreachable` の lower。
-- Root: `ssa_mode`、関数適格性判定（到達不能コードのスキップを含む）、Legacy/SSI 切替、フォールバック統計、`--ssa`/`--ssa-strict`/`--dump-ssa`、wbtest（正常/負例/golden/決定性）。
+- Root: `SsaOptions`/`transpile_with_ssa`、関数適格性判定（到達不能コードのスキップを含む）、Legacy/SSI 切替、フォールバック統計、`--ssa`/`--ssa-strict`/`--dump-ssa`、wbtest（正常/負例/golden/決定性）。
 - e2e: `tools/ssa_e2e`（新規・native 実行）。手書き最小 Wasm を strict SSA で生成 → 生成パッケージを native release ビルド → 実行 → Node engine オラクルと比較。
   Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セルの基準を動かさない）。オラクル核の共有化（`tools/diff_oracle`）は Phase 2 以降の独立 PR。
 - 生成フォーマット契約: `funcs.mbt` の関数シグネチャは 1 行の `pub fn f_<digits>(<params>) -> <ret> {` を維持する（`tools/common/codegen.mbt` の `parse_chunk_funcs` が生成物を再パースするため）。
@@ -526,7 +554,7 @@ Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細
 | 1 | **構造型は Phase 1 に含める**。`OpKind` の `Block`/`Loop`/`If`/`BrIf`/`BrTable` と `Terminator` の全 variant、および Verifier の分岐・スコープ・arity 検査を Phase 1 で実装する。Builder の構築 API と lower は Phase 2/3。 | fixture B03、C05/C07〜C10/C15/C16/C18 が Phase 1 へ |
 | 2 | **Phase 1 は可変 local を含む関数をフォールバック**（理由統計つき）。状態スレッディングと lower は Phase 2 で実装する。 | B09 は Phase 1 ではフォールバック期待 |
 | 3 | **strict / TranspileError 時は CLI を非ゼロ終了**にする（`cmd/main`）。現行の「error を印字して exit 0」は新モードでは許さない。 | B07 CLI 変種、E10 |
-| 4 | **`ssa_supported` は到達不能コードを走査しない**（領域内で無条件終端が確定した後の命令をスキップ）。Phase 1 ホワイトリストに `unreachable` を含める。到達不能 `block`（A09）は Phase 2/3 送り。 | A08/A09 |
+| 4 | **`ssa_eligibility_reason` は到達不能コードを走査しない**（領域内で無条件終端が確定した後の命令をスキップ）。Phase 1 ホワイトリストに `unreachable` を含める。到達不能 `block`（A09）は Phase 2/3 送り。 | A08/A09 |
 | 5 | **統計キー**: `ssa_fallback_reasons` は `"<mnemonic>@<instr_index>"`（深さ優先の通し位置）を MoonBit `String::compare`（shortlex）昇順でソートした `Array[(String, Int32)]`。`ssa_op_counts` は wasm mnemonic（例 `i32.add`）。Map の反復順に依存しない。 | B06/B08 |
 | 6 | **dump スキーマ v1 を Phase 1 で凍結**。`--dump-ssa` は SSI で生成した関数のみを wasm 関数索引昇順で出力する（フォールバック関数は含めず、統計で件数を出す）。行の意味変更は v2（独立 PR）。 | D06/D07 |
 | 7 | **e2e は Phase 1 では `tools/ssa_e2e` の局所実装**とし、`tools/roundtrip` を変更しない。Node engine オラクルの JSON 契約（status/value/trap 分類）は `ssa_e2e` 内に実装し、契約テストで固定する。`tools/diff_oracle` への共有化は Phase 2 以降の独立 PR（roundtrip smoke 4140/4140 再実測を合格条件に含める）。 | E01〜E10 |
