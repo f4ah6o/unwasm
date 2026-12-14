@@ -6,9 +6,9 @@
 /// - E04/E05: i64.const は Phase 4 で lower 対象になったため strict SSA で
 ///   生成・実行し、ビット保持をオラクルと比較する（Phase 2a/3 は fallback だった）。
 /// - E10: Phase 4 で i32.rem_s が SSA 対象になったため strict 実行
-///   （7 % 2 = 1）。未対応命令の代表は `f32.const`（i32 シグネチャのまま
-///   デコード可能な float 命令）へ差し替え、strict 拒否と非 strict フォールバックの
-///   2 変種を維持する。
+///   （7 % 2 = 1）。未対応命令の代表は Phase 6 で float が適格になったため
+///   飽和 trunc（`i32.trunc_sat_f32_s`、Phase 6 のホワイトリスト外）へ差し替え、
+///   strict 拒否と非 strict フォールバックの 2 変種を維持する。
 /// - E09: unreachable の trap 分類（exit 非ゼロ + stderr 文言 + オラクル一致）。
 /// - E11-E16: Phase 2a（local.set/tee、select、drop、除算の正常・ゼロ除算 trap、
 ///   i64 除算）を strict SSA で生成・実行する。
@@ -33,6 +33,12 @@
 ///   実測（engine は v128 を JS 境界で渡せないため、同演算の i32 戻り関数を
 ///   オラクルにする）。E43 は整数 lane 23 命令 + replace の隣接 lane 不変 +
 ///   splat の切り詰めを i64 チェックサムで 1 関数にまとめて実行する。
+/// - E44: スカラー float（f32/f64 の二項 14・単項 14・比較 12・定数 2）。
+///   f32+f64 を 1 関数で i64 チェックサムに畳み、定数は NaN payload と -0.0 の
+///   ビット、min/max/copysign は ±0 の規則をビットで固定する。NaN は値種別
+///   （`nan:f32`/`nan:f64`）で比較し、比較の NaN 意味論は別ケースで固定する。
+/// - E45: 変換 22 命令を i64 チェックサムに畳み、trunc の NaN・範囲外 trap を
+///   `trap:integer_overflow` 語彙でエンジンと比較する。
 
 ///|
 enum CaseMode {
@@ -303,6 +309,228 @@ fn e2e_e43_body() -> Array[Int32] {
 }
 
 ///|
+/// E44/E45 のチェックサム: スタック `[acc(i64), k(i64)]` に `acc * 1000003 + k`
+/// を残す（値を 1 個ずつ畳み込む。op の取り違えで必ず最終値が変わる）。
+fn e2e_e44_mix(b : Array[Int32]) -> Unit {
+  b.push(0x42) // i64.const 1000003
+  b.append(e2e_sleb64(1000003L))
+  b.push(0x7E) // i64.mul
+  b.push(0x7C) // i64.add
+}
+
+///|
+/// f32 結果をビット（i32）としてチェックサムへ畳む:
+/// `i32.reinterpret_f32` → `i64.extend_i32_u` → mix。
+fn e2e_e44_acc_f32(b : Array[Int32]) -> Unit {
+  b.push(0xBC)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+}
+
+///|
+/// f64 結果をビット（i64）として畳む: `i64.reinterpret_f64` → mix。
+fn e2e_e44_acc_f64(b : Array[Int32]) -> Unit {
+  b.push(0xBD)
+  e2e_e44_mix(b)
+}
+
+///|
+/// i32 結果（比較の 0/1）を符号拡張して畳む: `i64.extend_i32_s` → mix。
+fn e2e_e44_acc_i32(b : Array[Int32]) -> Unit {
+  b.push(0xAC)
+  e2e_e44_mix(b)
+}
+
+///|
+/// E44 の正常系 body: f32(a,b) と f64(c,d) の全 40 演算（二項 14・単項 14・
+/// 比較 12）と定数 2 を 1 個ずつ i64 チェックサムへ畳む関数。
+/// 引数は (f32 a, f32 b, f64 c, f64 d)。f32.const / f64.const は NaN payload と
+/// -0.0 のビット保持を直接 checksum で検証し、min/max/copysign は ±0 の
+/// wasm 規則（min(-0,+0)=-0、max(-0,+0)=+0）を定数同士で検証する。
+fn e2e_e44_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.push(0x42) // i64.const 0（acc）
+  b.append(e2e_sleb64(0L))
+  // f32.const のビット保持（NaN payload 0x7FC00001、-0.0 0x80000000）。
+  e2e_f32_const(b, 0x7FC00001)
+  e2e_e44_acc_f32(b)
+  e2e_f32_const(b, 0x80000000)
+  e2e_e44_acc_f32(b)
+  // f64.const のビット保持（NaN payload 0x7FF8000000000001、-0.0）。
+  e2e_f64_const(b, 0x7FF8000000000001L)
+  e2e_e44_acc_f64(b)
+  e2e_f64_const(b, 0x8000000000000000L)
+  e2e_e44_acc_f64(b)
+  // f32 二項 7（local 0 = a, local 1 = b）。
+  for op in [0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98] {
+    b.push(0x20)
+    b.push(0x00)
+    b.push(0x20)
+    b.push(0x01)
+    b.push(op)
+    e2e_e44_acc_f32(b)
+  }
+  // f32 単項 7（local 0）。
+  for op in [0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91] {
+    b.push(0x20)
+    b.push(0x00)
+    b.push(op)
+    e2e_e44_acc_f32(b)
+  }
+  // f32 比較 6（結果 i32）。
+  for op in [0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60] {
+    b.push(0x20)
+    b.push(0x00)
+    b.push(0x20)
+    b.push(0x01)
+    b.push(op)
+    e2e_e44_acc_i32(b)
+  }
+  // f64 二項 7（local 2 = c, local 3 = d）。
+  for op in [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6] {
+    b.push(0x20)
+    b.push(0x02)
+    b.push(0x20)
+    b.push(0x03)
+    b.push(op)
+    e2e_e44_acc_f64(b)
+  }
+  // f64 単項 7（local 2）。
+  for op in [0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F] {
+    b.push(0x20)
+    b.push(0x02)
+    b.push(op)
+    e2e_e44_acc_f64(b)
+  }
+  // f64 比較 6。
+  for op in [0x61, 0x62, 0x63, 0x64, 0x65, 0x66] {
+    b.push(0x20)
+    b.push(0x02)
+    b.push(0x20)
+    b.push(0x03)
+    b.push(op)
+    e2e_e44_acc_i32(b)
+  }
+  // ±0 の min/max/copysign 規則（定数同士）。
+  e2e_f32_const(b, 0x80000000) // -0.0
+  e2e_f32_const(b, 0x00000000) // +0.0
+  b.push(0x96) // f32.min → -0.0
+  e2e_e44_acc_f32(b)
+  e2e_f32_const(b, 0x80000000)
+  e2e_f32_const(b, 0x00000000)
+  b.push(0x97) // f32.max → +0.0
+  e2e_e44_acc_f32(b)
+  e2e_f32_const(b, 0x3FC00000) // 1.5
+  e2e_f32_const(b, 0x80000000) // -0.0
+  b.push(0x98) // f32.copysign → -1.5
+  e2e_e44_acc_f32(b)
+  e2e_f64_const(b, 0x8000000000000000L)
+  e2e_f64_const(b, 0x0000000000000000L)
+  b.push(0xA4) // f64.min → -0.0
+  e2e_e44_acc_f64(b)
+  e2e_f64_const(b, 0x8000000000000000L)
+  e2e_f64_const(b, 0x0000000000000000L)
+  b.push(0xA5) // f64.max → +0.0
+  e2e_e44_acc_f64(b)
+  e2e_f64_const(b, 0x3FF8000000000000L) // 1.5
+  e2e_f64_const(b, 0x8000000000000000L)
+  b.push(0xA6) // f64.copysign → -1.5
+  e2e_e44_acc_f64(b)
+  b
+}
+
+///|
+/// E44 の NaN 比較 body: f32(a,b) と f64(c,d) の 12 比較を重み付き i32 マスクへ
+/// 畳む。NaN との eq/lt/gt/le/ge は false、ne は true になることを固定する。
+fn e2e_e44_nan_cmp_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x41, 0x00] // i32.const 0
+  let weights = [1, 2, 4, 8, 16, 32]
+  for i, op in [0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60] {
+    b.push(0x20)
+    b.push(0x00)
+    b.push(0x20)
+    b.push(0x01)
+    b.push(op)
+    b.push(0x41)
+    b.push(weights[i].to_int())
+    b.push(0x6C) // i32.mul
+    b.push(0x6A) // i32.add
+  }
+  for i, op in [0x61, 0x62, 0x63, 0x64, 0x65, 0x66] {
+    b.push(0x20)
+    b.push(0x02)
+    b.push(0x20)
+    b.push(0x03)
+    b.push(op)
+    b.push(0x41)
+    b.push(weights[i].to_int())
+    b.push(0x6C)
+    b.push(0x6A)
+  }
+  b
+}
+
+///|
+/// E45 の変換 body: (i32 a, i64 b, f32 x, f64 y) の 22 変換を i64 チェックサムへ
+/// 畳む。trunc の入力は範囲内（x = 3.75、y = 3.75）で trap しない。
+fn e2e_e45_conv_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.push(0x42) // i64.const 0（acc）
+  b.append(e2e_sleb64(0L))
+  // f32.convert_i32_s/u, f32.convert_i64_s/u
+  b.append([0x20, 0x00, 0xB2])
+  e2e_e44_acc_f32(b)
+  b.append([0x20, 0x00, 0xB3])
+  e2e_e44_acc_f32(b)
+  b.append([0x20, 0x01, 0xB4])
+  e2e_e44_acc_f32(b)
+  b.append([0x20, 0x01, 0xB5])
+  e2e_e44_acc_f32(b)
+  // f64.convert_i32_s/u, f64.convert_i64_s/u
+  b.append([0x20, 0x00, 0xB7])
+  e2e_e44_acc_f64(b)
+  b.append([0x20, 0x00, 0xB8])
+  e2e_e44_acc_f64(b)
+  b.append([0x20, 0x01, 0xB9])
+  e2e_e44_acc_f64(b)
+  b.append([0x20, 0x01, 0xBA])
+  e2e_e44_acc_f64(b)
+  // i32.trunc_f32_s/u, i32.trunc_f64_s/u
+  b.append([0x20, 0x02, 0xA8])
+  e2e_e44_acc_i32(b)
+  b.append([0x20, 0x02, 0xA9])
+  e2e_e44_acc_i32(b)
+  b.append([0x20, 0x03, 0xAA])
+  e2e_e44_acc_i32(b)
+  b.append([0x20, 0x03, 0xAB])
+  e2e_e44_acc_i32(b)
+  // i64.trunc_f32_s/u, i64.trunc_f64_s/u
+  b.append([0x20, 0x02, 0xAE])
+  e2e_e44_mix(b)
+  b.append([0x20, 0x02, 0xAF])
+  e2e_e44_mix(b)
+  b.append([0x20, 0x03, 0xB0])
+  e2e_e44_mix(b)
+  b.append([0x20, 0x03, 0xB1])
+  e2e_e44_mix(b)
+  // demote/promote
+  b.append([0x20, 0x03, 0xB6])
+  e2e_e44_acc_f32(b)
+  b.append([0x20, 0x02, 0xBB])
+  e2e_e44_acc_f64(b)
+  // reinterpret 4 種
+  b.append([0x20, 0x02, 0xBC])
+  e2e_e44_acc_i32(b)
+  b.append([0x20, 0x03, 0xBD])
+  e2e_e44_mix(b)
+  b.append([0x20, 0x00, 0xBE])
+  e2e_e44_acc_f32(b)
+  b.append([0x20, 0x01, 0xBF])
+  e2e_e44_acc_f64(b)
+  b
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -459,15 +687,15 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_reason: None,
       expected_error: None,
     },
-    // E10 (strict 拒否変種): 未対応命令の代表は f32.const（Phase 4 の
-    // ホワイトリスト外。i32 シグネチャなので型ゲートの type:f32 にはならない）。
-    // f() = { f32.const 0; drop; 1 } は f32.const@0 で不適格。
+    // E10 (strict 拒否変種): 未対応命令の代表は i32.trunc_sat_f32_s
+    // （Phase 6 のホワイトリスト外）。f() = { f32.const 0; trunc_sat; drop; 1 }
+    // は i32.trunc_sat_f32_s@1 で不適格。
     {
       id: "E10-strict",
       fixture: "E10",
-      title: "strict rejects f32.const (no generated output)",
+      title: "strict rejects i32.trunc_sat_f32_s (no generated output)",
       bytes: e2e_module([], [0x7F], [0], [
-        0x43, 0x00, 0x00, 0x00, 0x00, 0x1A, 0x41, 1,
+        0x43, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x1A, 0x41, 1,
       ]),
       mode: StrictReject,
       arg_specs: [],
@@ -476,15 +704,15 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_ssa_functions: 0,
       expected_fallback: 0,
       expected_reason: None,
-      expected_error: Some("f32.const@0"),
+      expected_error: Some("i32.trunc_sat_f32_s@1"),
     },
-    // E10 (fallback 変種): 非 strict は Legacy 生成。f32.const を drop して 1 を返す。
+    // E10 (fallback 変種): 非 strict は Legacy 生成。飽和 trunc を drop して 1 を返す。
     {
       id: "E10-fallback",
       fixture: "E10",
-      title: "non-strict fallback executes legacy f32.const (1)",
+      title: "non-strict fallback executes legacy trunc_sat (1)",
       bytes: e2e_module([], [0x7F], [0], [
-        0x43, 0x00, 0x00, 0x00, 0x00, 0x1A, 0x41, 1,
+        0x43, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x1A, 0x41, 1,
       ]),
       mode: Fallback,
       arg_specs: [],
@@ -492,7 +720,7 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_value: "i32:0x00000001",
       expected_ssa_functions: 0,
       expected_fallback: 1,
-      expected_reason: Some("f32.const@0"),
+      expected_reason: Some("i32.trunc_sat_f32_s@1"),
       expected_error: None,
     },
     // E11: Phase 2a local.set + local.get。f(x) は local 1 経由の identity。
@@ -1236,6 +1464,150 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x090076e96735a075",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E44: スカラー float の正常系。f32(a,b) と f64(c,d) の二項 14・単項 14・
+    // 比較 12・定数 2 を 1 関数で i64 チェックサムに畳む。定数の NaN payload
+    // （f32 0x7FC00001 / f64 0x7FF8000000000001）と -0.0、min/max/copysign の
+    // ±0 規則をビットで固定する。期待値は Node engine の実行結果
+    // （非 NaN のためビット一致を要求）。
+    {
+      id: "E44",
+      fixture: "E44",
+      title: "strict f32/f64 arithmetic, unary, comparisons and bit rules",
+      bytes: e2e_module([0x7D, 0x7D, 0x7C, 0x7C], [0x7E], [0], e2e_e44_body()),
+      mode: Strict,
+      arg_specs: [
+        "f32:0x3fc00000", "f32:0xbe800000", "f64:0x3ff8000000000000", "f64:0xbfd0000000000000",
+      ],
+      expected_status: "ok",
+      expected_value: "i64:0x11064b55cf6928b5",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E44: NaN 比較。f32/f64 とも NaN との eq/lt/gt/le/ge は false、ne は true
+    // （重み付きマスク = f32.ne(2) + f64.ne(2) = 4）。
+    {
+      id: "E44-nan-cmp",
+      fixture: "E44",
+      title: "strict NaN comparisons are false except ne (mask 4)",
+      bytes: e2e_module(
+        [0x7D, 0x7D, 0x7C, 0x7C],
+        [0x7F],
+        [0],
+        e2e_e44_nan_cmp_body(),
+      ),
+      mode: Strict,
+      arg_specs: [
+        "f32:0x7fc00000", "f32:0x3f800000", "f64:0x7ff8000000000000", "f64:0x3ff0000000000000",
+      ],
+      expected_status: "ok",
+      expected_value: "i32:0x00000004",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E44: NaN 値の種別比較（f32.min(NaN, 1.0) → nan:f32。payload は非決定）。
+    {
+      id: "E44-nan-f32",
+      fixture: "E44",
+      title: "strict f32 NaN result compares by nan:f32 kind",
+      bytes: e2e_module([], [0x7D], [0], [
+        0x43, 0x01, 0x00, 0xC0, 0x7F, // f32.const 0x7FC00001 (NaN)
+         0x43, 0x00, 0x00, 0x80, 0x3F, // f32.const 1.0
+         0x96, // f32.min
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "nan:f32",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E44: NaN 値の種別比較（f64.min(NaN, 1.0) → nan:f64）。
+    {
+      id: "E44-nan-f64",
+      fixture: "E44",
+      title: "strict f64 NaN result compares by nan:f64 kind",
+      bytes: e2e_module([], [0x7C], [0], [
+        0x44, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F, // f64.const NaN
+         0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // f64.const 1.0
+         0xA4, // f64.min
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "nan:f64",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: 変換 22 命令。整数→float（convert s/u × i32/i64 × f32/f64）、
+    // float→整数（trunc s/u × 4 幅、範囲内入力 3.75）、demote/promote、
+    // reinterpret 4 種を i64 チェックサムへ畳む。
+    {
+      id: "E45",
+      fixture: "E45",
+      title: "strict float conversions and reinterpret checksum",
+      bytes: e2e_module(
+        [0x7F, 0x7E, 0x7D, 0x7C],
+        [0x7E],
+        [0],
+        e2e_e45_conv_body(),
+      ),
+      mode: Strict,
+      arg_specs: [
+        "i32:0xfffffff9", "i64:0xfffffffffffffff9", "f32:0x40700000", "f64:0x400e000000000000",
+      ],
+      expected_status: "ok",
+      expected_value: "i64:0x87d44fc8c2d8969e",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: trunc の NaN trap（i32.trunc_f32_s(NaN)）。rt ヘルパの
+    // "wasm trap: i32.trunc_f64_s" を Node engine と同じ trap:integer_overflow に
+    // 正規化して比較する。
+    {
+      id: "E45-nan-trap",
+      fixture: "E45",
+      title: "strict i32.trunc_f32_s(NaN) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x43, 0x00, 0x00, 0xC0, 0x7F, // f32.const NaN
+         0xA8, // i32.trunc_f32_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E45: trunc の範囲外 trap（i64.trunc_f64_s(1e20)、2^63 以上）。
+    {
+      id: "E45-range-trap",
+      fixture: "E45",
+      title: "strict i64.trunc_f64_s(1e20) traps (integer_overflow)",
+      bytes: e2e_module([], [0x7E], [0], [
+        0x44, 0x40, 0x8C, 0xB5, 0x78, 0x1D, 0xAF, 0x15, 0x44, // f64.const 1e20
+         0xB0, // i64.trunc_f64_s
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

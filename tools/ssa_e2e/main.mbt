@@ -179,6 +179,35 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "i64x2.bitmask", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
         "v128.any_true",
       ]
+    // E44: f32/f64 の二項 14・単項 14・比較 12・定数 2 が統計に載る。
+    "E44" =>
+      [
+        "f32.add", "f32.sub", "f32.mul", "f32.div", "f32.min", "f32.max", "f32.copysign",
+        "f32.abs", "f32.neg", "f32.ceil", "f32.floor", "f32.trunc", "f32.nearest",
+        "f32.sqrt", "f64.add", "f64.sub", "f64.mul", "f64.div", "f64.min", "f64.max",
+        "f64.copysign", "f64.abs", "f64.neg", "f64.ceil", "f64.floor", "f64.trunc",
+        "f64.nearest", "f64.sqrt", "f32.eq", "f32.ne", "f32.lt", "f32.gt", "f32.le",
+        "f32.ge", "f64.eq", "f64.ne", "f64.lt", "f64.gt", "f64.le", "f64.ge", "f32.const",
+        "f64.const",
+      ]
+    "E44-nan-cmp" =>
+      [
+        "f32.eq", "f32.ne", "f32.lt", "f32.gt", "f32.le", "f32.ge", "f64.eq", "f64.ne",
+        "f64.lt", "f64.gt", "f64.le", "f64.ge",
+      ]
+    "E44-nan-f32" => ["f32.const", "f32.min"]
+    "E44-nan-f64" => ["f64.const", "f64.min"]
+    // E45: 変換 22 命令のすべて。
+    "E45" =>
+      [
+        "f32.convert_i32_s", "f32.convert_i32_u", "f32.convert_i64_s", "f32.convert_i64_u",
+        "f64.convert_i32_s", "f64.convert_i32_u", "f64.convert_i64_s", "f64.convert_i64_u",
+        "i32.trunc_f32_s", "i32.trunc_f32_u", "i32.trunc_f64_s", "i32.trunc_f64_u",
+        "i64.trunc_f32_s", "i64.trunc_f32_u", "i64.trunc_f64_s", "i64.trunc_f64_u",
+        "f32.demote_f64", "f64.promote_f32", "i32.reinterpret_f32", "i64.reinterpret_f64",
+        "f32.reinterpret_i32", "f64.reinterpret_i64",
+      ]
+    "E45-nan-trap" | "E45-range-trap" => []
     _ => []
   }
 }
@@ -282,10 +311,19 @@ fn e2e_run_exec(
     StrictReject => true
   }
   // 1. 期待値を Node engine オラクルで独立に取得
+  let oracle_kind = match
+    e2e_detect_result_kind_for(c.bytes, e2e_oracle_export(c.id)) {
+    Ok(k) => k
+    Err(e) => {
+      o.check(false, "oracle result kind: \{e}")
+      return
+    }
+  }
   let oracle_res = oracle_run_engine(
     wasm_path,
     e2e_oracle_arg_specs(c.id, c.arg_specs),
     e2e_oracle_export(c.id),
+    oracle_kind,
     case_dir,
   )
   let oracle = match oracle_res {

@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5 + SIMD S1 の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6 + SIMD S1/S2 の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -6,6 +6,11 @@
 に従って追加する（v128 は関数境界に出さない）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
 非 strict フォールバック）で transpile し、生成パッケージを実際に native release
 ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
+
+Phase 6 はスカラー float の E44/E45 を追加する（f32/f64 の定数・二項・単項・比較、
+変換 22、trunc の NaN/範囲外 trap）。f32/f64 の結果は runner が `f32:0xXXXXXXXX` /
+`f64:0xXXXXXXXXXXXXXXXX` のビットで表示し、NaN は `nan:f32`/`nan:f64` 種別で比較する
+（payload は非決定）。-0.0 はビット（f32 0x80000000）で区別する。
 
 Phase 5 では、独立 SSA 簡約パス（R01-R05）の `S-*` ケースを追加する。各ケースは
 **簡約 ON（規則を明示）・簡約 OFF（規則なし）・Node engine オラクル** の 3 者を
@@ -37,11 +42,13 @@ PASS E01 (7/7 cells): strict add (5 + 7 = 12)
 ...
 PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
 PASS E41 (7/7 cells): strict SIMD v128.const/v128.xor/i32x4.extract_lane 3 (0x45454545)
+PASS E44 (7/7 cells): strict f32/f64 arithmetic, unary, comparisons and bit rules
+PASS E45 (7/7 cells): strict float conversions and reinterpret checksum
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 247/247 tampered cases detected
-ssa_e2e: cases=70 fixtures=47 passed=70 failed=0 cells=935/935
+self_check: 281/281 tampered cases detected
+ssa_e2e: cases=79 fixtures=51 passed=79 failed=0 cells=998/998
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -54,7 +61,11 @@ ssa_e2e: cases=70 fixtures=47 passed=70 failed=0 cells=935/935
 - Phase 5 時点: `cases=69 fixtures=46 passed=69 failed=0 cells=928/928`、`self_check=244/244`。
   簡約 27 ケースの規則別適用回数は `r01=3, r02=4, r03=7, r04=13, r05=6`、不適用理由は 9 種。
 - SIMD S1 追加後: `cases=70 fixtures=47 passed=70 failed=0 cells=935/935`、`self_check=247/247`。
-- 内訳: E01-E41（Phase 1-4 + S1、計 43 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S2 追加後: `cases=72 fixtures=49 passed=72 failed=0 cells=949/949`（E42/E43 追加。
+  self-check は 255 前後）。
+- Phase 6 追加後: `cases=79 fixtures=51 passed=79 failed=0 cells=998/998`、
+  `self_check=281/281`。E44 系 4 ケース + E45 系 3 ケースを追加（既存 72 ケースは不変）。
+- 内訳: E01-E45（Phase 1-6 + SIMD S1/S2、計 52 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -96,9 +107,21 @@ ssa_e2e: cases=70 fixtures=47 passed=70 failed=0 cells=935/935
 | E30 | 関数ラベルへの `br_if`（条件付き return） | strict SSA | `OK:i32:0x00000005`（c=1, x=5） |
 | E31 | `br_table` の関数ラベル / block ラベル混在 | strict SSA | `OK:i32:0x00000005`（sel=0, x=5） |
 | E41 | SIMD S1: `v128.const` ×2 → `v128.xor` → `i32x4.extract_lane 3` | strict SSA | `OK:i32:0x45454545`（A xor B の lane 3） |
+| E42 | SIMD S2: v128 引数/local.set/local.get/xor/return | strict SSA（runner が呼び出し元） | `OK:i32:0x45454545`（lane 3） |
+| E43 | SIMD S2: 整数 lane 23 命令の i64 チェックサム | strict SSA | `OK:i64:0x090076e96735a075` |
+| E44 | f32/f64 の二項 14・単項 14・比較 12・定数 2 を i64 チェックサムへ | strict SSA | `OK:i64:0x11064b55cf6928b5` |
+| E44-nan-cmp | NaN との比較（eq/lt/... false、ne true） | strict SSA | `OK:i32:0x00000004` |
+| E44-nan-f32 | `f32.min(NaN, 1.0)` の NaN 種別 | strict SSA | `OK:nan:f32` |
+| E44-nan-f64 | `f64.min(NaN, 1.0)` の NaN 種別 | strict SSA | `OK:nan:f64` |
+| E45 | 変換 22 命令（convert/trunc 範囲内/demote/promote/reinterpret） | strict SSA | `OK:i64:0x87d44fc8c2d8969e` |
+| E45-nan-trap | `i32.trunc_f32_s(NaN)` の trap | strict SSA | exit≠0、`trap:integer_overflow` |
+| E45-range-trap | `i64.trunc_f64_s(1e20)` の範囲外 trap | strict SSA | exit≠0、`trap:integer_overflow` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。
+- E44/E45 の期待値は Node engine の実行結果。非 NaN はビット一致、NaN は種別一致、
+  trap は rt ヘルパの文言を `trap:integer_overflow` に正規化して比較する
+  （Node engine の "float unrepresentable in integer range" と同じ分類）。
 - S-* 27 ケースは Phase 5 の簡約 e2e で、各ケースを簡約 ON（規則明示）・OFF・engine の
   3 者比較にかけ、`ssa_simplify_applied` / `ssa_simplify_rejected` を assert する。
 - E10 は 1 fixture・3 変種（strict 実行、strict 拒否、非 strict フォールバック）。
@@ -202,10 +225,14 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
 
 ```json
 {"status":"ok","value":"i32:0x0000002a","host_calls":0}
+{"status":"ok","value":"f64:0x3ff8000000000000","host_calls":0}
+{"status":"ok","value":"nan:f32","host_calls":0}
 {"status":"trap","value":"trap:unreachable","host_calls":0}
 ```
 
 - `i32` は unsigned 32-bit ビット、`i64` は `BigInt.asUintN(64, ...)` の 16 桁 hex。
+- Phase 6 の `f32`/`f64` は `DataView` で IEEE 754 のビットを 8/16 桁 hex にする。
+  NaN は `nan:f32`/`nan:f64`（payload が非決定のため種別のみ比較）。
 - trap 分類は `tools/roundtrip` の `classify_mbt_runtime` と同一名。
 - ホスト呼び出し `host_calls` は現在の fixture では常に 0。
 
@@ -219,7 +246,7 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
   (`stable_check.yml`) は Linux/macOS ランナーのみを対象に step を追加する
   （CI 配線は Root が PR で行う）。
 - 生成パッケージのビルドは E ケースが 1 回、S ケースが ON/OFF の 2 回
-  （合計 96 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
+  （Phase 6 時点で 52 + 27×2 = 106 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
   ON/OFF 以外の統合はしない。
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
   `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外
@@ -227,7 +254,8 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
 - 関数の結果は 0/1 値のみ（runner/オラクルの `OK:` 形式は関数結果の多値に未対応。
   関数結果 >1 は root 適格性で `multi-value-result` として Legacy へ回す）。
   関数内ブロックの多値（E22 の `block (result i32 i32)`）は SSA で lower するため
-  対象内。f32/f64/参照型は適格性外のため E 系では使わない。
+  対象内。f32/f64 は Phase 6 で適格（E44/E45）。参照型（funcref/externref）は
+  適格性外のため E 系では使わない。
 
 ## 再現
 

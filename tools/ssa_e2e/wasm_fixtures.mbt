@@ -217,7 +217,49 @@ fn e2e_u32_literal(v : Int32) -> String {
 }
 
 ///|
-/// arg spec（`i32:0x...` / `i64:0x...`）を runner 用の MoonBit 引数式にする。
+/// Int32 のビットをリトルエンディアンの 4 バイトにする（`f32.const` 用）。
+fn e2e_le32(v : Int32) -> Array[Int32] {
+  [
+    (v & 0xFF).to_int(),
+    ((v >> 8) & 0xFF).to_int(),
+    ((v >> 16) & 0xFF).to_int(),
+    ((v >> 24) & 0xFF).to_int(),
+  ]
+}
+
+///|
+/// Int64 のビットをリトルエンディアンの 8 バイトにする（`f64.const` 用）。
+fn e2e_le64(v : Int64) -> Array[Int32] {
+  let out : Array[Int32] = []
+  let mut x = v
+  let mut i = 0
+  while i < 8 {
+    out.push((x & 0xFFL).to_int())
+    x = x >> 8
+    i = i + 1
+  }
+  out
+}
+
+///|
+/// `f32.const <bits>`（0x43 + 4 バイト LE）。ビット保持（NaN payload・-0.0）。
+fn e2e_f32_const(b : Array[Int32], bits : Int32) -> Unit {
+  b.push(0x43)
+  b.append(e2e_le32(bits))
+}
+
+///|
+/// `f64.const <bits>`（0x44 + 8 バイト LE）。
+fn e2e_f64_const(b : Array[Int32], bits : Int64) -> Unit {
+  b.push(0x44)
+  b.append(e2e_le64(bits))
+}
+
+///|
+/// arg spec（`i32:0x...` / `i64:0x...` / `f32:0x...` / `f64:0x...`）を
+/// runner 用の MoonBit 引数式にする。float はビットから
+/// `Float::reinterpret_from_int` / `.reinterpret_as_double()` で構築し、
+/// 十進小数リテラルを経由しない（NaN payload・-0.0 を保持）。
 fn e2e_arg_expr(spec : String) -> String {
   if spec.has_prefix("i32:") {
     let bits = spec.unsafe_substring(start=4, end=spec.length())
@@ -236,6 +278,22 @@ fn e2e_arg_expr(spec : String) -> String {
       e2e_parse_hex64(bits)
     }
     "(\{abs.to_string()}L)"
+  } else if spec.has_prefix("f32:") {
+    let bits = spec.unsafe_substring(start=4, end=spec.length())
+    let abs = if bits.has_prefix("0x") {
+      e2e_parse_hex(bits.unsafe_substring(start=2, end=bits.length()))
+    } else {
+      e2e_parse_hex(bits)
+    }
+    "Float::reinterpret_from_int(\{abs.to_string()})"
+  } else if spec.has_prefix("f64:") {
+    let bits = spec.unsafe_substring(start=4, end=spec.length())
+    let abs = if bits.has_prefix("0x") {
+      e2e_parse_hex64(bits.unsafe_substring(start=2, end=bits.length()))
+    } else {
+      e2e_parse_hex64(bits)
+    }
+    "(\{abs.to_string()}L).reinterpret_as_double()"
   } else if spec.has_prefix("v128:") {
     // `v128:0x<32 hex>` は 128bit ビット列の big-endian 表記（dump の
     // `0x<hi64><lo64>` と同じ）。i32x4 lane 0..3 = 最下位 8 桁から順に
