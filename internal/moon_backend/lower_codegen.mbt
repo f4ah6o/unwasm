@@ -1,0 +1,918 @@
+///|
+/// SSI → MoonBit AST のコード生成（Phase 3: 構造化制御）。
+///
+/// 生成する制御構造:
+/// - `block`: `lbl~: { ... }`（分岐がラベルを使う場合のみラベルを付ける）
+/// - `loop`: `lbl~: while true { ... }`（同上）
+/// - `if`: `if cond != 0 { ... } else { ... }`（if ラベル分岐がある場合のみ
+///   外側に `lbl~: { ... }` を付ける）
+/// - `br` / `br_if` / `br_table`: 結果 slot（`rs_<pos>_<i>`, `lp_<label>_<i>`,
+///   状態 slot `l_<idx>`）へのコピー + `break` / `continue` / `return`
+///
+/// slot 名は決定的:
+/// - 状態 slot: `l_<local idx>`
+/// - 構造 op の値結果 slot: `rs_<op pos>_<i>`
+/// - labeled loop の値 param slot: `lp_<label index>_<i>`
+/// - MoonBit ラベル: block `b<label>`, loop `l<label>`, if `i<label>`
+///   （ラベル ID は関数内で一意。If は then/else 共有ラベル）。
+
+///|
+/// 結果 slot の宣言を作る（使う位置だけ）。
+fn result_slot_binds(
+  ctx : LowerCtx,
+  results : Array[@ssa.SType],
+  value_slots : Array[String],
+) -> Array[@moon_ast.MBind] raise LowerError {
+  let binds : Array[@moon_ast.MBind] = []
+  for i, slot in value_slots {
+    if slot != "" {
+      let ty = results[i]
+      binds.push({
+        name: slot,
+        ty: lower_type(ctx.fname, "structural result \{i}", ty),
+        expr: @moon_ast.Lit(zero_lit(ctx.fname, "structural result \{i}", ty)),
+      })
+    }
+  }
+  binds
+}
+
+///|
+/// 値の名前を `Var` として取り出す。未定義なら内部不整合として LowerError。
+fn use_expr(
+  ctx : LowerCtx,
+  id : @ssa.ValueId,
+  what : String,
+) -> @moon_ast.MExpr raise LowerError {
+  check_value_id(id, ctx.n_values, what)
+  if !ctx.defined[id.index] {
+    raise LowerError(
+      "invalid SSA: value v_\{id.index} is used before its definition (\{what}) in \{ctx.fname}",
+    )
+  }
+  @moon_ast.Var(ctx.value_name(id))
+}
+
+///|
+/// 値の let 定義を 1 つ出す。二重定義は LowerError。
+fn emit_let(
+  ctx : LowerCtx,
+  out_stmts : Array[@moon_ast.MStmt],
+  id : @ssa.ValueId,
+  expr : @moon_ast.MExpr,
+) -> Unit raise LowerError {
+  if ctx.defined[id.index] {
+    raise LowerError(
+      "invalid SSA: value v_\{id.index} is defined more than once in \{ctx.fname}",
+    )
+  }
+  ctx.defined[id.index] = true
+  out_stmts.push(@moon_ast.Let(ctx.value_name(id), expr))
+}
+
+///|
+fn emit_abort(out_stmts : Array[@moon_ast.MStmt]) -> Unit {
+  out_stmts.push(
+    @moon_ast.Expr(
+      @moon_ast.Abort(@moon_ast.Lit(@moon_ast.MStr("wasm trap: unreachable"))),
+    ),
+  )
+}
+
+///|
+/// 関数結果（`Func.results`）を返す文を出す。多値はタプル。
+fn emit_return(
+  ctx : LowerCtx,
+  args : Array[@ssa.ValueId],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let n = ctx.f.results.length()
+  match n {
+    0 => out_stmts.push(@moon_ast.Return(None))
+    1 =>
+      out_stmts.push(
+        @moon_ast.Return(Some(use_expr(ctx, args[0], "return value"))),
+      )
+    _ => {
+      let items : Array[@moon_ast.MExpr] = []
+      for i = 0; i < n; i = i + 1 {
+        items.push(use_expr(ctx, args[i], "return value \{i}"))
+      }
+      out_stmts.push(@moon_ast.Return(Some(@moon_ast.Tuple(items))))
+    }
+  }
+}
+
+///|
+/// 出口（Yield / 分岐）で、Wasm 値結果と状態値を slot へコピーする。
+///
+/// ソースは SSA 値の不変な名前、出力先は互いに異なる slot 変数なので、
+/// 単純な順序コピーで並列コピーと同じ意味になる（§4.4 の ParallelCopy）。
+fn emit_exit_copies(
+  ctx : LowerCtx,
+  value_slots : Array[String],
+  args : Array[@ssa.ValueId],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let vcount = value_slots.length()
+  for i, slot in value_slots {
+    if slot != "" {
+      out_stmts.push(
+        @moon_ast.Assign(
+          @moon_ast.Var(slot),
+          use_expr(ctx, args[i], "exit value \{i}"),
+        ),
+      )
+    }
+  }
+  let n_state = ctx.state_types.length()
+  for j = 0; j < n_state; j = j + 1 {
+    let lid = ctx.state_local(j)
+    if ctx.slot_read[lid] {
+      out_stmts.push(
+        @moon_ast.Assign(
+          @moon_ast.Var(local_name(lid)),
+          use_expr(ctx, args[vcount + j], "exit state \{j}"),
+        ),
+      )
+    }
+  }
+}
+
+///|
+/// 分岐先スタックからラベル ID を引く（近い方が優先）。
+fn find_dest(
+  ctx : LowerCtx,
+  dests : Array[BranchDest],
+  label : Int32,
+) -> BranchDest raise LowerError {
+  let mut i = dests.length() - 1
+  while i >= 0 {
+    let dest = dests[i]
+    if dest.label == label {
+      return dest
+    }
+    i = i - 1
+  }
+  raise LowerError(
+    "invalid SSA: label L\{label} is not visible during lowering in \{ctx.fname}",
+  )
+}
+
+///|
+/// 分岐 1 個を「slot コピー + break/continue/return」へ lower する。
+fn emit_branch(
+  ctx : LowerCtx,
+  dests : Array[BranchDest],
+  target : @ssa.BranchTarget,
+  args : Array[@ssa.ValueId],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  match target {
+    @ssa.Function => emit_return(ctx, args, out_stmts)
+    @ssa.Label(label) => {
+      let dest = find_dest(ctx, dests, label.index)
+      match dest.kind {
+        KBlock | KIf => {
+          emit_exit_copies(ctx, dest.value_slots, args, out_stmts)
+          out_stmts.push(@moon_ast.Expr(@moon_ast.Break(dest.moon_label, None)))
+        }
+        KLoop => {
+          emit_exit_copies(ctx, dest.value_slots, args, out_stmts)
+          out_stmts.push(@moon_ast.Expr(@moon_ast.Continue(dest.moon_label)))
+        }
+      }
+    }
+  }
+}
+
+///|
+/// `br_table` を equality 連鎖の if/else へ lower する。
+/// IR の targets は「先頭が default、以降 index 0..n-2」。
+fn emit_br_table(
+  ctx : LowerCtx,
+  dests : Array[BranchDest],
+  index : @ssa.ValueId,
+  targets : Array[@ssa.BranchTarget],
+  args : Array[@ssa.ValueId],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  if targets.length() == 0 {
+    raise LowerError("br_table requires at least one target (in \{ctx.fname})")
+  }
+  if targets.length() == 1 {
+    emit_branch(ctx, dests, targets[0], args, out_stmts)
+    return
+  }
+  // default（targets[0]）から外側へ積む。
+  let default_stmts : Array[@moon_ast.MStmt] = []
+  emit_branch(ctx, dests, targets[0], args, default_stmts)
+  // `if idx != k { <残りの連鎖> } else { targets[k+1] }` を外側から組む。
+  // 等値演算子を持たないため、非等値の else 側を「一致時」の分岐に使う。
+  // idx は i32 として比較するので、負値・範囲外は default に落ちる。
+  let mut current = default_stmts
+  let mut k = targets.length() - 1
+  while k >= 1 {
+    let case_stmts : Array[@moon_ast.MStmt] = []
+    emit_branch(ctx, dests, targets[k], args, case_stmts)
+    let cond : @moon_ast.MExpr = @moon_ast.Bin(
+      @moon_ast.Ne,
+      use_expr(ctx, index, "br_table index"),
+      @moon_ast.Lit(@moon_ast.MI32(k - 1)),
+    )
+    let nested : Array[@moon_ast.MStmt] = []
+    nested.push(@moon_ast.If(cond, current, case_stmts))
+    current = nested
+    k = k - 1
+  }
+  out_stmts.push(current[0])
+}
+
+///|
+/// 領域の終端を lower する（Block / If arm / 関数本体で共通の分岐系）。
+fn lower_exit(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  match region.term {
+    @ssa.Br(label, args) =>
+      emit_branch(ctx, dests, @ssa.Label(label), args, out_stmts)
+    @ssa.BrTable(index, targets, args) =>
+      emit_br_table(ctx, dests, index, targets, args, out_stmts)
+    @ssa.Return(args) => emit_return(ctx, args, out_stmts)
+    @ssa.Unreachable => emit_abort(out_stmts)
+    @ssa.Yield(_) =>
+      raise LowerError(
+        "invalid lower state: yield must be handled by the region kind (in \{ctx.fname})",
+      )
+  }
+}
+
+///|
+/// 領域の値を文脈に応じて実体化する。
+/// - `direct=true`: 領域入口で param を入口引数から束縛する（Block / If / inline Loop）
+/// - `direct=false`: labeled loop の while 先頭で slot から束縛する
+fn bind_params(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  entry_args : Array[@ssa.ValueId],
+  param_slots : Array[String],
+  direct : Bool,
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let vpc = region.value_param_count
+  for i, pv in region.param_values {
+    if !ctx.needed[pv.index] {
+      continue
+    }
+    let expr : @moon_ast.MExpr = if i < vpc && !direct {
+      @moon_ast.Var(param_slots[i])
+    } else if i >= vpc && !direct {
+      // labeled loop の状態 param は現在の状態 slot から読む。
+      @moon_ast.Var(local_name(ctx.state_local(i - vpc)))
+    } else {
+      use_expr(ctx, entry_args[i], "region param \{i}")
+    }
+    let name = ctx.value_name(pv)
+    if ctx.defined[pv.index] {
+      raise LowerError(
+        "invalid SSA: region param v_\{pv.index} is defined more than once in \{ctx.fname}",
+      )
+    }
+    ctx.defined[pv.index] = true
+    out_stmts.push(@moon_ast.Let(name, expr))
+  }
+}
+
+///|
+/// 構造 op の出力（値結果 ++ 状態結果）を構築後に実体化する。
+fn emit_out_reads(
+  ctx : LowerCtx,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let vrc = value_slots.length()
+  for i, slot in value_slots {
+    if slot != "" {
+      emit_let(ctx, out_stmts, outs[i], @moon_ast.Var(slot))
+    }
+  }
+  let n_state = ctx.state_types.length()
+  for j = 0; j < n_state; j = j + 1 {
+    let id = outs[vrc + j]
+    if ctx.needed[id.index] {
+      emit_let(
+        ctx,
+        out_stmts,
+        id,
+        @moon_ast.Var(local_name(ctx.state_local(j))),
+      )
+    }
+  }
+}
+
+///|
+/// 構造 op が後続へ抜けないのに出力値が使われていたら LowerError。
+fn check_completion_outputs(
+  ctx : LowerCtx,
+  completes : Bool,
+  outs : Array[@ssa.ValueId],
+  what : String,
+) -> Unit raise LowerError {
+  if completes {
+    return
+  }
+  for out in outs {
+    if ctx.needed[out.index] {
+      raise LowerError(
+        "invalid SSA: \{what} value v_\{out.index} is used although the region cannot fall through (in \{ctx.fname})",
+      )
+    }
+  }
+}
+
+///|
+/// 値結果 slot 名の決定的な割り当て。
+fn make_value_slots(
+  ctx : LowerCtx,
+  outs : Array[@ssa.ValueId],
+  value_result_count : Int32,
+  pos : Int32,
+) -> Array[String] {
+  let slots : Array[String] = []
+  for i = 0; i < value_result_count; i = i + 1 {
+    if ctx.needed[outs[i].index] {
+      slots.push("rs_" + pos.to_string() + "_" + i.to_string())
+    } else {
+      slots.push("")
+    }
+  }
+  slots
+}
+
+///|
+/// ラベルが実際に分岐ターゲットとして使われているか。
+fn label_is_used(ctx : LowerCtx, label : @ssa.LabelId) -> Bool {
+  match ctx.label_used.get(label.index) {
+    Some(_) => true
+    None => false
+  }
+}
+
+///|
+/// Block op の lower。
+fn lower_block(
+  ctx : LowerCtx,
+  pos : Int32,
+  entry_args : Array[@ssa.ValueId],
+  child : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  let vrc = child.value_result_count
+  let completes = region_completes(child, false)
+  check_completion_outputs(ctx, completes, outs, "block")
+  let value_slots = make_value_slots(ctx, outs, vrc, pos)
+  let binds = result_slot_binds(ctx, child.results, value_slots)
+  if binds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(binds))
+  }
+  let label = match child.label {
+    Some(label) => Some(label)
+    None => None
+  }
+  let labeled = match label {
+    Some(label) => label_is_used(ctx, label)
+    None => false
+  }
+  let moon_label = match label {
+    Some(label) => "b" + label.index.to_string()
+    None => ""
+  }
+  let dests2 = dests.copy()
+  match label {
+    Some(label) =>
+      if labeled {
+        dests2.push({
+          label: label.index,
+          kind: KBlock,
+          value_slots,
+          moon_label,
+        })
+      }
+    None => ()
+  }
+  let body : Array[@moon_ast.MStmt] = []
+  bind_params(ctx, child, entry_args, [], true, body)
+  let body_completes = lower_ops(ctx, child, dests2, body)
+  if body_completes {
+    match child.term {
+      @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, body)
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
+    }
+  }
+  if labeled {
+    out_stmts.push(@moon_ast.LabeledBlock(moon_label, body))
+  } else {
+    for stmt in body {
+      out_stmts.push(stmt)
+    }
+  }
+  if completes {
+    emit_out_reads(ctx, outs, value_slots, out_stmts)
+  }
+  completes
+}
+
+///|
+/// Loop op の lower。labeled なら `lbl~: while true`、未使用なら 1 回実行の
+/// インライン展開（分岐が無いのでループは 1 回で抜ける）。
+fn lower_loop(
+  ctx : LowerCtx,
+  pos : Int32,
+  entry_args : Array[@ssa.ValueId],
+  child : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  let vpc = child.value_param_count
+  let vrc = child.value_result_count
+  let completes = region_completes(child, true)
+  check_completion_outputs(ctx, completes, outs, "loop")
+  let value_slots = make_value_slots(ctx, outs, vrc, pos)
+  let label = match child.label {
+    Some(label) => Some(label)
+    None => None
+  }
+  let labeled = match label {
+    Some(label) => label_is_used(ctx, label)
+    None => false
+  }
+  let body : Array[@moon_ast.MStmt] = []
+  if labeled {
+    let label_id = match label {
+      Some(label) => label.index
+      None => -1
+    }
+    let moon_label = "l" + label_id.to_string()
+    // loop 値 param slot（continue で運搬）。
+    let param_slots : Array[String] = []
+    let lp_binds : Array[@moon_ast.MBind] = []
+    for i = 0; i < vpc; i = i + 1 {
+      if ctx.needed[child.param_values[i].index] {
+        let slot = "lp_" + label_id.to_string() + "_" + i.to_string()
+        param_slots.push(slot)
+        let ty = child.params[i]
+        lp_binds.push({
+          name: slot,
+          ty: lower_type(ctx.fname, "loop param \{i}", ty),
+          expr: use_expr(ctx, entry_args[i], "loop entry argument"),
+        })
+      } else {
+        param_slots.push("")
+      }
+    }
+    if lp_binds.length() > 0 {
+      out_stmts.push(@moon_ast.LetMut(lp_binds))
+    }
+    let rbinds = result_slot_binds(ctx, child.results, value_slots)
+    if rbinds.length() > 0 {
+      out_stmts.push(@moon_ast.LetMut(rbinds))
+    }
+    let dests2 = dests.copy()
+    dests2.push({
+      label: label_id,
+      kind: KLoop,
+      value_slots: param_slots,
+      moon_label,
+    })
+    bind_params(ctx, child, entry_args, param_slots, false, body)
+    let body_completes = lower_ops(ctx, child, dests2, body)
+    if body_completes {
+      match child.term {
+        @ssa.Yield(args) => {
+          emit_exit_copies(ctx, value_slots, args, body)
+          body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
+        }
+        @ssa.Br(_, _)
+        | @ssa.BrTable(_, _, _)
+        | @ssa.Return(_)
+        | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
+      }
+    }
+    out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
+  } else {
+    // 1 回だけ実行するインライン展開。param は入口引数から直接束縛する。
+    let rbinds = result_slot_binds(ctx, child.results, value_slots)
+    if rbinds.length() > 0 {
+      out_stmts.push(@moon_ast.LetMut(rbinds))
+    }
+    bind_params(ctx, child, entry_args, [], true, body)
+    let body_completes = lower_ops(ctx, child, dests, body)
+    if body_completes {
+      match child.term {
+        @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, body)
+        @ssa.Br(_, _)
+        | @ssa.BrTable(_, _, _)
+        | @ssa.Return(_)
+        | @ssa.Unreachable => lower_exit(ctx, child, dests, body)
+      }
+    }
+    for stmt in body {
+      out_stmts.push(stmt)
+    }
+  }
+  if completes {
+    emit_out_reads(ctx, outs, value_slots, out_stmts)
+  }
+  completes
+}
+
+///|
+/// If op の lower。then/else は同一ラベルを共有する（Wasm の if は 1 ラベル）。
+/// 分岐が if ラベルを使う場合だけ外側に `i<label>~: { ... }` を付ける。
+fn lower_if(
+  ctx : LowerCtx,
+  pos : Int32,
+  cond : @ssa.ValueId,
+  entry_args : Array[@ssa.ValueId],
+  then_region : @ssa.Region,
+  else_region : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  let vrc = then_region.value_result_count
+  let then_completes = region_completes(then_region, false)
+  let else_completes = region_completes(else_region, false)
+  let completes = then_completes || else_completes
+  check_completion_outputs(ctx, completes, outs, "if")
+  let value_slots = make_value_slots(ctx, outs, vrc, pos)
+  let rbinds = result_slot_binds(ctx, then_region.results, value_slots)
+  if rbinds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(rbinds))
+  }
+  let then_used = match then_region.label {
+    Some(label) => label_is_used(ctx, label)
+    None => false
+  }
+  let else_used = match else_region.label {
+    Some(label) => label_is_used(ctx, label)
+    None => false
+  }
+  let wrapper_used = then_used || else_used
+  let wrapper_label : String = if then_used {
+    match then_region.label {
+      Some(label) => "i" + label.index.to_string()
+      None => ""
+    }
+  } else {
+    match else_region.label {
+      Some(label) => "i" + label.index.to_string()
+      None => ""
+    }
+  }
+  let dests2 = dests.copy()
+  if then_used {
+    match then_region.label {
+      Some(label) =>
+        dests2.push({
+          label: label.index,
+          kind: KIf,
+          value_slots,
+          moon_label: wrapper_label,
+        })
+      None => ()
+    }
+  }
+  if else_used {
+    let duplicate = match (then_region.label, else_region.label) {
+      (Some(a), Some(b)) => a.index == b.index
+      _ => false
+    }
+    if !duplicate {
+      match else_region.label {
+        Some(label) =>
+          dests2.push({
+            label: label.index,
+            kind: KIf,
+            value_slots,
+            moon_label: wrapper_label,
+          })
+        None => ()
+      }
+    }
+  }
+  let then_stmts : Array[@moon_ast.MStmt] = []
+  bind_params(ctx, then_region, entry_args, [], true, then_stmts)
+  if lower_ops(ctx, then_region, dests2, then_stmts) {
+    match then_region.term {
+      @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, then_stmts)
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Unreachable => lower_exit(ctx, then_region, dests2, then_stmts)
+    }
+  }
+  let else_stmts : Array[@moon_ast.MStmt] = []
+  bind_params(ctx, else_region, entry_args, [], true, else_stmts)
+  if lower_ops(ctx, else_region, dests2, else_stmts) {
+    match else_region.term {
+      @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, else_stmts)
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Unreachable => lower_exit(ctx, else_region, dests2, else_stmts)
+    }
+  }
+  let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
+    @moon_ast.Ne,
+    use_expr(ctx, cond, "if cond"),
+    @moon_ast.Lit(@moon_ast.MI32(0)),
+  )
+  let if_stmt : @moon_ast.MStmt = @moon_ast.If(
+    cond_expr, then_stmts, else_stmts,
+  )
+  if wrapper_used {
+    out_stmts.push(@moon_ast.LabeledBlock(wrapper_label, [if_stmt]))
+  } else {
+    out_stmts.push(if_stmt)
+  }
+  if completes {
+    emit_out_reads(ctx, outs, value_slots, out_stmts)
+  }
+  completes
+}
+
+///|
+/// 1 演算を lower する。戻り値は「後続へ抜けるか」。
+fn lower_op(
+  ctx : LowerCtx,
+  op : @ssa.Op,
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  match op.kind {
+    @ssa.Const(lit, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = if op.pos < 0 {
+          // 合成ゼロ初期化（可変 local は slot に吸収済み、不変 local は定数）。
+          if ctx.init_local[out.index] >= 0 {
+            @moon_ast.Var(local_name(ctx.init_local[out.index]))
+          } else {
+            @moon_ast.Lit(lower_const(ctx.fname, lit))
+          }
+        } else {
+          @moon_ast.Lit(lower_const(ctx.fname, lit))
+        }
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.Bin(binop, lhs, rhs, out) => {
+      let keep = bin_is_div(binop) || ctx.needed[out.index]
+      if keep {
+        let expr = lower_bin_expr(
+          binop,
+          use_expr(ctx, lhs, "bin lhs"),
+          use_expr(ctx, rhs, "bin rhs"),
+        )
+        if ctx.needed[out.index] {
+          emit_let(ctx, out_stmts, out, expr)
+        } else {
+          // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
+          out_stmts.push(@moon_ast.Let("_", expr))
+        }
+      }
+      true
+    }
+    @ssa.LocalGet(idx, out) => {
+      // valid IR では out は現在の状態値の別名で、既に名前がある場合は
+      // 何も出さない。合成 init 値（slot 吸収）のときだけ slot から読む。
+      if ctx.needed[out.index] && !ctx.defined[out.index] {
+        emit_let(ctx, out_stmts, out, @moon_ast.Var(local_name(idx)))
+      }
+      true
+    }
+    @ssa.LocalSet(idx, value) => {
+      if ctx.slot_read[idx] {
+        out_stmts.push(
+          @moon_ast.Assign(
+            @moon_ast.Var(local_name(idx)),
+            use_expr(ctx, value, "local.set value"),
+          ),
+        )
+      }
+      true
+    }
+    @ssa.LocalTee(idx, value, out) => {
+      if ctx.slot_read[idx] {
+        out_stmts.push(
+          @moon_ast.Assign(
+            @moon_ast.Var(local_name(idx)),
+            use_expr(ctx, value, "local.tee value"),
+          ),
+        )
+      }
+      if ctx.needed[out.index] && !ctx.defined[out.index] {
+        emit_let(ctx, out_stmts, out, use_expr(ctx, value, "local.tee result"))
+      }
+      true
+    }
+    @ssa.Select(cond, then_v, else_v, out) =>
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.If(
+          @moon_ast.Bin(
+            @moon_ast.Ne,
+            use_expr(ctx, cond, "select condition"),
+            @moon_ast.Lit(@moon_ast.MI32(0)),
+          ),
+          use_expr(ctx, then_v, "select then value"),
+          use_expr(ctx, else_v, "select else value"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+        true
+      } else {
+        true
+      }
+    @ssa.Drop(_) => true
+    @ssa.BrIf(cond, target, args) => {
+      let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
+        @moon_ast.Ne,
+        use_expr(ctx, cond, "br_if cond"),
+        @moon_ast.Lit(@moon_ast.MI32(0)),
+      )
+      let branch_stmts : Array[@moon_ast.MStmt] = []
+      emit_branch(ctx, dests, target, args, branch_stmts)
+      out_stmts.push(@moon_ast.If(cond_expr, branch_stmts, []))
+      true
+    }
+    @ssa.Block(entry_args, child, outs) =>
+      lower_block(ctx, op.pos, entry_args, child, outs, dests, out_stmts)
+    @ssa.Loop(entry_args, child, outs) =>
+      lower_loop(ctx, op.pos, entry_args, child, outs, dests, out_stmts)
+    @ssa.If(cond, entry_args, then_region, else_region, outs) =>
+      lower_if(
+        ctx,
+        op.pos,
+        cond,
+        entry_args,
+        then_region,
+        else_region,
+        outs,
+        dests,
+        out_stmts,
+      )
+  }
+}
+
+///|
+/// 領域の op 列を lower する。途中で後続へ抜けない構造 op があれば false。
+fn lower_ops(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  for op in region.ops {
+    if !lower_op(ctx, op, dests, out_stmts) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// 文が MoonBit の型検査上「確実に後続へ落ちない」か（末尾 abort の重複回避）。
+fn stmt_diverges(stmt : @moon_ast.MStmt) -> Bool {
+  match stmt {
+    @moon_ast.Return(_) => true
+    @moon_ast.Expr(@moon_ast.Abort(_)) => true
+    @moon_ast.Expr(@moon_ast.Break(_, _)) => true
+    @moon_ast.Expr(@moon_ast.Continue(_)) => true
+    _ => false
+  }
+}
+
+///|
+/// 関数本体領域を lower する。戻り値は「本体が正常終端まで到達したか」。
+fn lower_body_region(
+  ctx : LowerCtx,
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  if !lower_ops(ctx, ctx.f.body, [], out_stmts) {
+    return false
+  }
+  match ctx.f.body.term {
+    @ssa.Yield(args) | @ssa.Return(args) => {
+      emit_return(ctx, args, out_stmts)
+      true
+    }
+    @ssa.Unreachable => {
+      emit_abort(out_stmts)
+      true
+    }
+    @ssa.Br(label, args) => {
+      emit_branch(ctx, [], @ssa.Label(label), args, out_stmts)
+      true
+    }
+    @ssa.BrTable(index, targets, args) => {
+      emit_br_table(ctx, [], index, targets, args, out_stmts)
+      true
+    }
+  }
+}
+
+///|
+/// SSI Func → 型付き MoonBit AST。
+///
+/// # Phase 3 の範囲
+/// - 対応型: `i32` / `i64`（関数 params/results、mutable local、領域 params/results、
+///   分岐引数）。それ以外は LowerError。
+/// - 対応命令: `const` / `add` / `mul` / `div_s` / `div_u` / `local.get/set/tee` /
+///   `select` / `drop` / `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
+///   `return` / `yield` / `unreachable`。
+/// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の
+///   多値 block/loop/if を運搬できる。
+///
+/// # 状態と分岐
+/// - 状態（mutable local）は `let mut l_<idx>` へ lower し、構造 op の入口/出口・
+///   分岐で slot へコピーする。slot は実際に読まれる場合だけ宣言する。
+/// - 分岐は「全ソースを不変な SSA 値名で読む → 互いに異なる slot へ書く」ため、
+///   順序コピーで並列コピーと同じ意味になる（§4.4）。
+/// - 未対応・不正形状は必ず `LowerError`。内部 panic や誤変換をしない。
+pub fn lower_func(
+  name : String,
+  doc : Array[String],
+  f : @ssa.Func,
+) -> @moon_ast.MFunc raise LowerError {
+  let ctx = make_ctx(name, f)
+  validate_func(ctx)
+  scan_labels_func(ctx)
+  analyze(ctx)
+  let params : Array[(String, @moon_ast.MType)] = []
+  for i, ty in f.params {
+    params.push(
+      (
+        value_name({ index: i, }, ctx.p_count),
+        lower_type(name, "param \{i}", ty),
+      ),
+    )
+  }
+  let result : @moon_ast.MType = match f.results.length() {
+    0 => @moon_ast.Unit
+    1 => lower_type(name, "result", f.results[0])
+    _ => {
+      let items : Array[@moon_ast.MType] = []
+      for i, ty in f.results {
+        items.push(lower_type(name, "result \{i}", ty))
+      }
+      @moon_ast.Tuple(items)
+    }
+  }
+  // 関数引数は最初から名前が使える。
+  for i = 0; i < ctx.p_count; i = i + 1 {
+    ctx.defined[i] = true
+  }
+  // 状態 slot の宣言（実際に読まれるものだけ）。
+  let mut_binds : Array[@moon_ast.MBind] = []
+  for idx in f.mutable_locals {
+    if ctx.slot_read[idx] {
+      let ty = local_type_at(f, ctx.p_count, idx)
+      let expr : @moon_ast.MExpr = if idx < ctx.p_count {
+        @moon_ast.Var(value_name({ index: idx, }, ctx.p_count))
+      } else {
+        @moon_ast.Lit(zero_lit(name, "mutable local l_\{idx}", ty))
+      }
+      mut_binds.push({
+        name: local_name(idx),
+        ty: lower_type(name, "mutable local l_\{idx}", ty),
+        expr,
+      })
+    }
+  }
+  let body : Array[@moon_ast.MStmt] = []
+  if mut_binds.length() > 0 {
+    body.push(@moon_ast.LetMut(mut_binds))
+  }
+  let completes = lower_body_region(ctx, body)
+  if !completes {
+    // 関数本体が正常終端に到達しない場合でも MoonBit の戻り型検査を通すため、
+    // 到達不能な abort を末尾に置く（実行時には到達しない）。直前に return /
+    // abort / break / continue がある場合は重ねない。
+    let last_diverges = body.length() > 0 &&
+      stmt_diverges(body[body.length() - 1])
+    if !last_diverges {
+      emit_abort(body)
+    }
+  }
+  { doc, name, params, result, body, }
+}

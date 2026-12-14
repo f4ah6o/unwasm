@@ -319,39 +319,46 @@ test "lower: mutable parameter is initialized from the function argument" {
 }
 
 ///|
-test "lower: rejects multi-value results" {
+test "lower: multi-value function results become a tuple return" {
+  // Phase 3 の AST/printer は多値関数結果をタプルで表現できる（root の適格性は
+  // codegen の戻り型パーサ制約のため当面 multi-value-result でフォールバック）。
   let f = test_func(
     [],
     [@ssa.I32, @ssa.I64],
     [@ssa.I32, @ssa.I64],
-    [],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(1), test_v(0))),
+      test_op(1, @ssa.Const(@ssa.I64(2L), test_v(1))),
+    ],
     @ssa.Return([test_v(0), test_v(1)]),
   )
-  let msg = lower_error(f)
-  assert_true(msg.contains("multi-value results [i32, i64]"))
-  assert_true(msg.contains("f_0"))
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> (Int, Int64) {\n  let v_0 = 1\n  let v_1 = 2L\n  return (v_0, v_1)\n}\n",
+  )
 }
 
 ///|
 test "lower: rejects f32/f64 constants with type and value" {
   // 注: f32/f64 のパラメータ・結果は lower_type が先に拒否するため、
   // 定数 lower 自体の拒否メッセージは i32 署名の手組み IR で検査する。
+  // 定数の value 表型を f32/f64 にしておき、Const の lower で拒否させる。
   let f32_const = test_func(
     [],
-    [@ssa.I32],
-    [@ssa.I32],
+    [],
+    [@ssa.F32],
     [test_op(0, @ssa.Const(@ssa.F32Bits(1065353216), test_v(0)))],
-    @ssa.Return([test_v(0)]),
+    @ssa.Unreachable,
   )
   let msg32 = lower_error(f32_const)
   assert_true(msg32.contains("f32 constants"))
   assert_true(msg32.contains("F32Bits(1065353216)"))
   let f64_const = test_func(
     [],
-    [@ssa.I32],
-    [@ssa.I32],
+    [],
+    [@ssa.F64],
     [test_op(0, @ssa.Const(@ssa.F64Bits(0L), test_v(0)))],
-    @ssa.Return([test_v(0)]),
+    @ssa.Unreachable,
   )
   let msg64 = lower_error(f64_const)
   assert_true(msg64.contains("f64 constants"))
@@ -395,11 +402,11 @@ test "lower: yield is the function-body normal exit (fixtures A02/A03)" {
 }
 
 ///|
-test "lower: rejects br/br_table terminators with shapes" {
+test "lower: rejects invisible branch targets" {
   let br_f = test_func([], [], [], [], @ssa.Br({ index: 0, }, []))
   let br_msg = lower_error(br_f)
-  assert_true(br_msg.contains("br terminator"))
-  assert_true(br_msg.contains("L0"))
+  assert_true(br_msg.contains("br: label L0 is not visible"))
+  assert_true(br_msg.contains("f_0"))
   let br_table_f = test_func(
     [],
     [],
@@ -408,8 +415,7 @@ test "lower: rejects br/br_table terminators with shapes" {
     @ssa.BrTable(test_v(0), [@ssa.Label({ index: 0, })], []),
   )
   let br_table_msg = lower_error(br_table_f)
-  assert_true(br_table_msg.contains("br_table terminator"))
-  assert_true(br_table_msg.contains("v_0"))
+  assert_true(br_table_msg.contains("br_table: label L0 is not visible"))
 }
 
 ///|
@@ -464,8 +470,8 @@ test "lower: rejects non-bare or mismatched function body region" {
 test "lower: rejects return arity mismatch" {
   let f = test_func([], [@ssa.I32], [@ssa.I32, @ssa.I32], [], @ssa.Return([]))
   let msg = lower_error(f)
-  assert_true(msg.contains("return arity 0"))
-  assert_true(msg.contains("results=[i32]"))
+  assert_true(msg.contains("return: 0 argument(s), expected 1"))
+  assert_true(msg.contains("f_0"))
 }
 
 ///|
@@ -515,71 +521,6 @@ test "lower: rejects param/value-table type mismatch" {
   let msg = lower_error(f)
   assert_true(msg.contains("param 0 type i64"))
   assert_true(msg.contains("signature type i32"))
-}
-
-///|
-/// テスト補助: 空の領域（構造 op の LowerError 検査用）。
-fn test_empty_region(results : Array[@ssa.SType]) -> @ssa.Region {
-  {
-    label: Some({ index: 0, }),
-    params: empty_types(),
-    param_values: empty_values(),
-    results,
-    value_param_count: 0,
-    value_result_count: results.length(),
-    ops: [],
-    term: @ssa.Yield([]),
-  }
-}
-
-///|
-test "lower: rejects phase 2b structural ops with the op name" {
-  // Drop は Phase 2a で lower するため、Block/Loop/If/BrIf が LowerError の対象。
-  let block = test_func(
-    [],
-    [],
-    [],
-    [test_op(0, @ssa.Block([], test_empty_region(empty_types()), []))],
-    @ssa.Unreachable,
-  )
-  let block_msg = lower_error(block)
-  assert_true(block_msg.contains("phase 2b does not lower structural ops"))
-  assert_true(block_msg.contains("OpKind::Block"))
-  let loop_f = test_func(
-    [],
-    [],
-    [],
-    [test_op(0, @ssa.Loop([], test_empty_region(empty_types()), []))],
-    @ssa.Unreachable,
-  )
-  assert_true(lower_error(loop_f).contains("OpKind::Loop"))
-  let if_f = test_func(
-    [],
-    [],
-    [@ssa.I32],
-    [
-      test_op(
-        0,
-        @ssa.If(
-          test_v(0),
-          [],
-          test_empty_region(empty_types()),
-          test_empty_region(empty_types()),
-          [],
-        ),
-      ),
-    ],
-    @ssa.Unreachable,
-  )
-  assert_true(lower_error(if_f).contains("OpKind::If"))
-  let br_if = test_func(
-    [],
-    [],
-    [@ssa.I32],
-    [test_op(1, @ssa.BrIf(test_v(0), @ssa.Label({ index: 0, }), []))],
-    @ssa.Unreachable,
-  )
-  assert_true(lower_error(br_if).contains("OpKind::BrIf"))
 }
 
 ///|
@@ -713,7 +654,7 @@ test "lower: trapping division is kept even when its result is unused" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = @rt.i32_div_s(p_0, p_1)\n  let v_3 = 7\n  return v_3\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let _ = @rt.i32_div_s(p_0, p_1)\n  let v_3 = 7\n  return v_3\n}\n",
   )
 }
 
@@ -750,7 +691,7 @@ test "lower: drop emits no code and lets pure definitions be DCE'd" {
   )
   assert_eq(
     lower_printed(effectful),
-    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 8\n  let v_1 = 2\n  let v_2 = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 11\n  return v_3\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 8\n  let v_1 = 2\n  let _ = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 11\n  return v_3\n}\n",
   )
 }
 
@@ -956,9 +897,945 @@ test "lower: local.get of a value just stored does not redefine it" {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: 構造化制御（block / loop / if / br / br_if / br_table / 多値 / 状態 join）
+// ---------------------------------------------------------------------------
+
+///|
+fn phase3_block_self_br() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.const_i32(7)
+  b.br(0)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_block_yield() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.const_i32(7)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_if_result() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.if_([], [@ssa.I32])
+  b.const_i32(10)
+  b.else_()
+  b.const_i32(20)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_if_label_break() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.if_([], [@ssa.I32])
+  b.const_i32(5)
+  b.br(0)
+  b.else_()
+  b.const_i32(7)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_if_no_else() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32], [])
+  b.const_i32(10)
+  b.const_i32(1)
+  b.if_([@ssa.I32], [@ssa.I32])
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// loop params（運搬）と continue の正常系。n を 2 で割りながら acc に加算する。
+/// 例: n=10 で 10+5+2+1 = 18。
+fn phase3_loop_sum() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new_with_mutable_locals([@ssa.I32], [@ssa.I32], [], [0])
+  b.const_i32(0)
+  b.loop_([@ssa.I32], [@ssa.I32])
+  b.local_get(0)
+  b.bin(@ssa.I32Add)
+  b.local_get(0)
+  b.const_i32(2)
+  b.bin_div(@ssa.I32DivU)
+  b.local_set(0)
+  b.local_get(0)
+  b.br_if(0)
+  b.end_loop()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_loop_yield() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32], [])
+  b.const_i32(3)
+  b.loop_([@ssa.I32], [@ssa.I32])
+  b.end_loop()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// br_table の分岐ディスパッチ。index 0 は外側 block、それ以外は内側 block。
+/// 内側を経由した場合だけ +100 されるので、経路の違いが値に出る。
+fn phase3_br_table_blocks() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.block([], [@ssa.I32])
+  b.const_i32(11)
+  b.local_get(0)
+  b.br_table([0, 1])
+  b.end_block()
+  b.const_i32(100)
+  b.bin(@ssa.I32Add)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_br_table_function() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.const_i32(5)
+  b.block([], [@ssa.I32])
+  b.local_get(0)
+  b.local_get(0)
+  b.br_table([1])
+  b.end_block()
+  b.finish()
+}
+
+///|
+fn phase3_nested_blocks() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.block([], [@ssa.I32])
+  b.const_i32(1)
+  b.br(1)
+  b.end_block()
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_state_join() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new_with_mutable_locals(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [1],
+  )
+  b.local_get(0)
+  b.if_([], [])
+  b.const_i32(5)
+  b.local_set(1)
+  b.else_()
+  b.end_if()
+  b.local_get(1)
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// 可変 local の状態 join + loop 運搬。n を 2 で割りながら acc に加算する。
+fn phase3_state_loop() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new_with_mutable_locals(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32],
+    [0, 1],
+  )
+  b.const_i32(0)
+  b.local_set(1)
+  b.loop_([], [])
+  b.local_get(1)
+  b.local_get(0)
+  b.bin(@ssa.I32Add)
+  b.local_set(1)
+  b.local_get(0)
+  b.const_i32(2)
+  b.bin_div(@ssa.I32DivU)
+  b.local_tee(0)
+  b.br_if(0)
+  b.end_loop()
+  b.local_get(1)
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// if の両枝に trap し得る除算を置く（未選択枝が実行されないことの自己検証用）。
+fn phase3_if_div() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32, @ssa.I32, @ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.if_([], [@ssa.I32])
+  b.local_get(1)
+  b.local_get(2)
+  b.bin_div(@ssa.I32DivS)
+  b.else_()
+  b.const_i32(7)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_multi_block() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32, @ssa.I64], [])
+  b.block([], [@ssa.I32, @ssa.I64])
+  b.const_i32(1)
+  b.const_i64(2L)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_multi_if() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32, @ssa.I64], [])
+  b.local_get(0)
+  b.if_([], [@ssa.I32, @ssa.I64])
+  b.const_i32(1)
+  b.const_i64(2L)
+  b.else_()
+  b.const_i32(3)
+  b.const_i64(4L)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_early_return() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.const_i32(0)
+  b.br_if(0)
+  b.const_i32(42)
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_unreachable_block() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32], [])
+  b.block([], [])
+  b.unreachable_()
+  b.end_block()
+  b.finish()
+}
+
+///|
+fn phase3_block_params() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32, @ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.block([@ssa.I32, @ssa.I32], [@ssa.I32])
+  b.bin(@ssa.I32Add)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+fn phase3_cond_break_block() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.const_i32(5)
+  b.local_get(0)
+  b.br_if(0)
+  b.const_i32(9)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+test "lower phase 3: block_self_br" {
+  assert_eq(
+    lower_printed(phase3_block_self_br()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let v_1 = 7\n    rs_0_0 = v_1\n    break b0~\n  }\n  let v_2 = rs_0_0\n  return v_2\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: block_yield" {
+  assert_eq(
+    lower_printed(phase3_block_yield()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut rs_0_0 : Int = 0\n  let v_0 = 7\n  rs_0_0 = v_0\n  let v_1 = rs_0_0\n  return v_1\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: if_result" {
+  assert_eq(
+    lower_printed(phase3_if_result()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_1_0 : Int = 0\n  if p_0 != 0 {\n    let v_1 = 10\n    rs_1_0 = v_1\n  } else {\n    let v_2 = 20\n    rs_1_0 = v_2\n  }\n  let v_3 = rs_1_0\n  return v_3\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: if_label_break" {
+  assert_eq(
+    lower_printed(phase3_if_label_break()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_1_0 : Int = 0\n  i0~: {\n    if p_0 != 0 {\n      let v_1 = 5\n      rs_1_0 = v_1\n      break i0~\n    } else {\n      let v_2 = 7\n      rs_1_0 = v_2\n    }\n  }\n  let v_3 = rs_1_0\n  return v_3\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: if_no_else" {
+  assert_eq(
+    lower_printed(phase3_if_no_else()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 10\n  let v_1 = 1\n  let mut rs_2_0 : Int = 0\n  if v_1 != 0 {\n    let v_2 = v_0\n    rs_2_0 = v_2\n  } else {\n    let v_3 = v_0\n    rs_2_0 = v_3\n  }\n  let v_4 = rs_2_0\n  return v_4\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: loop_yield" {
+  assert_eq(
+    lower_printed(phase3_loop_yield()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 3\n  let mut rs_1_0 : Int = 0\n  let v_1 = v_0\n  rs_1_0 = v_1\n  let v_2 = rs_1_0\n  return v_2\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: br_table_function" {
+  assert_eq(
+    lower_printed(phase3_br_table_function()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  return p_0\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: nested_blocks" {
+  assert_eq(
+    lower_printed(phase3_nested_blocks()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let v_0 = 1\n    rs_0_0 = v_0\n    break b0~\n  }\n  let v_2 = rs_0_0\n  return v_2\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: state_join" {
+  assert_eq(
+    lower_printed(phase3_state_join()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  let v_1 = l_1\n  if p_0 != 0 {\n    let v_3 = 5\n    l_1 = v_3\n    l_1 = v_3\n  } else {\n    let v_4 = v_1\n    l_1 = v_4\n  }\n  let v_5 = l_1\n  return v_5\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: multi_block" {
+  assert_eq(
+    lower_printed(phase3_multi_block()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> (Int, Int64) {\n  let mut rs_0_0 : Int = 0\n  let mut rs_0_1 : Int64 = 0L\n  let v_0 = 1\n  let v_1 = 2L\n  rs_0_0 = v_0\n  rs_0_1 = v_1\n  let v_2 = rs_0_0\n  let v_3 = rs_0_1\n  return (v_2, v_3)\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: multi_if" {
+  assert_eq(
+    lower_printed(phase3_multi_if()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> (Int, Int64) {\n  let mut rs_1_0 : Int = 0\n  let mut rs_1_1 : Int64 = 0L\n  if p_0 != 0 {\n    let v_1 = 1\n    let v_2 = 2L\n    rs_1_0 = v_1\n    rs_1_1 = v_2\n  } else {\n    let v_3 = 3\n    let v_4 = 4L\n    rs_1_0 = v_3\n    rs_1_1 = v_4\n  }\n  let v_5 = rs_1_0\n  let v_6 = rs_1_1\n  return (v_5, v_6)\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: early_return" {
+  assert_eq(
+    lower_printed(phase3_early_return()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = 0\n  if v_1 != 0 {\n    return p_0\n  } else {\n  }\n  let v_2 = 42\n  return v_2\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: unreachable_block" {
+  assert_eq(
+    lower_printed(phase3_unreachable_block()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  abort(\"wasm trap: unreachable\")\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: block_params" {
+  assert_eq(
+    lower_printed(phase3_block_params()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let mut rs_2_0 : Int = 0\n  let v_2 = p_0\n  let v_3 = p_1\n  let v_4 = v_2 + v_3\n  rs_2_0 = v_4\n  let v_5 = rs_2_0\n  return v_5\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: cond_break_block" {
+  assert_eq(
+    lower_printed(phase3_cond_break_block()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let v_1 = 5\n    if p_0 != 0 {\n      rs_0_0 = v_1\n      break b0~\n    } else {\n    }\n    let v_2 = 9\n    rs_0_0 = v_2\n  }\n  let v_3 = rs_0_0\n  return v_3\n}\n",
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: 負例（Verifier が本来拒否する形状を lower も LowerError にする）
+// ---------------------------------------------------------------------------
+
+///|
+/// テスト補助: 手組みの構造化領域。
+fn phase3_region(
+  label : Int32?,
+  params : Array[@ssa.SType],
+  param_values : Array[@ssa.ValueId],
+  results : Array[@ssa.SType],
+  value_param_count : Int32,
+  value_result_count : Int32,
+  ops : Array[@ssa.Op],
+  term : @ssa.Terminator,
+) -> @ssa.Region {
+  {
+    label: match label {
+      Some(i) => Some({ index: i, })
+      None => None
+    },
+    params,
+    param_values,
+    results,
+    value_param_count,
+    value_result_count,
+    ops,
+    term,
+  }
+}
+
+///|
+test "lower phase 3 rejects: block entry arity mismatch" {
+  let child = phase3_region(
+    Some(0),
+    [@ssa.I32],
+    [test_v(0)],
+    [],
+    1,
+    0,
+    [],
+    @ssa.Yield([]),
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Block([], child, []))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("block entry: 0 argument(s), expected 1"))
+}
+
+///|
+test "lower phase 3 rejects: block output arity mismatch" {
+  let child = phase3_region(Some(0), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Block([], child, [test_v(0)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("block: 1 output(s), expected 0"))
+}
+
+///|
+test "lower phase 3 rejects: if arm results mismatch" {
+  let then_r = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.I32],
+    0,
+    1,
+    [],
+    @ssa.Yield([test_v(1)]),
+  )
+  let else_r = phase3_region(
+    Some(1),
+    [],
+    [],
+    [@ssa.I64],
+    0,
+    1,
+    [],
+    @ssa.Yield([test_v(2)]),
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [test_op(0, @ssa.If(test_v(0), [], then_r, else_r, []))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("if arm results [i32] != [i64]"))
+}
+
+///|
+test "lower phase 3 rejects: if arm params mismatch" {
+  let then_r = phase3_region(
+    Some(0),
+    [@ssa.I32],
+    [test_v(0)],
+    [],
+    1,
+    0,
+    [],
+    @ssa.Yield([]),
+  )
+  let else_r = phase3_region(Some(1), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.If(test_v(1), [], then_r, else_r, []))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("if arm params [i32] != []"))
+}
+
+///|
+test "lower phase 3 rejects: nested yield arity mismatch" {
+  let child = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.I32],
+    0,
+    1,
+    [],
+    @ssa.Yield([]),
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.Block([], child, [test_v(1)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("yield: 0 argument(s), expected 1"))
+}
+
+///|
+test "lower phase 3 rejects: br argument arity mismatch" {
+  let inner = phase3_region(
+    Some(1),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [],
+    @ssa.Br({ index: 0, }, []),
+  )
+  let outer = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.I32],
+    0,
+    1,
+    [test_op(1, @ssa.Block([], inner, []))],
+    @ssa.Unreachable,
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Block([], outer, [test_v(0)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("br: 0 argument(s), expected 1"))
+}
+
+///|
+test "lower phase 3 rejects: br argument type mismatch" {
+  let inner = phase3_region(
+    Some(1),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [],
+    @ssa.Br({ index: 0, }, [test_v(0)]),
+  )
+  let outer = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.I32],
+    0,
+    1,
+    [test_op(1, @ssa.Block([], inner, []))],
+    @ssa.Unreachable,
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I64, @ssa.I32],
+    [test_op(0, @ssa.Block([], outer, [test_v(1)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(
+    lower_error(f).contains("br argument v_0 has type i64, expected i32"),
+  )
+}
+
+///|
+test "lower phase 3 rejects: br_table target type mismatch" {
+  let inner = phase3_region(
+    Some(1),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [],
+    @ssa.BrTable(test_v(0), [@ssa.Label({ index: 0, }), @ssa.Function], [
+      test_v(1),
+    ]),
+  )
+  let outer = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.I32],
+    0,
+    1,
+    [test_op(1, @ssa.Block([], inner, []))],
+    @ssa.Unreachable,
+  )
+  let f = test_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.Block([], outer, [test_v(1)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("br_table target types"))
+}
+
+///|
+test "lower phase 3 rejects: br_if condition must be i32" {
+  let inner = phase3_region(
+    Some(1),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [test_op(1, @ssa.BrIf(test_v(0), @ssa.Label({ index: 0, }), []))],
+    @ssa.Unreachable,
+  )
+  let outer = phase3_region(
+    Some(0),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [test_op(1, @ssa.Block([], inner, []))],
+    @ssa.Unreachable,
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.I64],
+    [test_op(0, @ssa.Block([], outer, []))],
+    @ssa.Unreachable,
+  )
+  assert_true(
+    lower_error(f).contains("br_if cond v_0 has type i64, expected i32"),
+  )
+}
+
+///|
+test "lower phase 3 rejects: nested return arity mismatch" {
+  let child = phase3_region(
+    Some(0),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [],
+    @ssa.Return([test_v(0)]),
+  )
+  let f = test_func(
+    [],
+    [@ssa.I32, @ssa.I64],
+    [@ssa.I32],
+    [test_op(0, @ssa.Block([], child, []))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("return: 1 argument(s), expected 2"))
+}
+
+///|
+test "lower phase 3 rejects: state arity mismatch in a region" {
+  let child = phase3_region(Some(0), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func_full(
+    [],
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [
+      test_op(-1, @ssa.Const(@ssa.I32(0), test_v(0))),
+      test_op(0, @ssa.Block([], child, [])),
+    ],
+    @ssa.Unreachable,
+    [0],
+    [(0, test_v(0))],
+  )
+  assert_true(
+    lower_error(f).contains(
+      "region params arity 0 != value_param_count 0 + mutable_locals 1",
+    ),
+  )
+}
+
+///|
+test "lower phase 3 rejects: duplicate label" {
+  let child0 = phase3_region(Some(0), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let child1 = phase3_region(Some(0), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [],
+    [],
+    [],
+    [
+      test_op(0, @ssa.Block([], child0, [])),
+      test_op(1, @ssa.Block([], child1, [])),
+    ],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("duplicate label L0"))
+}
+
+///|
+test "lower phase 3 rejects: duplicate structural op pos" {
+  let child0 = phase3_region(Some(0), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let child1 = phase3_region(Some(1), [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [],
+    [],
+    [],
+    [
+      test_op(0, @ssa.Block([], child0, [])),
+      test_op(0, @ssa.Block([], child1, [])),
+    ],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("duplicate structural op pos 0"))
+}
+
+///|
+test "lower phase 3 rejects: unsupported region result type" {
+  let child = phase3_region(
+    Some(0),
+    [],
+    [],
+    [@ssa.F32],
+    0,
+    1,
+    [],
+    @ssa.Yield([test_v(0)]),
+  )
+  let f = test_func(
+    [],
+    [],
+    [@ssa.F32, @ssa.F32],
+    [test_op(0, @ssa.Block([], child, [test_v(1)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(
+    lower_error(f).contains(
+      "region result type f32 is not lowerable in phase 3",
+    ),
+  )
+}
+
+///|
+test "lower phase 3 rejects: function-target br_if arity mismatch" {
+  let f = test_func(
+    [],
+    [@ssa.I32, @ssa.I64],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.BrIf(test_v(1), @ssa.Function, [test_v(0)]))],
+    @ssa.Unreachable,
+  )
+  assert_true(lower_error(f).contains("br_if: 1 argument(s), expected 2"))
+}
+
+///|
+test "lower phase 3: loop_sum" {
+  assert_eq(
+    lower_printed(phase3_loop_sum()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let v_1 = 0\n  let mut lp_0_0 : Int = v_1\n  let mut rs_1_0 : Int = 0\n  l0~: while true {\n    let v_2 = lp_0_0\n    let v_3 = l_0\n    let v_4 = v_2 + v_3\n    let v_5 = 2\n    let v_6 = @rt.i32_div_u(v_3, v_5)\n    l_0 = v_6\n    if v_6 != 0 {\n      lp_0_0 = v_4\n      l_0 = v_6\n      continue l0~\n    } else {\n    }\n    rs_1_0 = v_4\n    l_0 = v_6\n    break l0~\n  }\n  let v_7 = rs_1_0\n  return v_7\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: state_loop" {
+  assert_eq(
+    lower_printed(phase3_state_loop()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let mut l_1 : Int = 0\n  let v_2 = 0\n  l_1 = v_2\n  l0~: while true {\n    let v_3 = l_0\n    let v_4 = l_1\n    let v_5 = v_4 + v_3\n    l_1 = v_5\n    let v_6 = 2\n    let v_7 = @rt.i32_div_u(v_3, v_6)\n    l_0 = v_7\n    let v_8 = v_7\n    if v_8 != 0 {\n      l_0 = v_7\n      l_1 = v_5\n      continue l0~\n    } else {\n    }\n    l_0 = v_7\n    l_1 = v_5\n    break l0~\n  }\n  let v_10 = l_1\n  return v_10\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: if_div" {
+  assert_eq(
+    lower_printed(phase3_if_div()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : Int) -> Int {\n  let mut rs_1_0 : Int = 0\n  if p_0 != 0 {\n    let v_3 = @rt.i32_div_s(p_1, p_2)\n    rs_1_0 = v_3\n  } else {\n    let v_4 = 7\n    rs_1_0 = v_4\n  }\n  let v_5 = rs_1_0\n  return v_5\n}\n",
+  )
+}
+
+///|
+/// if のブロック引数（params）を両枝で束縛し、結果 slot へ書く正常系。
+fn phase3_if_params() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.const_i32(10)
+  b.local_get(0)
+  b.if_([@ssa.I32], [@ssa.I32])
+  b.const_i32(1)
+  b.bin(@ssa.I32Add)
+  b.else_()
+  b.const_i32(2)
+  b.bin(@ssa.I32Add)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// if ラベルへの条件付き脱出（br_if）。非分岐側は then の残りを実行する。
+fn phase3_if_cond_break() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32, @ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.if_([], [@ssa.I32])
+  b.const_i32(5)
+  b.local_get(1)
+  b.br_if(0)
+  b.const_i32(9)
+  b.bin(@ssa.I32Add)
+  b.else_()
+  b.const_i32(7)
+  b.end_if()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+test "lower phase 3: if_params" {
+  assert_eq(
+    lower_printed(phase3_if_params()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = 10\n  let mut rs_2_0 : Int = 0\n  if p_0 != 0 {\n    let v_2 = v_1\n    let v_3 = 1\n    let v_4 = v_2 + v_3\n    rs_2_0 = v_4\n  } else {\n    let v_5 = v_1\n    let v_6 = 2\n    let v_7 = v_5 + v_6\n    rs_2_0 = v_7\n  }\n  let v_8 = rs_2_0\n  return v_8\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: if_cond_break" {
+  assert_eq(
+    lower_printed(phase3_if_cond_break()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let mut rs_1_0 : Int = 0\n  i0~: {\n    if p_0 != 0 {\n      let v_2 = 5\n      if p_1 != 0 {\n        rs_1_0 = v_2\n        break i0~\n      } else {\n      }\n      let v_3 = 9\n      let v_4 = v_2 + v_3\n      rs_1_0 = v_4\n    } else {\n      let v_5 = 7\n      rs_1_0 = v_5\n    }\n  }\n  let v_6 = rs_1_0\n  return v_6\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: br_table_blocks" {
+  // IR の targets は先頭が default。index 0 はターゲット列の先頭（外側 block）、
+  // それ以外は default（内側 block）へ分岐し、+100 の経路差が値に出る。
+  assert_eq(
+    lower_printed(phase3_br_table_blocks()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let mut rs_1_0 : Int = 0\n    b1~: {\n      let v_1 = 11\n      if p_0 != 0 {\n        rs_1_0 = v_1\n        break b1~\n      } else {\n        rs_0_0 = v_1\n        break b0~\n      }\n    }\n    let v_2 = rs_1_0\n    let v_3 = 100\n    let v_4 = v_2 + v_3\n    rs_0_0 = v_4\n  }\n  let v_5 = rs_0_0\n  return v_5\n}\n",
+  )
+}
+
+///|
+/// if の枝内からの明示 return（状態は破棄して Func.results のみ返す）。
+fn phase3_nested_return() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.local_get(0)
+  b.if_([], [])
+  b.const_i32(42)
+  b.return_()
+  b.else_()
+  b.end_if()
+  b.const_i32(7)
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// if の枝内からの多値 return（タプル）。
+fn phase3_nested_multi_return() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32, @ssa.I64], [])
+  b.local_get(0)
+  b.if_([], [])
+  b.const_i32(1)
+  b.const_i64(2L)
+  b.return_()
+  b.else_()
+  b.end_if()
+  b.const_i32(3)
+  b.const_i64(4L)
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+/// 多値 block の自己ラベル脱出（2 個の結果 slot へのコピー）。
+fn phase3_block_multi_br() -> @ssa.Func raise @ssa.BuildError {
+  let b = @ssa.Builder::new([], [@ssa.I32, @ssa.I64], [])
+  b.block([], [@ssa.I32, @ssa.I64])
+  b.const_i32(1)
+  b.const_i64(2L)
+  b.br(0)
+  b.end_block()
+  b.fallthrough()
+  b.finish()
+}
+
+///|
+test "lower phase 3: nested_return" {
+  assert_eq(
+    lower_printed(phase3_nested_return()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  if p_0 != 0 {\n    let v_1 = 42\n    return v_1\n  } else {\n  }\n  let v_2 = 7\n  return v_2\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: nested_multi_return" {
+  assert_eq(
+    lower_printed(phase3_nested_multi_return()),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> (Int, Int64) {\n  if p_0 != 0 {\n    let v_1 = 1\n    let v_2 = 2L\n    return (v_1, v_2)\n  } else {\n  }\n  let v_3 = 3\n  let v_4 = 4L\n  return (v_3, v_4)\n}\n",
+  )
+}
+
+///|
+test "lower phase 3: block_multi_br" {
+  assert_eq(
+    lower_printed(phase3_block_multi_br()),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> (Int, Int64) {\n  let mut rs_0_0 : Int = 0\n  let mut rs_0_1 : Int64 = 0L\n  b0~: {\n    let v_0 = 1\n    let v_1 = 2L\n    rs_0_0 = v_0\n    rs_0_1 = v_1\n    break b0~\n  }\n  let v_2 = rs_0_0\n  let v_3 = rs_0_1\n  return (v_2, v_3)\n}\n",
+  )
+}
+
 ///|
 test "lower: non-zero synthetic local init is rejected" {
-  // Verifier を通さず lower を直接呼んでも、非ゼロ init は拒否する（二重防御）。
   let f = test_func_full(
     [],
     [@ssa.I32],

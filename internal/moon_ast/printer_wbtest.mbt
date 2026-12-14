@@ -401,3 +401,125 @@ test "printer: phase 2a statements are deterministic" {
   assert_true(a.has_suffix("}\n"))
   assert_false(a.has_suffix("\n\n"))
 }
+
+///|
+/// Phase 3: ラベル付きブロック / ラベル付き while / break / continue。
+/// ラベルは AST では基底名で保持し、Printer が `~` を付けて描画する。
+test "printer: labeled block and labeled while" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int)],
+    result: Int,
+    body: [
+      LabeledBlock("b0", [
+        If(Bin(Ne, Var("p_0"), Lit(MI32(0))), [Expr(Break("b0", None))], []),
+        Let("v_0", Lit(MI32(7))),
+      ]),
+      LabeledWhile("l1", [
+        If(Bin(Ne, Var("p_0"), Lit(MI32(0))), [Expr(Continue("l1"))], []),
+        Expr(Break("l1", None)),
+      ]),
+      Return(Some(Lit(MI32(0)))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  b0~: {\n    if p_0 != 0 {\n      break b0~\n    } else {\n    }\n    let v_0 = 7\n  }\n  l1~: while true {\n    if p_0 != 0 {\n      continue l1~\n    } else {\n    }\n    break l1~\n  }\n  return 0\n}\n",
+  )
+  let a = print_func(f)
+  let b = print_func(f)
+  assert_eq(a, b)
+}
+
+///|
+/// Phase 3: 多値ブロックの値返し break（`break lbl~ (<expr>)`）。
+test "printer: value-carrying break" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int)],
+    result: Int,
+    body: [
+      Let("v_0", Tuple([Var("p_0"), Lit(MI32(1))])),
+      LabeledBlock("b0", [
+        If(
+          Bin(Ne, Var("p_0"), Lit(MI32(0))),
+          [Expr(Break("b0", Some(Tuple([Var("p_0"), Lit(MI32(2))]))))],
+          [Expr(Break("b0", None))],
+        ),
+      ]),
+      Return(Some(Lit(MI32(0)))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_0 = (p_0, 1)\n  b0~: {\n    if p_0 != 0 {\n      break b0~ (p_0, 2)\n    } else {\n      break b0~\n    }\n  }\n  return 0\n}\n",
+  )
+}
+
+///|
+/// Phase 3: 文 if / while / タプル式 / Field / Index / MethodCall。
+test "printer: statement if, while, tuple, field, index and method call" {
+  let f : MFunc = {
+    doc: [],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", Int64)],
+    result: Tuple([Int, Int64]),
+    body: [
+      If(
+        Bin(Ne, Var("p_0"), Lit(MI32(0))),
+        [Return(Some(Tuple([Var("p_0"), Var("p_1")])))],
+        [
+          While(Bin(Ne, Var("p_0"), Lit(MI32(0))), [Expr(Call(Var("step"), []))]),
+        ],
+      ),
+      Return(Some(Tuple([Lit(MI32(0)), Lit(MI64(1L))]))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> (Int, Int64) {\n  if p_0 != 0 {\n    return (p_0, p_1)\n  } else {\n    while p_0 != 0 {\n      step()\n    }\n  }\n  return (0, 1L)\n}\n",
+  )
+  // Field / Index / MethodCall の原子性と最小括弧。
+  assert_eq(render_expr(Field(Var("p_0"), "x")), "  p_0.x")
+  assert_eq(
+    render_expr(Field(Bin(Add, Var("p_0"), Var("p_1")), "x")),
+    "  (p_0 + p_1).x",
+  )
+  assert_eq(
+    render_expr(Bin(Add, Field(Var("p_0"), "x"), Var("p_1"))),
+    "  p_0.x + p_1",
+  )
+  assert_eq(
+    render_expr(Index(Var("a"), Bin(Add, Var("i"), Lit(MI32(1))))),
+    "  a[i + 1]",
+  )
+  assert_eq(
+    render_expr(Index(Field(Var("p_0"), "buf"), Var("i"))),
+    "  p_0.buf[i]",
+  )
+  assert_eq(
+    render_expr(MethodCall(Var("rt"), "mem_read", [Var("a"), Lit(MI32(4))])),
+    "  rt.mem_read(a, 4)",
+  )
+  assert_eq(
+    render_expr(MethodCall(Bin(Add, Var("p_0"), Var("p_1")), "f", [])),
+    "  (p_0 + p_1).f()",
+  )
+  // タプルは式文としても原子的に描画できる。
+  assert_eq(
+    render_stmt(Let("v_0", Tuple([Var("p_0"), Var("p_1")]))),
+    "  let v_0 = (p_0, p_1)",
+  )
+  // 0 要素タプルは Unit リテラル相当として `()`。
+  assert_eq(render_expr(Tuple([])), "  ()")
+}
+
+///|
+/// Phase 3: break/continue は文位置でのみ描画可能（式の子では明示 abort）。
+test "printer: break and continue render in statement position" {
+  assert_eq(render_expr(Break("b0", None)), "  break b0~")
+  assert_eq(render_expr(Continue("l0")), "  continue l0~")
+  assert_eq(render_stmt(Expr(Break("b0", Some(Lit(MI32(3)))))), "  break b0~ 3")
+}

@@ -1,0 +1,1022 @@
+///|
+/// lower の事前検査・ラベル走査・liveness 解析。
+///
+/// 目的:
+/// 1. 不正な IR で panic せず `LowerError` を返す（§1.6）。検証は
+///    「型・スコープ・arity・状態レイアウト・分岐ターゲット」を網羅する。
+/// 2. コード生成で未使用ラベル・未使用変数を出さないために、
+///    (a) 分岐が実際に使うラベルだけを `label_used` に記録し、
+///    (b) 「値を実体化する必要があるか」（needed）と
+///    「可変 local の slot が実際に読まれるか」（slot_read）を不動点で求める。
+///
+/// needed/slot_read の意味:
+/// - `needed[v]`: v の定義文（let / param 束縛 / slot 読み）を生成し、その名前が
+///   後続の生成コードから参照される。
+/// - `slot_read[idx]`: `l_<idx>` を宣言し、その slot への書き込み（local.set /
+///   分岐コピー / 出口コピー）を生成する必要がある。
+/// どちらも単調に真へ増える不動点で、反復回数は値数 + local 数で抑えられる。
+
+///|
+/// 検証用の分岐ターゲット情報（可視ラベルのスタック要素）。
+priv struct TargetInfo {
+  label : Int32
+  kind : DestKind
+  params : Array[@ssa.SType]
+  results : Array[@ssa.SType]
+}
+
+///|
+fn target_expected_types(t : TargetInfo) -> Array[@ssa.SType] {
+  match t.kind {
+    KLoop => t.params
+    KBlock | KIf => t.results
+  }
+}
+
+///|
+fn dest_kind_of(rkind : LRKind) -> DestKind {
+  match rkind {
+    LBlock => KBlock
+    LLoop => KLoop
+    LIf => KIf
+    LBody => KBlock
+  }
+}
+
+///|
+/// 型列の完全一致（順序込み）。
+fn type_lists_equal(a : Array[@ssa.SType], b : Array[@ssa.SType]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i, ty in a {
+    if ty != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// `op` が正常に後続へ抜けるか（構造 op は子領域の完了性を見る）。
+/// 到達不能コードの解析・生成を打ち切るために使う（design §5.5）。
+fn op_falls_through(op : @ssa.Op) -> Bool {
+  match op.kind {
+    @ssa.Block(_, child, _) => region_completes(child, false)
+    @ssa.Loop(_, child, _) => region_completes(child, true)
+    @ssa.If(_, _, then_region, else_region, _) =>
+      region_completes(then_region, false) ||
+      region_completes(else_region, false)
+    _ => true
+  }
+}
+
+///|
+/// ターゲットがラベル `label` を指すか。
+fn target_is_label(target : @ssa.BranchTarget, label : Int32) -> Bool {
+  match target {
+    @ssa.Function => false
+    @ssa.Label(l) => l.index == label
+  }
+}
+
+///|
+/// 演算の部分木（再帰）に、ラベル `label` への到達可能な分岐があるか。
+fn op_targets_label(op : @ssa.Op, label : Int32) -> Bool {
+  match op.kind {
+    @ssa.BrIf(_, target, _) => target_is_label(target, label)
+    @ssa.Block(_, child, _) => region_targets_label(child, label)
+    @ssa.Loop(_, child, _) => region_targets_label(child, label)
+    @ssa.If(_, _, then_region, else_region, _) =>
+      region_targets_label(then_region, label) ||
+      region_targets_label(else_region, label)
+    _ => false
+  }
+}
+
+///|
+/// 領域の部分木に、ラベル `label` への到達可能な分岐があるか。
+/// 領域自身の終端も含む（到達可能な場合のみ）。
+fn region_targets_label(region : @ssa.Region, label : Int32) -> Bool {
+  let mut all_complete = true
+  for op in region.ops {
+    if op_targets_label(op, label) {
+      return true
+    }
+    if !op_falls_through(op) {
+      all_complete = false
+      break
+    }
+  }
+  if !all_complete {
+    return false
+  }
+  match region.term {
+    @ssa.Br(l, _) => l.index == label
+    @ssa.BrTable(_, targets, _) => {
+      let mut hit = false
+      for target in targets {
+        if target_is_label(target, label) {
+          hit = true
+        }
+      }
+      hit
+    }
+    _ => false
+  }
+}
+
+///|
+/// 領域の op 列だけを走査し、ラベル `label` への到達可能な分岐があるか
+/// （領域自身の終端は見ない。完了性の判定で使う）。
+fn region_ops_target_label(region : @ssa.Region, label : Int32) -> Bool {
+  for op in region.ops {
+    if op_targets_label(op, label) {
+      return true
+    }
+    if !op_falls_through(op) {
+      break
+    }
+  }
+  false
+}
+
+///|
+/// 領域が「後続へ抜ける経路」を持つか（design §5.5 の伝播表を入れ子分岐まで
+/// 正しく扱う版）。
+///
+/// - Block/If: 通常終端（Yield・自己ラベル脱出）のほか、**入れ子領域の中から
+///   自己ラベルへ脱出する分岐**があっても完了する。
+/// - Loop: 正常終了（Yield）経路のみ。自己ラベルへの分岐は continue であり、
+///   外側ラベル・関数ラベル・return は後続へ伝播しない。
+fn region_completes(region : @ssa.Region, is_loop : Bool) -> Bool {
+  let mut all_complete = true
+  for op in region.ops {
+    if !op_falls_through(op) {
+      all_complete = false
+      break
+    }
+  }
+  // 入れ子領域からの自己ラベル脱出（Block/If のみ）。
+  match region.label {
+    Some(l) =>
+      if !is_loop && region_ops_target_label(region, l.index) {
+        return true
+      }
+    None => ()
+  }
+  if !all_complete {
+    return false
+  }
+  match region.term {
+    @ssa.Yield(_) => true
+    @ssa.Br(l, _) =>
+      match region.label {
+        Some(self) => !is_loop && self.index == l.index
+        None => false
+      }
+    @ssa.BrTable(_, targets, _) =>
+      match region.label {
+        Some(self) => {
+          let mut escapes = false
+          for target in targets {
+            match target {
+              @ssa.Label(tl) =>
+                if tl.index == self.index && !is_loop {
+                  escapes = true
+                }
+              @ssa.Function => ()
+            }
+          }
+          escapes
+        }
+        None => false
+      }
+    @ssa.Return(_) | @ssa.Unreachable => false
+  }
+}
+
+///|
+fn contains_label(labels : Array[Int32], idx : Int32) -> Bool {
+  for l in labels {
+    if l == idx {
+      return true
+    }
+  }
+  false
+}
+
+///|
+// ---------------------------------------------------------------------------
+// 検証
+// ---------------------------------------------------------------------------
+
+///|
+fn validate_func(ctx : LowerCtx) -> Unit raise LowerError {
+  for i, ty in ctx.f.params {
+    let _ = lower_type(ctx.fname, "param \{i}", ty)
+  }
+  for i, ty in ctx.f.results {
+    let _ = lower_type(ctx.fname, "result \{i}", ty)
+  }
+  for idx in ctx.f.mutable_locals {
+    let _ = lower_type(
+      ctx.fname,
+      "mutable local l_\{idx}",
+      local_type_at(ctx.f, ctx.p_count, idx),
+    )
+  }
+  validate_region(ctx, ctx.f.body, LBody, [], false)
+}
+
+///|
+fn check_arg_types(
+  ctx : LowerCtx,
+  args : Array[@ssa.ValueId],
+  expected : Array[@ssa.SType],
+  what : String,
+) -> Unit raise LowerError {
+  if args.length() != expected.length() {
+    raise LowerError(
+      "\{what}: \{args.length()} argument(s), expected \{expected.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  for i, arg in args {
+    check_value_id(arg, ctx.n_values, "\{what} argument in \{ctx.fname}")
+    check_value_type(ctx.fname, ctx.f, arg, expected[i], "\{what} argument")
+    if !is_lowerable_type(expected[i]) {
+      raise LowerError(
+        "\{what}: argument \{i} type \{ssa_type_name(expected[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+      )
+    }
+  }
+}
+
+///|
+fn check_out_types(
+  ctx : LowerCtx,
+  outs : Array[@ssa.ValueId],
+  results : Array[@ssa.SType],
+  what : String,
+) -> Unit raise LowerError {
+  if outs.length() != results.length() {
+    raise LowerError(
+      "\{what}: \{outs.length()} output(s), expected \{results.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  for i, out in outs {
+    check_value_id(out, ctx.n_values, "\{what} output in \{ctx.fname}")
+    check_value_type(ctx.fname, ctx.f, out, results[i], "\{what} output")
+    if !is_lowerable_type(results[i]) {
+      raise LowerError(
+        "\{what}: output \{i} type \{ssa_type_name(results[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+      )
+    }
+  }
+}
+
+///|
+fn check_values_match(
+  ctx : LowerCtx,
+  values : Array[@ssa.ValueId],
+  types : Array[@ssa.SType],
+  what : String,
+) -> Unit raise LowerError {
+  check_arg_types(ctx, values, types, what)
+}
+
+///|
+fn resolve_target(
+  ctx : LowerCtx,
+  stack : Array[TargetInfo],
+  target : @ssa.BranchTarget,
+  what : String,
+) -> Array[@ssa.SType] raise LowerError {
+  match target {
+    @ssa.Function => {
+      let expected : Array[@ssa.SType] = []
+      for ty in ctx.f.results {
+        expected.push(ty)
+      }
+      for ty in ctx.state_types {
+        expected.push(ty)
+      }
+      expected
+    }
+    @ssa.Label(label) => {
+      let mut i = stack.length() - 1
+      while i >= 0 {
+        let entry = stack[i]
+        if entry.label == label.index {
+          return target_expected_types(entry)
+        }
+        i = i - 1
+      }
+      raise LowerError(
+        "\{what}: label L\{label.index} is not visible (self or outer regions only) in \{ctx.fname}",
+      )
+    }
+  }
+}
+
+///|
+fn register_label(
+  ctx : LowerCtx,
+  label : @ssa.LabelId,
+  allow_duplicate : Bool,
+) -> Unit raise LowerError {
+  match ctx.seen_labels.get(label.index) {
+    Some(_) =>
+      if !allow_duplicate {
+        raise LowerError("duplicate label L\{label.index} in \{ctx.fname}")
+      }
+    None => ctx.seen_labels[label.index] = true
+  }
+}
+
+///|
+fn register_struct_pos(ctx : LowerCtx, pos : Int32) -> Unit raise LowerError {
+  match ctx.struct_pos.get(pos) {
+    Some(_) =>
+      raise LowerError(
+        "duplicate structural op pos \{pos} in \{ctx.fname} (result slot names would collide)",
+      )
+    None => ctx.struct_pos[pos] = true
+  }
+}
+
+///|
+fn validate_region(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  rkind : LRKind,
+  stack : Array[TargetInfo],
+  allow_duplicate_label : Bool,
+) -> Unit raise LowerError {
+  let n_state = ctx.state_types.length()
+  match rkind {
+    LBody =>
+      if region.results.length() != ctx.f.results.length() ||
+        region.value_result_count != ctx.f.results.length() {
+        raise LowerError(
+          "invalid function-body region results (\{region_shape(region)}) in \{ctx.fname}",
+        )
+      }
+    LBlock | LLoop | LIf => {
+      if region.value_param_count < 0 ||
+        region.value_param_count > region.params.length() {
+        raise LowerError(
+          "invalid value_param_count \{region.value_param_count} (\{region_shape(region)}) in \{ctx.fname}",
+        )
+      }
+      if region.params.length() != region.value_param_count + n_state {
+        raise LowerError(
+          "region params arity \{region.params.length()} != value_param_count \{region.value_param_count} + mutable_locals \{n_state} (\{region_shape(region)}) in \{ctx.fname}",
+        )
+      }
+      if region.value_result_count < 0 ||
+        region.value_result_count > region.results.length() {
+        raise LowerError(
+          "invalid value_result_count \{region.value_result_count} (\{region_shape(region)}) in \{ctx.fname}",
+        )
+      }
+      if region.results.length() != region.value_result_count + n_state {
+        raise LowerError(
+          "region results arity \{region.results.length()} != value_result_count \{region.value_result_count} + mutable_locals \{n_state} (\{region_shape(region)}) in \{ctx.fname}",
+        )
+      }
+      for j, ty in ctx.state_types {
+        let p = region.params[region.value_param_count + j]
+        if p != ty {
+          raise LowerError(
+            "region state param \{j} type \{ssa_type_name(p)} != mutable local type \{ssa_type_name(ty)} in \{ctx.fname}",
+          )
+        }
+        let r = region.results[region.value_result_count + j]
+        if r != ty {
+          raise LowerError(
+            "region state result \{j} type \{ssa_type_name(r)} != mutable local type \{ssa_type_name(ty)} in \{ctx.fname}",
+          )
+        }
+      }
+    }
+  }
+  if region.param_values.length() != region.params.length() {
+    raise LowerError(
+      "region param_values length \{region.param_values.length()} != params \{region.params.length()} (\{region_shape(region)}) in \{ctx.fname}",
+    )
+  }
+  for i, pv in region.param_values {
+    check_value_id(pv, ctx.n_values, "region param in \{ctx.fname}")
+    check_value_type(ctx.fname, ctx.f, pv, region.params[i], "region param")
+    if !is_lowerable_type(region.params[i]) {
+      raise LowerError(
+        "region param \{i} type \{ssa_type_name(region.params[i])} is not lowerable in phase 3 (in \{ctx.fname})",
+      )
+    }
+  }
+  for ty in region.results {
+    if !is_lowerable_type(ty) {
+      raise LowerError(
+        "region result type \{ssa_type_name(ty)} is not lowerable in phase 3 (\{region_shape(region)}) in \{ctx.fname}",
+      )
+    }
+  }
+  let stack2 = stack.copy()
+  match region.label {
+    Some(label) =>
+      match rkind {
+        LBody => ()
+        _ => {
+          register_label(ctx, label, allow_duplicate_label)
+          stack2.push({
+            label: label.index,
+            kind: dest_kind_of(rkind),
+            params: region.params,
+            results: region.results,
+          })
+        }
+      }
+    None => ()
+  }
+  for op in region.ops {
+    validate_op(ctx, op, stack2)
+  }
+  validate_terminator(ctx, region, rkind, stack2)
+}
+
+///|
+fn validate_op(
+  ctx : LowerCtx,
+  op : @ssa.Op,
+  stack : Array[TargetInfo],
+) -> Unit raise LowerError {
+  match op.kind {
+    @ssa.Const(lit, out) => {
+      check_value_id(out, ctx.n_values, "const output in \{ctx.fname}")
+      let ty = const_lit_type(lit)
+      if ctx.f.values[out.index] != ty {
+        raise LowerError(
+          "const output v_\{out.index} has type \{ssa_type_name(ctx.f.values[out.index])}, expected \{ssa_type_name(ty)} (in \{ctx.fname})",
+        )
+      }
+      let _ = lower_const(ctx.fname, lit)
+    }
+    @ssa.Bin(binop, lhs, rhs, out) => {
+      check_value_id(lhs, ctx.n_values, "bin lhs in \{ctx.fname}")
+      check_value_id(rhs, ctx.n_values, "bin rhs in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "bin result in \{ctx.fname}")
+      let (lhs_ty, rhs_ty, out_ty) = bin_operand_types(binop)
+      check_value_type(ctx.fname, ctx.f, lhs, lhs_ty, "bin lhs")
+      check_value_type(ctx.fname, ctx.f, rhs, rhs_ty, "bin rhs")
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "bin result")
+    }
+    @ssa.LocalGet(idx, out) => {
+      check_local_index(ctx.fname, idx, ctx.n_locals)
+      require_mutable_local(ctx.fname, "local.get", idx, ctx.f)
+      check_value_id(out, ctx.n_values, "local.get result in \{ctx.fname}")
+      let ty = local_type_at(ctx.f, ctx.p_count, idx)
+      check_value_type(ctx.fname, ctx.f, out, ty, "local.get result")
+      let _ = lower_type(ctx.fname, "local.get result", ty)
+    }
+    @ssa.LocalSet(idx, value) => {
+      check_local_index(ctx.fname, idx, ctx.n_locals)
+      require_mutable_local(ctx.fname, "local.set", idx, ctx.f)
+      check_value_id(value, ctx.n_values, "local.set value in \{ctx.fname}")
+      let ty = local_type_at(ctx.f, ctx.p_count, idx)
+      check_value_type(ctx.fname, ctx.f, value, ty, "local.set value")
+      let _ = lower_type(ctx.fname, "local.set value", ty)
+    }
+    @ssa.LocalTee(idx, value, out) => {
+      check_local_index(ctx.fname, idx, ctx.n_locals)
+      require_mutable_local(ctx.fname, "local.tee", idx, ctx.f)
+      check_value_id(value, ctx.n_values, "local.tee value in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "local.tee result in \{ctx.fname}")
+      let ty = local_type_at(ctx.f, ctx.p_count, idx)
+      check_value_type(ctx.fname, ctx.f, value, ty, "local.tee value")
+      check_value_type(ctx.fname, ctx.f, out, ty, "local.tee result")
+      let _ = lower_type(ctx.fname, "local.tee result", ty)
+    }
+    @ssa.Select(cond, then_v, else_v, out) => {
+      check_value_id(cond, ctx.n_values, "select condition in \{ctx.fname}")
+      check_value_id(then_v, ctx.n_values, "select then value in \{ctx.fname}")
+      check_value_id(else_v, ctx.n_values, "select else value in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "select result in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, cond, I32, "select condition")
+      let branch_ty = ctx.f.values[then_v.index]
+      check_value_type(ctx.fname, ctx.f, else_v, branch_ty, "select else value")
+      check_value_type(ctx.fname, ctx.f, out, branch_ty, "select result")
+      let _ = lower_type(ctx.fname, "select branch", branch_ty)
+    }
+    @ssa.Drop(value) =>
+      check_value_id(value, ctx.n_values, "drop value in \{ctx.fname}")
+    @ssa.BrIf(cond, target, args) => {
+      check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
+      let expected = resolve_target(ctx, stack, target, "br_if")
+      check_arg_types(ctx, args, expected, "br_if")
+    }
+    @ssa.Block(entry_args, child, outs) => {
+      register_struct_pos(ctx, op.pos)
+      check_values_match(ctx, entry_args, child.params, "block entry")
+      validate_region(ctx, child, LBlock, stack, false)
+      check_out_types(ctx, outs, child.results, "block")
+    }
+    @ssa.Loop(entry_args, child, outs) => {
+      register_struct_pos(ctx, op.pos)
+      check_values_match(ctx, entry_args, child.params, "loop entry")
+      validate_region(ctx, child, LLoop, stack, false)
+      check_out_types(ctx, outs, child.results, "loop")
+    }
+    @ssa.If(cond, entry_args, then_region, else_region, outs) => {
+      register_struct_pos(ctx, op.pos)
+      check_value_id(cond, ctx.n_values, "if cond in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, cond, I32, "if cond")
+      if !type_lists_equal(then_region.params, else_region.params) {
+        raise LowerError(
+          "if arm params \{ssa_types_str(then_region.params)} != \{ssa_types_str(else_region.params)} in \{ctx.fname}",
+        )
+      }
+      if !type_lists_equal(then_region.results, else_region.results) {
+        raise LowerError(
+          "if arm results \{ssa_types_str(then_region.results)} != \{ssa_types_str(else_region.results)} in \{ctx.fname}",
+        )
+      }
+      if then_region.value_result_count != else_region.value_result_count {
+        raise LowerError(
+          "if arm value_result_count \{then_region.value_result_count} != \{else_region.value_result_count} in \{ctx.fname}",
+        )
+      }
+      check_values_match(ctx, entry_args, then_region.params, "if entry")
+      validate_region(ctx, then_region, LIf, stack, false)
+      let shared = match (then_region.label, else_region.label) {
+        (Some(a), Some(b)) => a.index == b.index
+        _ => false
+      }
+      validate_region(ctx, else_region, LIf, stack, shared)
+      check_out_types(ctx, outs, then_region.results, "if")
+    }
+  }
+}
+
+///|
+fn validate_terminator(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  _rkind : LRKind,
+  stack : Array[TargetInfo],
+) -> Unit raise LowerError {
+  match region.term {
+    @ssa.Yield(args) => check_values_match(ctx, args, region.results, "yield")
+    @ssa.Return(args) => check_values_match(ctx, args, ctx.f.results, "return")
+    @ssa.Unreachable => ()
+    @ssa.Br(label, args) => {
+      let expected = resolve_target(ctx, stack, @ssa.Label(label), "br")
+      check_arg_types(ctx, args, expected, "br")
+    }
+    @ssa.BrTable(index, targets, args) => {
+      check_value_id(index, ctx.n_values, "br_table index in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, index, I32, "br_table index")
+      if targets.length() == 0 {
+        raise LowerError(
+          "br_table requires at least one target (in \{ctx.fname})",
+        )
+      }
+      let mut common : Array[@ssa.SType] = []
+      let mut first = true
+      for target in targets {
+        let expected = resolve_target(ctx, stack, target, "br_table")
+        if first {
+          common = expected
+          first = false
+        } else if !type_lists_equal(expected, common) {
+          raise LowerError(
+            "br_table target types \{ssa_types_str(expected)} != \{ssa_types_str(common)} (in \{ctx.fname})",
+          )
+        }
+      }
+      check_arg_types(ctx, args, common, "br_table")
+    }
+  }
+}
+
+///|
+// ---------------------------------------------------------------------------
+// 使用ラベルの走査（分岐が実際にターゲットにするラベルだけを label_used に）
+// ---------------------------------------------------------------------------
+
+///|
+fn scan_labels_func(ctx : LowerCtx) -> Unit {
+  scan_labels_region(ctx, ctx.f.body, [])
+}
+
+///|
+fn scan_labels_target(
+  ctx : LowerCtx,
+  target : @ssa.BranchTarget,
+  labels : Array[Int32],
+) -> Unit {
+  match target {
+    @ssa.Function => ()
+    @ssa.Label(label) =>
+      if contains_label(labels, label.index) {
+        ctx.label_used[label.index] = true
+      }
+  }
+}
+
+///|
+fn scan_labels_region(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  labels : Array[Int32],
+) -> Unit {
+  let labels2 = labels.copy()
+  match region.label {
+    Some(label) => labels2.push(label.index)
+    None => ()
+  }
+  let mut all_complete = true
+  for op in region.ops {
+    match op.kind {
+      @ssa.BrIf(_, target, _) => scan_labels_target(ctx, target, labels2)
+      @ssa.Block(_, child, _) => scan_labels_region(ctx, child, labels2)
+      @ssa.Loop(_, child, _) => scan_labels_region(ctx, child, labels2)
+      @ssa.If(_, _, then_region, else_region, _) => {
+        scan_labels_region(ctx, then_region, labels2)
+        scan_labels_region(ctx, else_region, labels2)
+      }
+      _ => ()
+    }
+    if !op_falls_through(op) {
+      all_complete = false
+      break
+    }
+  }
+  if all_complete {
+    match region.term {
+      @ssa.Br(label, _) =>
+        if contains_label(labels2, label.index) {
+          ctx.label_used[label.index] = true
+        }
+      @ssa.BrTable(_, targets, _) =>
+        for target in targets {
+          scan_labels_target(ctx, target, labels2)
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+// ---------------------------------------------------------------------------
+// liveness（needed / slot_read）
+// ---------------------------------------------------------------------------
+
+///|
+/// 分岐先の「引数消費」を表す解析用情報。
+priv struct AnTarget {
+  label : Int32
+  // 分岐（br/br_if/br_table）でターゲットに渡す Wasm 値の個数と定義点。
+  // Block/If: 領域結果の値部分（親 op の out）。Loop: 領域 params の値部分。
+  branch_count : Int32
+  branch_consume : Array[@ssa.ValueId]
+  // 通常出口（Yield）で領域結果として渡す Wasm 値の個数と定義点
+  // （= 親 op の out の値部分。Loop では params ではなく results）。
+  yield_count : Int32
+  yield_consume : Array[@ssa.ValueId]
+}
+
+///|
+fn analyze(ctx : LowerCtx) -> Unit raise LowerError {
+  let max_rounds = ctx.n_values + ctx.n_locals + 8
+  let mut rounds = 0
+  ctx.changed = true
+  while ctx.changed {
+    ctx.changed = false
+    // 合成 init の値が実体化されるなら、対応する slot を読む。
+    for entry in ctx.f.local_inits {
+      let (idx, vid) = entry
+      if ctx.needed[vid.index] {
+        ctx.mark_slot_read(idx)
+      }
+    }
+    analyze_body(ctx)
+    rounds = rounds + 1
+    if rounds > max_rounds {
+      raise LowerError(
+        "lower: liveness analysis did not converge (\{ctx.fname})",
+      )
+    }
+  }
+}
+
+///|
+fn analyze_body(ctx : LowerCtx) -> Unit raise LowerError {
+  let mut all_complete = true
+  for op in ctx.f.body.ops {
+    analyze_op(ctx, op, [])
+    if !op_falls_through(op) {
+      all_complete = false
+      break
+    }
+  }
+  if !all_complete {
+    return
+  }
+  match ctx.f.body.term {
+    @ssa.Yield(args) | @ssa.Return(args) =>
+      for arg in args {
+        ctx.mark_needed(arg, "function result")
+      }
+    @ssa.BrTable(index, targets, args) => {
+      ctx.mark_needed(index, "br_table index")
+      for target in targets {
+        analyze_branch_args(ctx, target, args, [])
+      }
+    }
+    @ssa.Br(_, args) =>
+      for arg in args {
+        ctx.mark_needed(arg, "function-body br")
+      }
+    @ssa.Unreachable => ()
+  }
+}
+
+///|
+fn analyze_branch_args(
+  ctx : LowerCtx,
+  target : @ssa.BranchTarget,
+  args : Array[@ssa.ValueId],
+  stack : Array[AnTarget],
+) -> Unit raise LowerError {
+  match target {
+    @ssa.Function =>
+      for i = 0; i < ctx.f.results.length(); i = i + 1 {
+        ctx.mark_needed(args[i], "branch result")
+      }
+    @ssa.Label(label) => {
+      let mut i = stack.length() - 1
+      while i >= 0 {
+        let entry = stack[i]
+        if entry.label == label.index {
+          for k = 0; k < entry.branch_count; k = k + 1 {
+            if ctx.needed[entry.branch_consume[k].index] {
+              ctx.mark_needed(args[k], "branch value argument")
+            }
+          }
+          for j = 0; j < ctx.state_types.length(); j = j + 1 {
+            let lid = ctx.state_local(j)
+            if ctx.slot_read[lid] {
+              ctx.mark_needed(
+                args[entry.branch_count + j],
+                "branch state argument",
+              )
+            }
+          }
+          return
+        }
+        i = i - 1
+      }
+      // 検証済みなら到達しない。念のため LowerError にする。
+      raise LowerError(
+        "invalid SSA: label L\{label.index} is not visible during liveness analysis in \{ctx.fname}",
+      )
+    }
+  }
+}
+
+///|
+fn analyze_region(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  stack : Array[AnTarget],
+  self : AnTarget?,
+) -> Unit raise LowerError {
+  let stack2 = stack.copy()
+  match self {
+    Some(target) => stack2.push(target)
+    None => ()
+  }
+  let mut all_complete = true
+  for op in region.ops {
+    analyze_op(ctx, op, stack2)
+    if !op_falls_through(op) {
+      all_complete = false
+      break
+    }
+  }
+  if !all_complete {
+    return
+  }
+  match region.term {
+    @ssa.Yield(args) =>
+      match self {
+        Some(target) => {
+          for k = 0; k < target.yield_count; k = k + 1 {
+            if ctx.needed[target.yield_consume[k].index] {
+              ctx.mark_needed(args[k], "yield value")
+            }
+          }
+          for j = 0; j < ctx.state_types.length(); j = j + 1 {
+            let lid = ctx.state_local(j)
+            if ctx.slot_read[lid] {
+              ctx.mark_needed(args[target.yield_count + j], "yield state")
+            }
+          }
+        }
+        None => ()
+      }
+    @ssa.Br(label, args) =>
+      analyze_branch_args(ctx, @ssa.Label(label), args, stack2)
+    @ssa.BrTable(index, targets, args) => {
+      ctx.mark_needed(index, "br_table index")
+      for target in targets {
+        analyze_branch_args(ctx, target, args, stack2)
+      }
+    }
+    @ssa.Return(args) =>
+      for arg in args {
+        ctx.mark_needed(arg, "return value")
+      }
+    @ssa.Unreachable => ()
+  }
+}
+
+///|
+fn analyze_op(
+  ctx : LowerCtx,
+  op : @ssa.Op,
+  stack : Array[AnTarget],
+) -> Unit raise LowerError {
+  match op.kind {
+    @ssa.Const(_, _) => ()
+    @ssa.Bin(binop, lhs, rhs, out) =>
+      if bin_is_div(binop) || ctx.needed[out.index] {
+        ctx.mark_needed(lhs, "bin lhs")
+        ctx.mark_needed(rhs, "bin rhs")
+      }
+    @ssa.LocalGet(idx, out) =>
+      // LocalGet の out は現在の状態値の別名。合成 init 値（slot 吸収）の場合だけ
+      // slot 読みが必要になる。それ以外は定義済みの名前を再利用できる。
+      if ctx.needed[out.index] && ctx.init_local[out.index] == idx {
+        ctx.mark_slot_read(idx)
+      }
+    @ssa.LocalSet(idx, value) =>
+      if ctx.slot_read[idx] {
+        ctx.mark_needed(value, "local.set value")
+      }
+    @ssa.LocalTee(idx, value, out) => {
+      if ctx.slot_read[idx] {
+        ctx.mark_needed(value, "local.tee value")
+      }
+      if ctx.needed[out.index] {
+        ctx.mark_needed(value, "local.tee result")
+      }
+    }
+    @ssa.Select(cond, then_v, else_v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(cond, "select condition")
+        ctx.mark_needed(then_v, "select then value")
+        ctx.mark_needed(else_v, "select else value")
+      }
+    @ssa.Drop(_) => ()
+    @ssa.BrIf(cond, target, args) => {
+      ctx.mark_needed(cond, "br_if cond")
+      analyze_branch_args(ctx, target, args, stack)
+    }
+    @ssa.Block(entry_args, child, outs) =>
+      analyze_structural(ctx, entry_args, child, outs, stack, false)
+    @ssa.Loop(entry_args, child, outs) =>
+      analyze_structural(ctx, entry_args, child, outs, stack, true)
+    @ssa.If(cond, entry_args, then_region, else_region, outs) => {
+      ctx.mark_needed(cond, "if cond")
+      let vrc = then_region.value_result_count
+      let consume : Array[@ssa.ValueId] = []
+      for i = 0; i < vrc; i = i + 1 {
+        consume.push(outs[i])
+      }
+      let self : AnTarget = {
+        label: match then_region.label {
+          Some(label) => label.index
+          None => -1
+        },
+        branch_count: vrc,
+        branch_consume: consume,
+        yield_count: vrc,
+        yield_consume: consume,
+      }
+      analyze_region(ctx, then_region, stack, Some(self))
+      let self2 : AnTarget = {
+        label: match else_region.label {
+          Some(label) => label.index
+          None => -1
+        },
+        branch_count: vrc,
+        branch_consume: consume,
+        yield_count: vrc,
+        yield_consume: consume,
+      }
+      analyze_region(ctx, else_region, stack, Some(self2))
+      // 入口引数: 両枝の param_values が必要とする値（state も含む）。
+      for i, pv in then_region.param_values {
+        if ctx.needed[pv.index] {
+          ctx.mark_needed(entry_args[i], "if entry argument")
+        }
+      }
+      for i, pv in else_region.param_values {
+        if ctx.needed[pv.index] {
+          ctx.mark_needed(entry_args[i], "if entry argument")
+        }
+      }
+      analyze_structural_out(ctx, outs, vrc)
+    }
+  }
+}
+
+///|
+fn analyze_structural(
+  ctx : LowerCtx,
+  entry_args : Array[@ssa.ValueId],
+  child : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  stack : Array[AnTarget],
+  is_loop : Bool,
+) -> Unit raise LowerError {
+  let vpc = child.value_param_count
+  let vrc = child.value_result_count
+  let consume : Array[@ssa.ValueId] = []
+  if is_loop {
+    for i = 0; i < vpc; i = i + 1 {
+      consume.push(child.param_values[i])
+    }
+  } else {
+    for i = 0; i < vrc; i = i + 1 {
+      consume.push(outs[i])
+    }
+  }
+  let yield_consume : Array[@ssa.ValueId] = []
+  for i = 0; i < vrc; i = i + 1 {
+    yield_consume.push(outs[i])
+  }
+  let self : AnTarget = {
+    label: match child.label {
+      Some(label) => label.index
+      None => -1
+    },
+    branch_count: if is_loop {
+      vpc
+    } else {
+      vrc
+    },
+    branch_consume: consume,
+    yield_count: vrc,
+    yield_consume,
+  }
+  analyze_region(ctx, child, stack, Some(self))
+  let labeled = match child.label {
+    Some(label) =>
+      match ctx.label_used.get(label.index) {
+        Some(_) => true
+        None => false
+      }
+    None => false
+  }
+  // 入口引数
+  if is_loop && labeled {
+    // ラベル付き loop は while 先頭で slot から param を読む。値 param の初期化
+    // だけ入口引数を使う。状態 param は slot から読むので入口引数は不要。
+    for i = 0; i < vpc; i = i + 1 {
+      if ctx.needed[child.param_values[i].index] {
+        ctx.mark_needed(entry_args[i], "loop entry argument")
+      }
+    }
+    for j = 0; j < ctx.state_types.length(); j = j + 1 {
+      let pv = child.param_values[vpc + j]
+      if ctx.needed[pv.index] {
+        ctx.mark_slot_read(ctx.state_local(j))
+      }
+    }
+  } else {
+    for i, pv in child.param_values {
+      if ctx.needed[pv.index] {
+        ctx.mark_needed(entry_args[i], "region entry argument")
+      }
+    }
+  }
+  analyze_structural_out(ctx, outs, vrc)
+}
+
+///|
+/// 構造 op の出力（Wasm 値結果 ++ 状態結果）の消費を解析する。
+fn analyze_structural_out(
+  ctx : LowerCtx,
+  outs : Array[@ssa.ValueId],
+  value_result_count : Int32,
+) -> Unit {
+  for j = 0; j < ctx.state_types.length(); j = j + 1 {
+    if ctx.needed[outs[value_result_count + j].index] {
+      ctx.mark_slot_read(ctx.state_local(j))
+    }
+  }
+}
