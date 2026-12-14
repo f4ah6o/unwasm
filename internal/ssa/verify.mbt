@@ -387,8 +387,11 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
 /// 合成ゼロ初期化リテラルが型のゼロ値か（design §4.4）。
 fn is_zero_init_lit(lit : ConstLit, ty : SType) -> Bool {
   match (lit, ty) {
-    (I32(0), I32) | (I64(0L), I64) | (F32Bits(0), F32) | (F64Bits(0), F64) =>
-      true
+    (I32(0), I32)
+    | (I64(0L), I64)
+    | (F32Bits(0), F32)
+    | (F64Bits(0), F64)
+    | (V128(0L, 0L), V128) => true
     _ => false
   }
 }
@@ -543,6 +546,14 @@ fn collect_defs(
       Drop(_) => ()
       ExtractLane(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "extract_lane output")
+      ReplaceLane(_, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "replace_lane output")
+      Splat(_, _, out) => record_def(ctx, out, path, op_index, "splat output")
+      Bitmask(_, _, out) =>
+        record_def(ctx, out, path, op_index, "bitmask output")
+      AllTrue(_, _, out) =>
+        record_def(ctx, out, path, op_index, "all_true output")
+      AnyTrue(_, out) => record_def(ctx, out, path, op_index, "any_true output")
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
         for v in out {
@@ -1409,7 +1420,7 @@ fn verify_select(
 
 ///|
 /// `ExtractLane(kind, lane, input, out)`: lane は 0..lane_count-1、input は
-/// lane 種別の入力型、out は出力型（S1 は v128 -> i32）。
+/// v128、out は kind の結果型（i8x16/i16x8/i32x4 は i32、i64x2 は i64）。
 fn verify_extract_lane(
   ctx : VerifyCtx,
   kind : V128LaneKind,
@@ -1446,6 +1457,117 @@ fn verify_extract_lane(
     op_index,
     "extract_lane",
   )
+}
+
+///|
+/// lane 即値の範囲検査（shape ごとの lane 数）。
+fn verify_lane_range(
+  ctx : VerifyCtx,
+  what : String,
+  kind : V128LaneKind,
+  lane : Int32,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Bool {
+  let lane_count = kind.lane_count()
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+    false
+  } else {
+    true
+  }
+}
+
+///|
+/// `ReplaceLane(kind, lane, vec, scalar, out)`: vec は v128、scalar は
+/// shape のスカラー型（i64x2 のみ i64）、out は v128。lane 範囲も検査する。
+fn verify_replace_lane(
+  ctx : VerifyCtx,
+  kind : V128LaneKind,
+  lane : Int32,
+  vec : ValueId,
+  scalar : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let _ = verify_lane_range(ctx, "replace_lane", kind, lane, path, op_index)
+  use_value(
+    ctx,
+    vec,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "replace_lane vec",
+  )
+  use_value(
+    ctx,
+    scalar,
+    Some(kind.scalar_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    "replace_lane scalar",
+  )
+  define_value(
+    ctx,
+    out,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "replace_lane",
+  )
+}
+
+///|
+/// `Splat(kind, scalar, out)`: scalar は shape のスカラー型、out は v128。
+fn verify_splat(
+  ctx : VerifyCtx,
+  kind : V128LaneKind,
+  scalar : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(
+    ctx,
+    scalar,
+    Some(kind.scalar_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    "splat scalar",
+  )
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, "splat")
+}
+
+///|
+/// `Bitmask`/`AllTrue`: v128 を消費して i32（0/1）を定義する。
+fn verify_v128_to_i32(
+  ctx : VerifyCtx,
+  what : String,
+  input : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(
+    ctx,
+    input,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " input",
+  )
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, what)
 }
 
 ///|
@@ -1550,6 +1672,16 @@ fn verify_op(
     Drop(v) => use_value(ctx, v, None, TypeMismatch, path, op_index, "drop")
     ExtractLane(kind, lane, input, out) =>
       verify_extract_lane(ctx, kind, lane, input, out, path, op_index)
+    ReplaceLane(kind, lane, vec, scalar, out) =>
+      verify_replace_lane(ctx, kind, lane, vec, scalar, out, path, op_index)
+    Splat(kind, scalar, out) =>
+      verify_splat(ctx, kind, scalar, out, path, op_index)
+    Bitmask(_, input, out) =>
+      verify_v128_to_i32(ctx, "bitmask", input, out, path, op_index)
+    AllTrue(_, input, out) =>
+      verify_v128_to_i32(ctx, "all_true", input, out, path, op_index)
+    AnyTrue(input, out) =>
+      verify_v128_to_i32(ctx, "any_true", input, out, path, op_index)
     BrIf(cond, target, args) => {
       use_value(
         ctx,

@@ -130,10 +130,72 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
 }
 
 ///|
-/// SIMD lane 命令の lane 種別（S1 は i32x4.extract_lane のみ）。
+/// SIMD 整数 lane 命令の shape（S2）。
+///
+/// `I8x16S`/`I8x16U`（および `I16x8S`/`I16x8U`）の符号区別は
+/// extract_lane にのみ意味を持つ。replace/splat/bitmask/all_true は幅だけを
+/// 使うため、S/U のどちらでも同じ型規則・同じ wasm 命令に写る
+/// （decode/AST/Builder は i8x16/i16x8 について U を正準として発行する）。
 #derive(Eq, Debug)
 pub(all) enum V128LaneKind {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
   I32x4
+  I64x2
+}
+
+///|
+/// shape ごとの lane 数（i8x16=16 / i16x8=8 / i32x4=4 / i64x2=2）。
+pub fn V128LaneKind::lane_count(self : V128LaneKind) -> Int32 {
+  match self {
+    I8x16S | I8x16U => 16
+    I16x8S | I16x8U => 8
+    I32x4 => 4
+    I64x2 => 2
+  }
+}
+
+///|
+/// lane のスカラー型（wasm の命令入力型）。i64x2 のみ I64、他は I32。
+pub fn V128LaneKind::scalar_type(self : V128LaneKind) -> SType {
+  match self {
+    I8x16S | I8x16U | I16x8S | I16x8U | I32x4 => I32
+    I64x2 => I64
+  }
+}
+
+///|
+/// extract_lane の結果型（i64x2 のみ I64、他は I32）。S/U は lower の
+/// 符号拡張/ゼロ拡張だけに影響し、IR 上の結果型は同じ。
+pub fn V128LaneKind::extract_result_type(self : V128LaneKind) -> SType {
+  self.scalar_type()
+}
+
+///|
+/// shape 名（wasm 命令の接頭辞と同じ小文字表記。S/U は区別しない）。
+pub fn V128LaneKind::shape_name(self : V128LaneKind) -> String {
+  match self {
+    I8x16S | I8x16U => "i8x16"
+    I16x8S | I16x8U => "i16x8"
+    I32x4 => "i32x4"
+    I64x2 => "i64x2"
+  }
+}
+
+///|
+/// extract_lane の wasm mnemonic（S/U を区別する）。統計キー・dump・
+/// Legacy エラーの表記に使う。
+pub fn V128LaneKind::extract_mnemonic(self : V128LaneKind) -> String {
+  match self {
+    I8x16S => "i8x16.extract_lane_s"
+    I8x16U => "i8x16.extract_lane_u"
+    I16x8S => "i16x8.extract_lane_s"
+    I16x8U => "i16x8.extract_lane_u"
+    I32x4 => "i32x4.extract_lane"
+    I64x2 => "i64x2.extract_lane"
+  }
 }
 
 ///|
@@ -232,8 +294,19 @@ pub(all) enum OpKind {
   LocalTee(Int32, ValueId, ValueId) // local_idx, value -> 出力 1
   Select(ValueId, ValueId, ValueId, ValueId) // cond, a, b -> 出力 1（両辺は評価済み）
   Drop(ValueId) // 効果は消さない（Phase 2a で Builder が発行）
-  // SIMD（S1）: kind, lane, 入力 -> 出力 1。
+  // SIMD（S1/S2）: 整数 lane 命令。lane 即値は Int32（decode で範囲検査済み。
+  // Verifier/Builder も二重に検査する）。
+  // extract: kind, lane, 入力 -> 出力 1（型は kind が決める）。
   ExtractLane(V128LaneKind, Int32, ValueId, ValueId)
+  // replace: kind, lane, vec, scalar -> 出力 1（v128）。
+  ReplaceLane(V128LaneKind, Int32, ValueId, ValueId, ValueId)
+  // splat: kind, scalar -> 出力 1（v128）。
+  Splat(V128LaneKind, ValueId, ValueId)
+  // bitmask/all_true: kind, v128 -> 出力 1（i32）。
+  Bitmask(V128LaneKind, ValueId, ValueId)
+  AllTrue(V128LaneKind, ValueId, ValueId)
+  // any_true: v128 -> 出力 1（i32）。
+  AnyTrue(ValueId, ValueId)
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -388,7 +461,12 @@ fn op_effect(kind : OpKind) -> Effect {
     | LocalGet(_, _)
     | Un(_, _, _)
     | Cmp(_, _, _, _)
-    | ExtractLane(_, _, _, _) => pure
+    | ExtractLane(_, _, _, _)
+    | ReplaceLane(_, _, _, _, _)
+    | Splat(_, _, _)
+    | Bitmask(_, _, _)
+    | AllTrue(_, _, _)
+    | AnyTrue(_, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     Bin(op, _, _, _) =>
       if op.may_trap() {

@@ -1,7 +1,35 @@
 ///|
+/// SIMD lane/整数命令の shape 名（wasm 命令の接頭辞と同じ小文字表記）。
+/// extract の S/U は命令名の末尾で区別するため、ここでは幅だけを返す。
+fn lane_shape_name(shape : LaneShape) -> String {
+  match shape {
+    I8x16S | I8x16U => "i8x16"
+    I16x8S | I16x8U => "i16x8"
+    I32x4 => "i32x4"
+    I64x2 => "i64x2"
+  }
+}
+
+///|
+/// extract_lane の wasm mnemonic（S/U を区別する）。
+fn lane_shape_extract_mnemonic(shape : LaneShape) -> String {
+  match shape {
+    I8x16S => "i8x16.extract_lane_s"
+    I8x16U => "i8x16.extract_lane_u"
+    I16x8S => "i16x8.extract_lane_s"
+    I16x8U => "i16x8.extract_lane_u"
+    I32x4 => "i32x4.extract_lane"
+    I64x2 => "i64x2.extract_lane"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
-/// `ast.mbt` の `Instr` 全 268 variant に対応する。フォールバック理由キーの
+/// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
+/// （`v128.const`/`v128.xor`/`i32x4.extract_lane`）と S2 の整数 lane 命令 23 を
+/// 含む（`i32x4.extract_lane` は S1 の `I32x4ExtractLane` から S2 の
+/// `V128ExtractLane(I32x4, lane)` へ統合した）。フォールバック理由キーの
 /// `<mnemonic>@<instr_index>` と `ssa_op_counts` のキーはこの表に従う。
 fn instr_mnemonic(instr : Instr) -> String {
   match instr {
@@ -272,6 +300,11 @@ fn instr_mnemonic(instr : Instr) -> String {
     I64AtomicRmw32CmpxchgU(_) => "i64.atomic.rmw32.cmpxchg_u"
     V128Const(_, _) => "v128.const"
     V128Xor => "v128.xor"
-    I32x4ExtractLane(_) => "i32x4.extract_lane"
+    V128ExtractLane(shape, _) => lane_shape_extract_mnemonic(shape)
+    V128ReplaceLane(shape, _) => lane_shape_name(shape) + ".replace_lane"
+    V128Splat(shape) => lane_shape_name(shape) + ".splat"
+    V128Bitmask(shape) => lane_shape_name(shape) + ".bitmask"
+    V128AllTrue(shape) => lane_shape_name(shape) + ".all_true"
+    V128AnyTrue => "v128.any_true"
   }
 }

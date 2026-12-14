@@ -3339,9 +3339,16 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: v128.xor is not supported by the legacy emitter",
       )
-    I32x4ExtractLane(_) =>
+    // SIMD S2: 整数 lane 命令（23 mnemonics）。Legacy は v128 を Int に写像
+    // できないため、命令ごとに明示エラーにする（黙って値を落とさない）。
+    V128ExtractLane(_, _)
+    | V128ReplaceLane(_, _)
+    | V128Splat(_)
+    | V128Bitmask(_)
+    | V128AllTrue(_)
+    | V128AnyTrue =>
       raise TranspileError(
-        "SIMD requires --ssa=on: i32x4.extract_lane is not supported by the legacy emitter",
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
   }
 }

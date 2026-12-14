@@ -96,13 +96,6 @@ fn dump_bin(op : BinOp) -> String {
 }
 
 ///|
-fn dump_lane_kind(kind : V128LaneKind) -> String {
-  match kind {
-    I32x4 => "i32x4"
-  }
-}
-
-///|
 /// 単項演算の wasm mnemonic（Phase 4。dump 追加行の `vN = <mnemonic> vM` 部分）。
 fn dump_un(op : UnOp) -> String {
   match op {
@@ -329,7 +322,47 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
     ExtractLane(kind, lane, input, out) => {
       self.indent(depth)
       self.sb.write_string(
-        "\{dump_value(out)} = \{dump_lane_kind(kind)}.extract_lane \{lane} \{dump_value(input)} : ",
+        "\{dump_value(out)} = \{kind.extract_mnemonic()} \{lane} \{dump_value(input)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    ReplaceLane(kind, lane, vec, scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.shape_name()}.replace_lane \{lane} \{dump_value(vec)}, \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Splat(kind, scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.shape_name()}.splat \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    Bitmask(kind, input, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.shape_name()}.bitmask \{dump_value(input)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AllTrue(kind, input, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.shape_name()}.all_true \{dump_value(input)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AnyTrue(input, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = v128.any_true \{dump_value(input)} : ",
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')

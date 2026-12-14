@@ -83,6 +83,10 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.Un(_, v, _) => [v]
     @ssa.Cmp(_, lhs, rhs, _) => [lhs, rhs]
     @ssa.ExtractLane(_, _, v, _) => [v]
+    // SIMD S2（整数 lane 命令）。lead 承認済みの加算のみ。
+    @ssa.ReplaceLane(_, _, vec, scalar, _) => [vec, scalar]
+    @ssa.Splat(_, scalar, _) => [scalar]
+    @ssa.Bitmask(_, v, _) | @ssa.AllTrue(_, v, _) | @ssa.AnyTrue(v, _) => [v]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -370,6 +374,13 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       @ssa.Cmp(op, self.resolve(lhs), self.resolve(rhs), out)
     @ssa.ExtractLane(kind, lane, v, out) =>
       @ssa.ExtractLane(kind, lane, self.resolve(v), out)
+    // SIMD S2（整数 lane 命令）。入力だけを置換写像で解決する。
+    @ssa.ReplaceLane(kind, lane, vec, scalar, out) =>
+      @ssa.ReplaceLane(kind, lane, self.resolve(vec), self.resolve(scalar), out)
+    @ssa.Splat(kind, scalar, out) => @ssa.Splat(kind, self.resolve(scalar), out)
+    @ssa.Bitmask(kind, v, out) => @ssa.Bitmask(kind, self.resolve(v), out)
+    @ssa.AllTrue(kind, v, out) => @ssa.AllTrue(kind, self.resolve(v), out)
+    @ssa.AnyTrue(v, out) => @ssa.AnyTrue(self.resolve(v), out)
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)

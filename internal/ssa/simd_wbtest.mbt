@@ -1,6 +1,7 @@
 ///|
-/// SIMD S1 の IR 契約: `ConstLit::V128` / `BinOp::V128Xor` /
-/// `OpKind::ExtractLane` / Builder / Verifier / dump。
+/// SIMD S1/S2 の IR 契約: `ConstLit::V128` / `BinOp::V128Xor` /
+/// `OpKind::ExtractLane`（S2 で 6 shape）/ S2 の replace/splat/bitmask/
+/// all_true/any_true / Builder / Verifier / dump。
 ///
 /// V128 はリトルエンディアン 2 ワード（w0 = 先頭 8 バイト、w1 = 後半 8 バイト）で
 /// ビット保持する。dump は 128bit 値を 32 桁 hex（w1 が上位）で表す。
@@ -235,15 +236,229 @@ test "ssa simd: builder rejects extract_lane stack underflow" {
 }
 
 ///|
-/// S1 では v128 の local は未対応（S2 で拡張）。Builder はゼロ初期化を
-/// 合成できないため、黙って 0 を作らず E_SSA_BUILD_BAD_LOCAL で失敗する。
-test "ssa simd: v128 local is unsupported and fails explicitly" {
+/// S2 仕様変更: S1 では v128 の local は未対応（BadLocal）だったが、S2 で
+/// 解禁する。可変 local は関数入口のゼロ初期化 `ConstLit::V128(0, 0)`
+/// （dump では `init` 行）、不変 local は最初の local.get で同ゼロ値を持つ。
+test "ssa simd: v128 local is zero-initialized (S2)" {
   let mutable = Builder::new_with_mutable_locals([], [], [V128], [0])
-  expect_build_error(BadLocal, "simd-v128-mutable-local", fn() raise BuildError {
-    let _ = mutable.finish()
+  mutable.local_get(0)
+  mutable.fallthrough()
+  let f = mutable.finish()
+  expect_verify_ok(f, "simd-v128-mutable-local")
+  assert_eq(dump(f).contains("  init l0 -> v0 : v128\n"), true)
+
+  let immutable = Builder::new([], [V128], [V128])
+  immutable.local_get(0)
+  immutable.fallthrough()
+  let f2 = immutable.finish()
+  expect_verify_ok(f2, "simd-v128-immutable-local")
+  assert_eq(dump(f2).contains("  init l0 -> v0 : v128\n"), true)
+}
+
+// ---------------------------------------------------------------------------
+// S2: 整数 lane 命令（extract/replace/splat/bitmask/all_true/any_true）。
+// ---------------------------------------------------------------------------
+
+///|
+test "ssa simd: builder integer lane ops dump golden (S2)" {
+  let b = Builder::new([V128, I32, I64], [I32], [])
+  b.local_get(0) // v0: v128
+  b.local_get(1) // v1: i32
+  b.replace_lane(I8x16U, 3) // v3 = i8x16.replace_lane 3 v0, v1
+  b.local_get(1)
+  b.splat(I16x8U) // v4 = i16x8.splat v1
+  b.local_get(0)
+  b.extract_lane(I8x16S, 15) // v5 = i8x16.extract_lane_s 15 v0
+  b.local_get(0)
+  b.bitmask(I8x16U) // v6 = i8x16.bitmask v0
+  b.local_get(0)
+  b.all_true(I64x2) // v7 = i64x2.all_true v0
+  b.local_get(0)
+  b.any_true() // v8 = v128.any_true v0
+  b.local_get(0)
+  b.extract_lane(I64x2, 1) // v9 = i64x2.extract_lane 1 v0
+  b.local_get(0)
+  b.local_get(2)
+  b.replace_lane(I64x2, 0) // v10 = i64x2.replace_lane 0 v0, v2
+  b.local_get(1)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s2-lane-golden")
+  let expected = "func params=[v128, i32, i64] results=[i32] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : i32\n" +
+    "  v2: param : i64\n" +
+    "  v3 = i8x16.replace_lane 3 v0, v1 : v128\n" +
+    "  v4 = i16x8.splat v1 : v128\n" +
+    "  v5 = i8x16.extract_lane_s 15 v0 : i32\n" +
+    "  v6 = i8x16.bitmask v0 : i32\n" +
+    "  v7 = i64x2.all_true v0 : i32\n" +
+    "  v8 = v128.any_true v0 : i32\n" +
+    "  v9 = i64x2.extract_lane 1 v0 : i64\n" +
+    "  v10 = i64x2.replace_lane 0 v0, v2 : v128\n" +
+    "  yield v1\n"
+  assert_eq(dump(f), expected)
+}
+
+///|
+/// S2 §A: v128 の引数・戻り・local（可変/不変）・select を IR で許可する。
+test "ssa simd: v128 param/result/local/select golden (S2)" {
+  let b = Builder::new_with_mutable_locals([I32, V128], [V128], [V128], [2])
+  b.local_get(2) // v2（合成ゼロ初期化）
+  b.local_get(1) // v1
+  b.local_get(0) // v0（select の条件）
+  b.select() // v3 = select v0, v2, v1（v128）
+  b.local_set(2)
+  b.local_get(2)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-v128-boundary")
+  let expected = "func params=[i32, v128] results=[v128] locals=[v128]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : v128\n" +
+    "  init l2 -> v2 : v128\n" +
+    "  op pos=0 local.get l2 -> v2 : v128\n" +
+    "  op pos=3 select v0, v2, v1 -> v3 : v128\n" +
+    "  op pos=4 local.set l2 v3\n" +
+    "  op pos=5 local.get l2 -> v3 : v128\n" +
+    "  yield v3\n"
+  assert_eq(dump(f), expected)
+}
+
+///|
+test "ssa simd: verifier accepts hand-built S2 lane IR" {
+  let f = t_func(
+    [],
+    [I32],
+    [V128, I32, I64, V128, V128, I32, V128],
+    t_body(
+      [I32],
+      [
+        t_op(0, Const(V128(0L, 0L), t_v(0))),
+        t_op(1, Const(I32(7), t_v(1))),
+        t_op(2, Const(I64(9L), t_v(2))),
+        t_op(3, ReplaceLane(I8x16U, 15, t_v(0), t_v(1), t_v(3))),
+        t_op(4, Splat(I16x8U, t_v(1), t_v(4))),
+        t_op(5, ExtractLane(I8x16S, 15, t_v(0), t_v(5))),
+        t_op(6, ReplaceLane(I64x2, 1, t_v(0), t_v(2), t_v(6))),
+      ],
+      Yield([t_v(5)]),
+    ),
+  )
+  expect_verify_ok(f, "simd-s2-hand-built")
+}
+
+///|
+test "ssa simd: verifier rejects replace_lane lane 16 (i8x16)" {
+  let f = t_func(
+    [],
+    [V128],
+    [V128, I32, V128],
+    t_body(
+      [V128],
+      [
+        t_op(0, Const(V128(0L, 0L), t_v(0))),
+        t_op(1, Const(I32(1), t_v(1))),
+        t_op(2, ReplaceLane(I8x16U, 16, t_v(0), t_v(1), t_v(2))),
+      ],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(f, TypeMismatch, "simd-s2-replace-lane-16")
+}
+
+///|
+test "ssa simd: verifier rejects replace_lane i64 scalar for i8x16" {
+  let f = t_func(
+    [],
+    [V128],
+    [V128, I64, V128],
+    t_body(
+      [V128],
+      [
+        t_op(0, Const(V128(0L, 0L), t_v(0))),
+        t_op(1, Const(I64(1L), t_v(1))),
+        t_op(2, ReplaceLane(I8x16U, 0, t_v(0), t_v(1), t_v(2))),
+      ],
+      Yield([t_v(2)]),
+    ),
+  )
+  expect_verify_first_code(f, TypeMismatch, "simd-s2-replace-scalar-i64")
+}
+
+///|
+test "ssa simd: verifier rejects splat i32 scalar for i64x2" {
+  let f = t_func(
+    [],
+    [V128],
+    [I32, V128],
+    t_body(
+      [V128],
+      [t_op(0, Const(I32(1), t_v(0))), t_op(1, Splat(I64x2, t_v(0), t_v(1)))],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(f, TypeMismatch, "simd-s2-splat-i64x2-i32")
+}
+
+///|
+test "ssa simd: verifier rejects bitmask/all_true/any_true output types" {
+  // bitmask の出力は i32（v128 出力は型不一致）。
+  let bitmask = t_func(
+    [],
+    [V128],
+    [V128, V128],
+    t_body(
+      [V128],
+      [
+        t_op(0, Const(V128(0L, 0L), t_v(0))),
+        t_op(1, Bitmask(I16x8U, t_v(0), t_v(1))),
+      ],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(bitmask, TypeMismatch, "simd-s2-bitmask-v128-out")
+  // all_true の入力は v128（i32 入力は型不一致）。
+  let all_true = t_func(
+    [],
+    [I32],
+    [I32, I32],
+    t_body(
+      [I32],
+      [t_op(0, Const(I32(1), t_v(0))), t_op(1, AllTrue(I8x16U, t_v(0), t_v(1)))],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(all_true, TypeMismatch, "simd-s2-all-true-i32-in")
+  // any_true の出力は i32（i64 出力は型不一致）。
+  let any_true = t_func(
+    [],
+    [I64],
+    [V128, I64],
+    t_body(
+      [I64],
+      [t_op(0, Const(V128(0L, 0L), t_v(0))), t_op(1, AnyTrue(t_v(0), t_v(1)))],
+      Yield([t_v(1)]),
+    ),
+  )
+  expect_verify_first_code(any_true, TypeMismatch, "simd-s2-any-true-i64-out")
+}
+
+///|
+test "ssa simd: builder rejects replace_lane lane 8 (i16x8)" {
+  let b = Builder::new([], [V128], [])
+  b.const_v128(0L, 0L)
+  b.const_i32(1)
+  expect_build_error(TypeMismatch, "simd-s2-builder-replace-lane-8", fn() raise BuildError {
+    b.replace_lane(I16x8U, 8)
   })
-  let immutable = Builder::new([], [I32], [V128])
-  expect_build_error(BadLocal, "simd-v128-immutable-local", fn() raise BuildError {
-    immutable.local_get(0)
+}
+
+///|
+test "ssa simd: builder rejects splat scalar type mismatch (i64x2 with i32)" {
+  let b = Builder::new([], [V128], [])
+  b.const_i32(1)
+  expect_build_error(TypeMismatch, "simd-s2-builder-splat-i64x2", fn() raise BuildError {
+    b.splat(I64x2)
   })
 }

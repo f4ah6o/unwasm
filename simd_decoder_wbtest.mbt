@@ -112,8 +112,10 @@ test "simd decode: v128.const/xor/extract_lane and little-endian words" {
     _ => abort("instrs[2]: expected V128Xor")
   }
   match instrs[3] {
-    I32x4ExtractLane(lane) => assert_eq(lane, 2)
-    _ => abort("instrs[3]: expected I32x4ExtractLane")
+    // S2 で `I32x4ExtractLane` を `V128ExtractLane(I32x4, lane)` に統一した
+    // （二重表現を避ける。lead 承認済みの期待値変更はこの 1 点のみ）。
+    V128ExtractLane(I32x4, lane) => assert_eq(lane, 2)
+    _ => abort("instrs[3]: expected V128ExtractLane(I32x4, ..)")
   }
   // mnemonic 表（instr_mnemonic）も 3 命令を引ける。
   assert_eq(instr_mnemonic(instrs[0]), "v128.const")
@@ -208,5 +210,306 @@ test "simd decode: v128.const bit pattern is preserved (all bytes 0xFF)" {
       assert_eq(w1, -1L)
     }
     _ => abort("expected V128Const")
+  }
+}
+
+// ---------------------------------------------------------------------------
+// S2: 整数 lane 命令（23 mnemonics）と v128 の引数/戻り/local。
+// ---------------------------------------------------------------------------
+
+///|
+/// 0xFD + subopcode（符号なし LEB128）を body に積む。
+fn simd_push_sub(body : Array[Int32], sub : Int32) -> Unit {
+  body.push(0xFD)
+  for b in simd_uleb(sub) {
+    body.push(b)
+  }
+}
+
+///|
+/// lane 即値つき命令（extract/replace）を body に積む。
+fn simd_push_lane_sub(body : Array[Int32], sub : Int32, lane : Int32) -> Unit {
+  simd_push_sub(body, sub)
+  body.push(lane)
+}
+
+///|
+/// 任意のセクション列から最小モジュールを作る（型・関数・code section 用）。
+fn simd_module_with_sections(sections : Array[(Int32, Array[Int32])]) -> Bytes {
+  let out : Array[Int32] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id)
+    for b in simd_uleb(payload.length()) {
+      out.push(b)
+    }
+    for b in payload {
+      out.push(b)
+    }
+  }
+  simd_bytes_of(out)
+}
+
+///|
+test "simd decode S2: 23 integer lane instructions (lane immediates)" {
+  let body : Array[Int32] = [0x00] // local decl count 0
+  // splat: i8x16 / i16x8 / i32x4 / i64x2
+  simd_push_sub(body, 0x0F)
+  simd_push_sub(body, 0x10)
+  simd_push_sub(body, 0x11)
+  simd_push_sub(body, 0x12)
+  // extract: i8x16_s / i8x16_u / i16x8_s / i16x8_u / i32x4 / i64x2
+  simd_push_lane_sub(body, 0x15, 15)
+  simd_push_lane_sub(body, 0x16, 14)
+  simd_push_lane_sub(body, 0x18, 7)
+  simd_push_lane_sub(body, 0x19, 6)
+  simd_push_lane_sub(body, 0x1B, 3)
+  simd_push_lane_sub(body, 0x1D, 1)
+  // replace: i8x16 / i16x8 / i32x4 / i64x2
+  simd_push_lane_sub(body, 0x17, 13)
+  simd_push_lane_sub(body, 0x1A, 5)
+  simd_push_lane_sub(body, 0x1C, 2)
+  simd_push_lane_sub(body, 0x1E, 0)
+  // bitmask: i8x16 / i16x8 / i32x4 / i64x2（0x84/0xA4/0xC4 は 2 バイト LEB）
+  simd_push_sub(body, 0x64)
+  simd_push_sub(body, 0x84)
+  simd_push_sub(body, 0xA4)
+  simd_push_sub(body, 0xC4)
+  // all_true: i8x16 / i16x8 / i32x4 / i64x2
+  simd_push_sub(body, 0x63)
+  simd_push_sub(body, 0x83)
+  simd_push_sub(body, 0xA3)
+  simd_push_sub(body, 0xC3)
+  // any_true
+  simd_push_sub(body, 0x53)
+  body.push(0x0B)
+
+  let m = decode(simd_module_with_body(body))
+  let instrs = m.codes[0].body
+  assert_eq(instrs.length(), 23)
+  match instrs[0] {
+    V128Splat(I8x16U) => ()
+    _ => abort("instrs[0]: expected i8x16.splat")
+  }
+  match instrs[1] {
+    V128Splat(I16x8U) => ()
+    _ => abort("instrs[1]: expected i16x8.splat")
+  }
+  match instrs[2] {
+    V128Splat(I32x4) => ()
+    _ => abort("instrs[2]: expected i32x4.splat")
+  }
+  match instrs[3] {
+    V128Splat(I64x2) => ()
+    _ => abort("instrs[3]: expected i64x2.splat")
+  }
+  match instrs[4] {
+    V128ExtractLane(I8x16S, lane) => assert_eq(lane, 15)
+    _ => abort("instrs[4]: expected i8x16.extract_lane_s 15")
+  }
+  match instrs[5] {
+    V128ExtractLane(I8x16U, lane) => assert_eq(lane, 14)
+    _ => abort("instrs[5]: expected i8x16.extract_lane_u 14")
+  }
+  match instrs[6] {
+    V128ExtractLane(I16x8S, lane) => assert_eq(lane, 7)
+    _ => abort("instrs[6]: expected i16x8.extract_lane_s 7")
+  }
+  match instrs[7] {
+    V128ExtractLane(I16x8U, lane) => assert_eq(lane, 6)
+    _ => abort("instrs[7]: expected i16x8.extract_lane_u 6")
+  }
+  match instrs[8] {
+    V128ExtractLane(I32x4, lane) => assert_eq(lane, 3)
+    _ => abort("instrs[8]: expected i32x4.extract_lane 3")
+  }
+  match instrs[9] {
+    V128ExtractLane(I64x2, lane) => assert_eq(lane, 1)
+    _ => abort("instrs[9]: expected i64x2.extract_lane 1")
+  }
+  match instrs[10] {
+    V128ReplaceLane(I8x16U, lane) => assert_eq(lane, 13)
+    _ => abort("instrs[10]: expected i8x16.replace_lane 13")
+  }
+  match instrs[11] {
+    V128ReplaceLane(I16x8U, lane) => assert_eq(lane, 5)
+    _ => abort("instrs[11]: expected i16x8.replace_lane 5")
+  }
+  match instrs[12] {
+    V128ReplaceLane(I32x4, lane) => assert_eq(lane, 2)
+    _ => abort("instrs[12]: expected i32x4.replace_lane 2")
+  }
+  match instrs[13] {
+    V128ReplaceLane(I64x2, lane) => assert_eq(lane, 0)
+    _ => abort("instrs[13]: expected i64x2.replace_lane 0")
+  }
+  match instrs[14] {
+    V128Bitmask(I8x16U) => ()
+    _ => abort("instrs[14]: expected i8x16.bitmask")
+  }
+  match instrs[15] {
+    V128Bitmask(I16x8U) => ()
+    _ => abort("instrs[15]: expected i16x8.bitmask")
+  }
+  match instrs[16] {
+    V128Bitmask(I32x4) => ()
+    _ => abort("instrs[16]: expected i32x4.bitmask")
+  }
+  match instrs[17] {
+    V128Bitmask(I64x2) => ()
+    _ => abort("instrs[17]: expected i64x2.bitmask")
+  }
+  match instrs[18] {
+    V128AllTrue(I8x16U) => ()
+    _ => abort("instrs[18]: expected i8x16.all_true")
+  }
+  match instrs[19] {
+    V128AllTrue(I16x8U) => ()
+    _ => abort("instrs[19]: expected i16x8.all_true")
+  }
+  match instrs[20] {
+    V128AllTrue(I32x4) => ()
+    _ => abort("instrs[20]: expected i32x4.all_true")
+  }
+  match instrs[21] {
+    V128AllTrue(I64x2) => ()
+    _ => abort("instrs[21]: expected i64x2.all_true")
+  }
+  match instrs[22] {
+    V128AnyTrue => ()
+    _ => abort("instrs[22]: expected v128.any_true")
+  }
+  // 統計キー（instr_mnemonic）が wasm 表記と一致すること。
+  let expected = [
+    "i8x16.splat", "i16x8.splat", "i32x4.splat", "i64x2.splat", "i8x16.extract_lane_s",
+    "i8x16.extract_lane_u", "i16x8.extract_lane_s", "i16x8.extract_lane_u", "i32x4.extract_lane",
+    "i64x2.extract_lane", "i8x16.replace_lane", "i16x8.replace_lane", "i32x4.replace_lane",
+    "i64x2.replace_lane", "i8x16.bitmask", "i16x8.bitmask", "i32x4.bitmask", "i64x2.bitmask",
+    "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true", "v128.any_true",
+  ]
+  for i, instr in instrs {
+    assert_eq(instr_mnemonic(instr), expected[i])
+  }
+}
+
+///|
+test "simd decode S2: lane upper bound + 1 is an explicit DecodeError" {
+  // i8x16: 0..15
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x15, 0x10, 0x0B]),
+    "i8x16.extract_lane_s lane 16 out of range 0..15",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x17, 0x10, 0x0B]),
+    "i8x16.replace_lane lane 16 out of range 0..15",
+  )
+  // i16x8: 0..7
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x18, 0x08, 0x0B]),
+    "i16x8.extract_lane_s lane 8 out of range 0..7",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1A, 0x08, 0x0B]),
+    "i16x8.replace_lane lane 8 out of range 0..7",
+  )
+  // i32x4: 0..3
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1B, 0x04, 0x0B]),
+    "i32x4.extract_lane lane 4 out of range 0..3",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1C, 0x04, 0x0B]),
+    "i32x4.replace_lane lane 4 out of range 0..3",
+  )
+  // i64x2: 0..1
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1D, 0x02, 0x0B]),
+    "i64x2.extract_lane lane 2 out of range 0..1",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1E, 0x02, 0x0B]),
+    "i64x2.replace_lane lane 2 out of range 0..1",
+  )
+}
+
+///|
+test "simd decode S2: missing lane immediate is an explicit DecodeError" {
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x15]),
+    "unexpected EOF",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1E]),
+    "unexpected EOF",
+  )
+  // lane の直後で切れた（終端 0x0B が無い）場合も panic しない。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1B, 0x03]),
+    "unexpected EOF",
+  )
+}
+
+///|
+test "simd decode S2: unknown/out-of-scope subopcodes are explicit errors" {
+  // f32x4.splat (0x13) は S5（float）の対象で、S2 では未対応。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x13, 0x0B]),
+    "unsupported 0xFD sub-opcode 19",
+  )
+  // f32x4.extract_lane (0x1F) も S2 対象外。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x1F, 0x00, 0x0B]),
+    "unsupported 0xFD sub-opcode 31",
+  )
+  // i8x16.eq (0x23) は S4 の算術/比較で未対応。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x23, 0x0B]),
+    "unsupported 0xFD sub-opcode 35",
+  )
+}
+
+///|
+test "simd decode S2: 2-byte LEB subopcode for i16x8/i32x4/i64x2 bitmask" {
+  let body : Array[Int32] = [0x00]
+  simd_push_sub(body, 0x84) // 0x84 0x01
+  simd_push_sub(body, 0xA3) // 0xA3 0x01
+  simd_push_sub(body, 0xC4) // 0xC4 0x01
+  body.push(0x0B)
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 3)
+  match instrs[0] {
+    V128Bitmask(I16x8U) => ()
+    _ => abort("expected i16x8.bitmask")
+  }
+  match instrs[1] {
+    V128AllTrue(I32x4) => ()
+    _ => abort("expected i32x4.all_true")
+  }
+  match instrs[2] {
+    V128Bitmask(I64x2) => ()
+    _ => abort("expected i64x2.bitmask")
+  }
+}
+
+///|
+test "simd decode S2: v128 param/result/local types are decoded" {
+  // type 0: (v128) -> (v128)。body: local v128 を 1 個 + local.get 0。
+  let type_sec : Array[Int32] = [1, 0x60, 1, 0x7B, 1, 0x7B]
+  let func_sec : Array[Int32] = [1, 0]
+  let body : Array[Int32] = [0x01, 0x01, 0x7B, 0x20, 0x00, 0x0B]
+  let code_payload : Array[Int32] = [1, body.length()]
+  for b in body {
+    code_payload.push(b)
+  }
+  let m = decode(
+    simd_module_with_sections([(1, type_sec), (3, func_sec), (10, code_payload)]),
+  )
+  assert_eq(m.types.length(), 1)
+  assert_eq(m.types[0].params, [V128])
+  assert_eq(m.types[0].results, [V128])
+  assert_eq(m.codes[0].locals, [V128])
+  match m.codes[0].body[0] {
+    LocalGet(0) => ()
+    _ => abort("expected local.get 0")
   }
 }

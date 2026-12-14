@@ -89,8 +89,11 @@ pub(all) struct Builder {
   mut next_label : Int32
   mut rest_unreachable : Bool
 }
+pub fn Builder::all_true(Self, V128LaneKind) -> Unit raise BuildError
+pub fn Builder::any_true(Self) -> Unit raise BuildError
 pub fn Builder::bin(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bin_div(Self, BinOp) -> Unit raise BuildError
+pub fn Builder::bitmask(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::block(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::br(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
@@ -116,8 +119,10 @@ pub fn Builder::loop_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::new(Array[SType], Array[SType], Array[SType]) -> Self
 pub fn Builder::new_with_mutable_locals(Array[SType], Array[SType], Array[SType], Array[Int32]) -> Self
 pub fn Builder::nop(Self) -> Unit raise BuildError
+pub fn Builder::replace_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
+pub fn Builder::splat(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 
@@ -232,6 +237,11 @@ pub(all) enum OpKind {
   Select(ValueId, ValueId, ValueId, ValueId)
   Drop(ValueId)
   ExtractLane(V128LaneKind, Int32, ValueId, ValueId)
+  ReplaceLane(V128LaneKind, Int32, ValueId, ValueId, ValueId)
+  Splat(V128LaneKind, ValueId, ValueId)
+  Bitmask(V128LaneKind, ValueId, ValueId)
+  AllTrue(V128LaneKind, ValueId, ValueId)
+  AnyTrue(ValueId, ValueId)
   Block(Array[ValueId], Region, Array[ValueId])
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
@@ -290,8 +300,18 @@ pub(all) enum UnOp {
 
 #derive(Eq, @debug.Debug)
 pub(all) enum V128LaneKind {
+  I8x16S
+  I8x16U
+  I16x8S
+  I16x8U
   I32x4
+  I64x2
 }
+pub fn V128LaneKind::extract_mnemonic(Self) -> String
+pub fn V128LaneKind::extract_result_type(Self) -> SType
+pub fn V128LaneKind::lane_count(Self) -> Int32
+pub fn V128LaneKind::scalar_type(Self) -> SType
+pub fn V128LaneKind::shape_name(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ValueId {
