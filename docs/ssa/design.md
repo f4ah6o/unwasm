@@ -1,0 +1,544 @@
+# wasm2moon Structured SSA 移行アーキテクチャ契約（v0.1）
+
+本書は wasm2moon の全対応演算を「構造化制御を保持した型付き SSA」へ移行するための共通契約である。
+実装・最適化・検証・レビューは本書の不変条件とインタフェースに従う。変更は Root の承認と独立レビューを要する。
+
+- 基準 SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`（origin/main, PR #25 merge）
+- 対象リポジトリ: `f4ah6o/wasm2moon`（private 共有 checkout とは別の専用 worktree で作業する）
+- 目的優先順位: (1) Wasm 意味論・評価順序・トラップ・観測可能副作用・既存命令対応・公開 API・生成パッケージ呼び出し規約の維持
+  (2) 全対応演算の型付き SSA 化 (3) 最適化と描画の分離（型付き MoonBit AST + Pretty Printer、文字列による演算隠蔽の全廃）
+  (4) 実測に基づく性能改善 (5) 正しさ・移行率・証明範囲・性能を別々に判定する。
+
+## 0. 用語
+
+| 用語 | 定義 |
+|---|---|
+| Legacy | 現行 `emitter_func.mbt` のスタックマシン方式（`EvalStmt`/`PureExpr`/`Inline(String)` を含む文字列合成）。移行完了まで既存挙動を凍結し、新機能は追加しない。 |
+| SSI | Structured SSA IR（`internal/ssa`）。関数ごとに型付き値・演算・領域を持つ唯一の新 IR。 |
+| Moon AST | 出力用の型付き MoonBit AST（`internal/moon_ast`）。最適化結果をここへ lower し、Pretty Printer だけが文字列化する。 |
+| 領域 (Region) | `block`/`loop`/`if` の枝・関数本体を表す構造化制御単位。引数・演算列・終端・結果型を持つ。 |
+| 値 (Value) | 関数内で一意な型付き ID。定義元は関数引数・領域引数・演算結果のいずれか一つだけ（SSA 不変条件）。 |
+| 効果 (Effect) | 演算の trap 可能性、メモリ・グローバル・テーブル読み書き、呼び出し、ホスト再入、同期、制御。 |
+
+「独立した 3 種類の IR を作らない」— SSI と Moon AST は直列変換の 2 段であり、どちらも演算を文字列で保持しない。
+Legacy の VSA（EvalStmt）は Phase 14 で撤去される移行専用の旧合成器であり、新 IR の代替ではない。
+
+## 1. 不変条件（違反したらマージしない）
+
+1. **意味論保存**: 評価順序、trap の種類と順序、ホスト副作用、メモリ・グローバル・テーブルの観測結果、呼び出し回数を Legacy と一致させる。NaN payload・±0・非正規数はビット表現を維持する（fast-math 禁止）。
+2. **単一評価**: 各 SSI 値は 1 回だけ評価される。`select` の両辺、`if` の選択枝だけの評価、`drop` が効果を消さないことは構造で保証する（文字列遅延評価に依存しない）。
+3. **SSA**: 各値の定義は一意で、使用は定義に支配される。可変 local は「現在値への対応」で扱い、合流・ループ運搬値は領域引数と結果で表す。並列コピーは全ソースを保存してから書く。
+4. **効果順序**: phase 1〜13 では、純粋かつ非 trap と確認できる演算以外は元の命令順の単一順序に固定する。未知の効果は保守的に扱う。
+5. **文字列禁止**: 演算コードを文字列で生成・分岐・束縛する経路（`Inline(String)`・式文字列連結・`Predicate(String)` 相当の新設）を新 IR・新 AST に作らない。文字列化は最終 Pretty Printer と、モジュール外枠・識別子・診断・ランタイム本体テンプレートに限る。
+6. **正直な失敗**: 内部エラー・Verifier 失敗・途中出力を隠さない。`strict` モードではフォールバックしない。混在モードのフォールバックは「明示的に未対応の命令」だけを理由に許可し、関数数・理由を統計へ記録する。
+7. **公開 API 維持**: `decode`/`transpile` の既存シグネチャ、生成パッケージの関数シグネチャ・呼び出し規約（`pub fn name(rt : @rt.Runtime, p_N : T, ...) -> R`）・ファイル構成を維持する。追加は加算のみ。
+8. **テスト改変禁止**: テスト削除・暗黙 skip・ratchet 緩和・根拠なき期待値変更を行わない。
+
+## 2. パイプライン
+
+```
+Wasm bytes
+  → decode（既存 decoder.mbt / ast.mbt: 維持）
+  → Wasm AST
+  → [新] Wasm→SSI 変換（関数ごと、Root パッケージ ssa_build.mbt）
+  → [新] SSI Verifier（構築直後・各パス後・テスト時）
+  → [新] 独立最適化パス（R01〜R05, 範囲解析, CSE, DCE, 分岐, メモリ, ループ。ON/OFF 可）
+  → [新] 再検証
+  → [新] SSI→Moon AST lower（internal/moon_backend）
+  → [新] Pretty Printer（internal/moon_ast）
+  → 既存 module plan / chunk / boot / rt / データの外枠生成（emitter_pkg.mbt: 維持）
+```
+
+関数単位で Legacy と SSI を切り替える。関数のローカル・スロット宣言を出力する前に経路を決定する。
+
+## 3. パッケージ構成と依存
+
+| パッケージ | 責務 | 依存 |
+|---|---|---|
+| `f4ah6o/wasm2moon`（Root） | decode/transpile、module plan、chunk、boot、rt 外枠、モード選択、Wasm→SSI 変換、統計、公開 API | internal/ssa, internal/moon_ast, internal/moon_backend |
+| `internal/ssa` | IR 型、Builder、Verifier、決定的 dump、エフェクト表、最適化パス | なし（Root の型を import しない） |
+| `internal/moon_ast` | 型付き MoonBit AST、Pretty Printer、構文検証 | なし |
+| `internal/moon_backend` | SSI→Moon AST lower、命名、並列コピー、領域結果 slot | internal/ssa, internal/moon_ast |
+
+- 循環依存禁止。Root は SSI の `Instr` 相当を持たず、Root 側の変換関数が Legacy `Instr` を SSI Builder 呼び出しへ写す。
+- `internal/*` の pub API は Root パッケージのみが利用し、`.mbti`（公開 API 面）には現れない。
+
+## 4. SSI データモデル（`internal/ssa`）
+
+```moonbit
+pub(all) enum SType { I32; I64; F32; F64; V128; FuncRef; ExternRef }
+
+pub(all) struct ValueId { index : Int }        // 関数内で一意
+pub(all) struct LabelId { index : Int }        // 領域ラベル（関数内で一意）
+
+pub(all) struct Func {
+  params : Array[SType]
+  results : Array[SType]
+  locals : Array[SType]          // パラメータ以外の宣言ローカル（型のみ）
+  mutable_locals : Array[Int]    // 書き込みのある local 添字（昇順・パラメータ含む）
+  values : Array[SType]          // ValueId.index -> 型
+  body : Region
+}
+```
+
+### 4.1 領域
+
+```moonbit
+pub(all) struct Region {
+  label : LabelId?              // 分岐ターゲット（関数本体は None。関数ラベルは BranchTarget::Function で表す）
+  params : Array[SType]         // = Wasm ブロック引数 ++ 状態引数（関数本体は []）
+  results : Array[SType]        // = Wasm ブロック結果 ++ 状態結果（関数本体は Func.results のみ）
+  value_param_count : Int       // Wasm ブロック引数の個数（残りは状態。関数本体は 0）
+  value_result_count : Int      // Wasm ブロック結果の個数（残りは状態。関数本体は results.length()）
+  param_values : Array[ValueId] // 領域引数の定義点（params と同順・同数。関数本体は []）
+  ops : Array[Op]               // 元の命令順
+  term : Terminator
+}
+```
+
+- 領域は必ず 1 つの終端で終わる。**関数本体領域（`Func.body`）は例外**:
+  `params=[]`、`results=Func.results`（**状態を含めない**）、`value_param_count=0`、
+  `value_result_count=Func.results.length()`、`param_values=[]`。
+  状態写像は関数入口で関数引数/ゼロ値から初期化し、通常出口（fallthrough）は
+  `Yield(Func.results)`、明示 `return` は `Return(Func.results)` で状態を破棄する。
+- 関数本体以外の領域は `params`/`results` = Wasm ブロック引数/結果 ++ 状態引数/結果。
+  状態引数・状態結果の型は `mutable_locals` の順（昇順）に一致し、`value_*_count` 以降に位置する。
+- `param_values` は領域入口で定義される値 ID（関数本体は空）。Verifier は型一致・一意性・
+  領域内可視性をこの配列から検査する（暗黙の ID 採番順に依存しない）。
+- Phase 1 では全 `mutable_locals` を各領域で運搬する（初版の安全側）。運搬を生きている local だけに絞る最適化は後段の独立パスとして行い、Verifier は縮約後も同じ規則で検査できるよう `state_map`（元 local 添字 → 状態位置）を導入する余地を残す。
+
+### 4.2 終端
+
+```moonbit
+pub(all) enum BranchTarget {
+  Label(LabelId)   // 現在の領域自身、または外側の領域
+  Function         // 関数ラベル（条件付き return を含む）
+}
+
+pub(all) enum Terminator {
+  Yield(Array[ValueId])                            // 通常出口。型 = Region.results
+  Br(LabelId, Array[ValueId])                      // 無条件分岐（現在/外側の領域）
+  BrTable(ValueId, Array[BranchTarget], Array[ValueId]) // index 値、飛び先（先頭が default）
+  Return(Array[ValueId])                           // 関数終了。任意の領域の終端として許可。型 = Func.results
+  Unreachable
+}
+```
+
+- **ラベル可視性**: 分岐ターゲットは「現在の領域自身」または「外側の領域」のみ。子孫のラベルは不可。
+  現在の Block/If への分岐はその領域の結果で脱出し、現在の Loop への分岐は次反復（continue）になる。
+- **関数ラベル**: `br N`（N = 現在の領域数）は関数終了。無条件なら `Terminator::Return`、
+  `br_if`/`br_table` のように条件付き・表形式なら `BranchTarget::Function` を用いる。
+- `br` の引数型はターゲットが `loop` なら params、`block`/`if` ラベルなら results、
+  `Function` なら `Func.results`。`br_table` は全ターゲットの型列一致を要求する（Wasm 仕様に一致）。
+- `Return` は任意の領域に置ける。Return した領域は親へ結果を渡さない（親の後続は unreachable）。
+- 領域最後の `Br`/`Return`/`Unreachable` は到達不能コードの残りを表さない（到達不能命令は Builder が構築時に破棄する）。
+
+### 4.3 演算
+
+`Op` は `kind`（演算種別・即値・入力・出力）と `pos`（元命令列の通し位置。Builder が深さ優先で付与）を持つ。
+
+```moonbit
+pub(all) struct Op { pos : Int; kind : OpKind }
+
+pub(all) enum OpKind {
+  // Phase 1 で構築する演算
+  Const(ConstLit, ValueId)                        // 出力 1
+  Bin(BinOp, ValueId, ValueId, ValueId)           // 例: I32Add, I32Mul
+  // Phase 1 は型のみ（構造検査用）。Builder の構築 API と lower は Phase 2/3
+  // 以降の Phase で追加（variant を増やす。文字列・catch-all の抜け道は不可）
+  Un(UnOp, ValueId, ValueId)                      // clz/ctz/popcnt/extend/wrap 等
+  Cmp(CmpOp, ValueId, ValueId, ValueId)           // 結果 I32(0/1)
+  Select(ValueId, ValueId, ValueId, ValueId)      // cond, a, b -> out（両辺は値として評価済み）
+  Drop(ValueId)                                   // 効果は消さない（必要なら実体化）
+  LocalGet(Int, ValueId)                          // 可変 local の現在値取得（非可変は関数引数値を直接利用）
+  LocalSet(Int, ValueId)                          // 状態更新のみ（演算としては効果なし）
+  GlobalGet(Int, ValueId) / GlobalSet(Int, ValueId)
+  Load(LoadKind, MemArg, ValueId, ValueId) / Store(StoreKind, MemArg, ValueId, ValueId)
+  MemSize(Int, ValueId) / MemGrow(Int, ValueId, ValueId)
+  Call(Int, Array[ValueId], Array[ValueId]) / CallIndirect(...)
+  RefNull(SType, ValueId) / RefFunc(Int, ValueId) / RefIsNull(ValueId, ValueId)
+  Block(Array[ValueId], Region, Array[ValueId])   // 入口引数, 領域, 出力（= 領域 results）
+  Loop(Array[ValueId], Region, Array[ValueId])
+  If(ValueId, Array[ValueId], Region, Region, Array[ValueId]) // cond, 入口引数, then, else, 出力
+  BrIf(ValueId, BranchTarget, Array[ValueId])     // 非分岐時は継続。引数型は Br と同じ
+  // ... Phase 4, 6, 7, 8 で算術・浮動小数点・メモリ・テーブル・atomic 等を追加
+}
+```
+
+- 出力は常に新しい `ValueId`。定義元は関数引数・領域引数・演算結果のいずれか 1 つ。
+- `Block`/`Loop`/`If` の出力数 = 領域 results 数。状態出力は Builder の状態写像更新に使う（後続の `LocalGet` は状態値ではなく SSA 値で表される）。
+- `ConstLit` は `I32(Int)`/`I64(Int64)`/`F32Bits(Int)`/`F64Bits(Int64)`。**浮動小数点定数はビットで保持**し、十進文字列化しない。
+- `MemArg` 等の即値は IR 内の型付き構造で持ち、文字列にしない。
+
+### 4.4 可変 local の状態スレッディング
+
+- `mutable_locals` は Root が `collect_modified_locals` 相当で機械的に決定する（Legacy と同条件）。
+- Builder は状態写像 `local idx -> ValueId` を保持する。不変 local の `local.get` は関数引数値を返す（演算を生成しない）。可変 local の `local.get` は現在の状態値を返す。
+- 関数入口の状態初期値: パラメータは関数引数値、非パラメータは型別ゼロ値による `Const`:
+  `I32 → 0`、`I64 → 0L`、`F32 → F32Bits(0)`、`F64 → F64Bits(0)`、参照型 → null（Legacy の `-1` sentinel と同値）。
+  非パラメータ**不変** local の `local.get` は、Legacy と同じゼロ値（参照型は null）を返す
+  （Phase 1 の適格性では非パラメータ local.get は対象外）。
+- 領域へ入るときは状態写像を領域の状態引数（新しい `ValueId`）へ束縛する。出口・分岐では現在の状態値を引数として渡す。領域出力の状態部分で写像を更新する。
+- ループ運搬 local はループ領域の状態引数/結果として表される。`continue` 相当の `Br(loop)` は次反復の全引数（params + 状態）を渡す。
+- 並列コピー: Backend が分岐・出口で結果 slot へ書くとき、全ソースを一時変数へ退避してから slot へ書く（同一値の重複参照・交差があっても安全）。Legacy `ParallelCopy` の意味論を後継する。
+
+### 4.5 エフェクト
+
+```moonbit
+pub(all) struct Effect {
+  may_trap : Bool
+  reads_memory : Bool; writes_memory : Bool
+  reads_global : Bool; writes_global : Bool
+  reads_table : Bool; writes_table : Bool
+  calls : Bool; host_reentry : Bool; sync : Bool; control : Bool
+  nan : Bool   // 浮動小数点の NaN/±0 自由度に関わる演算（定数折り畳みの制約。順序制約ではない）
+}
+fn op_effect(kind : OpKind) -> Effect
+```
+
+- 「移動可能（movable）」の定義: `may_trap == false` かつ読み書き・呼び出し・再入・同期・制御の
+  全フラグが false。それ以外は元命令順の単一順序に固定する（`nan` はビット保持・定数折り畳みの
+  制約であり、順序制約には含めない）。
+- この定義は `inventory.md` の effects 語彙（`pure/trap/mem-r/.../nan`）と対応する。
+- 「範囲解析で trap しないと確認できた」場合の trap 削除は、前提（ValFact 健全性）と反例テスト・差分・独立レビューを伴う独立パスとしてのみ行う（Phase 9/10）。
+- 未知の効果は全フラグ保守的 true。
+
+## 5. 構築規則（Wasm AST → SSI）
+
+Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を駆動する。
+
+1. **演算列**: 各 Wasm 命令は、対応する `OpKind` を現在領域へ 1 つ追加する。入力は Builder のオペランドスタックから取り出した既存 `ValueId`。出力は新しい `ValueId`。
+2. **local.get/set/tee**: §4.4 の状態写像で処理する。`local.tee` は「set して同じ値を push」。
+3. **block/loop/if**: 領域を開始し、Wasm のブロック引数をスタックから消費して領域引数へ束縛する。本体構築後に終端を確定して領域を閉じ、`Block`/`Loop`/`If` 演算として親領域へ追加する。`if` の else 省略時は、引数をそのまま返す（状態は引き継ぐ）空領域を合成する。
+4. **分岐**: `br l` は現在の領域スタックの深さ `l` を解決する。`l < 領域数` ならその領域自身/外側の
+   `Terminator::Br`、`l == 領域数` なら関数ラベル = `Terminator::Return`（型 = `Func.results`）。
+   `l > 領域数` は不正（Builder エラー）。分岐を記録したらその領域の残り命令は破棄する。
+   `br_if` は `OpKind::BrIf` として記録し、非分岐時のスタック状態を保持する（SSA なので分岐引数は
+   値の再利用であり破壊しない）。ターゲットが関数ラベルなら `BranchTarget::Function`。
+   `br_table` は `Terminator::BrTable`（ターゲットは `BranchTarget` の列）。全ターゲットの型列一致を
+   Verifier が検査する。自己ラベル（Block/If = 脱出、Loop = continue）を含めて良い。
+5. **return / unreachable**: `return` は任意の領域で `Terminator::Return`。
+   `unreachable` は `Terminator::Unreachable`。到達不能が確定した時点でその領域の残り命令は
+   構築しない（実行不能コードの破棄。Wasm 検証上のスタック多相は実行意味論に影響しない）。
+   **到達不能の親への伝播**: 領域が `Return`・`Unreachable`・外側ラベルへの `Br`/`BrTable` で
+   終わる場合、その領域を抜けた後に親領域の後続へ到達する経路は無い。Block の `Br` で自身の
+   ラベルへ抜ける場合は退出口であり、親の後続は到達可能。If は両枝が到達不能なら親の後続は
+   到達不能。Loop は `Br`（自身）で永久ループ、fallthrough が無ければ後続は到達不能。
+   Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装）。
+6. **select**: 3 オペランド（真値・偽値は評価済みの値）を消費し `OpKind::Select`。両辺を遅延評価しない構造にする。
+7. **drop**: `OpKind::Drop`。値生成演算が効果・trap を持つ場合は演算列に残るため、drop が効果を消さない。
+8. **浮動小数点定数**: `F32Bits`/`F64Bits` を保持。`F32Nearest` 等の丸めは演算として表現し、定数折り畳み時も Wasm 仕様の NaN 自由度を尊重する。
+9. **関数適格性**: Root の `ssa_eligibility_reason(ft, body) -> String?` が関数単位で判定し、
+   不適格なら理由キー（最初の 1 個）を返す。検査順は
+   (a) シグネチャ型（Phase 1 は `i32`/`i64` のみ。`type:<name>` 理由）、
+   (b) 結果個数 ≤ 1（`multi-value-result`）、
+   (c) 可変 local なし（`mutable-local`）、
+   (d) 命令ホワイトリスト/位置・非パラメータ `local.get`（`<mnemonic>@<idx>`）。
+   混在モードは関数全体を Legacy へ回して理由と件数を統計に記録する。
+   **Builder の途中失敗・Verifier 失敗・lower 失敗による Legacy フォールバックは禁止**（エラーとして表面化）。
+   strict モードでは不適格関数自体が `TranspileError`。
+
+## 6. Verifier（`internal/ssa`）
+
+構築直後、最適化パスのテスト時、および `ssa_debug_verify` 有効時に実行する。違反は `(code, message, 位置)` で報告する。
+
+### 6.1 構造検査
+
+検査は「定義点の可視性（スコープ）」と「終端別の型検査」の 2 層で行う。
+
+**A. 値・スコープ**
+1. `ValueId` は `Func.values` の範囲内。値の定義点は関数引数・`Region.param_values`・
+   演算出力のいずれか 1 つだけ（一意）。
+2. `Func.values[id]` の型は、定義点（関数引数型・領域 params 型・演算出力型）と一致する。
+3. 使用は定義に支配される: 使用してよい値は「同じ領域で先行して定義された値」「可視な外側領域で
+   先行して定義された値」「現在および外側領域の `param_values`」のみ。子領域で定義した値は親・
+   兄弟領域では使えない。
+4. `param_values` の長さは `params` と同数・同順。型一致・一意定義。
+
+**B. 領域シグネチャと終端（終端別に検査する）**
+5. `Block`/`Loop`/`If` の入口引数（`entry`）の個数・型 = 対象領域の `params`。
+   `If` の両枝の `params`/`results` は一致する（関数本体領域は対象外）。
+6. 演算出力の個数・型: `Block`/`Loop`/`If` の `out` = 領域 `results`。
+7. `Yield` の引数型 = その領域の `results`（関数本体では `Func.results`）。
+8. `Br(Label, args)`: ターゲットは現在の領域自身か外側の領域（子孫は不可）。引数型は
+   ターゲットが Loop なら `params`、Block/If なら `results`。
+9. `BrIf(cond, target, args)`: `cond` は i32。`target` の型は 8 と同じ規則。
+   `BranchTarget::Function` なら `Func.results`。
+10. `BrTable(index, targets, args)`: `index` は i32。全 `targets` の型列は互いに一致し、
+    `args` の型と一致する。`BranchTarget::Function` を含めてよい。
+11. `Return(args)`: 任意の領域で許可。引数型 = `Func.results`。
+    **Return した領域は `results` を親へ渡さない**（当該領域の通常出口は到達不能）。
+12. `Unreachable`: 引数なし。領域の通常出口は到達不能。
+13. 領域は必ず 1 つの終端を持ち、`Func.body` の `params=[]`・`results=Func.results`・
+    `value_param_count=0`・`value_result_count=Func.results.length()`・`param_values=[]`
+    （§4.1 の関数本体例外）。
+14. `mutable_locals` は昇順・一意。関数本体以外の領域で
+    `params.length() == value_param_count + mutable_locals.length()`、
+    `results.length() == value_result_count + mutable_locals.length()`、
+    状態部分の型列が `mutable_locals` の型と一致する。関数本体には状態 arity 検査を適用しない。
+15. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意で、
+    定義する領域は 1 つ。
+16. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`Return` は対象外）。
+
+### 6.2 効果順序検査
+
+1. 各領域の `ops` は `pos` が狭義単調増加（構築順）。
+2. 深さ優先の構築順（領域を先頭から再帰的にたどる順）で、「移動可能でない」演算
+   （§4.5 の movable 定義。`may_trap`・メモリ/グローバル/テーブル読み書き・呼び出し・
+   ホスト再入・同期・**制御**のいずれかを持つもの）の `pos` が狭義単調増加であること。
+   これにより BrIf/Block/Loop/If をまたいだ効果演算の移動を検出する。
+   純粋かつ非 trap な演算の並べ替えは許可する。
+3. `pos` は構築時の元命令位置であり、最適化パスは振り直し禁止（verifier だけでは再採番を
+   検出できないため、パス実装の不変条件としてテストで固定する）。
+
+### 6.3 意味論との関係
+
+Verifier は「IR 内部の構造的整合性」を検査するものであり、Wasm 意味論との等価性は証明しない。等価性は差分テスト（§9）と形式検証（独立仕様モデル）で担保する。Verifier 通過を正しさの証明として扱わない。
+
+### 6.4 負例 fixture
+
+`internal/ssa` の wbtest と Root の統合 wbtest に、正常系だけでなく最低限次の負例を置く（各 negative は対応する Verifier エラーコードを返すこと）:
+未定義値の使用、型不一致、二重定義、先行定義前の使用、スコープ外参照（子領域の値を親で使用）、
+不正・子孫ラベルへの分岐、分岐引数の個数不一致、分岐引数の型不一致、`br_table` ターゲット間の型不一致、
+`If` 両枝の結果不一致、`Yield` の arity 不一致、関数結果 arity 不一致、ネスト位置での `Return` arity 不一致、
+状態 arity 不一致、`Block`/`Loop`/`If` の出力 arity/型不一致、`value_param_count`/`value_result_count` 不整合、
+`If` cond・`BrIf` cond・`BrTable` index の非 i32、`LabelId` の重複、`param_values` の型不一致/欠落、
+効果順序逆転（BrIf の前後で効果演算を入れ替えた IR）。
+**正常系**として、自己ラベル Br（Block 脱出・Loop continue）、関数ラベルへの `br_if`/`br_table`（条件付き return）、
+ネストした `return`、`If`/`block` 内 Return を必ず含める。
+`Region.term` は非 Optional のため「終端欠落」は型で表現できず、Builder の `finish()` エラーで検査する。
+
+## 7. MoonBit AST と Pretty Printer（`internal/moon_ast`）
+
+### 7.1 型
+
+```moonbit
+pub(all) enum MType {
+  Unit
+  Int; Int64; Float; Double
+  Tuple(Array[MType])
+  Ref(MType)              // 将来（参照型・table 要素）
+}
+```
+
+### 7.2 AST
+
+```moonbit
+pub(all) enum MLit { Int(Int); I64(Int64); F32Bits(Int); F64Bits(Int64); Str(String); Unit }
+
+pub(all) enum MExpr {
+  Lit(MLit)
+  Var(String)
+  Bin(MBinOp, MExpr, MExpr)
+  Un(MUnOp, MExpr)
+  Call(MCallTarget, Array[MExpr])       // 自由関数呼び出し（@rt.* / 同一パッケージ関数）
+  Method(MExpr, String, Array[MExpr])
+  Index(MExpr, MExpr)                   // 配列・メモリアクセス
+  Field(MExpr, String)
+  If(MExpr, MExpr, MExpr)               // 値返し if
+  Tuple(Array[MExpr])
+  Cast(MExpr, MType)                    // to_int() 等の明示変換
+  Break(String, MExpr?)                 // ラベル付き break（値返し可）
+  Continue(String)
+  Abort(MExpr)                          // 診断文字列は呼び出し側で構築
+}
+
+pub(all) struct MBind { name : String; ty : MType; expr : MExpr }  // let / let mut 用
+
+pub(all) enum MStmt {
+  Let(Array[String], MExpr)             // let (a, b) = e / let a = e
+  LetMut(Array[MBind])                  // 可変束縛（複数可）
+  Assign(MExpr, MExpr)                  // 変数・Index への代入
+  Expr(MExpr)                           // 呼び出し文
+  If(MExpr, Array[MStmt], Array[MStmt])
+  While(MExpr, Array[MStmt])
+  LabeledWhile(String, Array[MStmt])    // lbl~: while true { ... }
+  LabeledBlock(String, Array[MStmt])    // lbl~: { ... }
+  Return(MExpr?)
+}
+
+pub(all) struct MFunc {
+  doc : Array[String]                   // "// wasm func #N: name" 等
+  name : String
+  params : Array[(String, MType)]
+  result : MType
+  body : Array[MStmt]
+}
+```
+
+- 演算は必ず構造化ノードで表現する。文字列式・生テキストノード（`Raw(String)` 等）を追加しない。
+- 診断文字列・識別子・モジュール外枠・ランタイム本体テンプレートは文字列でよいが、関数本体の演算は AST 経由に限る。
+
+### 7.3 Pretty Printer 規約
+
+- 決定論的: 同一 AST から常に同一文字列。インデントは 2 スペース。識別子は Builder が決めた名前をそのまま使う（描画器は改名しない）。
+- 優先順位: 二項演算の結合則・優先順位表を Pretty Printer 内に持ち、子の式に必要最小限の括弧を付ける。右結合・比較連鎖には保守的に括弧を付ける。
+- 浮動小数点: ビットを失わない表現で描画する（既存の `Float::reinterpret_from_int(bits)` と `(<bits>L).reinterpret_as_double()` に合わせる）。十進小数への変換でビットが変わる場合は使わない。
+- 既存の生成コードスタイル（`pub fn ...`, 2 スペースインデント, 末尾改行）を維持し、golden test で固定する。
+
+### 7.4 dump スキーマ v1（Phase 1 で凍結）
+
+`--dump-ssa` と `dump(Func)` の出力形式。決定論的であり、同一 IR から常に同一文字列を返す。
+
+平坦関数（Phase 1 の全対象）:
+
+```text
+// func #<fidx> <mbt_name>
+func params=[i32, i32] results=[i32] locals=[]
+  v0: param : i32
+  v1: param : i32
+  v2 = i32.add v0, v1 : i32
+  v3 = const 5 : i32
+  v4 = i32.mul v2, v3 : i32
+  yield v4
+```
+
+- 関数本体の通常出口（fallthrough）は `yield <args>`、明示 `return` は `return <args>`、
+  `unreachable` は `unreachable`。
+- 構造 op（Phase 2/3 以降に発生。v1 に含める）:
+
+```text
+  op pos=3 block entry=[v2] out=[v5]
+    region label=L0 params=[i32 : v6] results=[i32 : v7]
+      v8 = const 7 : i32
+      yield v8
+```
+
+- `region` 行は深さ +1 のインデントで、`params`/`results` は「型 : 値 ID」を並べる
+  （関数本体領域は `label=fn`）。
+- 終端行は `yield <args>` / `br L<n> <args>` / `br fn <args>` / `br_table [L.., fn] <args>` /
+  `return <args>` / `unreachable` を表示する。
+- スキーマ v1 の変更（行の意味変更）は v2 として独立 PR で行う。行の追加のみの拡張は v1 の範囲とする。
+
+## 8. Lowering 規約（`internal/moon_backend`）
+
+1. 関数シグネチャは Legacy と完全一致: `pub fn {mbt_name}(rt : @rt.Runtime, p_0 : T, ...) -> R`。0 値は `Unit`、複数値はタプル型。呼び出し規約を変えない。
+2. 値: 各 `ValueId` を決定的な変数名（`let v_N : T = <expr>`）へ lower する。Phase 1 は平坦な `let` 列。式の復元（使用回数・コスト・深さによる折り畳み）は Phase 11 の独立パスとして行い、Phase 1 では行わない。
+3. 領域: `block` はラベル付きブロック + 結果 slot、`loop` はラベル付き `while true` + `continue`/`break`、`if` は文 `if` + 両枝を結果 slot へ。分岐引数の代入は全ソースの一時退避後に書く（並列コピー）。
+4. 状態は Backend が可変局所変数（`let mut l_N`）へ lower する。状態引数は各領域入口で受け、出口・分岐で並列コピーする。
+5. クリーンアップ: 未使用の一時変数・slot を出さない（決定論的 DCE を lower 内で行う）。空の状態運搬は省略可能。
+6. 診断: `abort("wasm trap: ...")` の文言は Legacy と同一（テスト・既存利用者の観測対象）。
+
+## 9. モード・フォールバック・統計
+
+### 9.1 公開 API（Phase 1 実装）
+
+既存の `TranspileConfig` / `transpile` の意味と構築箇所を壊さないため、SSA 設定は**別の設定型と関数**で加算する。
+
+```moonbit
+pub(all) enum SsaMode { Legacy; SsaOff; SsaOn }
+
+pub(all) struct SsaOptions {
+  mode : SsaMode     // 既定: Legacy
+  strict : Bool      // 既定: false
+}
+
+pub fn SsaOptions::default() -> SsaOptions
+
+// 既存 API は従来どおり（= transpile_with_ssa(m, cfg, SsaOptions::default())）
+pub fn transpile(m : WasmModule, cfg : TranspileConfig) -> TranspileOutput raise TranspileError
+
+// 新 API（加算）
+pub fn transpile_with_ssa(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+) -> TranspileOutput raise TranspileError
+```
+
+- `SsaOff` / `SsaOn` は現行 `enable_recover`（R01〜R05）とは直交する。Phase 1 時点では両モードの差は最適化パスの有無のみ（Phase 1 に最適化パスは無い）。
+- `TranspileOutput` へ `ssa_dump : String` を加算（SSI で生成した関数のみ、関数索引昇順。無効時は空文字列）。
+- `TranspileStats` へ `ssa_functions : Int32`、`ssa_fallback_functions : Int32`、`ssa_fallback_reasons : Array[(String, Int32)]`、`ssa_op_counts : Array[(String, Int32)]` を加算。配列は MoonBit の `String::compare`（短い順→文字コード順、いわゆる shortlex）によるキー昇順で、Map の反復順に依存しない。
+- CLI: `--ssa <legacy|off|on>`（既定 legacy）、`--ssa-strict`、`--dump-ssa <path>`。strict 時の不適格関数・Verifier 失敗・lower 失敗は非ゼロ終了（従来の「エラー表示して exit 0」を新モードでは行わない）。
+- **フラグ併用**: `--no-opt` / `--no-recover` / `--recover` は Legacy 経路専用であり、
+  `--ssa=off|on` と同時に指定した場合は明示エラー（非ゼロ終了）とする。既定の `--ssa=legacy` では従来どおり。
+- **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
+  `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
+  利用者にはソース非互換）。加算は `.mbti` 差分で確認し、PR 本文に記録する。
+
+### 9.2 関数適格性とフォールバック
+
+- 関数適格性は命令ホワイトリスト（Phase 1: `nop`/`unreachable`/`return`/`local.get`（パラメータのみ）/`i32.const`/`i32.add`/`i32.mul`）で判定し、`SsaOff`/`SsaOn` では「明示的に未対応の命令を含む関数だけ」Legacy 出力へ切り替える。
+- 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由にフォールバックしない（実行不能コードは意味論に影響しない）。
+- フォールバック理由キーは `"<mnemonic>@<instr_index>"`（深さ優先の命令位置）。`ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
+- strict: 未対応命令・Verifier 失敗・lower 失敗で `TranspileError`。フォールバック禁止。全関数が新経路で生成されたことを統計で断言できる。
+- 混在モードでも「内部エラー・検証失敗・途中出力」は隠さない（フォールバックは明示的な未対応命令のみが理由）。
+
+## 10. 最適化パス規約
+
+- 各パスは `Func -> Func` の純粋関数として `internal/ssa` 内の独立ファイルに置き、ON/OFF 可能・適用件数・不適用理由を記録する。
+- パスの前後で Verifier を実行する。意味保存が自明でないパスは、前提・負例・専用テスト・差分検証を揃え、必要なら形式検証へ依頼する。
+- 「意味保存の移行」と「新しい最適化」を同一 PR に混ぜない。新規の簡約規則は、原則として等価性補題の証明後に有効化する（既存規則の機械的移行は未証明範囲を記録）。
+
+## 11. テスト・計測
+
+1. **unit/golden**: IR dump・Moon AST 描画・Verifier 正常/負例・パス適用/不適用・決定性（2 回実行で同一）。
+2. **差分**: 元 Wasm（Node engine / wasm5）と Legacy・SSA OFF・SSA ON の JS/native/Wasm を比較。戻り値、trap 種類と順序、ホスト呼び出し、メモリ・グローバル、評価回数、最適化件数を検査。
+3. **e2e**: 最小関数 fixture を strict SSA で生成し、生成パッケージをビルド・実行して結果をオラクルと比較する（Phase 1 から必須）。
+4. **計測**: JS 主要 4 負荷で元 Wasm 比 1.05 以下を目標。ウォームアップ 15・計測 30・最低 3 セット・順序入替・中央値とばらつき。開始時と直前 main に対して 5% 超の再現性ある退行はマージ保留。
+5. 期待値を隔離環境で意図的に崩して検査の有効性を確認する（ratchet とは別建て）。
+
+## 12. Phase 0/1 の実装範囲（最初の PR）
+
+**Phase 0（文書 PR）**
+- 本契約、命令棚卸し表、基準測定結果、fixture 目録（正常/負例）、移行モード定義。
+- 独立レビュー（実装非関与の担当）。コード変更なし。
+
+**Phase 1（実装 PR）**
+- Phase 1 ホワイトリスト（7 命令）: `Nop`、`Unreachable`、`Return`、`LocalGet`（パラメータのみ）、`i32.const`、`i32.add`、`i32.mul`。
+  `i64.const` は Phase 2/4（i64 型の lower と同時）へ送る。可変 local を含む関数は Phase 1 ではフォールバック（理由統計）。
+  適格性は命令だけでなくシグネチャ型（`i32`/`i64` のみ）・結果個数（≤1）・非パラメータ local.get も検査する（§5.9）。
+  このホワイトリストが Phase 1 の唯一の正であり、inventory / fixtures の Phase 区分もこれに合わせる。
+- `internal/ssa`: `SType`/`ValueId`/`LabelId`/`Region`/`Terminator`/`Op`/`OpKind`/`Func`/Builder/Verifier/dump。
+  **構造（`Block`/`Loop`/`If`/`BrIf`/`BrTable` の型と Verifier の構造検査）は Phase 1 に含める**。Builder の構築 API と lower は Phase 2/3。
+- `internal/moon_ast`: Phase 1 最小集合（`Unit`/`Int`/`Int64` 型、`Lit`/`Var`/`Bin`、`Let`/`Return`、`MFunc`）と Pretty Printer。`Call`/`MethodCall`/`If`/`Abort` 等は Phase 2 で variant 追加（`callee` は `Expr` としておき破壊的変更を避ける）。
+- `internal/moon_backend`: 引数・`i32.const`・`local.get`（不変）・`i32.add`・`i32.mul`・`return`・`unreachable` の lower。
+- Root: `ssa_mode`、関数適格性判定（到達不能コードのスキップを含む）、Legacy/SSI 切替、フォールバック統計、`--ssa`/`--ssa-strict`/`--dump-ssa`、wbtest（正常/負例/golden/決定性）。
+- e2e: `tools/ssa_e2e`（新規・native 実行）。手書き最小 Wasm を strict SSA で生成 → 生成パッケージを native release ビルド → 実行 → Node engine オラクルと比較。
+  Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セルの基準を動かさない）。オラクル核の共有化（`tools/diff_oracle`）は Phase 2 以降の独立 PR。
+- 生成フォーマット契約: `funcs.mbt` の関数シグネチャは 1 行の `pub fn f_<digits>(<params>) -> <ret> {` を維持する（`tools/common/codegen.mbt` の `parse_chunk_funcs` が生成物を再パースするため）。
+- 合格条件: `moon test --target all`、`moon check --deny-warn`、eval order 回帰、roundtrip smoke が既存と同結果。SSA strict で最小関数が全セル成功。Verifier 負例が期待通り失敗。IR dump golden 一致。フォールバック理由・演算別件数が統計に出る。`tools/ssa_e2e` の e2e が全セル成功し、`--self-check` で検査の有効性を確認する。
+
+## 13. 未決事項
+
+Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
+
+## 14. 本契約の実装可能性検証（Phase 0 時点）
+
+契約の主要仮定をリポジトリ外の隔離プロトタイプで検証済み（ローカル記録であり、本 PR の読者は再現できない。Phase 1 で作り直す）。検証した内容:
+
+1. `internal/ssa`（`SType`/`ValueId`/`Region`/`Terminator`/`Op`/Builder/Verifier/dump）と `internal/moon_ast`（`MType`/`MLit`/`MExpr`/`MStmt`/`MFunc`/Pretty Printer）、
+   `internal/moon_backend`（lower）を別パッケージとして構成し、Root から `@ssa`/`@moon_ast`/`@moon_backend` として import できること。`pub(all)` 型のクロスパッケージ利用が成立。
+2. 手書き Builder で `(i32, i32) -> i32` の `add`+`mul` を構築 → Verifier 0 エラー → lower → Pretty Printer が
+   `pub fn add(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int { ... }` を決定論的に出力すること（golden 3/3 成功）。
+3. 未定義値使用の手組み IR を Verifier が拒否すること（負例）。
+4. 生成コードで必要な MoonBit 構文の存在確認: ラベル付きブロックの値返し `let x = l~: { break l~ (5) }`、ラベル付き `while` + `continue`、多値戻りのタプル分解 `let (a, b) = f()`（将来の多値領域用）。
+5. 未検証（Phase 1 実装で確認）: 生成パッケージの実ビルド・実行（e2e）、複数値結果の lower、状態運搬（可変 local）、分岐・ループの lower、`moon check --deny-warn` 下での警告ゼロ。
+
+このプロトタイプはコードの正とせず、Phase 1 で `internal/` 配下の実装として作り直し、テストとともに PR する。
+
+## 15. Phase 0 Root 判断（未決事項の決定）
+
+`docs/ssa/fixtures.md` §9 の 10 項目に対する決定。fixture の Phase 区分はこの決定に従う。
+
+| # | 決定 | 影響 |
+|---|---|---|
+| 1 | **構造型は Phase 1 に含める**。`OpKind` の `Block`/`Loop`/`If`/`BrIf`/`BrTable` と `Terminator` の全 variant、および Verifier の分岐・スコープ・arity 検査を Phase 1 で実装する。Builder の構築 API と lower は Phase 2/3。 | fixture B03、C05/C07〜C10/C15/C16/C18 が Phase 1 へ |
+| 2 | **Phase 1 は可変 local を含む関数をフォールバック**（理由統計つき）。状態スレッディングと lower は Phase 2 で実装する。 | B09 は Phase 1 ではフォールバック期待 |
+| 3 | **strict / TranspileError 時は CLI を非ゼロ終了**にする（`cmd/main`）。現行の「error を印字して exit 0」は新モードでは許さない。 | B07 CLI 変種、E10 |
+| 4 | **`ssa_supported` は到達不能コードを走査しない**（領域内で無条件終端が確定した後の命令をスキップ）。Phase 1 ホワイトリストに `unreachable` を含める。到達不能 `block`（A09）は Phase 2/3 送り。 | A08/A09 |
+| 5 | **統計キー**: `ssa_fallback_reasons` は `"<mnemonic>@<instr_index>"`（深さ優先の通し位置）を MoonBit `String::compare`（shortlex）昇順でソートした `Array[(String, Int32)]`。`ssa_op_counts` は wasm mnemonic（例 `i32.add`）。Map の反復順に依存しない。 | B06/B08 |
+| 6 | **dump スキーマ v1 を Phase 1 で凍結**。`--dump-ssa` は SSI で生成した関数のみを wasm 関数索引昇順で出力する（フォールバック関数は含めず、統計で件数を出す）。行の意味変更は v2（独立 PR）。 | D06/D07 |
+| 7 | **e2e は Phase 1 では `tools/ssa_e2e` の局所実装**とし、`tools/roundtrip` を変更しない。Node engine オラクルの JSON 契約（status/value/trap 分類）は `ssa_e2e` 内に実装し、契約テストで固定する。`tools/diff_oracle` への共有化は Phase 2 以降の独立 PR（roundtrip smoke 4140/4140 再実測を合格条件に含める）。 | E01〜E10 |
+| 8 | `OK:void`（0 戻り）は `ssa_e2e` 内で扱う。roundtrip の共有 runner は Phase 1 では変更しない。 | E 系 |
+| 9 | `--dump-ssa` はフォールバック混合時も SSI 生成関数のみ出す。フォールバック側の関数は dump しない。 | D06/D07 |
+| 10 | **状態は関数終了で破棄**し、`Return` は Wasm results のみを運ぶ。状態 arity の検査は領域入口/出口（`Yield`/`Br`）側で行う（規約 (a)）。 | C12/C13 の期待値 |
+| 11 | **分岐ラベル**: ターゲットは現在の領域自身か外側のみ（子孫不可）。関数ラベルへの条件付き分岐は `BranchTarget::Function`。自己ラベル Br は Block/If = 脱出、Loop = continue。 | P1-01 修正 |
+| 12 | **ネスト return**: `Return` は任意の領域の終端として許可。終端別検査に変更し、Return した領域は results を親へ渡さない。 | P1-02 修正 |
+| 13 | **関数本体の状態**: body は `params=[]`・`results=Func.results`（状態なし）、fallthrough = `Yield(Func.results)`。状態運搬は block/loop/if のみ。 | P1-03 修正 |
+| 14 | **領域引数 ID**: `Region.param_values : Array[ValueId>` を追加し、定義点を明示する。 | P1-04 修正 |
+| 15 | **Phase 1 範囲の統一**: 7 命令（Unreachable 含む）。inventory の Unreachable は Phase 1 へ、i64.const は Phase 2/4 のまま、fixtures A11/A12/E04/E05 は Phase 2 ゲーティングとして扱う。 | P1-05 修正 |
+| 16 | **適格性**: 型（i32/i64 のみ）・結果個数・可変 local・非パラメータ local.get を関数レベルで判定し、理由キーを記録する。 | P1-06 修正 |
+| 17 | **効果順序**: movable でない演算（制御を含む）の DFS pos を狭義単調検査。`pos` の振り直しは禁止。`Effect.nan` を追加（順序制約ではなくビット保持・定数畳み込みの制約）。 | P1-07/P2-12 修正 |
+| 18 | **dump v1**: 平坦行を凍結し、構造 op の入れ子行形式も v1 に含める（§7.4）。 | P2-04 修正 |
+| 19 | **`--ssa` と Legacy 専用フラグ**: 併用は明示エラー。`TranspileConfig` は不変、`TranspileOutput`/`TranspileStats` の加算のみ。 | P2-03/P2-13 修正 |
