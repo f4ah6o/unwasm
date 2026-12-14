@@ -4386,3 +4386,36 @@ test "ssa: A53 float function falls back when another instruction is unsupported
     }
   }
 }
+
+///|
+/// A49: lower の DCE で SIMD 式が消える関数（`v128.const; drop` /
+/// `v128.xor; drop`）を含む chunk は `@simd` import を付けない（R7）。
+/// builder 統計は dead SIMD も数えるが、判定は生成された funcs の `@simd.`
+/// 参照で行う。統計キー自体は残る（`ssa_op_counts` に v128.const が載る）。
+test "ssa: A49 dead SIMD drop chunk has no @simd import" {
+  let const_body : Array[Int32] = [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x1A, 0x41, 0x00,
+  ]
+  let xor_body : Array[Int32] = [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD, 0x51, 0x1A,
+    0x41, 0x00,
+  ]
+  for body in [const_body, xor_body] {
+    let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], body), true)
+    assert_eq(out.stats.ssa_functions, 1)
+    let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(!funcs.contains("@simd."))
+    assert_eq(
+      ssa_test_find(out.files, "chunk_000/moon.pkg"),
+      "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+    )
+    // dead SIMD でも統計キーは記録されたまま（R7 は import 判定だけを変える）。
+    assert_true(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const") >= 1)
+  }
+  // xor ケースは v128.xor も統計に残る。
+  let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], xor_body), true)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.xor"), 1)
+}

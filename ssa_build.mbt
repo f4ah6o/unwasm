@@ -39,10 +39,6 @@ priv struct SsaBuildStats {
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
-  /// SSA で lower した v128 の宣言 local ゼロ初期化の総数（S2）。
-  /// chunk が `@simd.i32x4_const(0, 0, 0, 0)` を出すかを、
-  /// 生成コードの走査ではなく IR の `local_inits` から決める。
-  mut v128_local_inits : Int32
   dump : StringBuilder
 }
 
@@ -55,7 +51,6 @@ fn SsaBuildStats::new() -> SsaBuildStats {
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
-    v128_local_inits: 0,
     dump: StringBuilder(),
   }
 }
@@ -190,26 +185,6 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
     }
   }
   out
-}
-
-///|
-/// SSA で生成した SIMD 演算の総数。chunk パッケージに `@simd` import が
-/// 必要かを、実際に lower した命令（統計）から判定する。
-fn ssa_simd_op_total(stats : SsaBuildStats) -> Int32 {
-  // S1 の 3 命令 + S2 の整数 lane 23 命令（extract_s/u は別名で数える）。
-  let names = [
-    "v128.const", "v128.xor", "v128.any_true", "i8x16.splat", "i16x8.splat", "i32x4.splat",
-    "i64x2.splat", "i8x16.extract_lane_s", "i8x16.extract_lane_u", "i16x8.extract_lane_s",
-    "i16x8.extract_lane_u", "i32x4.extract_lane", "i64x2.extract_lane", "i8x16.replace_lane",
-    "i16x8.replace_lane", "i32x4.replace_lane", "i64x2.replace_lane", "i8x16.all_true",
-    "i16x8.all_true", "i32x4.all_true", "i64x2.all_true", "i8x16.bitmask", "i16x8.bitmask",
-    "i32x4.bitmask", "i64x2.bitmask",
-  ]
-  let mut total = 0
-  for name in names {
-    total += stats.op_counts.get(name).unwrap_or(0)
-  }
-  total
 }
 
 ///|
@@ -1341,16 +1316,6 @@ fn emit_ssa_function(
   }
   let f = build_ssa_func(m, ft, fb, simplify, stats)
   stats.functions += 1
-  // v128 の宣言 local は lower が `@simd.i32x4_const(0, 0, 0, 0)` のゼロ初期化を
-  // 出す（local_inits に載る）。chunk の `@simd` import 判定用に数える。
-  // 引数・戻り値だけの v128 は型名 `V128`（builtin）で @simd を必要としない。
-  for entry in f.local_inits {
-    let (idx, _) = entry
-    match f.local_type(idx) {
-      Some(@ssa.V128) => stats.v128_local_inits += 1
-      _ => ()
-    }
-  }
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")

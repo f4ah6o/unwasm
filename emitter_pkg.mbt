@@ -1502,12 +1502,12 @@ pub fn transpile_with_ssa(
   let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
-  // chunk ごとに、実際に lower した SIMD 演算と v128 local のゼロ初期化
-  // （`@simd.i32x4_const`）があるかを統計の差分で判定する。v128 を引数・
-  // 戻り値に使うだけの chunk は `V128`（builtin 型）だけで済むため @simd を
-  // import しない（未使用 import で生成パッケージの deny-warn を壊さない）。
-  let mut simd_ops_before = 0
-  let mut v128_local_inits_before = ssa_stats.v128_local_inits
+  // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
+  // 含むかで決める。lower 前の統計だと lower の DCE で消えた dead SIMD
+  // （`v128.const; drop` 等）にも import が付き、未使用 import で生成パッケージの
+  // `moon check --deny-warn` を壊す。DCE 後も残る式（unused trunc 等の trap 保持、
+  // v128 local のゼロ初期化 `@simd.i32x4_const`）だけが import を要求する。
+  // v128 を引数・戻り値に使うだけの chunk は `V128`（builtin 型）で済む。
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
     let start_i = c * plan.chunk_size
@@ -1521,16 +1521,13 @@ pub fn transpile_with_ssa(
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
-    let simd_ops_after = ssa_simd_op_total(ssa_stats)
-    let chunk_has_simd = simd_ops_after > simd_ops_before ||
-      ssa_stats.v128_local_inits > v128_local_inits_before
-    v128_local_inits_before = ssa_stats.v128_local_inits
-    simd_ops_before = simd_ops_after
+    let chunk_src = sb.to_string()
+    let chunk_has_simd = chunk_src.contains("@simd.")
     files.push({
       path: "\{cname}/moon.pkg",
       content: chunk_pkg_template(cfg.mod_name, chunk_has_simd),
     })
-    files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
+    files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
   // boot/ package

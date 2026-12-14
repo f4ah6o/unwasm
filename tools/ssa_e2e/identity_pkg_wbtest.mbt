@@ -118,3 +118,57 @@ test "S2 P1: generated v128 mutable-param package passes moon check --deny-warn"
   assert_true(!pkg.contains("@simd"))
   s2_p1_check_generated(out)
 }
+
+///|
+/// R7 回帰: lower の DCE で消える dead SIMD（`v128.const; drop`）には
+/// `@simd` import を付けない。builder 統計は v128.const を数えるが、生成される
+/// funcs には `@simd.` が残らないため、生成パッケージが deny-warn で通る。
+test "S2 R7: dead v128.const drop emits no @simd import (deny-warn)" {
+  // v128.const A; drop; i32.const 0
+  let bytes = e2e_module([], [0x7F], [0], [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x1A, 0x41, 0x00,
+  ])
+  let m = @w2m.decode(bytes) catch { e => abort("decode failed: \{e}") }
+  let out = @w2m.transpile_with_ssa(
+    m,
+    @w2m.TranspileConfig::default("ssa_r7_dead_const"),
+    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+  ) catch {
+    e => abort("transpile failed: \{e}")
+  }
+  let funcs = s2_p1_find_file(out.files, "chunk_000/funcs.mbt")
+  let pkg = s2_p1_find_file(out.files, "chunk_000/moon.pkg")
+  // DCE 後は i32 の式だけが残る。
+  assert_true(funcs.contains("return"))
+  assert_true(!funcs.contains("@simd."))
+  assert_true(!pkg.contains("@simd"))
+  s2_p1_check_generated(out)
+}
+
+///|
+/// R7 回帰: `v128.const` ×2 + `v128.xor; drop`（lower の DCE で全 SIMD 式が消える）
+/// も `@simd` import を付けず、生成パッケージが deny-warn で通る。
+test "S2 R7: dead v128.xor drop emits no @simd import (deny-warn)" {
+  // v128.const A; v128.const B; v128.xor; drop; i32.const 0
+  let bytes = e2e_module([], [0x7F], [0], [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD, 0x51, 0x1A,
+    0x41, 0x00,
+  ])
+  let m = @w2m.decode(bytes) catch { e => abort("decode failed: \{e}") }
+  let out = @w2m.transpile_with_ssa(
+    m,
+    @w2m.TranspileConfig::default("ssa_r7_dead_xor"),
+    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+  ) catch {
+    e => abort("transpile failed: \{e}")
+  }
+  let funcs = s2_p1_find_file(out.files, "chunk_000/funcs.mbt")
+  let pkg = s2_p1_find_file(out.files, "chunk_000/moon.pkg")
+  assert_true(funcs.contains("return"))
+  assert_true(!funcs.contains("@simd."))
+  assert_true(!pkg.contains("@simd"))
+  s2_p1_check_generated(out)
+}
