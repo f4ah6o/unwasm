@@ -343,5 +343,13 @@ fn instr_mnemonic(instr : Instr) -> String {
     V128LoadLane(width, _, _) => "v128.load" + lane_width_name(width) + "_lane"
     V128StoreLane(width, _, _) =>
       "v128.store" + lane_width_name(width) + "_lane"
+    // SIMD S4a: v128 論理・bitselect・shuffle/swizzle（7 命令）。
+    V128Not => "v128.not"
+    V128And => "v128.and"
+    V128AndNot => "v128.andnot"
+    V128Or => "v128.or"
+    V128Bitselect => "v128.bitselect"
+    I8x16Shuffle(_) => "i8x16.shuffle"
+    I8x16Swizzle => "i8x16.swizzle"
   }
 }

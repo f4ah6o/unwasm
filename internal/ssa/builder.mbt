@@ -92,7 +92,7 @@ fn bin_types(op : BinOp) -> (SType, SType) {
       (F32, F32)
     F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign =>
       (F64, F64)
-    V128Xor => (V128, V128)
+    V128Xor | V128And | V128AndNot | V128Or | I8x16Swizzle => (V128, V128)
   }
 }
 
@@ -134,6 +134,7 @@ fn un_types(op : UnOp) -> (SType, SType) {
     I64ReinterpretF64 => (F64, I64)
     F32ReinterpretI32 => (I32, F32)
     F64ReinterpretI64 => (I64, F64)
+    V128Not => (V128, V128)
   }
 }
 
@@ -803,6 +804,57 @@ pub fn Builder::any_true(self : Builder) -> Unit raise BuildError {
   let vec = self.pop_typed(V128)
   let out = self.fresh(I32)
   self.push_op(pos, AnyTrue(vec, out))
+  self.stack.push(out)
+}
+
+///|
+/// `v128.bitselect`: スタック（a, b, mask の順、mask が上）から mask・b・a を
+/// pop し、`V128Bitselect(a, b, mask, out)` を発行して v128 を push する。
+/// 意味は `(a & mask) | (b & ~mask)`。
+pub fn Builder::bitselect(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let mask = self.pop_typed(V128)
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Bitselect(a, b, mask, out))
+  self.stack.push(out)
+}
+
+///|
+/// `i8x16.shuffle`: lanes は 16 個の lane index（各 0..31）。長さ・範囲違反は
+/// E_SSA_BUILD_TYPE_MISMATCH（decode 側でも拒否する二重防御）。スタック
+/// （a, b の順、b が上）から b・a を pop し、
+/// `I8x16Shuffle(lanes, a, b, out)` を発行して v128 を push する。
+pub fn Builder::shuffle(
+  self : Builder,
+  lanes : Array[Int32],
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  if lanes.length() != 16 {
+    raise build_err(
+      TypeMismatch,
+      "i8x16.shuffle lanes length \{lanes.length()} != 16",
+    )
+  }
+  for lane in lanes {
+    if lane < 0 || lane > 31 {
+      raise build_err(
+        TypeMismatch,
+        "i8x16.shuffle lane \{lane} out of range 0..31",
+      )
+    }
+  }
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  let lanes_copy : Array[Int32] = []
+  for lane in lanes {
+    lanes_copy.push(lane)
+  }
+  self.push_op(pos, I8x16Shuffle(lanes_copy, a, b, out))
   self.stack.push(out)
 }
 

@@ -412,6 +412,13 @@ pub(all) enum Instr {
   V128LoadZero(LaneWidth, MemArg)
   V128LoadLane(LaneWidth, Int32, MemArg)
   V128StoreLane(LaneWidth, Int32, MemArg)
+  V128Not
+  V128And
+  V128AndNot
+  V128Or
+  V128Bitselect
+  I8x16Shuffle(Array[Int32])
+  I8x16Swizzle
 }
 
 #derive(Eq, @debug.Debug)

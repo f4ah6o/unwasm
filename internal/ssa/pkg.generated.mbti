@@ -64,6 +64,10 @@ pub(all) enum BinOp {
   F64Max
   F64Copysign
   V128Xor
+  V128And
+  V128AndNot
+  V128Or
+  I8x16Swizzle
 }
 pub fn BinOp::may_trap(Self) -> Bool
 
@@ -108,6 +112,7 @@ pub fn Builder::any_true(Self) -> Unit raise BuildError
 pub fn Builder::bin(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bin_div(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bitmask(Self, V128LaneKind) -> Unit raise BuildError
+pub fn Builder::bitselect(Self) -> Unit raise BuildError
 pub fn Builder::block(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::br(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
@@ -143,6 +148,7 @@ pub fn Builder::nop(Self) -> Unit raise BuildError
 pub fn Builder::replace_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
+pub fn Builder::shuffle(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::splat(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::store(Self, StoreKind, MemArg) -> Unit raise BuildError
 pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise BuildError
@@ -329,6 +335,8 @@ pub(all) enum OpKind {
   Bitmask(V128LaneKind, ValueId, ValueId)
   AllTrue(V128LaneKind, ValueId, ValueId)
   AnyTrue(ValueId, ValueId)
+  V128Bitselect(ValueId, ValueId, ValueId, ValueId)
+  I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
@@ -452,6 +460,7 @@ pub(all) enum UnOp {
   I64ReinterpretF64
   F32ReinterpretI32
   F64ReinterpretI64
+  V128Not
 }
 pub fn UnOp::may_trap(Self) -> Bool
 

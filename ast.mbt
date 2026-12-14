@@ -502,6 +502,16 @@ pub(all) enum Instr {
   V128LoadZero(LaneWidth, MemArg)
   V128LoadLane(LaneWidth, Int32, MemArg)
   V128StoreLane(LaneWidth, Int32, MemArg)
+
+  // SIMD (0xFD) S4a: v128 論理・bitselect・shuffle/swizzle（7 命令）。
+  // `I8x16Shuffle` の 16 lane index は decode で 0..31 を検査済み。
+  V128Not
+  V128And
+  V128AndNot
+  V128Or
+  V128Bitselect
+  I8x16Shuffle(Array[Int32])
+  I8x16Swizzle
 }
 
 ///|

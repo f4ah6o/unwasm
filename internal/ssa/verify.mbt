@@ -554,6 +554,11 @@ fn collect_defs(
       AllTrue(_, _, out) =>
         record_def(ctx, out, path, op_index, "all_true output")
       AnyTrue(_, out) => record_def(ctx, out, path, op_index, "any_true output")
+      // SIMD S4a: bitselect / shuffle は出力 1。
+      V128Bitselect(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.bitselect output")
+      I8x16Shuffle(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "i8x16.shuffle output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1578,6 +1583,99 @@ fn verify_v128_to_i32(
 }
 
 ///|
+/// `V128Bitselect(a, b, mask, out)`: 3 入力とも v128、出力も v128。
+fn verify_v128_bitselect(
+  ctx : VerifyCtx,
+  a : ValueId,
+  b : ValueId,
+  mask : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(
+    ctx,
+    a,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "v128.bitselect a",
+  )
+  use_value(
+    ctx,
+    b,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "v128.bitselect b",
+  )
+  use_value(
+    ctx,
+    mask,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "v128.bitselect mask",
+  )
+  define_value(
+    ctx,
+    out,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "v128.bitselect",
+  )
+}
+
+///|
+/// `I8x16Shuffle(lanes, a, b, out)`: lanes は 16 要素、各 0..31。a/b/out は
+/// v128。長さ・lane 範囲・型違反はすべて TypeMismatch（decode/Builder でも
+/// 拒否する二重防御）。
+fn verify_i8x16_shuffle(
+  ctx : VerifyCtx,
+  lanes : Array[Int32],
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if lanes.length() != 16 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "i8x16.shuffle lanes length \{lanes.length()} != 16",
+    )
+  }
+  for i, lane in lanes {
+    if lane < 0 || lane > 31 {
+      ctx.add(
+        TypeMismatch,
+        path,
+        op_index,
+        "i8x16.shuffle lane \{lane} at index \{i} out of range 0..31",
+      )
+    }
+  }
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, "i8x16.shuffle a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, "i8x16.shuffle b")
+  define_value(
+    ctx,
+    out,
+    Some(V128),
+    TypeMismatch,
+    path,
+    op_index,
+    "i8x16.shuffle",
+  )
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -1796,6 +1894,10 @@ fn verify_op(
       verify_v128_to_i32(ctx, "all_true", input, out, path, op_index)
     AnyTrue(input, out) =>
       verify_v128_to_i32(ctx, "any_true", input, out, path, op_index)
+    V128Bitselect(a, b, mask, out) =>
+      verify_v128_bitselect(ctx, a, b, mask, out, path, op_index)
+    I8x16Shuffle(lanes, a, b, out) =>
+      verify_i8x16_shuffle(ctx, lanes, a, b, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>
