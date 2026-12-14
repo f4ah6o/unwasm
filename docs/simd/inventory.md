@@ -516,13 +516,25 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 S1 の合格条件は「3 命令が decode → SSA strict → 生成パッケージ実行まで通り、
 未対応 subopcode / lane 範囲外 / 切り詰めが明示エラーになり、既存回帰が不変」である。
 
+## 6.1 表の独立照合（自己参照でないこと）
+
+`tools/simd_spec/check_table.py` は同梱 TSV の整合（重複・欠落・Markdown 一致）を検査するが、
+TSV 自身を公式資料と照合はしない。独立照合として S0 レビューでは次の 2 資料から 236 命令を抽出して
+集合比較し、**完全一致**を確認した（レビュー記録 `.local/reviews/simd-s0.md`）:
+- `WebAssembly/simd` `BinarySIMD.md`（commit `a78b98a...`）
+- `WebAssembly/spec` tag `wg-2.0` の `interpreter/binary/decode.ml`
+また spec tests 58 ファイルは git blob SHA と SHA-256 を公式 tag と照合し 58/58 一致（`spec_test_manifest.tsv`）。
+
 ## 7. 未解決事項
 
 1. **Legacy 経路の扱い**: 既定の `transpile` は Legacy。S1 で SIMD を SSA strict のみ対応にすると、
    SIMD を含むモジュールは既定経路で「decode は成功するが transpile で明示エラー」になる。
    - 案 A: S1 は `--ssa=on` 必須とし、Legacy は明示 `TranspileError`（実装量最小、二重実装なし）。
    - 案 B: Legacy emitter にも V128 表現を追加（コスト大、Phase 14 で撤去予定の経路を増やす）。
-   → **Root の判断が必要**。S0 では A を推奨。
+   → **Root 判断（確定・2026-12-14）: 案 A**。SIMD 命令（`v128.const`/`v128.xor`/`i32x4.extract_lane`）を
+   含むモジュールを Legacy で transpile した場合は `TranspileError("SIMD requires --ssa=on: ...")` を返す。
+   v128 **型のみ**（命令なし）の既存挙動は変えない（従来どおり `type:v128` フォールバック / strict でエラー）。
+   SIMD 命令を含む関数が他理由で SSA 不適格な場合も Legacy フォールバックせず `TranspileError`。
 2. **MoonBit ツールチェーンの固定**: CI の `moonbit-community/setup-moonbit` は版を固定していない
    （Windows は `latest`）。V128 / `core/simd` は実験的 API なので、S1 で最低版を固定し、
    `allow-experimental-packages` と `-alert_experimental` の扱いを契約化する必要がある。
