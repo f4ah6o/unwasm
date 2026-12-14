@@ -121,7 +121,7 @@ test "builder instruction after terminator is E_SSA_BUILD_AFTER_TERMINATOR" {
 }
 
 ///|
-test "builder finish without terminator is E_SSA_TERM_MISSING" {
+test "builder finish without terminator is E_SSA_BUILD_TERM_MISSING" {
   let b = Builder::new([I32], [I32], [])
   b.local_get(0)
   expect_build_error(MissingTerminator, "finish-no-term", fn() raise BuildError {

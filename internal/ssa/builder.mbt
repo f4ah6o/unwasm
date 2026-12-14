@@ -1,5 +1,5 @@
 ///|
-/// Builder の構築エラー（fixtures.md §1.3 の E_SSA_BUILD_* / E_SSA_TERM_MISSING）。
+/// Builder の構築エラー（fixtures.md §1.3 の E_SSA_BUILD_* / E_SSA_BUILD_TERM_MISSING）。
 /// 内部エラーを握り潰さず、Root が TranspileError として表面化できるようにする。
 #derive(Eq, Debug)
 pub(all) enum BuildErrorKind {
@@ -9,7 +9,7 @@ pub(all) enum BuildErrorKind {
   BadLocal // E_SSA_BUILD_BAD_LOCAL
   ReturnArity // E_SSA_BUILD_RET_ARITY
   AfterTerminator // E_SSA_BUILD_AFTER_TERMINATOR
-  MissingTerminator // E_SSA_TERM_MISSING
+  MissingTerminator // E_SSA_BUILD_TERM_MISSING
 }
 
 ///|
@@ -26,7 +26,7 @@ pub fn BuildErrorKind::name(self : BuildErrorKind) -> String {
     BadLocal => "E_SSA_BUILD_BAD_LOCAL"
     ReturnArity => "E_SSA_BUILD_RET_ARITY"
     AfterTerminator => "E_SSA_BUILD_AFTER_TERMINATOR"
-    MissingTerminator => "E_SSA_TERM_MISSING"
+    MissingTerminator => "E_SSA_BUILD_TERM_MISSING"
   }
 }
 
