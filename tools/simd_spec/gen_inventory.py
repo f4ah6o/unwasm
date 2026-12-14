@@ -27,6 +27,15 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DOCS = ROOT / "docs" / "simd"
 
+# S1: the three implemented commands (decode/verify/SSA/scalar/native status).
+# The legacy scalar emitter intentionally rejects SIMD, so "scalar" stays 未実装.
+S1_STATUS = {
+    "v128.const": ("S1", "S1", "S1", "未実装", "S1"),
+    "v128.xor": ("S1", "S1", "S1", "未実装", "S1"),
+    "i32x4.extract_lane": ("S1", "S1", "S1", "未実装", "S1"),
+}
+S1_MNEMONICS = set(S1_STATUS)
+
 BASE_SHA = "c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b"
 BASE_LABEL = "Phase 4 マージ後の main"
 SPEC_TAG_SHA = "fffc6e12fa454e475455a7b58d3b5dc343980c10"
@@ -354,12 +363,12 @@ def main() -> int:
             "outputs": info["outputs"],
             "memory": info["memory"],
             "trap": info["trap"],
-            "decode": "未実装",
-            "verify": "未実装",
-            "ssa": "未実装",
-            "scalar": "未実装",
-            "native": "未実装",
-            "test_id": f"SIMD-OP-0x{sub:02x} (未作成)",
+            "decode": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[0],
+            "verify": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[1],
+            "ssa": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
+            "scalar": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
+            "native": S1_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -436,7 +445,7 @@ def main() -> int:
         md_rows.append(
             f"| {r['no']} | `{r['mnemonic']}` | {sub_disp} | {r['immediates_ja']} "
             f"| {r['inputs']} | {r['outputs']} | {r['memory']} | {r['trap']} "
-            f"| 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | {r['test_id']} "
+            f"| {r['decode']} | {r['verify']} | {r['ssa']} | {r['scalar']} | {r['native']} | {r['test_id']} "
             f"| {GROUPS[r['group']]} | {r['spec_test_count']} |"
         )
     md_table = "\n".join(md_rows)
@@ -444,7 +453,9 @@ def main() -> int:
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
-> 表の実装状態はすべて「未実装」であり、wasm2moon が対応済みの SIMD 命令は **0 件**である。
+> **S1 時点: 236 命令のうち 3 命令（`v128.const` / `v128.xor` / `i32x4.extract_lane`）を実装済み。**
+> 残り 233 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> Legacy の scalar 経路は明示エラー（未実装列）。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
 - 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
@@ -591,7 +602,8 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: decode / 検証 / SSA / scalar / native の全列が **未実装（{len(rows)} 件）**
+- 実装状態: S1 で 3 命令（v128.const / v128.xor / i32x4.extract_lane）を実装。残り {len(rows) - 3} 件は
+  decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
 
 ### 4.1 分類内訳
@@ -627,7 +639,8 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
   lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
 - 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
 - `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
-- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。S0 では全て未実装。
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1` は S1 で実装・実行確認済み、
+  他は未実装（Legacy の scalar 経路は SIMD を明示エラーにするため `scalar` は未実装のまま）。
 - `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
 
 | # | 命令 | subopcode (LEB128) | 即値 | 入力型 | 出力型 | メモリ効果 | trap | decode | 検証 | SSA | scalar | native | テストID | 分類 | 仕様テスト |
