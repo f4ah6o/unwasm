@@ -464,7 +464,21 @@ pub(all) suberror DecodeError {
 }
 
 ///|
+pub impl Show for DecodeError with fn output(self, logger) {
+  match self {
+    DecodeError(msg) => logger.write_string(msg)
+  }
+}
+
+///|
 #derive(Debug)
 pub(all) suberror TranspileError {
   TranspileError(String)
+}
+
+///|
+pub impl Show for TranspileError with fn output(self, logger) {
+  match self {
+    TranspileError(msg) => logger.write_string(msg)
+  }
 }

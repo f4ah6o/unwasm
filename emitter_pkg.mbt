@@ -1421,6 +1421,16 @@ pub fn transpile(
   m : WasmModule,
   cfg : TranspileConfig,
 ) -> TranspileOutput raise TranspileError {
+  transpile_with_ssa(m, cfg, SsaOptions::default())
+}
+
+///|
+/// Structured SSA 経路の設定を明示して変換する。
+pub fn transpile_with_ssa(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+) -> TranspileOutput raise TranspileError {
   let plan = build_module_plan(m, cfg)
   let files : Array[GeneratedFile] = []
 
@@ -1436,6 +1446,7 @@ pub fn transpile(
 
   // chunk_NNN/ packages (only reachable functions!)
   let opt_stats = OptStats::new()
+  let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
   let chunk_pkg_content = "import {\n  \"\{cfg.mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n"
   for c = 0; c < plan.num_chunks; c = c + 1 {
@@ -1450,7 +1461,7 @@ pub fn transpile(
     let sb = StringBuilder(capacity=4096)
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
-      sb.write_string(emit_defined_function(m, plan, def_i, opt_stats))
+      sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
     files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
   }
@@ -1465,6 +1476,7 @@ pub fn transpile(
   {
     files,
     data_bin,
+    ssa_dump: ssa_stats.dump.to_string(),
     stats: {
       num_imports: plan.num_imported_funcs,
       num_defined_funcs: num_live,
@@ -1490,6 +1502,10 @@ pub fn transpile(
       opt_recover_rejected: opt_stats.recover_rejected,
       direct_intra_chunk_calls: opt_stats.direct_intra_chunk_calls,
       indirect_cross_chunk_calls: opt_stats.indirect_cross_chunk_calls,
+      ssa_functions: ssa_stats.functions,
+      ssa_fallback_functions: ssa_stats.fallback_functions,
+      ssa_fallback_reasons: ssa_stats.fallback_reason_list(),
+      ssa_op_counts: ssa_stats.op_count_list(),
     },
   }
 }

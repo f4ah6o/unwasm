@@ -93,6 +93,32 @@ fn print_usage() -> Unit {
   println(
     "  --no-opt                  Disable static range/alignment/BCE optimizations",
   )
+  println(
+    "  --ssa <legacy|off|on>     Generation path: legacy (default), ssa-off, ssa-on",
+  )
+  println(
+    "  --ssa-strict              Fail instead of falling back to legacy for unsupported funcs",
+  )
+  println(
+    "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
+  )
+  println(
+    "                            (--ssa cannot be combined with --no-opt/--no-recover/--recover)",
+  )
+}
+
+///|
+/// `--ssa legacy|off|on` / `--ssa=legacy|off|on` の値を解析して保持先へ書く。
+fn set_ssa_mode(value : String, holder : Array[@w2m.SsaMode]) -> Unit {
+  match value {
+    "legacy" => holder[0] = @w2m.SsaMode::Legacy
+    "off" => holder[0] = @w2m.SsaMode::SsaOff
+    "on" => holder[0] = @w2m.SsaMode::SsaOn
+    _ => {
+      println("error: --ssa must be legacy, off, or on")
+      @env.exit(1)
+    }
+  }
 }
 
 ///|
@@ -106,6 +132,10 @@ fn main {
   let mut enable_opt = true
   let mut enable_recover = true
   let mut explicit_recover = false
+  let mut explicit_legacy_flag = false
+  let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::Legacy]
+  let mut ssa_strict = false
+  let mut dump_ssa_path : String? = None
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
 
@@ -137,11 +167,14 @@ fn main {
       enable_dce = false
     } else if a == "--no-opt" {
       enable_opt = false
+      explicit_legacy_flag = true
     } else if a == "--no-recover" {
       enable_recover = false
+      explicit_legacy_flag = true
     } else if a == "--recover" {
       enable_recover = true
       explicit_recover = true
+      explicit_legacy_flag = true
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
@@ -156,10 +189,28 @@ fn main {
       }
       i += 1
       chunk_size_opt = Some(parse_int_or(args[i], 250))
+    } else if a == "--ssa" {
+      if i + 1 >= args.length() {
+        println("error: --ssa requires a value")
+        @env.exit(1)
+      }
+      i += 1
+      set_ssa_mode(args[i], ssa_mode_ref)
+    } else if a.has_prefix("--ssa=") {
+      set_ssa_mode(a[6:].to_owned(), ssa_mode_ref)
+    } else if a == "--ssa-strict" {
+      ssa_strict = true
+    } else if a == "--dump-ssa" {
+      if i + 1 >= args.length() {
+        println("error: --dump-ssa requires a value")
+        @env.exit(1)
+      }
+      i += 1
+      dump_ssa_path = Some(args[i])
     } else if a.has_prefix("--") {
       println("error: unknown option \{a}")
       print_usage()
-      return
+      @env.exit(1)
     } else {
       positional.push(a)
     }
@@ -168,7 +219,19 @@ fn main {
 
   if !enable_opt && explicit_recover {
     println("error: --recover cannot be combined with --no-opt")
-    return
+    @env.exit(1)
+  }
+  // SSA モードは Legacy 専用フラグ（--no-opt / --no-recover / --recover）と併用しない。
+  // 併用時の挙動が不定にならないよう、明示エラーにする（設計 §9.1）。
+  match ssa_mode_ref[0] {
+    @w2m.SsaMode::Legacy => ()
+    _ =>
+      if explicit_legacy_flag {
+        println(
+          "error: --ssa=<off|on> cannot be combined with --no-opt, --no-recover, or --recover",
+        )
+        @env.exit(1)
+      }
   }
   if !enable_opt {
     enable_recover = false
@@ -219,7 +282,22 @@ fn main {
       override_funcs,
       drop_overridden_bodies,
     }
-    let out = @w2m.transpile(m, cfg)
+    let ssa_opts : @w2m.SsaOptions = {
+      mode: ssa_mode_ref[0],
+      strict: ssa_strict,
+    }
+    let out = @w2m.transpile_with_ssa(m, cfg, ssa_opts)
+    match dump_ssa_path {
+      Some(path) =>
+        if out.ssa_dump.length() > 0 {
+          let rc = w2m_write_file(str_to_utf8(path), str_to_utf8(out.ssa_dump))
+          if rc != 0 {
+            println("error: failed to write SSA dump to \{path}")
+            @env.exit(1)
+          }
+        }
+      None => ()
+    }
     for f in out.files {
       let full = out_dir + "/" + f.path
       let rc = w2m_write_file(str_to_utf8(full), str_to_utf8(f.content))
@@ -241,9 +319,12 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, opt_rec_r01=\{out.stats.opt_recover_r01_applied}, opt_rec_r02=\{out.stats.opt_recover_r02_applied}, opt_rec_r03=\{out.stats.opt_recover_r03_applied}, opt_rec_r04=\{out.stats.opt_recover_r04_applied}, opt_rec_r05=\{out.stats.opt_recover_r05_applied}, opt_rec_if=\{out.stats.opt_recover_if_expr_applied}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, opt_bce=\{out.stats.opt_mem_bce_elided}, opt_dom_bce=\{out.stats.opt_mem_dom_bce_elided}, opt_addr=\{out.stats.opt_mem_addr_elided}, opt_div=\{out.stats.opt_div_trap_elided}, opt_align=\{out.stats.opt_atomic_align_elided}, opt_b2i=\{out.stats.opt_b2i_elided}, opt_flush=\{out.stats.opt_stack_flushes_elided}, opt_rec_r01=\{out.stats.opt_recover_r01_applied}, opt_rec_r02=\{out.stats.opt_recover_r02_applied}, opt_rec_r03=\{out.stats.opt_recover_r03_applied}, opt_rec_r04=\{out.stats.opt_recover_r04_applied}, opt_rec_r05=\{out.stats.opt_recover_r05_applied}, opt_rec_if=\{out.stats.opt_recover_if_expr_applied}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls}, ssa_funcs=\{out.stats.ssa_functions}, ssa_fallbacks=\{out.stats.ssa_fallback_functions})",
     )
   } catch {
-    e => println("error: \{e}")
+    e => {
+      println("error: \{e}")
+      @env.exit(1)
+    }
   }
 }

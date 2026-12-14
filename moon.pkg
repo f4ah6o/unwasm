@@ -1,3 +1,6 @@
 import {
   "f4ah6o/wasm2moon/internal/div_guard",
+  "f4ah6o/wasm2moon/internal/moon_ast",
+  "f4ah6o/wasm2moon/internal/moon_backend",
+  "f4ah6o/wasm2moon/internal/ssa",
 }
