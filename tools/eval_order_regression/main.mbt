@@ -16,7 +16,7 @@ struct RegressionCase {
   expected : String // e.g. "ok:1,2", "ok:-6|host=1", "trap:divide_by_zero", "trap:out_of_bounds"
   has_host_ping : Bool // imports env.ping : () -> i32
   forbid_host_ping : Bool // if true, stdout must NOT contain "HOST:ping"
-  require_recover_r02_r03 : Bool // if true, recover mode must apply R02 and R03
+  expected_rules : (Int32, Int32, Int32)? // exact R02, R03, R05 counts in recover mode
 }
 
 ///|
@@ -124,7 +124,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:1,2",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 2. xor_select_trap: 5 ^ select(-1, -1, 1 / 0) -> divide_by_zero
     {
@@ -136,7 +136,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 3. shift_select_trap: 5 << select(0, 0, 1 / 0) -> divide_by_zero
     {
@@ -148,7 +148,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 4. select_oob_before_div0: unselected v2 is OOB load(65536), cond is 1 / 0
     //    -> MUST observe out_of_bounds (NOT divide_by_zero)
@@ -168,7 +168,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:out_of_bounds",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 5. select_div0_before_oob: v1 is 1 / 0, v2 is OOB load(65536), cond is 0
     //    -> MUST observe divide_by_zero (NOT out_of_bounds)
@@ -188,7 +188,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 6. select_same_const_host_cond: 5 ^ select(-1, -1, call $env.ping)
     //    -> result is -6 and $env.ping MUST be called exactly once
@@ -208,7 +208,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-6|host=1",
       has_host_ping: true,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 7. trap_before_global_set_and_store:
     //    push (5), push (select -1 -1 (1 / 0)), then global.set 0 (99),
@@ -232,7 +232,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: true,
       forbid_host_ping: true,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     // 8. if_unselected_branch_trap:
     //    if (1) { 42 } else { 1 / 0 } + if (0) { 1 / 0 } else { 77 } -> 119
@@ -257,7 +257,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:119",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     {
       name: "snapshot_local",
@@ -269,7 +269,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     {
       name: "snapshot_load",
@@ -284,7 +284,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-9",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     {
       name: "br_if_fallthrough",
@@ -296,7 +296,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:5",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
     {
       name: "loop_br_if",
@@ -311,9 +311,25 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: false,
+      expected_rules: None,
     },
-    // 9. normal_const_xor_shift_ext_wrap:
+    // Each comparison contributes a distinct bit. Only 2^32-1 may fire R05.
+    {
+      name: "extension_boundaries",
+      wasm_bytes: make_i32_module([
+        0x41, 0x7f, 0xac, 0xa7, 0x41, 0x7f, 0x46, // wrap(extend_s(-1)) == -1
+         0x42, 0xff, 0xff, 0xff, 0xff, 0x0f, 0xa7, 0xad, 0x42, 0xff, 0xff, 0xff,
+        0xff, 0x0f, 0x51, // extend_u(wrap(2^32-1)) == 2^32-1
+         0x41, 1, 0x74, 0x72, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0xa7, 0xad, 0x50, // extend_u(wrap(2^32)) == 0
+         0x41, 2, 0x74, 0x72,
+      ]),
+      calls: 1,
+      expected: "ok:7",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      expected_rules: Some((1, 0, 1)),
+    },
+    // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
     //    Safe R02 and R03 MUST still fire in recover mode.
     {
@@ -329,7 +345,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:13",
       has_host_ping: false,
       forbid_host_ping: false,
-      require_recover_r02_r03: true,
+      expected_rules: Some((1, 1, 0)),
     },
   ]
 }
@@ -591,11 +607,15 @@ fn main {
           continue
         }
       }
-      if c.require_recover_r02_r03 && mode == "recover" {
-        if stats.opt_recover_r02_applied < 1 ||
-          stats.opt_recover_r03_applied < 1 {
+      if mode == "recover" && c.expected_rules is Some(expected) {
+        let actual = (
+          stats.opt_recover_r02_applied,
+          stats.opt_recover_r03_applied,
+          stats.opt_recover_r05_applied,
+        )
+        if actual != expected {
           println(
-            "RULE FIRE FAILURE for \{c.name} in recover: r02=\{stats.opt_recover_r02_applied} r03=\{stats.opt_recover_r03_applied}",
+            "RULE FIRE FAILURE for \{c.name}: R02/R03/R05 expected \{expected.0}/\{expected.1}/\{expected.2}, got \{actual.0}/\{actual.1}/\{actual.2}",
           )
           fail_cells += 1
         }
