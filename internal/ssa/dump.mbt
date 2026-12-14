@@ -285,7 +285,14 @@ fn DumpState::region(self : DumpState, region : Region, depth : Int32) -> Unit {
   self.sb.write_string(
     dump_typed_values(region.results, region_result_values(region)),
   )
-  self.sb.write_string("]\n")
+  self.sb.write_string("]")
+  // 状態（mutable local）を持つ関数では、params/results のどこまでが Wasm の
+  // ブロック型でどこからが状態かが自明でないため vp=/vr= を付す（design §7.4）。
+  if self.f.mutable_locals.length() > 0 {
+    self.sb.write_string(" vp=\{region.value_param_count}")
+    self.sb.write_string(" vr=\{region.value_result_count}")
+  }
+  self.sb.write_char('\n')
   self.ops(region.ops, depth + 1)
   self.term(region.term, depth + 1)
 }

@@ -42,6 +42,7 @@ pub(all) enum BuildErrorKind {
   ReturnArity
   AfterTerminator
   MissingTerminator
+  BadRegion
 }
 pub fn BuildErrorKind::name(Self) -> String
 
@@ -57,24 +58,66 @@ pub(all) struct Builder {
   mut next_pos : Int32
   mut state : Array[ValueId]
   mut init_values : Array[(Int32, ValueId)]
+  mut frames : Array[BuilderFrame]
+  mut escaped : Array[Bool]
+  mut next_label : Int32
+  mut rest_unreachable : Bool
 }
 pub fn Builder::bin(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bin_div(Self, BinOp) -> Unit raise BuildError
+pub fn Builder::block(Self, Array[SType], Array[SType]) -> Unit raise BuildError
+pub fn Builder::br(Self, Int32) -> Unit raise BuildError
+pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
+pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::const_i32(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
 pub fn Builder::drop(Self) -> Unit raise BuildError
+pub fn Builder::else_(Self) -> Unit raise BuildError
+pub fn Builder::end_block(Self) -> Unit raise BuildError
+pub fn Builder::end_if(Self) -> Unit raise BuildError
+pub fn Builder::end_loop(Self) -> Unit raise BuildError
 pub fn Builder::fallthrough(Self) -> Unit raise BuildError
 pub fn Builder::finish(Self) -> Func raise BuildError
+pub fn Builder::if_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::is_terminated(Self) -> Bool
 pub fn Builder::local_get(Self, Int32) -> Unit raise BuildError
 pub fn Builder::local_set(Self, Int32, ty? : SType) -> Unit raise BuildError
 pub fn Builder::local_tee(Self, Int32, ty? : SType) -> Unit raise BuildError
+pub fn Builder::loop_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::new(Array[SType], Array[SType], Array[SType]) -> Self
 pub fn Builder::new_with_mutable_locals(Array[SType], Array[SType], Array[SType], Array[Int32]) -> Self
 pub fn Builder::nop(Self) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
+
+pub(all) struct BuilderFrame {
+  kind : BuilderRegionKind
+  label : LabelId
+  pos : Int32
+  cond : ValueId?
+  entry : Array[ValueId]
+  params : Array[SType]
+  mut param_values : Array[ValueId]
+  results : Array[SType]
+  value_param_count : Int32
+  value_result_count : Int32
+  saved_stack : Array[ValueId]
+  saved_ops : Array[Op]
+  saved_term : Terminator?
+  saved_state : Array[ValueId]
+  saved_unreachable : Bool
+  mut then_region : Region?
+  mut then_reachable : Bool
+  mut else_started : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BuilderRegionKind {
+  BlockRegion
+  LoopRegion
+  IfRegion
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ConstLit {

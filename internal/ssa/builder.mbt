@@ -10,6 +10,7 @@ pub(all) enum BuildErrorKind {
   ReturnArity // E_SSA_BUILD_RET_ARITY
   AfterTerminator // E_SSA_BUILD_AFTER_TERMINATOR
   MissingTerminator // E_SSA_BUILD_TERM_MISSING
+  BadRegion // E_SSA_BUILD_BAD_REGION（Phase 3: end/else の対応不正）
 }
 
 ///|
@@ -27,6 +28,7 @@ pub fn BuildErrorKind::name(self : BuildErrorKind) -> String {
     ReturnArity => "E_SSA_BUILD_RET_ARITY"
     AfterTerminator => "E_SSA_BUILD_AFTER_TERMINATOR"
     MissingTerminator => "E_SSA_BUILD_TERM_MISSING"
+    BadRegion => "E_SSA_BUILD_BAD_REGION"
   }
 }
 
@@ -84,6 +86,14 @@ pub(all) struct Builder {
   mut next_pos : Int32
   mut state : Array[ValueId] // local_idx -> 現在値（未初期化は index=-1）
   mut init_values : Array[(Int32, ValueId)] // (local_idx, 合成ゼロ値)
+  // Phase 3: 構造化制御の領域フレーム（現在の領域は `stack`/`ops`/`term`/`state`）。
+  mut frames : Array[BuilderFrame]
+  // frames と同長。各領域のラベルへの脱出分岐が（子孫を含めて）あったか。
+  // Block/If は「正常出口の経路が存在する」判定に使う（design §5.5）。
+  mut escaped : Array[Bool]
+  mut next_label : Int32
+  // 現在の領域が到達不能（終端済み、または子構造が脱出不能で親も到達不能）。
+  mut rest_unreachable : Bool
 }
 
 ///|
@@ -129,6 +139,10 @@ pub fn Builder::new_with_mutable_locals(
     next_pos: 0,
     state,
     init_values: [],
+    frames: [],
+    escaped: [],
+    next_label: 0,
+    rest_unreachable: false,
   }
   // 可変な非パラメータ local のゼロ初期化 Const（関数入口の合成演算）。
   for idx in mutable_locals {
@@ -230,7 +244,7 @@ fn Builder::push_op(self : Builder, pos : Int32, kind : OpKind) -> Unit {
 
 ///|
 fn Builder::check_open(self : Builder) -> Unit raise BuildError {
-  if self.term is Some(_) {
+  if self.term is Some(_) || self.rest_unreachable {
     raise build_err(AfterTerminator, "instruction after terminator")
   }
 }
@@ -537,7 +551,7 @@ pub fn Builder::unreachable_(self : Builder) -> Unit raise BuildError {
 
 ///|
 pub fn Builder::is_terminated(self : Builder) -> Bool {
-  self.term is Some(_)
+  self.term is Some(_) || self.rest_unreachable
 }
 
 ///|
@@ -568,59 +582,71 @@ fn Builder::check_mutable_locals(self : Builder) -> Unit raise BuildError {
 /// 可変 local の合成ゼロ初期化 `Const` は pos=-1,-2,… で body の ops 先頭に入る。
 /// 平坦関数（可変 local も宣言ローカルも無い）の IR は Phase 1 と同一になる。
 pub fn Builder::finish(self : Builder) -> Func raise BuildError {
-  match self.term {
-    Some(term) => {
-      self.check_mutable_locals()
-      // 可変な非パラメータ local は必ずゼロ初期化を持つ。
-      for idx in self.mutable_locals {
-        if idx >= self.params.length() && self.init_value_for(idx) is None {
-          raise build_err(
-            BadLocal,
-            "mutable local \{idx} cannot be zero-initialized in phase 2a",
-          )
-        }
-      }
-      let inits = self.init_values.copy()
-      inits.sort_by(fn(a, b) { a.0.compare(b.0) })
-      let ops : Array[Op] = []
-      let mut k : Int32 = 0
-      for pair in inits {
-        let idx = pair.0
-        let out = pair.1
-        let ty = self.values[out.index]
-        match zero_lit(ty) {
-          Some(lit) => ops.push({ pos: -1 - k, kind: Const(lit, out), })
-          None =>
-            raise build_err(
-              BadLocal,
-              "local \{idx}: unsupported zero init type \{type_name(ty)}",
-            )
-        }
-        k = k + 1
-      }
-      for op in self.ops {
-        ops.push(op)
-      }
-      {
-        params: self.params,
-        results: self.results,
-        locals: self.locals,
-        mutable_locals: self.mutable_locals,
-        local_inits: inits,
-        values: self.values,
-        body: {
-          label: None,
-          params: [],
-          param_values: [],
-          results: self.results,
-          value_param_count: 0,
-          value_result_count: self.results.length(),
-          ops,
-          term,
-        },
-      }
+  if self.frames.length() > 0 {
+    raise build_err(
+      BadRegion,
+      "finish: \{self.frames.length()} region(s) are still open",
+    )
+  }
+  self.check_mutable_locals()
+  // 可変な非パラメータ local は必ずゼロ初期化を持つ。
+  for idx in self.mutable_locals {
+    if idx >= self.params.length() && self.init_value_for(idx) is None {
+      raise build_err(
+        BadLocal,
+        "mutable local \{idx} cannot be zero-initialized in phase 2a",
+      )
     }
-    None => raise build_err(MissingTerminator, "missing terminator")
+  }
+  // 関数本体の終端: 構築中に到達不能が確定した場合は Unreachable を合成する
+  // （design §5.5。Root は is_terminated() で残り命令を捨てる）。
+  let term = match self.term {
+    Some(term) => term
+    None =>
+      if self.rest_unreachable {
+        Unreachable
+      } else {
+        raise build_err(MissingTerminator, "missing terminator")
+      }
+  }
+  let inits = self.init_values.copy()
+  inits.sort_by(fn(a, b) { a.0.compare(b.0) })
+  let ops : Array[Op] = []
+  let mut k : Int32 = 0
+  for pair in inits {
+    let idx = pair.0
+    let out = pair.1
+    let ty = self.values[out.index]
+    match zero_lit(ty) {
+      Some(lit) => ops.push({ pos: -1 - k, kind: Const(lit, out), })
+      None =>
+        raise build_err(
+          BadLocal,
+          "local \{idx}: unsupported zero init type \{type_name(ty)}",
+        )
+    }
+    k = k + 1
+  }
+  for op in self.ops {
+    ops.push(op)
+  }
+  {
+    params: self.params,
+    results: self.results,
+    locals: self.locals,
+    mutable_locals: self.mutable_locals,
+    local_inits: inits,
+    values: self.values,
+    body: {
+      label: None,
+      params: [],
+      param_values: [],
+      results: self.results,
+      value_param_count: 0,
+      value_result_count: self.results.length(),
+      ops,
+      term,
+    },
   }
 }
 
