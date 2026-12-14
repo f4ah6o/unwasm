@@ -1,6 +1,6 @@
 # tools/ssa_e2e — Structured SSA Phase 1/2a/3 の e2e 差分テスト
 
-`docs/ssa/fixtures.md` §7 の E01-E16（Phase 1/2a）と E17-E24（Phase 3: 構造化制御）を
+`docs/ssa/fixtures.md` §7 の E01-E20（Phase 1/2a）と E21-E31（Phase 3: 構造化制御）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
 非 strict フォールバック）で transpile し、生成パッケージを実際に native release
 ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
@@ -30,7 +30,7 @@ PASS E01 (6/6 cells): strict add (5 + 7 = 12)
 ...
 PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
 self_check: 55/55 tampered cases detected
-ssa_e2e: cases=28 fixtures=27 passed=28 failed=0 cells=165/165
+ssa_e2e: cases=32 fixtures=31 passed=32 failed=0 cells=189/189
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -38,8 +38,8 @@ ssa_e2e: cases=28 fixtures=27 passed=28 failed=0 cells=165/165
 ### 実測（2026-12-14, Linux, moon 0.1.20261207）
 
 - Phase 2a 時点: `cases=17 fixtures=16 passed=17 failed=0 cells=99/99`、`self_check=33/33`。
-- Phase 3 時点: `cases=28 fixtures=27 passed=28 failed=0 cells=165/165`、`self_check=55/55`。
-- Phase 3 の内訳: E01-E16（Phase 1/2a、E10 は 2 変種）+ E17-E24（Phase 3 構造化制御）
+- Phase 3 時点: `cases=32 fixtures=31 passed=32 failed=0 cells=189/189`、`self_check=63/63`。
+- Phase 3 の内訳: E01-E20（Phase 1/2a、E10 は 2 変種）+ E21-E31（Phase 3 構造化制御）
   + E25-E27（Phase 3 追加: 状態 join、関数ラベルへの br_if / br_table）。
   exec ケース 27 件 × 6 セル + strict 拒否 1 件 × 3 セル = 165 セル。
 - work root を空にしてからの実行（生成パッケージの native release ビルド 25 回を含む）で約 11.8 秒。
@@ -68,17 +68,17 @@ ssa_e2e: cases=28 fixtures=27 passed=28 failed=0 cells=165/165
 | E14 | A17: `i32.div_s`（負値） | strict SSA | `OK:i32:0xfffffffd`（-7 / 2） |
 | E15 | A17: ゼロ除算 | strict SSA | exit≠0、`trap:divide_by_zero` |
 | E16 | A18: `i64.div_s`（負値） | strict SSA | `OK:i64:0xfffffffffffffffd` |
-| E17 | 値を返す `if` | strict SSA | `OK:i32:0x0000000a`（c=1, a=5, b=7） |
-| E18 | `block` 脱出（`br 0`） | strict SSA | `OK:i32:0x0000002a`（41 + 1） |
-| E19 | `loop` の運搬引数 + `br_if` continue | strict SSA | `OK:i32:0x00000008`（5 + 2 + 1） |
-| E20 | `br_table` dispatch（default） | strict SSA | `OK:i32:0x0000006b`（7 + 100） |
-| E21 | `block` 内の `if` 入れ子 | strict SSA | `OK:i32:0x0000000f`（5 * 3） |
-| E22 | 多値ブロック（`TypeIdx` ブロック型） | strict SSA | `OK:i32:0x0000002a`（20 + 22） |
-| E23 | `if` 内の早期 return + 到達不能 | strict SSA | `OK:i32:0x00000006`（5 + 1） |
-| E24 | `if` 内の unreachable | strict SSA | exit≠0、`trap:unreachable` |
-| E25 | 可変 local の state join（if 両枝） | strict SSA | `OK:i32:0x00000015`（c=0, b=7） |
-| E26 | 関数ラベルへの `br_if`（条件付き return） | strict SSA | `OK:i32:0x00000005`（c=1, x=5） |
-| E27 | `br_table` の関数ラベル / block ラベル混在 | strict SSA | `OK:i32:0x00000005`（sel=0, x=5） |
+| E21 | 値を返す `if` | strict SSA | `OK:i32:0x0000000a`（c=1, a=5, b=7） |
+| E22 | `block` 脱出（`br 0`） | strict SSA | `OK:i32:0x0000002a`（41 + 1） |
+| E23 | `loop` の運搬引数 + `br_if` continue | strict SSA | `OK:i32:0x00000008`（5 + 2 + 1） |
+| E24 | `br_table` dispatch（default） | strict SSA | `OK:i32:0x0000006b`（7 + 100） |
+| E25 | `block` 内の `if` 入れ子 | strict SSA | `OK:i32:0x0000000f`（5 * 3） |
+| E26 | 多値ブロック（`TypeIdx` ブロック型） | strict SSA | `OK:i32:0x0000002a`（20 + 22） |
+| E27 | `if` 内の早期 return + 到達不能 | strict SSA | `OK:i32:0x00000006`（5 + 1） |
+| E28 | `if` 内の unreachable | strict SSA | exit≠0、`trap:unreachable` |
+| E29 | 可変 local の state join（if 両枝） | strict SSA | `OK:i32:0x00000015`（c=0, b=7） |
+| E30 | 関数ラベルへの `br_if`（条件付き return） | strict SSA | `OK:i32:0x00000005`（c=1, x=5） |
+| E31 | `br_table` の関数ラベル / block ラベル混在 | strict SSA | `OK:i32:0x00000005`（sel=0, x=5） |
 
 - E04/E05 は design §12 / §15-15 で `i64.const` が Phase 2/4 送りのため、
   非 strict フォールバック（Legacy 生成）の native 実行とオラクル一致で
