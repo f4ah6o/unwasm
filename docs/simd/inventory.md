@@ -7,7 +7,7 @@
 - 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
 - 対象外: Relaxed SIMD（subopcode `0x100`–`0x113`）、通常スカラーコードの自動ベクトル化、
   atomic（Phase 8 の 67 件とは別集計）
-- 基準ツリー: `feat/simd` / base `99918fc8b007d98b44022737e102830f897ebc28`（Phase 3 マージ後の main）
+- 基準ツリー: `feat/simd` / base **`c7585c2`**（Phase 4 マージ後の main）。旧 base `99918fc` の実測は historical。
 - 作成日: 2026-12-14（Asia/Tokyo）
 - 仕様版: WebAssembly/spec tag `wg-2.0` = `fffc6e12fa454e475455a7b58d3b5dc343980c10`（2025-08-28）
 - 機械可読表: `docs/simd/inventory.tsv` / 生成: `tools/simd_spec/gen_inventory.py` /
@@ -32,7 +32,7 @@
 - spec の `main`（`c92c47aa986f7e88a1bf355a17aaeeaa401f23ca`）は Relaxed SIMD を含むため、**固定幅 SIMD の対象版には使わない**。
   `wg-2.0` の `decode.ml` には `0x100` 以降の relaxed opcode が存在しないことを確認済み。
 
-## 2. 現状の再確認（実測、base 99918fc8b007d98b44022737e102830f897ebc28）
+## 2. 現状の再確認（実測、base c7585c2。probe は HEAD と base の ancestor 関係を assert し、出力を `docs/simd/evidence/current_state.txt` に保存）
 
 過去の棚卸し（`docs/ssa/inventory.md` Q1）の「V128 値型のみ読み取り可能・0xFD は拒否」は
 **現在も事実として成立**している。以下は 2026-12-14 に本 worktree で再実行した結果である。

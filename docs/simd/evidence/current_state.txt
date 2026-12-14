@@ -1,6 +1,6 @@
 # S0 current-state probe
-date: 2026-12-14T09:00:05Z
-head: 0f5b8dcc4a4a68773f7017a0e0938872d61e770a
+date: 2026-12-14T09:04:38Z
+head: 17c8ce7a693277fd745ec462459a0b9771499ff8
 base-ok: c7585c2 (ancestor)
 == build CLI (target-dir: /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0) ==
 Finished. moon: ran 37 tasks, now up to date
