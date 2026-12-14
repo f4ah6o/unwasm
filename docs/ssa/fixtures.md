@@ -237,7 +237,7 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 | B09 | 可変 local を含む関数（Phase 2a で SSA 適格） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`, fallback 0。dump に `init l1 -> ...`/`local.set`/`local.get`、生成コードに `let mut l_1`。strict も成功 | 2a |
 | B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
 | B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
-| B12 | v128 identity（型で不適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:v128`。strict: TranspileError（V128 は既存未対応） | 1 |
+| B12 | v128 identity（S2 以降は SSA 適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | strict SSA: 成功（v128 signature）。Legacy: 明示 TranspileError（`SIMD requires --ssa=on: ...`）。Phase 1 時点は `type:v128` fallback だった | 1→S2 |
 | B13 | 可変 local の適格性（型） | 宣言 local f32 を含む関数 | `SsaOptions{ mode: SsaOn }` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError（lower の対応型は i32/i64 のみ） | 2a |
 | B14 | 構造命令 `block` は Phase 3 で SSA 適格 | block を含む関数 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、fallback 0。block の構造 dump/生成コードが出力される | 3 |
 | B15 | 同上 strict も成功 | 同上 | `SsaOptions{ mode: SsaOn, strict: true }` | 成功（TranspileError にならない） | 3 |
@@ -483,7 +483,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 = **187**（A53 / B21 / C24 / P5 / D8 / E49 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 = **190**（A55 / B21 / C24 / P5 / D8 / E50 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。
