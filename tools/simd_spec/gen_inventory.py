@@ -460,7 +460,8 @@ def main() -> int:
     implemented = len(S2_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
-> **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
+> **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
+> **現在の実装状態は冒頭の S2 注記と命令表・§4/§6.2 を正とする。**
 > **S2 時点: 236 命令のうち {implemented} 命令を実装済み**（S1 の 3 命令 + S2 の整数 lane 23 命令のうち
 > i32x4.extract_lane は S1 と共通）。残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
@@ -539,7 +540,8 @@ tools/simd_spec/probe_current_state.sh
 ```
 
 - **V128 値型**: 関数型 `(v128) -> (v128)` のモジュールは `Decoded:` まで到達する（読み取り可能）。
-- **0xFD 命令**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否される。
+- **0xFD 命令（S0 時点の実測）**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否された。
+  現在は 0xFD の LEB128 分岐と S1/S2 の 25 命令を実装済み（下表・§6/§6.2）。
   （メッセージの `0x253` は opcode 253 = 0xFD を 10 進 Int として保持した値の表示。）
   0xFD は prefix の段階で拒否され、subopcode の LEB128 は読まれない。
 - **LEB128 経路**: 符号なし LEB128 の読み取りは `Reader::read_u32`（decoder.mbt:37）。
@@ -552,11 +554,10 @@ tools/simd_spec/probe_current_state.sh
 - `Instr` enum は 273 variant（SIMD 系 8: V128Const / V128Xor / V128ExtractLane / V128ReplaceLane /
   V128Splat / V128Bitmask / V128AllTrue / V128AnyTrue）。mnemonic 表も 273 件。
 
-**過去の調査結果（事実）と今後の実装方針（計画）の区別**:
-- 事実: V128 値型は decode 可能。0xFD 命令は decode 不能。SSA の `SType::V128` はあるが
-  op/constant/lower は未対応。Legacy emitter は V128 を `Int` に写像しており、SIMD 値の正しい表現ではない。
-- 計画: 0xFD を decoder に追加し、S1 の 3 命令から SSA strict 経路で実装する（§6）。
-  S0 の時点で「対応済み」の命令は 0 件である。
+**S0 時点の事実と現在の実装状態**:
+- S0 時点: V128 値型は decode 可能、0xFD 命令は decode 不能、SSA の `SType::V128` はあるが op/constant/lower は未対応だった。
+- 現在（S1/S2）: 0xFD の 25 命令を SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6/§6.2）。
+  Legacy 経路は v128 型・SIMD 命令を明示エラーにする。
 
 ## 3. 表の生成方法と機械検査
 
@@ -613,7 +614,8 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
   shuffle 1 は 16 個の lane index）
 - 実装状態: S1/S2 で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
-- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
+- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 25 命令は E41/E42/E43 で実行比較し、
+  残りは未作成（表の `テストID` 列が正）。
 
 ### 4.1 分類内訳
 
