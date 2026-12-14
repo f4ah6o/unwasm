@@ -428,6 +428,8 @@ fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
     | I64ShrU
     | I64Rotl
     | I64Rotr => (I64, I64, I64)
+    // SIMD S1: v128 ^ v128 -> v128（ビット演算。trap しない）。
+    V128Xor => (V128, V128, V128)
   }
 }
 
@@ -443,6 +445,15 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
     I32Extend8S | I32Extend16S => (I32, I32)
     I64Extend8S | I64Extend16S | I64Extend32S => (I64, I64)
     I64ExtendI32S | I64ExtendI32U => (I32, I64)
+  }
+}
+
+///|
+/// SIMD lane 命令の lane 種別 → (入力型, 出力型, lane 数)。
+/// lower/検証の唯一の情報源（S1 は `i32x4.extract_lane` のみ）。
+fn v128_lane_shape(kind : @ssa.V128LaneKind) -> (@ssa.SType, @ssa.SType, Int32) {
+  match kind {
+    I32x4 => (V128, I32, 4)
   }
 }
 
@@ -470,6 +481,14 @@ fn cmp_operand_types(op : @ssa.CmpOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
     | I64LeU
     | I64GeS
     | I64GeU => (I64, I64, I32)
+  }
+}
+
+///|
+/// 診断用の lane 種別名（wasm の命令接頭辞と同じ小文字表記）。
+fn v128_lane_kind_name(kind : @ssa.V128LaneKind) -> String {
+  match kind {
+    I32x4 => "i32x4"
   }
 }
 
@@ -522,6 +541,8 @@ fn lower_bin_expr(
     I64ShrU => rt_call("@rt.i64_shr_u", [lhs, rhs])
     I64Rotl => rt_call("@rt.i64_rotl", [lhs, rhs])
     I64Rotr => rt_call("@rt.i64_rotr", [lhs, rhs])
+    // SIMD S1: 構造化ノード。Printer が `@simd.v128_xor(l, r)` へ描画する。
+    V128Xor => @moon_ast.Bin(@moon_ast.V128Xor, lhs, rhs)
   }
 }
 
@@ -610,6 +631,8 @@ fn lower_const(
       raise LowerError(
         "phase 4 does not lower f64 constants (F64Bits(\{bits}) in \{fname})",
       )
+    // SIMD S1: 16 バイトを LE 2 ワードのままビット保持する。
+    V128(w0, w1) => @moon_ast.MLit::V128Bits(w0, w1)
   }
 }
 
@@ -731,6 +754,7 @@ fn const_lit_type(lit : @ssa.ConstLit) -> @ssa.SType {
     I64(_) => I64
     F32Bits(_) => F32
     F64Bits(_) => F64
+    V128(_, _) => V128
   }
 }
 

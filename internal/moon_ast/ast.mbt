@@ -14,6 +14,9 @@ pub(all) enum MType {
   Int64
   Float
   Double
+  // 128bit SIMD 値（MoonBit builtin `V128`）。S1 の lower は関数境界では
+  // 生成しない（v128 の引数・戻り・local は S2 以降）。
+  V128
   Tuple(Array[MType])
   // 参照型（table 要素・将来の参照 lower 用。Phase 3 の lower は生成しない）。
   // 描画は MoonBit の `Ref[T]` 表記に合わせる。
@@ -33,6 +36,11 @@ pub(all) enum MLit {
   MI64(Int64)
   MStr(String)
   MUnit
+  // wasm `v128.const` の 16 バイトを、リトルエンディアンの 2 個の 64bit
+  // ワード `(lo, hi)` でビット保持する。描画は `@simd.i32x4_const` の
+  // 4 個の UInt32 lane へ分解する（16B をそのまま保持し、NaN payload 等も
+  // 失わない）。
+  V128Bits(Int64, Int64)
 }
 
 ///|
@@ -64,6 +72,10 @@ pub(all) enum MBinOp {
   ShrS
   ShrU32
   ShrU64
+  // v128 のビット XOR。MoonBit に v128 の中置演算子は無いため、Printer は
+  // `@simd.v128_xor(l, r)` の関数呼び出しとして描画する（bin_body_str で
+  // 個別に描画し、`bin_str` は使わない）。
+  V128Xor
 }
 
 ///|
@@ -151,6 +163,10 @@ pub(all) enum MExpr {
   Index(MExpr, MExpr) // 配列・メモリアクセス
   Break(String, MExpr?) // ラベル付き break。値返しは Wasm の多値ブロック結果用
   Continue(String) // ラベル付き continue
+  // wasm `i32x4.extract_lane`。入力 v128 と lane 即値 (0..3) を構造で保持する。
+  // 描画は `@simd.i32x4_extract_lane(v, lane).reinterpret_as_int()` で、
+  // ライブラリの戻り値 `UInt32` を i32 のビット表現へ再解釈する。
+  SimdExtract(MExpr, Int32)
 }
 
 ///|
@@ -205,6 +221,7 @@ fn mtype_str(ty : MType) -> String {
     Int64 => "Int64"
     Float => "Float"
     Double => "Double"
+    V128 => "V128"
     Ref(inner) => "Ref[" + mtype_str(inner) + "]"
     Tuple(items) => {
       let sb = StringBuilder()
@@ -248,7 +265,39 @@ fn lit_str(lit : MLit) -> String {
     MI64(v) => v.to_string() + "L"
     MStr(s) => "\"" + escape_str(s) + "\""
     MUnit => "()"
+    V128Bits(lo, hi) => v128_lit_str(lo, hi)
   }
+}
+
+///|
+/// `UInt32` の 32bit 値を 16 進 8 桁（小文字・ゼロ埋め）で描画する。
+/// `v128.const` の lane は常に同じ桁数で出す（生成コードの決定性）。
+fn hex32_str(value : UInt32) -> String {
+  let hex = value.to_string(radix=16)
+  let sb = StringBuilder()
+  sb.write_string("0x")
+  for i = hex.length(); i < 8; i = i + 1 {
+    sb.write_char('0')
+  }
+  sb.write_string(hex)
+  sb.to_string()
+}
+
+///|
+/// `v128.const` の 16 バイト（LE 2 ワード）→ `@simd.i32x4_const` 呼び出し。
+/// lane は LE 順: w0 = bits[31:0], w1 = bits[63:32], w2 = bits[95:64],
+/// w3 = bits[127:96]。`>> 32` の算術シフトは下位 32bit の切り出しにだけ
+/// 使うため、符号の影響を受けない（`to_uint` が下位 32bit を取る）。
+fn v128_lit_str(lo : Int64, hi : Int64) -> String {
+  "@simd.i32x4_const(" +
+  hex32_str(lo.to_uint()) +
+  ", " +
+  hex32_str((lo >> 32).to_uint()) +
+  ", " +
+  hex32_str(hi.to_uint()) +
+  ", " +
+  hex32_str((hi >> 32).to_uint()) +
+  ")"
 }
 
 ///|
@@ -272,6 +321,8 @@ fn bin_prec(op : MBinOp) -> Int32 {
     Xor => 2
     Or => 1
     Ne => 0
+    // V128Xor は bin_body_str で呼び出し形として描画する（この表は通らない）。
+    V128Xor => abort("moon_ast: V128Xor has no infix form (use the call form)")
   }
 }
 
@@ -301,6 +352,7 @@ fn bin_str(op : MBinOp) -> String {
     ShrU32 => ">>"
     ShrU64 => ">>"
     Ne => "!="
+    V128Xor => abort("moon_ast: V128Xor has no infix form (use the call form)")
   }
 }
 
@@ -444,6 +496,17 @@ fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
 /// 再解釈」の 1 命令を wasm の下位ビットマスク込みで描画し、原子式として扱う。
 fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
   match op {
+    // v128 xor は MoonBit に中置演算子が無いため `@simd.v128_xor` の呼び出し
+    // として描画する（原子的な式。外側の括弧は不要）。
+    V128Xor =>
+      (
+        "@simd.v128_xor(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
     ShrU32 =>
       (
         "(" +
@@ -619,6 +682,16 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       }
       "continue " + label_str(lbl)
     }
+    // i32x4.extract_lane は lane 即値つきの関数呼び出しとして描画し、
+    // ライブラリの `UInt32` 戻り値を i32 のビット表現へ再解釈する。
+    // 呼び出しは原子的な式なので外側の括弧は付けない。
+    // lane の妥当性（0..3）は lower が LowerError で保証する（AST の契約）。
+    SimdExtract(value, lane) =>
+      "@simd.i32x4_extract_lane(" +
+      expr_str(value, 0, false) +
+      ", " +
+      lane.to_string() +
+      ").reinterpret_as_int()"
   }
 }
 

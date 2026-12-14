@@ -773,6 +773,26 @@ fn lower_op(
         true
       }
     @ssa.Drop(_) => true
+    // SIMD S1: `@simd.i32x4_extract_lane(v, lane).reinterpret_as_int()`。
+    // 純粋演算なので未使用なら値を落とす（入力も要求しない）。
+    @ssa.ExtractLane(kind, lane, input, out) =>
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = match kind {
+          @ssa.I32x4 =>
+            @moon_ast.SimdExtract(
+              use_expr(
+                ctx,
+                input,
+                "\{v128_lane_kind_name(kind)}.extract_lane input",
+              ),
+              lane,
+            )
+        }
+        emit_let(ctx, out_stmts, out, expr)
+        true
+      } else {
+        true
+      }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,

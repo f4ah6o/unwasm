@@ -7,7 +7,8 @@ Checks:
   * canonical unsigned LEB128 encoding of every subopcode, 20 known holes.
   * immediate kinds and lane-index widths.
   * memory effect / trap / alignment consistency.
-  * all implementation-status columns are "未実装" (S0 must not claim support).
+  * implementation-status columns are "未実装" except the S1 commands, which must carry
+    exactly their documented S1 status (decode/verify/SSA/native = S1, scalar = 未実装).
   * every row has a spec-test mapping and a MoonBit API mapping.
   * spec test file lists are a subset of the pinned manifest.
   * the Markdown table matches the TSV row-for-row (no drift).
@@ -43,6 +44,9 @@ GROUP_LABELS = {
 EXPECTED_TOTAL = 236
 STATUS_COLUMNS = ["decode", "verify", "ssa", "scalar", "native"]
 
+
+S1_EXPECTED_MNEMONICS = {"v128.const", "v128.xor", "i32x4.extract_lane"}
+S1_EXPECTED = {m: {"decode": "S1", "verify": "S1", "ssa": "S1", "scalar": "未実装", "native": "S1"} for m in S1_EXPECTED_MNEMONICS}
 
 def fail(msg: str) -> None:
     print(f"FAIL: {msg}")
@@ -115,9 +119,14 @@ def main() -> int:
             two_byte += 1
 
         for col in STATUS_COLUMNS:
-            if r[col] != "未実装":
-                fail(f"{r['mnemonic']}: {col} must be 未実装, got {r[col]}")
-        if "(未作成)" not in r["test_id"]:
+            s1 = S1_EXPECTED.get(r['mnemonic'])
+            expected = s1[col] if s1 else "未実装"
+            if r[col] != expected:
+                fail(f"{r['mnemonic']}: {col} must be {expected}, got {r[col]}")
+        if r["mnemonic"] in S1_EXPECTED_MNEMONICS:
+            if "E41" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S1 test_id must reference E41, got {r['test_id']}")
+        elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:
             fail(f"{r['mnemonic']}: empty moonbit_api")
@@ -228,7 +237,8 @@ def main() -> int:
     print(f"  unused subopcode holes  : {len(HOLES)}")
     print(f"  LEB128 1-byte / 2-byte  : {one_byte} / {two_byte}")
     print(f"  memory-effect commands  : {memory_ops}")
-    print(f"  status columns          : all 未実装 (5 columns x {len(rows)})")
+    impl = sum(1 for r in rows if r["mnemonic"] in S1_EXPECTED_MNEMONICS)
+    print(f"  status columns          : {impl} implemented (S1) / {len(rows) - impl} 未実装")
     print(f"  spec tests              : {len(manifest)} files, "
           f"{sum(int(m['assert_return']) for m in manifest)} assert_return / "
           f"{sum(int(m['assert_trap']) for m in manifest)} assert_trap")

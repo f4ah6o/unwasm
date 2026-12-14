@@ -1,7 +1,9 @@
 # 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
-> 表の実装状態はすべて「未実装」であり、wasm2moon が対応済みの SIMD 命令は **0 件**である。
+> **S1 時点: 236 命令のうち 3 命令（`v128.const` / `v128.xor` / `i32x4.extract_lane`）を実装済み。**
+> 残り 233 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> Legacy の scalar 経路は明示エラー（未実装列）。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
 - 対象: WebAssembly 標準固定幅 128-bit SIMD（`0xFD` prefix、subopcode `0x00`–`0xFF`）
@@ -148,7 +150,8 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: 22 件（load 17 / store 5）
 - lane index 即値を持つ命令: 23 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: decode / 検証 / SSA / scalar / native の全列が **未実装（236 件）**
+- 実装状態: S1 で 3 命令（v128.const / v128.xor / i32x4.extract_lane）を実装。残り 233 件は
+  decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
 
 ### 4.1 分類内訳
@@ -223,7 +226,8 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
   lane index / 16 バイト定数 / shuffle の 16 lane index は即値バイト列である。
 - 入力型・出力型は Wasm のスタック型（`i32, v128` は「address が先、値が後」）。
 - `メモリ効果` の `読`/`書` はバイト数。`trap` は `条件（OOB）` のみ。
-- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。S0 では全て未実装。
+- `decode` / `検証` / `SSA` / `scalar` / `native` は実装状況。`S1` は S1 で実装・実行確認済み、
+  他は未実装（Legacy の scalar 経路は SIMD を明示エラーにするため `scalar` は未実装のまま）。
 - `仕様テスト` は固定 tag の spec test ファイルのうち mnemonic を含むファイル数。
 
 | # | 命令 | subopcode (LEB128) | 即値 | 入力型 | 出力型 | メモリ効果 | trap | decode | 検証 | SSA | scalar | native | テストID | 分類 | 仕様テスト |
@@ -240,7 +244,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 10 | `v128.load32_splat` | 0x09 | memarg (align, offset) | i32 | v128 | 読 4B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x09 (未作成) | メモリ load | 2 |
 | 11 | `v128.load64_splat` | 0x0a | memarg (align, offset) | i32 | v128 | 読 8B (splat) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0a (未作成) | メモリ load | 2 |
 | 12 | `v128.store` | 0x0b | memarg (align, offset) | i32, v128 | - | 書 16B | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0b (未作成) | メモリ store | 9 |
-| 13 | `v128.const` | 0x0c | 16 バイト | - | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0c (未作成) | v128.const | 58 |
+| 13 | `v128.const` | 0x0c | 16 バイト | - | v128 | なし | なし | S1 | S1 | S1 | 未実装 | S1 | E41 (実装済み・実行比較) | v128.const | 58 |
 | 14 | `i8x16.shuffle` | 0x0d | 16× lane index 0..31 | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0d (未作成) | lane 操作 | 1 |
 | 15 | `i8x16.swizzle` | 0x0e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0e (未作成) | lane 操作 | 3 |
 | 16 | `i8x16.splat` | 0x0f | なし | i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x0f (未作成) | lane 操作 | 2 |
@@ -255,7 +259,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 25 | `i16x8.extract_lane_s` | 0x18 | lane 0..7 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x18 (未作成) | lane 操作 | 2 |
 | 26 | `i16x8.extract_lane_u` | 0x19 | lane 0..7 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x19 (未作成) | lane 操作 | 1 |
 | 27 | `i16x8.replace_lane` | 0x1a | lane 0..7 | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1a (未作成) | lane 操作 | 1 |
-| 28 | `i32x4.extract_lane` | 0x1b | lane 0..3 | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1b (未作成) | lane 操作 | 3 |
+| 28 | `i32x4.extract_lane` | 0x1b | lane 0..3 | v128 | i32 | なし | なし | S1 | S1 | S1 | 未実装 | S1 | E41 (実装済み・実行比較) | lane 操作 | 3 |
 | 29 | `i32x4.replace_lane` | 0x1c | lane 0..3 | v128, i32 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1c (未作成) | lane 操作 | 1 |
 | 30 | `i64x2.extract_lane` | 0x1d | lane 0..1 | v128 | i64 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1d (未作成) | lane 操作 | 3 |
 | 31 | `i64x2.replace_lane` | 0x1e | lane 0..1 | v128, i64 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x1e (未作成) | lane 操作 | 1 |
@@ -309,7 +313,7 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 79 | `v128.and` | 0x4e | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4e (未作成) | v128 論理 | 3 |
 | 80 | `v128.andnot` | 0x4f | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x4f (未作成) | v128 論理 | 1 |
 | 81 | `v128.or` | 0x50 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x50 (未作成) | v128 論理 | 3 |
-| 82 | `v128.xor` | 0x51 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x51 (未作成) | v128 論理 | 3 |
+| 82 | `v128.xor` | 0x51 | なし | v128, v128 | v128 | なし | なし | S1 | S1 | S1 | 未実装 | S1 | E41 (実装済み・実行比較) | v128 論理 | 3 |
 | 83 | `v128.bitselect` | 0x52 | なし | v128, v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x52 (未作成) | v128 論理 | 3 |
 | 84 | `v128.any_true` | 0x53 | なし | v128 | i32 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x53 (未作成) | bool/bitmask | 2 |
 | 85 | `v128.load8_lane` | 0x54 | memarg + lane 0..15 | i32, v128 | v128 | 読 1B (lane) | 条件（OOB） | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x54 (未作成) | メモリ load lane | 1 |

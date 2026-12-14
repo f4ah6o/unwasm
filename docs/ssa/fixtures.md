@@ -130,9 +130,9 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 40 | E01-E40（E10 は 3 variant） |
+| E e2e（実行） | 41 | E01-E41（E10 は 3 variant、E41 は SIMD S1） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **165** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27（§8） |
+| **合計** | **166** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -430,6 +430,7 @@ func params=[] results=[i32] locals=[]
 | E38 | extend/wrap 連鎖 | A32/A33 | 境界値 | `OK:i32:...` | 4 |
 | E39 | 符号比較（signed/unsigned 差） | A29 | MIN 系 | 期待値一致 | 4 |
 | E40 | rotl/rotr | A30 | パターン値 | `OK:i64:0x12468acf13579ace` | 4 |
+| E41 | SIMD S1（v128.const / v128.xor / i32x4.extract_lane） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（A xor B の lane 3）。strict SSA・生成パッケージ native 実行・engine 一致 | S1 |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 

@@ -112,6 +112,7 @@ fn lit_type(lit : ConstLit) -> SType {
     I64(_) => SType::I64
     F32Bits(_) => SType::F32
     F64Bits(_) => SType::F64
+    V128(_, _) => SType::V128
   }
 }
 
@@ -540,6 +541,8 @@ fn collect_defs(
       Select(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "select output")
       Drop(_) => ()
+      ExtractLane(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "extract_lane output")
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
         for v in out {
@@ -1405,6 +1408,47 @@ fn verify_select(
 }
 
 ///|
+/// `ExtractLane(kind, lane, input, out)`: lane は 0..lane_count-1、input は
+/// lane 種別の入力型、out は出力型（S1 は v128 -> i32）。
+fn verify_extract_lane(
+  ctx : VerifyCtx,
+  kind : V128LaneKind,
+  lane : Int32,
+  input : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let (input_ty, output_ty, lane_count) = lane_kind_shape(kind)
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "extract_lane lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  use_value(
+    ctx,
+    input,
+    Some(input_ty),
+    TypeMismatch,
+    path,
+    op_index,
+    "extract_lane input",
+  )
+  define_value(
+    ctx,
+    out,
+    Some(output_ty),
+    TypeMismatch,
+    path,
+    op_index,
+    "extract_lane",
+  )
+}
+
+///|
 fn verify_op(
   ctx : VerifyCtx,
   op : Op,
@@ -1504,6 +1548,8 @@ fn verify_op(
     Select(cond, a, b, out) =>
       verify_select(ctx, cond, a, b, out, path, op_index)
     Drop(v) => use_value(ctx, v, None, TypeMismatch, path, op_index, "drop")
+    ExtractLane(kind, lane, input, out) =>
+      verify_extract_lane(ctx, kind, lane, input, out, path, op_index)
     BrIf(cond, target, args) => {
       use_value(
         ctx,

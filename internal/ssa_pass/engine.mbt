@@ -82,6 +82,7 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.Bin(_, lhs, rhs, _) => [lhs, rhs]
     @ssa.Un(_, v, _) => [v]
     @ssa.Cmp(_, lhs, rhs, _) => [lhs, rhs]
+    @ssa.ExtractLane(_, _, v, _) => [v]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -367,6 +368,8 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     @ssa.Un(op, v, out) => @ssa.Un(op, self.resolve(v), out)
     @ssa.Cmp(op, lhs, rhs, out) =>
       @ssa.Cmp(op, self.resolve(lhs), self.resolve(rhs), out)
+    @ssa.ExtractLane(kind, lane, v, out) =>
+      @ssa.ExtractLane(kind, lane, self.resolve(v), out)
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)

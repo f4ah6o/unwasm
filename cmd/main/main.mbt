@@ -441,6 +441,14 @@ fn main {
   } catch {
     e => {
       println("error: \{e}")
+      let msg = "\{e}"
+      // SIMD 入りモジュールを Legacy で受けた場合の新規の明示エラー。新規入力
+      // なので Legacy の exit 0 互換より優先し、非ゼロ終了する（plan §0-1）。
+      // v128 グローバルは --ssa=on でも未対応なので、別の明示エラーで非ゼロ。
+      if msg.contains("SIMD requires --ssa=on:") ||
+        msg.contains("SIMD global initializers are not supported") {
+        @env.exit(1)
+      }
       // Legacy は従来どおり exit 0（design §15-3）。SSA を明示した場合のみ非ゼロ。
       if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
         return

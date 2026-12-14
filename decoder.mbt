@@ -125,6 +125,17 @@ fn Reader::read_f64(self : Reader) -> Double raise DecodeError {
 }
 
 ///|
+/// `bytes` の `offset` から 8 バイトをリトルエンディアンの `Int64` として読む
+/// （v128.const の 16 バイト → 2 ワード。ビット保持で、符号解釈はしない）。
+fn read_v128_word_le(bytes : Bytes, offset : Int32) -> Int64 {
+  let mut w : Int64 = 0L
+  for i = 0; i < 8; i = i + 1 {
+    w = w | (bytes[offset + i].to_int().to_int64() << (i * 8))
+  }
+  w
+}
+
+///|
 fn Reader::read_string(self : Reader) -> String raise DecodeError {
   let n = self.read_u32()
   let buf = StringBuilder(capacity=n)
@@ -595,6 +606,32 @@ fn Reader::read_instrs(
           _ =>
             raise DecodeError(
               "unsupported 0xFE sub-opcode \{sub} at \{self.pos}",
+            )
+        }
+      }
+      0xFD => {
+        // subopcode は符号なし LEB128（0xFC/0xFE と同じ経路。1 バイト固定ではない）。
+        let sub = self.read_u32()
+        match sub {
+          0x0C => {
+            let bytes = self.read_bytes(16)
+            let w0 = read_v128_word_le(bytes, 0)
+            let w1 = read_v128_word_le(bytes, 8)
+            V128Const(w0, w1)
+          }
+          0x1B => {
+            let lane = self.read_byte()
+            if lane > 3 {
+              raise DecodeError(
+                "i32x4.extract_lane lane \{lane} out of range 0..3 at \{self.pos}",
+              )
+            }
+            I32x4ExtractLane(lane)
+          }
+          0x51 => V128Xor
+          _ =>
+            raise DecodeError(
+              "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",
             )
         }
       }

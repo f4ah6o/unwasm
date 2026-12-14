@@ -49,6 +49,7 @@ pub(all) enum BinOp {
   I64ShrU
   I64Rotl
   I64Rotr
+  V128Xor
 }
 pub fn BinOp::may_trap(Self) -> Bool
 
@@ -97,11 +98,13 @@ pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::cmp(Self, CmpOp) -> Unit raise BuildError
 pub fn Builder::const_i32(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
+pub fn Builder::const_v128(Self, Int64, Int64) -> Unit raise BuildError
 pub fn Builder::drop(Self) -> Unit raise BuildError
 pub fn Builder::else_(Self) -> Unit raise BuildError
 pub fn Builder::end_block(Self) -> Unit raise BuildError
 pub fn Builder::end_if(Self) -> Unit raise BuildError
 pub fn Builder::end_loop(Self) -> Unit raise BuildError
+pub fn Builder::extract_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::fallthrough(Self) -> Unit raise BuildError
 pub fn Builder::finish(Self) -> Func raise BuildError
 pub fn Builder::if_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
@@ -176,6 +179,7 @@ pub(all) enum ConstLit {
   I64(Int64)
   F32Bits(Int32)
   F64Bits(Int64)
+  V128(Int64, Int64)
 }
 
 pub(all) struct Effect {
@@ -227,6 +231,7 @@ pub(all) enum OpKind {
   LocalTee(Int32, ValueId, ValueId)
   Select(ValueId, ValueId, ValueId, ValueId)
   Drop(ValueId)
+  ExtractLane(V128LaneKind, Int32, ValueId, ValueId)
   Block(Array[ValueId], Region, Array[ValueId])
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
@@ -281,6 +286,11 @@ pub(all) enum UnOp {
   I64Extend32S
   I64ExtendI32S
   I64ExtendI32U
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128LaneKind {
+  I32x4
 }
 
 #derive(Eq, @debug.Debug)

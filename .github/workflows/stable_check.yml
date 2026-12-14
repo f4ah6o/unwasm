@@ -22,6 +22,17 @@ jobs:
         if: runner.os != 'Windows'
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
 
+      - name: Verify MoonBit toolchain version
+        if: runner.os != 'Windows'
+        # S0 の制約: `V128` / `moonbitlang/core/simd` は実験的 API のため版を固定する。
+        # setup-moonbit は latest/nightly のみ受け付けるので、インストール後に版を検証する。
+        run: |
+          moon version --all
+          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
+            echo "error: expected moon 0.1.20261207 (experimental SIMD API); update the pin deliberately"
+            exit 1
+          fi
+
       - name: Install MoonBit toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -145,6 +156,14 @@ jobs:
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+      - name: Verify MoonBit toolchain version
+        # S0 の制約: SIMD は実験的 API のため版を固定する（インストール後に検証）。
+        run: |
+          moon version --all
+          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
+            echo "error: expected moon 0.1.20261207 (experimental SIMD API)"
+            exit 1
+          fi
 
       - name: moon update
         run: moon update

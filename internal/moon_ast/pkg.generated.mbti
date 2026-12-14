@@ -21,6 +21,7 @@ pub(all) enum MBinOp {
   ShrS
   ShrU32
   ShrU64
+  V128Xor
 }
 
 pub(all) struct MBind {
@@ -67,6 +68,7 @@ pub(all) enum MExpr {
   Index(MExpr, MExpr)
   Break(String, MExpr?)
   Continue(String)
+  SimdExtract(MExpr, Int32)
 }
 
 pub(all) struct MFunc {
@@ -82,6 +84,7 @@ pub(all) enum MLit {
   MI64(Int64)
   MStr(String)
   MUnit
+  V128Bits(Int64, Int64)
 }
 
 pub(all) enum MStmt {
@@ -103,6 +106,7 @@ pub(all) enum MType {
   Int64
   Float
   Double
+  V128
   Tuple(Array[MType])
   Ref(MType)
 }

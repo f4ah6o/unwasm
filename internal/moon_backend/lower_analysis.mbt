@@ -526,6 +526,41 @@ fn validate_op(
     }
     @ssa.Drop(value) =>
       check_value_id(value, ctx.n_values, "drop value in \{ctx.fname}")
+    // SIMD S1: v128 入力 → i32 出力。lane は 0..3 の即値（範囲外は LowerError）。
+    @ssa.ExtractLane(kind, lane, input, out) => {
+      let (in_ty, out_ty, n_lanes) = v128_lane_shape(kind)
+      let name = v128_lane_kind_name(kind)
+      check_value_id(
+        input,
+        ctx.n_values,
+        "\{name}.extract_lane input in \{ctx.fname}",
+      )
+      check_value_id(
+        out,
+        ctx.n_values,
+        "\{name}.extract_lane output in \{ctx.fname}",
+      )
+      check_value_type(
+        ctx.fname,
+        ctx.f,
+        input,
+        in_ty,
+        "\{name}.extract_lane input",
+      )
+      check_value_type(
+        ctx.fname,
+        ctx.f,
+        out,
+        out_ty,
+        "\{name}.extract_lane output",
+      )
+      let _ = lower_type(ctx.fname, "\{name}.extract_lane output", out_ty)
+      if lane < 0 || lane >= n_lanes {
+        raise LowerError(
+          "\{name}.extract_lane lane \{lane} is out of range 0..\{n_lanes - 1} (in \{ctx.fname})",
+        )
+      }
+    }
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
       check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
@@ -908,6 +943,14 @@ fn analyze_op(
         ctx.mark_needed(else_v, "select else value")
       }
     @ssa.Drop(_) => ()
+    // SIMD S1: 未使用なら純粋演算として落とす（入力も要求しない）。
+    @ssa.ExtractLane(kind, _, input, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(
+          input,
+          "\{v128_lane_kind_name(kind)}.extract_lane input",
+        )
+      }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")
       analyze_branch_args(ctx, target, args, stack)

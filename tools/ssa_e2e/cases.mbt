@@ -25,6 +25,10 @@
 ///   extend/wrap、符号比較、rotl/rotr を strict SSA で実行し、engine オラクルと
 ///   全セル一致することを確認する。期待値は Wasm 仕様から計算した固定値
 ///   （実行時に engine オラクルとも突き合わせる）。
+/// - E41: SIMD S1 の最小縦断。`v128.const` 2 個 → `v128.xor` →
+///   `i32x4.extract_lane 3` を i32 戻りの関数内で実行し、LE バイト順・lane 選択・
+///   0xFD+LEB128 subopcode の decode を native 実行と engine オラクルで固定する。
+///   v128 は関数境界に出さない（S1 の制約。docs/simd/constraints.md §5）。
 
 ///|
 enum CaseMode {
@@ -889,6 +893,36 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: ["i64:0x0123456789abcdef", "i64:0x0000000000000008"],
       expected_status: "ok",
       expected_value: "i64:0x12468acf13579ace",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E41: SIMD S1 の最小縦断。i32x4 lane で
+    // A = [0x11111111, 0x22222222, 0x33333333, 0x44444444]、
+    // B = [0x01010101, 0x01010101, 0x01010101, 0x01010101] を
+    // v128.xor → lane 3 = 0x45454545。LE 順を逆に実装すると lane 3 が
+    // 0x10101010 になるため、16B の LE 解釈と lane 選択の両方を固定できる。
+    {
+      id: "E41",
+      fixture: "E41",
+      title: "strict SIMD v128.const/v128.xor/i32x4.extract_lane 3 (0x45454545)",
+      bytes: e2e_module([], [0x7F], [0], [
+        // v128.const A（16B, LE）
+        0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+        0x33, 0x44, 0x44, 0x44, 0x44,
+        // v128.const B（16B, LE）
+         0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        // v128.xor
+         0xFD, 0x51,
+        // i32x4.extract_lane 3
+         0xFD, 0x1B, 0x03,
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x45454545",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

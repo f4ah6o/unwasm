@@ -1,7 +1,7 @@
 ///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
-/// `ast.mbt` の `Instr` 全 265 variant に対応する。フォールバック理由キーの
+/// `ast.mbt` の `Instr` 全 268 variant に対応する。フォールバック理由キーの
 /// `<mnemonic>@<instr_index>` と `ssa_op_counts` のキーはこの表に従う。
 fn instr_mnemonic(instr : Instr) -> String {
   match instr {
@@ -270,5 +270,8 @@ fn instr_mnemonic(instr : Instr) -> String {
     I64AtomicRmw8CmpxchgU(_) => "i64.atomic.rmw8.cmpxchg_u"
     I64AtomicRmw16CmpxchgU(_) => "i64.atomic.rmw16.cmpxchg_u"
     I64AtomicRmw32CmpxchgU(_) => "i64.atomic.rmw32.cmpxchg_u"
+    V128Const(_, _) => "v128.const"
+    V128Xor => "v128.xor"
+    I32x4ExtractLane(_) => "i32x4.extract_lane"
   }
 }

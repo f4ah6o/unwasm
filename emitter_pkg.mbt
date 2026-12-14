@@ -1417,6 +1417,28 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
 }
 
 ///|
+/// 生成 chunk パッケージの `moon.pkg`。SIMD（`@simd` 呼び出し）を含む chunk
+/// だけ `moonbitlang/core/simd` の import と実験的パッケージの許可を追加する。
+/// `has_simd = false` のときは従来とバイト単位で同一（既存 golden を変えない）。
+fn chunk_pkg_template(mod_name : String, has_simd : Bool) -> String {
+  let sb = StringBuilder()
+  sb.write_string("import {\n  \"\{mod_name}/rt\" @rt,\n")
+  if has_simd {
+    sb.write_string("  \"moonbitlang/core/simd\" @simd,\n")
+  }
+  sb.write_string("}\n\n")
+  if has_simd {
+    // S0 の実測（docs/simd/constraints.md §2.4）: 実験的パッケージの
+    // 警告は消費側の options で許可する。chunk ごとに必要な場合だけ出す。
+    sb.write_string(
+      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n",
+    )
+  }
+  sb.write_string("warnings = \"-1-2-10-14-15-37\"\n")
+  sb.to_string()
+}
+
+///|
 pub fn transpile(
   m : WasmModule,
   cfg : TranspileConfig,
@@ -1434,6 +1456,25 @@ pub fn transpile_with_ssa(
   // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
+  // v128 グローバルは S1 では lower できない。Legacy のゼロ値写像・SSA の
+  // 未対応 lower のどちらでも黙って 0 を生成しないよう、両経路で明示エラー。
+  match ssa_module_first_global_simd(m, plan) {
+    Some((gidx, mnemonic)) =>
+      raise TranspileError(
+        "SIMD global initializers are not supported in S1: " +
+        "global #\{gidx} contains \{mnemonic}",
+      )
+    None => ()
+  }
+  // Legacy（--ssa なし）は SIMD 命令を意味論どおりに lower できない。v128→
+  // スカラー写像で黙って誤生成する前に、到達関数の SIMD を明示エラーにする。
+  // 到達不能/未到達（DCE で落ちる）関数は生成物に影響しないため対象外。
+  if ssa.mode is Legacy {
+    match ssa_module_first_simd(m, plan) {
+      Some((fidx, mnemonic)) => raise ssa_legacy_simd_error(fidx, mnemonic)
+      None => ()
+    }
+  }
   let files : Array[GeneratedFile] = []
 
   // Root moon.mod
@@ -1450,10 +1491,10 @@ pub fn transpile_with_ssa(
   let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
-  let chunk_pkg_content = "import {\n  \"\{cfg.mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n"
+  // chunk ごとに、実際に lower した SIMD 演算があるかを統計の差分で判定する。
+  let mut simd_ops_before = 0
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
-    files.push({ path: "\{cname}/moon.pkg", content: chunk_pkg_content, })
     let start_i = c * plan.chunk_size
     let end_i = if start_i + plan.chunk_size < num_live {
       start_i + plan.chunk_size
@@ -1465,6 +1506,13 @@ pub fn transpile_with_ssa(
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
+    let simd_ops_after = ssa_simd_op_total(ssa_stats)
+    let chunk_has_simd = simd_ops_after > simd_ops_before
+    simd_ops_before = simd_ops_after
+    files.push({
+      path: "\{cname}/moon.pkg",
+      content: chunk_pkg_template(cfg.mod_name, chunk_has_simd),
+    })
     files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
   }
 
