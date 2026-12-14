@@ -146,10 +146,10 @@ test "simd decode: subopcode is unsigned LEB128 (multi-byte 0x0c)" {
 
 ///|
 test "simd decode: unknown subopcode is an explicit DecodeError" {
-  // v128.load (0x00) は S1 未対応。
+  // v128.load8x8_s (0x01) は S3b の対象で、S3a では未対応。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x00, 0x0B]),
-    "unsupported 0xFD sub-opcode 0",
+    simd_module_with_body([0x00, 0xFD, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 1",
   )
   // 0x80 0x02 = 256（relaxed SIMD 域）。複数バイト LEB の未対応も明示エラー。
   simd_expect_decode_error(
@@ -512,4 +512,116 @@ test "simd decode S2: v128 param/result/local types are decoded" {
     LocalGet(0) => ()
     _ => abort("expected local.get 0")
   }
+}
+
+// ---------------------------------------------------------------------------
+// SIMD S3a: v128.load (0x00) / v128.store (0x0B) + memarg。
+// ---------------------------------------------------------------------------
+
+///|
+test "simd decode S3a: v128.load/store read u32 LEB memarg" {
+  let body : Array[Int32] = [
+    0x00, // local decl count 0
+     0x41, 0x00, // i32.const 0（addr）
+     0xFD, 0x00, 0x04, 0x04, // v128.load align=4 offset=4
+     0x41, 0x00, // i32.const 0（addr）
+     0xFD, 0x0B, 0x04, 0x80, 0x01, // v128.store align=4 offset=128
+     0x0B, // end
+  ]
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  assert_eq(instrs.length(), 4) // i32.const + load + i32.const + store（end は含まない）
+  match instrs[1] {
+    V128Load(ma) => {
+      assert_eq(ma.align, 4)
+      assert_eq(ma.offset, 4)
+    }
+    _ => abort("expected v128.load at instruction 1")
+  }
+  match instrs[3] {
+    V128Store(ma) => {
+      assert_eq(ma.align, 4)
+      assert_eq(ma.offset, 128)
+    }
+    _ => abort("expected v128.store at instruction 3")
+  }
+}
+
+///|
+test "simd decode S3a: memarg offset is u32 bit-preserved" {
+  // offset = 0xFFFFFFFF（5 バイト LEB）。decode は u32 のビットを Int32 で保持する。
+  let body : Array[Int32] = [
+    0x00, 0xFD, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, // v128.load align=0
+     0xFD, 0x0B, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, // v128.store align=0
+     0x0B,
+  ]
+  let instrs = decode(simd_module_with_body(body)).codes[0].body
+  match instrs[0] {
+    V128Load(ma) => {
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, -1) // 0xFFFFFFFF
+    }
+    _ => abort("expected v128.load")
+  }
+  match instrs[1] {
+    V128Store(ma) => {
+      assert_eq(ma.align, 0)
+      assert_eq(ma.offset, -1)
+    }
+    _ => abort("expected v128.store")
+  }
+}
+
+///|
+test "simd decode S3a: missing/truncated memarg is an explicit DecodeError" {
+  // align が無い（0xFD 0x00 の直後がモジュール終端）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x00]),
+    "unexpected EOF",
+  )
+  // align はあるが offset が無い。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x00, 0x04]),
+    "unexpected EOF",
+  )
+  // store も同じ（align 欠落 / offset 欠落）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x0B]),
+    "unexpected EOF",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x0B, 0x04]),
+    "unexpected EOF",
+  )
+  // memarg の LEB128 が途中で切れる（継続ビットのまま EOF）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x00, 0x80]),
+    "unexpected EOF",
+  )
+  // memarg の LEB128 が u32 の上限を超える。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]),
+    "u32 LEB128 overflow",
+  )
+}
+
+///|
+test "simd decode S3a: out-of-scope 0xFD subopcodes stay explicit errors" {
+  // v128.load8x8_u (0x02)、v128.load8_splat (0x07)、v128.load32_zero (0x5C)、
+  // v128.load8_lane (0x54) は S3b まで未対応。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x02, 0x00, 0x00, 0x0B]),
+    "unsupported 0xFD sub-opcode 2",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x07, 0x00, 0x00, 0x0B]),
+    "unsupported 0xFD sub-opcode 7",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x5C, 0x00, 0x00, 0x0B]),
+    "unsupported 0xFD sub-opcode 92",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x54, 0x00, 0x00, 0x00, 0x0B]),
+    "unsupported 0xFD sub-opcode 84",
+  )
 }

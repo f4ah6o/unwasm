@@ -904,6 +904,278 @@ fn e2e_e47_mem_in_loop_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S3a: v128.load / v128.store（E48）。
+// ---------------------------------------------------------------------------
+
+///|
+/// E48: 0 から 15 個の連番バイト（`v128.const` のパターンと data の先頭 16B に
+/// 使う）。`start` を変えると 16..31 / 32..47 / 0x80..0x8F の別パターンになる。
+fn e2e_e48_bytes16(start : Int32) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for i = 0; i < 16; i = i + 1 {
+    out.push((start + i) & 0xFF)
+  }
+  out
+}
+
+///|
+/// E48 の主データ（offset 0 に 64 バイト）。先頭 16B は連番 00..0F、
+/// [16..31] は v128 の LE 解釈を見分ける非対称パターン
+/// `F0 E1 D2 C3 B4 A5 96 87 78 69 5A 4B 3C 2D 1E 0F`、
+/// [32..63] は store の非上書き検査用センチネル 0x5A。
+fn e2e_e48_data() -> Array[Int32] {
+  let d = e2e_e48_bytes16(0x00)
+  d.append([
+    0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69, 0x5A, 0x4B, 0x3C,
+    0x2D, 0x1E, 0x0F,
+  ])
+  while d.length() < 64 {
+    d.push(0x5A)
+  }
+  d
+}
+
+///|
+/// E48 の最終有効位置データ（65520..65535 に 0x80..0x8F）。lane 3 は
+/// 0x8F8E8D8C になる（16B の最終位置を 1 バイトも取りこぼさない検査）。
+fn e2e_e48_last_data() -> Array[Int32] {
+  e2e_e48_bytes16(0x80)
+}
+
+///|
+/// E48 部分 store 不変のデータ（65520..65535）。OOB な v128.store(65521) は
+/// 1 バイトも書かず、Node の trap 後メモリ読みでこの 16 バイトが不変であることを
+/// 確認する。
+fn e2e_e48_partial_data() -> Array[Int32] {
+  [
+    0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+    0x88, 0x99, 0x00,
+  ]
+}
+
+///|
+/// E48: `i32.const addr; 0xFD 0x00; align; offset`（v128.load）。
+fn e2e_e48_load(
+  b : Array[Int32],
+  addr : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Unit {
+  e2e_i32_const(b, addr)
+  b.append([0xFD, 0x00])
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// E48: `v128.store` の memarg だけを積む（addr と value は呼び出し側が先に積む）。
+fn e2e_e48_store(b : Array[Int32], align : Int32, offset : Int32) -> Unit {
+  b.append([0xFD, 0x0B])
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// E48: v128 から i32x4 lane を取り出す（0xFD 0x1B lane）。
+fn e2e_e48_extract(b : Array[Int32], lane : Int32) -> Unit {
+  b.append([0xFD, 0x1B, lane])
+}
+
+///|
+/// E48: load した v128 の lane（i32）を i64 チェックサムへ畳む
+/// （`i64.extend_i32_u` → acc + value*1000003。E44-E47 と同じ mix）。
+fn e2e_e48_acc(
+  b : Array[Int32],
+  load_bytes : Array[Int32],
+  lane : Int32,
+) -> Unit {
+  b.append(load_bytes)
+  e2e_e48_extract(b, lane)
+  b.push(0xAD) // i64.extend_i32_u
+  e2e_e44_mix(b)
+}
+
+///|
+/// E48 の load ケース body: 16B 幅の load を
+/// - 自然アライン addr=0 offset=0（lane 0 = 0x03020100）
+/// - 非アライン offset=7（lane 1 = 0x0E0D0C0B）
+/// - 非アライン addr=3 align=0（lane 3 = 0xD2E1F00F）
+/// - align=2 offset=4（lane 2 = 0x0F0E0D0C）
+/// で読み、i64 チェックサムへ畳む（LE と lane 選択の両方を固定する）。
+fn e2e_e48_load_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  let aligned : Array[Int32] = []
+  e2e_e48_load(aligned, 0, 4, 0)
+  e2e_e48_acc(b, aligned, 0)
+  let unaligned_offset : Array[Int32] = []
+  e2e_e48_load(unaligned_offset, 0, 0, 7)
+  e2e_e48_acc(b, unaligned_offset, 1)
+  let unaligned_addr : Array[Int32] = []
+  e2e_e48_load(unaligned_addr, 3, 0, 0)
+  e2e_e48_acc(b, unaligned_addr, 3)
+  let small_align : Array[Int32] = []
+  e2e_e48_load(small_align, 0, 2, 4)
+  e2e_e48_acc(b, small_align, 2)
+  b
+}
+
+///|
+/// E48 の store ケース body: v128.const(P1) を addr=32 に store して
+/// 直後に 4 lane を読み戻し、別パターン P2 を非アライン addr=33 に store して
+/// lane 0/3 を読み戻す。さらに i32.load(32) と i32.load(49) で
+/// 「store が 16B の外（32 と 49）を壊さない」ことを 0x5A センチネルで確認する。
+/// P2 の store は 33..48 を書き、byte 32 と 49..52 は 0x5A のまま。
+fn e2e_e48_store_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_i32_const(b, 32)
+  e2e_e43_const(b, e2e_e48_bytes16(0x10)) // P1
+  e2e_e48_store(b, 4, 0)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    let ld : Array[Int32] = []
+    e2e_e48_load(ld, 32, 4, 0)
+    e2e_e48_acc(b, ld, lane)
+  }
+  e2e_i32_const(b, 33)
+  e2e_e43_const(b, e2e_e48_bytes16(0x20)) // P2
+  e2e_e48_store(b, 0, 0)
+  let ld0 : Array[Int32] = []
+  e2e_e48_load(ld0, 33, 0, 0)
+  e2e_e48_acc(b, ld0, 0)
+  let ld3 : Array[Int32] = []
+  e2e_e48_load(ld3, 33, 0, 0)
+  e2e_e48_acc(b, ld3, 3)
+  // 非上書きの確認（byte 32 は P1 store の先頭 0x5A、byte 49 は store の外）。
+  e2e_mem_load(b, 0x28, 32, 0, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 49, 0, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  b
+}
+
+///|
+/// E48: 最終有効位置（65520 = byte_len - 16）の v128.load は成功し、
+/// lane 3 = 0x8F8E8D8C を返す。
+fn e2e_e48_last_valid_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_e48_load(b, 65520, 4, 0)
+  e2e_e48_extract(b, 3)
+  b
+}
+
+///|
+/// E48: 1 バイト超過（65521 + 16 > 65536）の v128.load は OOB trap。
+fn e2e_e48_oob_load_body(addr : Int32) -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_e48_load(b, addr, 4, 0)
+  e2e_e48_extract(b, 0)
+  b
+}
+
+///|
+/// E48: OOB な v128.store（addr 65521）の body。store は 16B のどこか 1 バイトでも
+/// はみ出したら 1 バイトも書かない（Node の trap 後メモリで検査）。
+fn e2e_e48_oob_store_body(addr : Int32) -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, addr)
+  e2e_e43_const(b, e2e_e48_bytes16(0x40))
+  e2e_e48_store(b, 4, 0)
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E48: offset=0x80000000（u32 の上位ビット）。`mem_addr` の u64 計算で
+/// 0x7FFFFFF0 を超えるため、境界検査より前の実効アドレス計算で trap する。
+fn e2e_e48_oob_huge_offset_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 0)
+  b.append([0xFD, 0x00, 0x04])
+  b.append([0x80, 0x80, 0x80, 0x80, 0x08]) // offset = 0x80000000
+  e2e_e48_extract(b, 0)
+  b
+}
+
+///|
+/// E48: 未使用 v128.load の trap 保持（OOB でも drop で削除されない）。
+fn e2e_e48_oob_load_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_e48_load(b, 65521, 4, 0)
+  b.push(0x1A) // drop
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E48: 未使用 v128.store の trap 保持（結果を持たない store も削除されない）。
+fn e2e_e48_oob_store_unused_body() -> Array[Int32] {
+  e2e_e48_oob_store_body(65521)
+}
+
+///|
+/// E48: store の評価順 addr → val。addr = 1 / 0（divide_by_zero）を先に評価し、
+/// val 側の OOB v128.load（addr 65536）より先に trap することを確認する。
+/// lower が val を先に評価すると out_of_bounds になり、このケースで検出する。
+fn e2e_e48_order_addr_before_val_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.push(0x6D) // i32.div_s（addr）
+  e2e_e48_load(b, 65536, 4, 0) // val（OOB v128.load）
+  e2e_e48_store(b, 4, 0)
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E48: load → store → load の順序。v128.load(0) を 64 に store してから
+/// v128.load(64) の 4 lane を読む。store が load より前に移動すると 0 が読める。
+fn e2e_e48_load_store_order_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_i32_const(b, 64)
+  let src : Array[Int32] = []
+  e2e_e48_load(src, 0, 4, 0)
+  b.append(src)
+  e2e_e48_store(b, 4, 0)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    let ld : Array[Int32] = []
+    e2e_e48_load(ld, 64, 4, 0)
+    e2e_e48_acc(b, ld, lane)
+  }
+  b
+}
+
+///|
+/// E48: store の offset（addr=0, offset=16 → 実効 16..31）。v128.const を
+/// align=2 で store し、同じ offset の v128.load で 4 lane を読み戻す。
+/// 実効アドレスより前（byte 15 = 0x0F）と後（byte 32 = 0x5A）が変わらないことを
+/// i32.load で確認する。
+fn e2e_e48_store_offset_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_i32_const(b, 0)
+  e2e_e43_const(b, e2e_e48_bytes16(0x60))
+  e2e_e48_store(b, 2, 16)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    let ld : Array[Int32] = []
+    e2e_e48_load(ld, 0, 2, 16)
+    e2e_e48_acc(b, ld, lane)
+  }
+  // 実効アドレスの外（15 と 32）は data のまま。
+  e2e_mem_load(b, 0x28, 15, 0, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 32, 0, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -2618,6 +2890,273 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i32:0x00000002",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: SIMD S3a の v128.load。16B の LE 解釈・lane 選択・非アライン
+    // （offset=7 / addr=3）・align=2（自然整列未満）を i64 チェックサムで比較する。
+    {
+      id: "E48-load",
+      fixture: "E48",
+      title: "strict v128.load 16B (LE/lanes/offset/unaligned)",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e48_load_body(), 1, None, [
+        (0, e2e_e48_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x000e7bd6f19773f2",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: SIMD S3a の v128.store → v128.load の roundtrip。非アライン store、
+    // 16B の外（センチネル）を壊さないことを i64 チェックサムで比較する。
+    {
+      id: "E48-store",
+      fixture: "E48",
+      title: "strict v128.store roundtrip (16B, unaligned, no overwrite)",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e48_store_body(), 1, None, [
+        (0, e2e_e48_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x00124f17f1ed4eaa",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: v128.store の offset（addr=0 offset=16 → 実効 16..31）。同じ offset の
+    // v128.load で読み戻し、実効アドレスの外（15/32）が変わらないことも確認する。
+    {
+      id: "E48-store-offset",
+      fixture: "E48",
+      title: "strict v128.store with offset=16 roundtrip (unaligned align=2)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e48_store_offset_body(),
+        1,
+        None,
+        [(0, e2e_e48_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x00246173f72d4a43",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 16B 幅の最終有効位置（65520 = byte_len - 16）は成功する。
+    {
+      id: "E48-last-valid",
+      fixture: "E48",
+      title: "v128.load at the last valid 16-byte offset (65520) succeeds",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_last_valid_body(),
+        1,
+        None,
+        [(65520, e2e_e48_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x8f8e8d8c",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 1B 超過（65521 + 16 > 65536）の v128.load は OOB trap。
+    {
+      id: "E48-oob-one-byte",
+      fixture: "E48",
+      title: "v128.load one byte past the end traps (out_of_bounds)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_load_body(65521),
+        1,
+        None,
+        [(65520, e2e_e48_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 1B 超過（65521）の v128.store は OOB trap（16B 幅の検査）。
+    {
+      id: "E48-oob-store",
+      fixture: "E48",
+      title: "v128.store crossing the end traps (65521 + 16 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_store_body(65521),
+        1,
+        None,
+        [(65520, e2e_e48_last_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: offset=0x80000000（u32 上位ビット）は実効アドレス計算で OOB trap。
+    {
+      id: "E48-oob-offset-huge",
+      fixture: "E48",
+      title: "v128.load with offset=0x80000000 traps at the effective address",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_huge_offset_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 未使用 v128.load の trap 保持（drop しても削除されない）。
+    {
+      id: "E48-oob-load-unused",
+      fixture: "E48",
+      title: "unused OOB v128.load still traps (not DCE'd)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_load_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 未使用 v128.store の trap 保持（結果を持たない store も削除されない）。
+    {
+      id: "E48-oob-store-unused",
+      fixture: "E48",
+      title: "OOB v128.store without a following load still traps",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_store_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 評価順 addr → val。addr の 1/0 が val の OOB v128.load より先に trap。
+    {
+      id: "E48-order-addr-before-val",
+      fixture: "E48",
+      title: "v128.store evaluates the address before the value (divide_by_zero first)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_order_addr_before_val_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: v128.load → v128.store → v128.load の順序（store を跨いだ load の値）。
+    {
+      id: "E48-load-store-order",
+      fixture: "E48",
+      title: "v128.load/store/load keeps program order (checksum)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e48_load_store_order_body(),
+        1,
+        None,
+        [(0, e2e_e48_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0002273b610d8a48",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E48: 16B OOB store は 1 バイトも書かない（Node の trap 後メモリで検査）。
+    {
+      id: "E48-partial-store-unchanged",
+      fixture: "E48",
+      title: "failed 16-byte v128.store does not write memory",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e48_oob_store_body(65521),
+        1,
+        None,
+        [(65520, e2e_e48_partial_data())],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

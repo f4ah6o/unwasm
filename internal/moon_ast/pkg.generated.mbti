@@ -158,6 +158,7 @@ pub(all) enum MMemLoadKind {
   I64U16
   I64S32
   I64U32
+  V128
 }
 
 pub(all) enum MMemStoreKind {
@@ -170,6 +171,7 @@ pub(all) enum MMemStoreKind {
   I64_8
   I64_16
   I64_32
+  V128
 }
 
 pub(all) enum MStmt {

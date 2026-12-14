@@ -50,6 +50,16 @@
 /// - addr は i32、load の出力は kind の結果型、store の値は kind の値型
 ///   （sub-width も元の i32/i64）を検証し、不正は LowerError。
 ///
+/// SIMD S3a の範囲（`v128.load` / `v128.store` の 2 命令）:
+/// - IR の `Load(V128Load, ...)` / `Store(V128Store, ...)` を 1 対 1 で
+///   `@moon_ast.MemLoad(V128, ...)` / `@moon_ast.MemStore(V128, ...)` へ写す。
+///   幅 16・結果/値型 `V128` は `internal/ssa` の `width()` /
+///   `result_type()` / `value_type()` を情報源とし、lower では再実装しない。
+/// - 生成形は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(...))` /
+///   `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)`（16B 幅の
+///   境界検査は rt の `Memory::check_v128`）。トップレベルの `1 op = 1 文`
+///   経路・評価順・未使用 trap 保持は i32/i64/f32/f64 と同じ。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -600,9 +610,11 @@ fn lower_extract_kind(kind : @ssa.V128LaneKind) -> @moon_ast.MLaneExtractKind {
 }
 
 ///|
-/// Phase 7-memory-1: `@ssa.LoadKind` → `@moon_ast.MMemLoadKind` の 1 対 1 写像。
+/// Phase 7-memory-1 / SIMD S3a: `@ssa.LoadKind` →
+/// `@moon_ast.MMemLoadKind` の 1 対 1 写像。
 /// 幅・符号・結果型の情報源は `internal/ssa` の `LoadKind` 側に置き、lower で
 /// 再実装しない（`result_type()` / `width()` は validate_op が使う）。
+/// `V128Load` だけは Printer が `@simd.v128_load` の生成形へ分岐する。
 fn lower_load_kind(kind : @ssa.LoadKind) -> @moon_ast.MMemLoadKind {
   match kind {
     I32Load => @moon_ast.I32
@@ -619,13 +631,15 @@ fn lower_load_kind(kind : @ssa.LoadKind) -> @moon_ast.MMemLoadKind {
     I64Load16U => @moon_ast.I64U16
     I64Load32S => @moon_ast.I64S32
     I64Load32U => @moon_ast.I64U32
+    V128Load => @moon_ast.V128
   }
 }
 
 ///|
-/// Phase 7-memory-1: `@ssa.StoreKind` → `@moon_ast.MMemStoreKind` の 1 対 1
-/// 写像。sub-width store の値型 truncate は Printer が Legacy と同じ
-/// `.to_int()` を付ける（i64.store8/16/32）。
+/// Phase 7-memory-1 / SIMD S3a: `@ssa.StoreKind` →
+/// `@moon_ast.MMemStoreKind` の 1 対 1 写像。sub-width store の値型 truncate は
+/// Printer が Legacy と同じ `.to_int()` を付ける（i64.store8/16/32）。
+/// `V128Store` だけは Printer が `@simd.v128_store` の生成形へ分岐する。
 fn lower_store_kind(kind : @ssa.StoreKind) -> @moon_ast.MMemStoreKind {
   match kind {
     I32Store => @moon_ast.I32
@@ -637,6 +651,7 @@ fn lower_store_kind(kind : @ssa.StoreKind) -> @moon_ast.MMemStoreKind {
     I64Store8 => @moon_ast.I64_8
     I64Store16 => @moon_ast.I64_16
     I64Store32 => @moon_ast.I64_32
+    V128Store => @moon_ast.V128
   }
 }
 

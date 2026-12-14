@@ -1511,3 +1511,107 @@ test "printer: phase7-memory-1 function golden" {
     "// wasm func #0: mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> Int {\n  let v_2 = rt.mem.load_i32(@rt.mem_addr(p_0, 8))\n  rt.mem.store_i64(@rt.mem_addr(p_0, 16), p_1)\n  rt.mem.store_8(@rt.mem_addr(p_0, 0), v_2)\n  return v_2\n}\n",
   )
 }
+
+///|
+/// SIMD S3a: `v128.load` / `v128.store` の生成形（確定）。
+/// - `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// - `@simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
+/// 16B 幅の境界検査は `Memory::check_v128`（rt 側）が行い、Printer は
+/// データ配列 → 検査済みアドレス → 値の順に引数を並べる。
+test "printer: simd-s3a v128 load/store forms" {
+  let addr : MExpr = Var("v_0")
+  let value : MExpr = Var("v_1")
+  let ma = memarg(4, 4)
+  assert_eq(
+    render_expr(MemLoad(V128, ma, addr)),
+    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))",
+  )
+  assert_eq(
+    render_expr(MemStore(V128, ma, addr, value)),
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)), v_1)",
+  )
+  // store の値は V128 のまま渡す（`.to_int()` 等の truncate を付けない）。
+  assert_eq(
+    render_expr(MemStore(V128, memarg(4, 0), addr, Var("v_2"))),
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)), v_2)",
+  )
+}
+
+///|
+/// SIMD S3a: offset は Index 7 と同じく u32 ビット保持の Int32 を符号付き
+/// 十進で描画し、offset 0 でも `@rt.mem_addr` を残す。align は実行時効果を
+/// 持たないため描画しない（16B の実際の境界は check_v128 が検査する）。
+test "printer: simd-s3a v128 offset and align rendering" {
+  let addr : MExpr = Var("v_0")
+  assert_eq(
+    render_expr(MemLoad(V128, memarg(4, 0), addr)),
+    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)))",
+  )
+  assert_eq(
+    render_expr(MemLoad(V128, memarg(4, 65535), addr)),
+    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 65535)))",
+  )
+  // 0xFFFFFFFF は u32 ビット保持の Int32 -1 として描画する。
+  assert_eq(
+    render_expr(MemStore(V128, memarg(4, -1), addr, Var("v_1"))),
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, -1)), v_1)",
+  )
+  let s = render_expr(MemLoad(V128, memarg(0, 12), addr))
+  assert_eq(s, render_expr(MemLoad(V128, memarg(4, 12), addr)))
+  assert_eq(s.contains("align"), false)
+}
+
+///|
+/// SIMD S3a: store はアドレスが値より先に現れる（Wasm のスタック順。
+/// MoonBit の関数引数は左→右評価）。複合アドレス式・複合値式も括弧の
+/// 付与規則どおりに埋め込まれる。
+test "printer: simd-s3a store evaluates address before v128 value" {
+  let addr : MExpr = Bin(Add, Var("p_0"), Var("p_1"))
+  assert_eq(
+    render_expr(
+      MemStore(V128, memarg(4, 8), addr, SimdSplat(I32x4, Var("p_2"))),
+    ),
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0 + p_1, 8)), @simd.i32x4_splat(p_2.reinterpret_as_uint()))",
+  )
+  // load は原子的な呼び出し式として、他の @simd 呼び出しの引数に置ける。
+  let load_expr : MExpr = MemLoad(V128, memarg(4, 0), Var("p_0"))
+  assert_eq(
+    render_expr(Call(Var("@simd.v128_xor"), [load_expr, Var("v_1")])),
+    "  @simd.v128_xor(@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0))), v_1)",
+  )
+}
+
+///|
+/// SIMD S3a: 未使用 load（`let _ = ...`）と式文 store の描画。load/store は
+/// may_trap のため lower は結果未使用でも文を残す。
+test "printer: simd-s3a unused load and store statements" {
+  assert_eq(
+    render_stmt(Let("_", MemLoad(V128, memarg(4, 0), Var("p_0")))),
+    "  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))",
+  )
+  assert_eq(
+    render_stmt(Expr(MemStore(V128, memarg(4, 16), Var("p_0"), Var("v_1")))),
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_1)",
+  )
+}
+
+///|
+/// SIMD S3a: v128 load/store を含む関数全体の golden。v128 の引数・戻り値は
+/// `V128` 型として描画され、store は文・load は let 束縛になる。
+test "printer: simd-s3a function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: v128mem"],
+    name: "f_0",
+    params: [("p_0", Int), ("p_1", V128)],
+    result: V128,
+    body: [
+      Let("v_2", MemLoad(V128, memarg(4, 0), Var("p_0"))),
+      Expr(MemStore(V128, memarg(4, 16), Var("p_0"), Var("v_2"))),
+      Return(Some(Var("v_2"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: v128mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_2)\n  return v_2\n}\n",
+  )
+}

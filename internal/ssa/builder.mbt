@@ -791,7 +791,8 @@ pub fn Builder::any_true(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
-/// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）。
+/// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）と SIMD S3a の
+/// `v128.load`。
 ///
 /// スタック先頭の addr（i32）を pop し、`Load(kind, memarg, addr, out)` を
 /// 発行して結果値（`kind.result_type()`）を push する。返り値は out
@@ -815,7 +816,8 @@ pub fn Builder::load(
 }
 
 ///|
-/// Phase 7-memory-1 の基本 store（`i32.store` 等 9 種）。
+/// Phase 7-memory-1 の基本 store（`i32.store` 等 9 種）と SIMD S3a の
+/// `v128.store`。
 ///
 /// スタックは Wasm のスタック順（addr を積んでから val を積む）なので、
 /// val（`kind.value_type()`）を先に pop し、次に addr（i32）を pop して

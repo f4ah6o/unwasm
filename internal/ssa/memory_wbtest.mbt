@@ -100,6 +100,8 @@ test "phase7 memory builder: all 14 loads type-check and verify" {
       I64Load | F64Load => 8
       I32Load8S | I32Load8U | I64Load8S | I64Load8U => 1
       I32Load16S | I32Load16U | I64Load16S | I64Load16U => 2
+      // v128.load は S3a のテスト（simd_wbtest.mbt）が担当する。
+      V128Load => abort("phase7 load #\{i}: unexpected v128.load fixture")
     }
     assert_eq(kind.width(), expected_width)
     // i32.load 系は I32、i64.load 系は I64（f32/f64 はその型）。
@@ -115,6 +117,7 @@ test "phase7 memory builder: all 14 loads type-check and verify" {
       | I64Load32U => assert_eq(result_ty, I64)
       F32Load => assert_eq(result_ty, F32)
       F64Load => assert_eq(result_ty, F64)
+      V128Load => abort("phase7 load #\{i}: unexpected v128.load fixture")
     }
     expect_verify_ok(f, "phase7-load-\{i}")
   }
@@ -156,6 +159,8 @@ test "phase7 memory builder: all 9 stores type-check and verify" {
       F64Store => 8
       I32Store8 | I64Store8 => 1
       I32Store16 | I64Store16 => 2
+      // v128.store は S3a のテスト（simd_wbtest.mbt）が担当する。
+      V128Store => abort("phase7 store #\{i}: unexpected v128.store fixture")
     }
     assert_eq(kind.width(), expected_width)
     expect_verify_ok(f, "phase7-store-\{i}")

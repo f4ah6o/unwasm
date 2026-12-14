@@ -698,6 +698,18 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - 検証: e2e E46/E47（109 cases / 1210 cells / self-check 402）、wbtest A60-A63。O1（4GiB）は未対応のまま明記。
 - 設計詳細は `docs/ssa/memory-effects.md`。
 
+### 12.9 S3a（v128.load / v128.store）
+
+- 0xFD 0x00 / 0x0B + memarg。16B 幅で `Memory::check_v128`（`byte_len - 16`、u32 比較）が境界検査し、
+  `@simd.v128_load/store(rt.mem.data, check_v128(@rt.mem_addr(addr, offset)))` を生成する。
+  OOB は Legacy と同じ `wasm trap: out of bounds memory access`。offset は u32 ビット、非アライン許容。
+- 効果は Phase 7 の Load/Store と同一（`may_trap` + read/write、既存 pos 順序、DCE/簡約対象外）。
+  Legacy は 2 命令を明示 `TranspileError`。
+- 検証: e2e E48（16B LE・offset・非アライン・最終有効位置 65520・1B 超過 65521・offset 0x80000000・
+  未使用 load/store の trap 保持・addr→val 順・load/store 順序・部分 store 不変）、wbtest A64/A65。
+- 残り 20 命令（load8x8/16x8/32x4、extend、splat、zero、lane load/store）は S3b。
+- O1（4GiB 超未対応）は Phase 7 のまま。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

@@ -3892,3 +3892,172 @@ test "lower phase7-memory-1 rejects: value id out of range" {
     "i32.load output in f_0: value v_5 is out of range (values=1)",
   )
 }
+
+// ---------------------------------------------------------------------------
+// SIMD S3a: v128.load / v128.store の lower
+// ---------------------------------------------------------------------------
+
+///|
+/// SIMD S3a: v128.load の lower golden。addr は i32、出力は V128。16B 幅の
+/// 境界検査は rt の `Memory::check_v128` が行い、成功時は Int32 の実効
+/// アドレスが `@simd.v128_load` の offset になる（offset 0 でも
+/// `@rt.mem_addr` を残す）。
+test "lower simd-s3a: v128.load golden" {
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load, memarg(4, 4))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 4)))\n  return v_1\n}\n",
+  )
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load, memarg(4, 0))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  return v_1\n}\n",
+  )
+  // 0xFFFFFFFF（u32）は Int32 -1 のビットとして渡す。align は描画しない。
+  assert_eq(
+    lower_printed(mem_load_func(@ssa.V128Load, memarg(0, -1))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, -1)))\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// SIMD S3a: v128.store の lower golden。値は V128 のまま渡す（i32/i64 の
+/// sub-width store のような truncate を付けない）。生成式は
+/// 「データ → 検査済みアドレス → 値」の順で、addr が値より先に現れる。
+test "lower simd-s3a: v128.store golden" {
+  assert_eq(
+    lower_printed(mem_store_func(@ssa.V128Store, memarg(4, 8))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
+  )
+  // offset 0 でも check_v128 の呼び出しを残す（16B 幅の検査）。
+  assert_eq(
+    lower_printed(mem_store_func(@ssa.V128Store, memarg(4, 0))),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)), p_1)\n  return\n}\n",
+  )
+}
+
+///|
+/// SIMD S3a: load/store の順序は ops 配列（= 構築順・pos 順）のまま。
+/// store の生成式はアドレスが値より先に現れ、MoonBit は引数を左から評価する
+/// ため、addr の trap が値の評価より先に起きる（Wasm スタック順）。
+test "lower simd-s3a: op order and address-before-value" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      test_op(1, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(2))),
+      test_op(
+        2,
+        @ssa.Store(@ssa.V128Store, memarg(4, 16), test_v(1), test_v(2)),
+      ),
+      test_op(3, @ssa.Load(@ssa.V128Load, memarg(4, 32), test_v(1), test_v(3))),
+      test_op(
+        4,
+        @ssa.Store(@ssa.V128Store, memarg(4, 48), test_v(0), test_v(3)),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> V128 {\n  let v_2 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_1, 16)), v_2)\n  let v_3 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_1, 32)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 48)), v_3)\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// SIMD S3a: v128.load は may_trap（実効アドレス計算と 16B 幅の境界検査）
+/// のため、結果が未使用でも文を残す（`let _ = ...`）。
+test "lower simd-s3a: unused v128.load is kept for its trap" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.I32],
+    [
+      test_op(1, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1))),
+      test_op(2, @ssa.Const(@ssa.I32(7), test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  let v_2 = 7\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// SIMD S3a: v128.store は may_trap（16B 幅の境界検査）のため、削除しない。
+/// アドレスと値は無条件に実体化される。
+test "lower simd-s3a: unused v128.store is kept for its trap" {
+  let f = test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [test_op(1, @ssa.Store(@ssa.V128Store, memarg(4, 8), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
+  )
+}
+
+///|
+/// SIMD S3a: 型エラー（LowerError）。addr は i32、load 出力と store の値は
+/// V128（幅 16 は `@ssa.LoadKind` / `@ssa.StoreKind` の width() が情報源）。
+test "lower simd-s3a rejects: v128.load address is not i32" {
+  let f = test_func(
+    [@ssa.I64],
+    [@ssa.V128],
+    [@ssa.I64, @ssa.V128],
+    [test_op(1, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(f),
+    "v128.load address v_0 has type i64, expected i32 (in f_0)",
+  )
+}
+
+///|
+test "lower simd-s3a rejects: v128.load output type mismatch" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [test_op(1, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_error(f),
+    "v128.load output v_1 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+test "lower simd-s3a rejects: v128.store value type mismatch" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(1, @ssa.Store(@ssa.V128Store, memarg(4, 0), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(f),
+    "v128.store value v_1 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+test "lower simd-s3a rejects: v128.store address type mismatch" {
+  let f = test_func(
+    [@ssa.F32, @ssa.V128],
+    [],
+    [@ssa.F32, @ssa.V128],
+    [test_op(1, @ssa.Store(@ssa.V128Store, memarg(4, 0), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(f),
+    "v128.store address v_0 has type f32, expected i32 (in f_0)",
+  )
+}

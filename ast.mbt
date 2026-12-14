@@ -460,6 +460,12 @@ pub(all) enum Instr {
   V128Bitmask(LaneShape)
   V128AllTrue(LaneShape)
   V128AnyTrue
+
+  // SIMD (0xFD) S3a: 16B メモリ load/store。memarg は基本 load/store と同じ
+  // `MemArg`（align は log2 指数、offset は u32 ビット保持）。幅込みの境界
+  // 検査と trap は SSA IR/lower が担う。
+  V128Load(MemArg)
+  V128Store(MemArg)
 }
 
 ///|

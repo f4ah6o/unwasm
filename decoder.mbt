@@ -631,6 +631,11 @@ fn Reader::read_instrs(
         // subopcode は符号なし LEB128（0xFC/0xFE と同じ経路。1 バイト固定ではない）。
         let sub = self.read_u32()
         match sub {
+          // SIMD S3a: v128.load / v128.store。memarg は Phase 7 の基本
+          // load/store と同じ align/offset の u32 LEB で、欠落・切断は
+          // `read_memarg` が DecodeError にする。
+          0x00 => V128Load(self.read_memarg())
+          0x0B => V128Store(self.read_memarg())
           0x0C => {
             let bytes = self.read_bytes(16)
             let w0 = read_v128_word_le(bytes, 0)

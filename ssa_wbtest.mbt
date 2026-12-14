@@ -5232,3 +5232,215 @@ test "ssa: A63 memory function with another unsupported op falls back" {
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
   )
 }
+
+// Phase 7-memory-1 + SIMD S3a: 16B の v128.load / v128.store（A64/A65）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A64 の v128.const パターン（`start` から 16 個の連番バイト）。
+fn ssa_test_a64_bytes16(start : Int32) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for i = 0; i < 16; i = i + 1 {
+    out.push((start + i) & 0xFF)
+  }
+  out
+}
+
+///|
+/// A64 の body: 未使用 v128.load（offset=4 align=4）→ `let _ =`、
+/// 使用 v128.load（align=0 offset=0）→ `i32x4.extract_lane 0` を関数結果、
+/// 未使用 v128.store 2 個（align=4 offset=0 / align=0 offset=2）。
+/// store は結果を持たないが trap し得るため削除されないことを固定する。
+fn ssa_test_a64_body() -> Array[Int32] {
+  let body : Array[Int32] = []
+  // 未使用 load: v128.load(addr=0, offset=4, align=4); drop
+  body.append([0x41, 0x00, 0xFD, 0x00, 0x04, 0x04, 0x1A])
+  // 使用 load: v128.load(addr=16, offset=0, align=0) → i32x4.extract_lane 0
+  body.append([0x41, 0x10, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00])
+  // 未使用 store: v128.const P1; v128.store(addr=32, offset=0, align=4)
+  body.append([0x41, 0x20, 0xFD, 0x0C])
+  body.append(ssa_test_a64_bytes16(0x10))
+  body.append([0xFD, 0x0B, 0x04, 0x00])
+  // 未使用 store: v128.const P2; v128.store(addr=48, offset=2, align=0)
+  body.append([0x41, 0x30, 0xFD, 0x0C])
+  body.append(ssa_test_a64_bytes16(0x20))
+  body.append([0xFD, 0x0B, 0x00, 0x02])
+  body
+}
+
+///|
+/// A64: v128.load / v128.store の IR/dump/生成コード golden。
+/// - load は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// - store は `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)`
+/// - 未使用 load は `let _ =`（trap 保持）、未使用 store は文として保持
+/// - 16B の v128.const は LE の i32x4 レーンとして描画される
+/// を固定する。S3a の `@simd` import 自動付与（chunk pkg）も確認する。
+test "ssa: A64 v128.load/store golden (dump, checked address, unused retention)" {
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a64_body(), 1, [])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  // `ssa_map_to_sorted_array` は String::compare（shortlex: 長さ→辞書順）。
+  assert_eq(out.stats.ssa_op_counts, [
+    ("drop", 1),
+    ("i32.const", 4),
+    ("v128.load", 2),
+    ("v128.const", 2),
+    ("v128.store", 2),
+    ("i32x4.extract_lane", 1),
+  ])
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 0 : i32\n" +
+    "  v1 = v128.load offset=4 align=4 addr=v0 : v128\n" +
+    "  op pos=2 drop v1\n" +
+    "  v2 = const 16 : i32\n" +
+    "  v3 = v128.load offset=0 align=0 addr=v2 : v128\n" +
+    "  v4 = i32x4.extract_lane 0 v3 : i32\n" +
+    "  v5 = const 32 : i32\n" +
+    "  v6 = v128.const 0x1f1e1d1c1b1a19181716151413121110 : v128\n" +
+    "  store v128.store value=v6 addr=v5 offset=0 align=4\n" +
+    "  v7 = const 48 : i32\n" +
+    "  v8 = v128.const 0x2f2e2d2c2b2a29282726252423222120 : v128\n" +
+    "  store v128.store value=v8 addr=v7 offset=2 align=0\n" +
+    "  yield v4\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 0\n" +
+    "  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))\n" +
+    "  let v_2 = 16\n" +
+    "  let v_3 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)))\n" +
+    "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
+    "  let v_5 = 32\n" +
+    "  let v_6 = @simd.i32x4_const(0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c)\n" +
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_5, 0)), v_6)\n" +
+    "  let v_7 = 48\n" +
+    "  let v_8 = @simd.i32x4_const(0x23222120, 0x27262524, 0x2b2a2928, 0x2f2e2d2c)\n" +
+    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_7, 2)), v_8)\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  // 生成された rt に 16B 幅の境界検査ヘルパが入る（既存 checked load と同式）。
+  let rt_mem = ssa_test_find(out.files, "rt/memory.mbt")
+  assert_true(
+    rt_mem.contains(
+      "pub fn Memory::check_v128(self : Memory, addr : Int) -> Int32 {",
+    ),
+  )
+  assert_true(rt_mem.contains("let limit = self.byte_len - 16"))
+  assert_true(rt_mem.contains("wasm trap: out of bounds memory access"))
+  // 16B 幅の load/store は @simd を必要とするため chunk pkg に import が付く。
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+}
+
+///|
+/// A65 用の v128.load body（memory ゲートの不適格理由だけを見る）。
+fn ssa_test_a65_v128_load_body() -> Array[Int32] {
+  [0x41, 0x00, 0xFD, 0x00, 0x04, 0x00, 0xFD, 0x1B, 0x00]
+}
+
+///|
+/// A65: strict/非 strict の不適格エラー文字列（エラーが出なければ "no error"）。
+fn ssa_test_a65_error(bytes : Bytes, strict : Bool) -> String {
+  try {
+    let _ = ssa_test_ssa(bytes, strict)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+}
+
+///|
+/// A65: v128.load の memory64 不適格理由は Phase 7 の基本 load/store と共通。
+/// strict は `memory64` を理由に TranspileError、非 strict も SIMD 関数のため
+/// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
+test "ssa: A65 v128.load memory64 is ineligible with reason memory64" {
+  let bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    ssa_test_a65_v128_load_body(),
+    [1, 0x04, 1],
+    [],
+  )
+  let strict_msg = ssa_test_a65_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("memory64"))
+  let fallback_msg = ssa_test_a65_error(bytes, false)
+  assert_true(
+    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+  )
+  assert_true(fallback_msg.contains("memory64"))
+}
+
+///|
+/// A65: v128.load の multi-memory 不適格理由は Phase 7 と共通（`multi-memory`）。
+test "ssa: A65 v128.load multi-memory is ineligible with reason multi-memory" {
+  let bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    ssa_test_a65_v128_load_body(),
+    [2, 0x00, 1, 0x00, 1],
+    [],
+  )
+  let strict_msg = ssa_test_a65_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("multi-memory"))
+  let fallback_msg = ssa_test_a65_error(bytes, false)
+  assert_true(
+    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+  )
+  assert_true(fallback_msg.contains("multi-memory"))
+}
+
+///|
+/// A65: memory セクション無しの v128.load は `memory-absent`（Phase 7 と共通）。
+test "ssa: A65 v128.load without a memory section is ineligible" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a65_v128_load_body())
+  let strict_msg = ssa_test_a65_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("memory-absent"))
+  let fallback_msg = ssa_test_a65_error(bytes, false)
+  assert_true(
+    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+  )
+  assert_true(fallback_msg.contains("memory-absent"))
+}
+
+///|
+/// A65: import された memory 0 は v128.load でも適格（Phase 7 の A63 と同じ
+/// メモリ数え方）。`Memory::check_v128` 経由の生成形になることを確認する。
+test "ssa: A65 v128.load with imported memory 0 is eligible" {
+  let import_payload : Array[Int32] = [
+    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x00, 1,
+  ]
+  let bytes = ssa_test_wasm_import_mem_func(
+    [],
+    [0x7F],
+    [0],
+    ssa_test_a65_v128_load_body(),
+    import_payload,
+    None,
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_true(out.ssa_dump.contains("v128.load offset=0 align=4"))
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
+      "@simd.v128_load(rt.mem.data, rt.mem.check_v128(",
+    ),
+  )
+}
