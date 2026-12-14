@@ -12,6 +12,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BASE_SHA="c7585c2"
+EVIDENCE="$ROOT/docs/simd/evidence/current_state.txt"
+mkdir -p "$(dirname "$EVIDENCE")"
 TARGET_DIR="${1:-$ROOT/../../.local/build/simd-s0}"
 WORK="$ROOT/../../.local/build/simd-s0/probe_wasm"
 OUT="$ROOT/../../.local/build/simd-s0/probe_out"
@@ -21,6 +24,15 @@ rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$OUT"
 python3 "$SCRIPT_DIR/make_probe_wasm.py" "$WORK"
 
+{
+echo "# S0 current-state probe"
+echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "head: $(git -C "$ROOT" rev-parse HEAD)"
+if ! git -C "$ROOT" merge-base --is-ancestor "$BASE_SHA" HEAD; then
+  echo "FAIL: base $BASE_SHA is not an ancestor of HEAD"
+  exit 1
+fi
+echo "base-ok: $BASE_SHA (ancestor)"
 echo "== build CLI (target-dir: $TARGET_DIR) =="
 moon build --target native --target-dir "$TARGET_DIR" cmd/main >/dev/null
 
@@ -61,3 +73,4 @@ fi
 echo "PASS: Node WebAssembly SIMD executed v128.const/extract_lane"
 
 echo "ALL PROBES PASSED"
+} 2>&1 | tee "$EVIDENCE"

@@ -1,0 +1,24 @@
+# S0 current-state probe
+date: 2026-12-14T09:00:05Z
+head: 0f5b8dcc4a4a68773f7017a0e0938872d61e770a
+base-ok: c7585c2 (ancestor)
+== build CLI (target-dir: /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0) ==
+Finished. moon: ran 37 tasks, now up to date
+== v128_type.wasm (exit 0) ==
+Read /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_wasm/v128_type.wasm (26 bytes)
+Decoded: types=1, import_funcs=0, defined_funcs=1, globals=0, exports=0, data_segs=0 (0 bytes), custom_secs=0, func_names=0
+Generated 9 files in /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_out/v128_type (chunks=0, live_funcs=0, dropped_funcs=1, overridden=0, sigs=1, opt_bce=0, opt_dom_bce=0, opt_addr=0, opt_div=0, opt_align=0, opt_b2i=0, opt_flush=0, opt_rec_r01=0, opt_rec_r02=0, opt_rec_r03=0, opt_rec_r04=0, opt_rec_r05=0, opt_rec_if=0, direct_calls=0, indirect_calls=0, ssa_funcs=0, ssa_fallbacks=0)
+PASS: found 'Decoded:'
+== simd_const.wasm (exit 0) ==
+Read /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_wasm/simd_const.wasm (42 bytes)
+error: unsupported opcode 0x253 at 24
+PASS: found 'unsupported opcode 0x253'
+== control_i32.wasm (exit 0) ==
+Read /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_wasm/control_i32.wasm (27 bytes)
+Decoded: types=1, import_funcs=0, defined_funcs=1, globals=0, exports=0, data_segs=0 (0 bytes), custom_secs=0, func_names=0
+Generated 9 files in /home/hirohito-fujita/src/f4ah6o/wasmoon/.worktrees/ssa-simd/../../.local/build/simd-s0/probe_out/control_i32 (chunks=0, live_funcs=0, dropped_funcs=1, overridden=0, sigs=1, opt_bce=0, opt_dom_bce=0, opt_addr=0, opt_div=0, opt_align=0, opt_b2i=0, opt_flush=0, opt_rec_r01=0, opt_rec_r02=0, opt_rec_r03=0, opt_rec_r04=0, opt_rec_r05=0, opt_rec_if=0, direct_calls=0, indirect_calls=0, ssa_funcs=0, ssa_fallbacks=0)
+PASS: found 'Decoded:'
+== node WebAssembly SIMD oracle ==
+f() = 42 (expected 42)
+PASS: Node WebAssembly SIMD executed v128.const/extract_lane
+ALL PROBES PASSED

@@ -139,10 +139,16 @@ warnings = "-alert_experimental"
 
 S0 プローブ（`V128` の const / add / xor / extract / struct field / FixedArray / load / store / Eq）:
 
+再現（リポジトリルートで実行。出力は `docs/simd/evidence/moonbit_simd.txt` に保存される）:
+
 ```bash
-cd .local/build/simd-s0/mbt_probe
-for t in native js wasm wasm-gc; do moon run --target $t .; done
+export PATH="$HOME/.moon/bin:$PATH"
+bash tools/simd_spec/probe_moonbit_simd.sh
 ```
+
+このスクリプトは一時プローブパッケージ（`.local/build/simd-s0/mbt_probe`）を作り、
+`@simd.i32x4_const` / `v128_xor` / `i32x4_extract_lane` を用いる 2 テストを
+native / wasm / wasm-gc / js の 4 ターゲットで実行する（`failed: 0` を確認）。
 
 全ターゲットで同じ結果:
 

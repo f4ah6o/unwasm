@@ -1,7 +1,8 @@
 # wasm2moon SIMD 追加要件: 基準値と再測定手順（S0）
 
 - 目的: SIMD 実装（S1–S8）で「既存回帰なし」を判定するための基準を固定する。
-- 基準ツリー: `feat/simd` / base `99918fc8b007d98b44022737e102830f897ebc28`（Phase 3 マージ後の main）
+- 基準ツリー: `feat/simd` / base **`c7585c2`**（Phase 4 マージ後の main）。
+- 旧 base `99918fc`（Phase 3 マージ後）の値は §2.1 に **historical** として残す。
 - 作成日: 2026-12-14（Asia/Tokyo）
 - 環境: Linux x86_64 / Node.js `v26.15.0` / wabt `1.0.42` / WebAssembly spec tag `wg-2.0`
   （`fffc6e12fa454e475455a7b58d3b5dc343980c10`）
@@ -31,7 +32,21 @@ i32,i64,conversions,memory,memory_copy,memory_fill,memory_grow,memory_size,data,
 
 ## 2. テスト基準
 
-### 2.1 Phase 0 基準（`3f5622b`、`docs/ssa/baseline.md` から引用）
+### 2.0 Phase 4 base 基準（`c7585c2`、S0 時点の現行 main）
+
+| 対象 | コマンド | 実測値 |
+|---|---|---|
+| 単体（debug/release） | `moon test --target all` / `--release` | native 441/441、js/wasm/wasm-gc 423/423 |
+| SSA 内部 | `moon test internal/ssa --target all` | 196/196 |
+| root SSA | `moon test . -f 'ssa:*' --target all` | 78/78 |
+| e2e | `moon run --target native tools/ssa_e2e -- --oracle engine --self-check` | 42 cases / 40 fixtures / 290 cells / self-check 136 |
+| 評価順 | `tools/eval_order_regression` | 144/144 |
+| roundtrip | `tools/roundtrip --suite smoke`（engine+wasm5） | 4140/4140 |
+| check/fmt | `moon check --deny-warn` / `moon fmt && git diff --exit-code` | 0 / 差分なし |
+
+SIMD は Phase 4 base でも **0 件**（CI filter に `simd` が無い・テスト無し）。この 0 件が S1 以降の回帰基準。
+
+### 2.1 Phase 0 基準（historical、`3f5622b`、`docs/ssa/baseline.md` から引用）
 
 | 対象 | コマンド | 実測値 |
 |---|---|---|
@@ -42,7 +57,7 @@ i32,i64,conversions,memory,memory_copy,memory_fill,memory_grow,memory_size,data,
 | spec ratchet（js + native） | `moon run tools/spec_runner -- --target both --filter <25 語> --batch-size 16 --fail-on-target-diff --baseline tools/spec_runner/core_baseline.json` | 137 modules（23 skip、114 runnable）、assert_return 6843/6843、assert_trap 606/606、OVERALL 7449/7449、0 regressions |
 | external data split | `--external-data-threshold 0` | 5 modules、53/53、divergence 0 |
 
-### 2.2 Phase 3 基準（`99918fc`、`.local/coordination/STATUS.md` の統合実測から引用）
+### 2.2 Phase 3 基準（historical、`99918fc`、統合実測から引用）
 
 | 対象 | 実測値 |
 |---|---|
