@@ -77,7 +77,10 @@ Verifier（design §6 の「(code, message, 位置)」の code。位置は `regi
 | `E_SSA_STATE_TYPE` | 状態引数/結果の型が mutable_locals の型と不一致 | §6.1.7 |
 | `E_SSA_STATE_ORDER` | mutable_locals が昇順・一意でない | §6.1.7 |
 | `E_SSA_EFFECT_ORDER` | 効果演算の pos が実行順に狭義単調増加でない | §6.2 |
-| `E_SSA_BLOCK_INPUT` | Block 入口引数が領域 params と不一致 | §6.1.3 |
+| `E_SSA_BLOCK_INPUT` | Block 入口引数が領域 params と不一致 | §6.1.5 |
+| `E_SSA_BLOCK_OUT` | `Block`/`Loop`/`If` の出力 ValueId の個数・型が領域 results と不一致 | §6.1.6 |
+| `E_SSA_STATE_LAYOUT` | `value_param_count`/`value_result_count` と mutable_locals の整合不正 | §6.1.14 |
+| `E_SSA_PARAM_TYPE` | `param_values` の型・個数が params と不一致 | §6.1.4 |
 | `E_SSA_TERM_MISSING` | 領域終端欠落（**型で表現不能**、到達しない） | §6.4 |
 
 Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_build.mbt` が返す）:
@@ -94,10 +97,7 @@ Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_b
 
 | code | 検査 |
 |---|---|
-| `E_SSA_BLOCK_OUT` | `Block`/`Loop`/`If` の出力 ValueId の個数・型が領域 results と不一致（§6.1.6） |
-| `E_SSA_STATE_LAYOUT` | `value_param_count`/`value_result_count` と mutable_locals の整合不正（§6.1.14） |
-| `E_SSA_PARAM_TYPE` | `param_values` の型・個数が params と不一致（§6.1.4） |
-| `E_SSA_BAD_LABEL`（子孫） | 子孫ラベルへの分岐（設計 §6.1.8）。自己ラベルは正例 P01/P02 |
+| `E_SSA_NOT_ELIGIBLE`（メッセージのみ） | strict モードで不適格関数（理由は `ssa_eligibility_reason` の理由キー。`type:<name>` / `multi-value-result` / `mutable-local` / `<mnemonic>@<idx>`）。専用コードは付けず `strict SSA: function #N is not eligible: <reason>` の形にする |
 
 - Verifier の message 本文は golden 化しない（code と位置のみ assert）。文言変更でテストが壊れないようにする。
 - `BuildError` は `internal/ssa` ではなく Root（早見判定を持つ側）に置く案を第一候補とする。Builder 自体を `internal/ssa` に置くなら型は `internal/ssa` に置き、Root が包む。
@@ -116,16 +116,19 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 ## 2. 総数と内訳
 
-| 分類 | 正常系 | 負例 | 合計 |
-|---|---|---|---|
-| A Wasm 入力の正常系 | 12 | 0 | 12 |
-| B Builder 負例・モード | 0 | 9 | 9 |
-| C Verifier 負例 | 0 | 18 | 18 |
-| D golden/dump 決定性 | 8 | 0 | 8 |
-| E e2e | 10 | 0 | 10 |
-| **合計** | **30** | **27** | **57** |
+| 分類 | 件数 | 内訳 |
+|---|---|---|
+| A Wasm 入力の正常系 | 12 | A01-A12（A11/A12 は Phase 2 ゲーティングの正常入力） |
+| B Builder 負例・モード判定 | 12 | B01-B12（B05 は (a) 成功/(b) underflow の 2 変種、B06-B12 はモード・適格性） |
+| C Verifier 負例 | 24 | C01-C24 |
+| P 構造正常系（Verifier） | 5 | P01-P05 |
+| D golden / dump 決定性 | 8 | D01-D08 |
+| E e2e（実行） | 10 | E01-E10（E10 は strict/fallback の 2 variant） |
+| **合計** | **71** | Phase 1 68 / Phase 2 3（§8） |
 
-B のうち B06〜B08 は「エラーでなくモード判定（フォールバック/strict）」であり、期待結果は失敗ではなく統計・生成物で検査する（負例 27 に含めるが性質は異なる）。
+- B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
+  統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
+- C の「終端欠落」は型で表現できないため Builder の `finish()` エラーで検査し、C 表には置かない。
 
 ## 3. A. Wasm 入力の正常系（Builder 経由）
 
@@ -249,7 +252,7 @@ func params=[<types>] results=[<types>] locals=[<types>]
   yield v3
 ```
 
-- `local.get`（不変）は IR に現れないため行が無い。
+- `local.get`（不変）は IR に現れないため行が無い。合成 zero-init は `  init v<id> = const <lit> : <ty>`（design §4.4）。
 - 関数本体の通常出口は `yield <args>`、明示 return は `return <args>`、`unreachable` は `unreachable`。
 - 構造 op の入れ子行（`op pos=N block entry=[..] out=[..]` の後に深さ +1 の `region label=L<n> ...`）は
   v1 文法に含むが、Phase 1 の golden は平坦関数のみ。

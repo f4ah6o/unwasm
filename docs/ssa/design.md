@@ -128,9 +128,14 @@ pub(all) enum Terminator {
   現在の Block/If への分岐はその領域の結果で脱出し、現在の Loop への分岐は次反復（continue）になる。
 - **関数ラベル**: `br N`（N = 現在の領域数）は関数終了。無条件なら `Terminator::Return`、
   `br_if`/`br_table` のように条件付き・表形式なら `BranchTarget::Function` を用いる。
-- `br` の引数型はターゲットが `loop` なら params、`block`/`if` ラベルなら results、
-  `Function` なら `Func.results`。`br_table` は全ターゲットの型列一致を要求する（Wasm 仕様に一致）。
-- `Return` は任意の領域に置ける。Return した領域は親へ結果を渡さない（親の後続は unreachable）。
+- **分岐引数の型**: 「ターゲットの Wasm 型列 ++ 現在の状態値列」。Wasm 型列は
+  Loop なら `params[0..value_param_count]`、Block/If なら `results[0..value_result_count]`、
+  `BranchTarget::Function` なら `Func.results`。状態部分は全ターゲットに同じ現在値列を渡し、
+  Function では関数終了時に破棄する（§6.1 item 8-10, 16 と同じ規則）。
+- `br_table` の型一致は **Wasm 型列（状態部分を除く）** で判定する。状態部分は同一値列なので
+  stateful 関数で block ラベルと function ラベルを混在させてよい（Wasm 仕様のラベル型一致と同じ）。
+- `Return` は任意の領域に置ける。引数型 = `Func.results`（状態は運ばない）。
+  Return した領域は親へ結果を渡さない（親の後続は unreachable）。
 - 領域最後の `Br`/`Return`/`Unreachable` は到達不能コードの残りを表さない（到達不能命令は Builder が構築時に破棄する）。
 
 ### 4.3 演算
@@ -179,7 +184,8 @@ pub(all) enum OpKind {
   非パラメータ**不変** local の `local.get` は、Legacy と同じゼロ値（参照型は null）を返す
   （Phase 1 の適格性では非パラメータ local.get は対象外）。
 - 関数入口で合成するゼロ初期化 `Const` は「元の命令位置を持たない合成演算」であり、
-  その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では `init` 行として表現し、
+  その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では `  init v<id> = const <lit> : <ty>`
+  （合成 zero-init 専用行。`pos` は表示しない）として表現し、
   最適化パスの効果順序検査（実際の命令由来の op のみ対象）には含めない。Phase 1 は可変 local が
   無いため発生しない。
 - 領域へ入るときは状態写像を領域の状態引数（新しい `ValueId`）へ束縛する。出口・分岐では現在の状態値を引数として渡す。領域出力の状態部分で写像を更新する。
@@ -234,7 +240,7 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
    | `Br(outer)` / `Return` / `Unreachable` | 到達不能 | 親の外へ移る |
    | `BrTable(targets)` | **いずれかのターゲットが self(Block/If) なら到達可能**。self(Loop) のみ・outer のみ・Function のみなら到達不能 | 脱出経路の有無で決まる |
    | `If` の枝 | 両枝とも到達不能なら親も到達不能、片方でも到達可能なら到達可能 | 選択枝 |
-   | Block/Loop op の後続 | Block: その領域への正常出口（Yield/self Br）が存在すれば到達可能。Loop: self 以外の出口（Yield/outer Br/Return）が存在すれば到達可能 | 構造的出口 |
+   | Block/Loop op の後続 | Block: その領域への正常出口（Yield/self Br）が存在すれば到達可能。**Loop: 正常終了（`Yield`）の経路が存在する場合のみ**到達可能（outer Br / Return は後続を実行しない） | 構造的出口 |
 
    Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装）。Phase 1 の平坦関数は
    「無条件終端後の同一命令列を捨てる」だけで足りる。
@@ -475,7 +481,7 @@ pub fn transpile_with_ssa(
 - `SsaOff` / `SsaOn` は現行 `enable_recover`（R01〜R05）とは直交する。Phase 1 時点では両モードの差は最適化パスの有無のみ（Phase 1 に最適化パスは無い）。
 - `TranspileOutput` へ `ssa_dump : String` を加算（SSI で生成した関数のみ、関数索引昇順。無効時は空文字列）。
 - `TranspileStats` へ `ssa_functions : Int32`、`ssa_fallback_functions : Int32`、`ssa_fallback_reasons : Array[(String, Int32)]`、`ssa_op_counts : Array[(String, Int32)]` を加算。配列は MoonBit の `String::compare`（短い順→文字コード順、いわゆる shortlex）によるキー昇順で、Map の反復順に依存しない。
-- CLI: `--ssa <legacy|off|on>`（既定 legacy）、`--ssa-strict`、`--dump-ssa <path>`。strict 時の不適格関数・Verifier 失敗・lower 失敗は非ゼロ終了（従来の「エラー表示して exit 0」を新モードでは行わない）。
+- CLI: `--ssa <legacy|off|on>` または `--ssa=<legacy|off|on>`（既定 legacy）、`--ssa-strict`、`--dump-ssa <path>`。strict 時の不適格関数・Verifier 失敗・lower 失敗は非ゼロ終了（従来の「エラー表示して exit 0」を新モードでは行わない）。
 - **フラグ併用**: `--no-opt` / `--no-recover` / `--recover` は Legacy 経路専用であり、
   `--ssa=off|on` と同時に指定した場合は明示エラー（非ゼロ終了）とする。既定の `--ssa=legacy` では従来どおり。
 - **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
@@ -554,7 +560,7 @@ Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細
 | 1 | **構造型は Phase 1 に含める**。`OpKind` の `Block`/`Loop`/`If`/`BrIf`/`BrTable` と `Terminator` の全 variant、および Verifier の分岐・スコープ・arity 検査を Phase 1 で実装する。Builder の構築 API と lower は Phase 2/3。 | fixture B03、C05/C07〜C10/C15/C16/C18 が Phase 1 へ |
 | 2 | **Phase 1 は可変 local を含む関数をフォールバック**（理由統計つき）。状態スレッディングと lower は Phase 2 で実装する。 | B09 は Phase 1 ではフォールバック期待 |
 | 3 | **strict / TranspileError 時は CLI を非ゼロ終了**にする（`cmd/main`）。現行の「error を印字して exit 0」は新モードでは許さない。 | B07 CLI 変種、E10 |
-| 4 | **`ssa_eligibility_reason` は到達不能コードを走査しない**（領域内で無条件終端が確定した後の命令をスキップ）。Phase 1 ホワイトリストに `unreachable` を含める。到達不能 `block`（A09）は Phase 2/3 送り。 | A08/A09 |
+| 4 | **`ssa_eligibility_reason` は到達不能コードを走査しない**（領域内で無条件終端が確定した後の命令をスキップ）。Phase 1 ホワイトリストに `unreachable` を含める。到達不能 `block`（A09）は `return` 後の走査打ち切りにより **Phase 1 適格**（IR に block は現れない）。 | A08/A09 |
 | 5 | **統計キー**: `ssa_fallback_reasons` は `"<mnemonic>@<instr_index>"`（深さ優先の通し位置）を MoonBit `String::compare`（shortlex）昇順でソートした `Array[(String, Int32)]`。`ssa_op_counts` は wasm mnemonic（例 `i32.add`）。Map の反復順に依存しない。 | B06/B08 |
 | 6 | **dump スキーマ v1 を Phase 1 で凍結**。`--dump-ssa` は SSI で生成した関数のみを wasm 関数索引昇順で出力する（フォールバック関数は含めず、統計で件数を出す）。行の意味変更は v2（独立 PR）。 | D06/D07 |
 | 7 | **e2e は Phase 1 では `tools/ssa_e2e` の局所実装**とし、`tools/roundtrip` を変更しない。Node engine オラクルの JSON 契約（status/value/trap 分類）は `ssa_e2e` 内に実装し、契約テストで固定する。`tools/diff_oracle` への共有化は Phase 2 以降の独立 PR（roundtrip smoke 4140/4140 再実測を合格条件に含める）。 | E01〜E10 |
