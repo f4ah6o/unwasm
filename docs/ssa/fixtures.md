@@ -1,0 +1,478 @@
+# Phase 0: 正常・負例 fixture 目録（Phase 0 レビュー後改訂 v2）
+
+- 対象: wasm2moon Structured SSA 移行
+- base SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`
+- 契約: 本ディレクトリの [design.md](design.md)（以下 design）§4〜§6, §9, §11, §12, §15
+- **改訂 v2（Phase 0 独立レビュー P1-01〜P1-07 / P2-04・P2-05 対応）**: 分岐ラベル（自己/関数ラベル）、
+  ネスト return、関数本体の状態出口、`Region.param_values`、Phase 1 範囲（7 命令・i64.const は Phase 2/4）、
+  適格性（型・多値・可変 local）、効果順序（制御を含む）、dump v1 を design 側で確定した。
+  本文で食い違う箇所は本節と design §15 を正とする。
+- 実装参照: 本リポジトリ（Phase 0 時点の base SHA。本目録作成では追跡ファイルを変更していない）
+- 作成日: 2026-12-14
+- 役割: Phase 1 実装 PR でコード化する手書き fixture の「ID・目的・入力・期待結果・検査方法」を一意に固定する。**本 Phase 0 では実装もテスト追加もしない。**
+
+## 0. 位置づけ
+
+- 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
+- 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
+- ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
+- v2 総数 **71**（A12 / B12 / C24 / P5 / D8 / E10）。Phase 1 で実行可能 **68**、Phase 2 で扱う **3**（A11/A12 = i64.const、B03 = Builder の block/br 構築）。Phase 0 レビューの決定は §9。
+
+## 1. 記法と共通前提
+
+### 1.1 Wasm 入力（セクション配列）
+
+既存 `wasm2moon_test.mbt` の `make_wasm(sections : Array[(Int32, Array[Int32])])` と同形で書く。Phase 1 の新規 wbtest では同ヘルパを新ファイル内に定義する（既存 `_test.mbt` のヘルパは別テストパッケージから見えないため。既存ファイルは改変しない）。
+
+```
+共通形（export "f" = func 0）:
+  sections = [(1, T), (3, [1, 0]), (7, [1, 1, 0x66, 0, 0]), (10, C)]
+
+T(p, r)   = [1, 0x60, <p の型数>, p の型..., <r の型数>, r の型...]   （型 1 個）
+C(body)   = [1, <body 長>, body...]                                  （code 1 個）
+body      = [0x00 (非パラメータ local 宣言数 0), 命令..., 0x0b (end)]
+型        : i32=0x7f, i64=0x7e, f32=0x7d, f64=0x7c
+命令      : local.get=0x20+u32 / i32.const=0x41+s32 / i64.const=0x42+s64 /
+            i32.add=0x6a / i32.mul=0x6c / i32.div_s=0x6d / i32.rem_s=0x6f /
+            return=0x0f / unreachable=0x00 / block=0x02+bt / br=0x0c+u32 / end=0x0b
+            符号付き LEB の実測値: 42=[0x2a], 1=[0x01], 5=[0x05], 7=[0x07], 99=[0xe3, 0x00], -1=[0x7f]
+```
+
+### 1.2 手組み IR 記法
+
+`internal/ssa` の pub 型を直接構築する（Verifier に Builder を通さない。§6.4 の「手組み IR」）。略記:
+
+```
+Func  = { params:[..], results:[..], locals:[..], mutable_locals:[..], values:[..],
+          body: Region }
+Region= { label: none | L<label.index>, params:[..], results:[..],
+          value_params:n, value_results:n, ops:[..], term:<Term> }
+op    = Const(v<i>:<ty>, <lit>) | Bin(<op> : v<a>, v<b> -> v<c>)
+      | Block(entry=[..], R<label>, out=[..]) | Loop(..) | If(v<i>, entry, then, else, out)
+Term  = Yield([..]) | Br(L<l>, [..]) | BrTable(v<i>, [L..], [..]) | Return([..]) | Unreachable
+```
+
+- `v<i>` は `ValueId.index`。値の出現順の規約は §6.1 のダンプ規約と同じ（関数引数 → 領域引数 → 演算出力、深さ優先）。
+- C 系 fixture は `internal/ssa` の新規 whitebox テスト（`fixtures_wbtest.mbt`）に置く。design §6.4 の `internal/ssa/fixtures` という文言は、この whitebox ファイルで満たす（公開 API を増やさない。別パッケージ化は Phase 1 で不要と判断）。
+
+### 1.3 エラーコード（Phase 1 で凍結する提案）
+
+Verifier（design §6 の「(code, message, 位置)」の code。位置は `region_path` と `op_index`）:
+
+| code | 検査 | design |
+|---|---|---|
+| `E_SSA_UNDEF_VALUE` | 値 ID が `Func.values` の範囲外・未定義 | §6.1.1 |
+| `E_SSA_TYPE_MISMATCH` | 値型と使用側要求の不一致 | §6.1.2 |
+| `E_SSA_DUP_DEF` | 同一 ValueId の二重定義 | §6.1.1 |
+| `E_SSA_USE_BEFORE_DEF` | 同一領域内で定義前の使用 | §6.1.3 |
+| `E_SSA_OUT_OF_SCOPE` | 子領域の値を親で使用（語彙スコープ） | §6.1.3 |
+| `E_SSA_BAD_LABEL` | 分岐先が未知、または子孫ラベル（自己/外側は許可） | §6.1.8 |
+| `E_SSA_BR_ARITY` | Br/BrIf/BrTable の引数個数不一致 | §6.1.8-10 |
+| `E_SSA_BR_TYPE` | 分岐引数の型不一致（Wasm 型列 ++ 状態値列） | §4.2, §6.1.8-10 |
+| `E_SSA_BRTABLE_TYPE` | br_table ターゲット間の Wasm 型列不一致 | §6.1.10 |
+| `E_SSA_IF_ARM` | If 両枝の params/results 不一致 | §6.1.5 |
+| `E_SSA_YIELD_ARITY` | Yield の arity・型が領域 results と不一致 | §6.1.7 |
+| `E_SSA_RET_ARITY` | Return の arity・型が Func.results と不一致 | §6.1.11 |
+| `E_SSA_STATE_ARITY` | 状態引数/結果の個数が mutable_locals と不一致 | §6.1.14, §6.1.16 |
+| `E_SSA_STATE_TYPE` | 状態引数/結果の型が mutable_locals の型と不一致 | §6.1.14 |
+| `E_SSA_STATE_ORDER` | mutable_locals が昇順・一意でない | §6.1.14 |
+| `E_SSA_EFFECT_ORDER` | 効果演算の pos が実行順に狭義単調増加でない | §6.2 |
+| `E_SSA_BLOCK_INPUT` | Block 入口引数が領域 params と不一致 | §6.1.5 |
+| `E_SSA_BLOCK_OUT` | `Block`/`Loop`/`If` の出力 ValueId の個数・型が領域 results と不一致 | §6.1.6 |
+| `E_SSA_STATE_LAYOUT` | `value_param_count`/`value_result_count` と mutable_locals の整合不正 | §6.1.14 |
+| `E_SSA_PARAM_TYPE` | `param_values` の型・個数が params と不一致 | §6.1.4 |
+
+
+Builder（`pub(all) suberror BuildError` を新設する提案。Root の `ssa_build.mbt` が返す）:
+
+| code | 検査 |
+|---|---|
+| `E_SSA_BUILD_STACK_UNDERFLOW` | オペランドスタック不足 |
+| `E_SSA_BUILD_TYPE_MISMATCH` | オペランド型不一致 |
+| `E_SSA_BUILD_BAD_BRANCH` | 分岐深さが領域数を超える |
+| `E_SSA_BUILD_BAD_LOCAL` | local 添字が範囲外・非パラメータ（Phase 1） |
+| `E_SSA_BUILD_TERM_MISSING` | 終端未設定（`Region.term` は非 Optional のため型では表現不能。`Builder::finish()` が返す） |
+| `E_SSA_BUILD_RET_ARITY` | return/yield の値個数が関数 results と不一致 |
+
+モード・フォールバック（`TranspileError(String)` を維持し、メッセージ先頭にコードを置く提案）:
+
+| code | 検査 |
+|---|---|
+| `E_SSA_NOT_ELIGIBLE`（メッセージのみ） | strict モードで不適格関数（理由は `ssa_eligibility_reason` の理由キー。`type:<name>` / `multi-value-result` / `mutable-local` / `<mnemonic>@<idx>`）。専用コードは付けず `strict SSA: function #N is not eligible: <reason>` の形にする |
+
+- Verifier の message 本文は golden 化しない（code と位置のみ assert）。文言変更でテストが壊れないようにする。
+- `BuildError` は `internal/ssa` ではなく Root（早見判定を持つ側）に置く案を第一候補とする。Builder 自体を `internal/ssa` に置くなら型は `internal/ssa` に置き、Root が包む。
+
+### 1.4 検査の置き場所
+
+| 分類 | 置き場所（新規ファイル） | 実行 |
+|---|---|---|
+| A 正常系（Wasm→IR） | `ssa_fixtures_wbtest.mbt`（Root whitebox） | `moon test` |
+| B Builder 負例 | 同上 | `moon test` |
+| C Verifier 負例 | `internal/ssa/fixtures_wbtest.mbt` | `moon test` |
+| D dump/golden | wasm 由来は Root `ssa_fixtures_wbtest.mbt`、手組み IR 由来の文法テストは `internal/ssa/dump_wbtest.mbt`、CLI は `cmd` | `moon test` / CLI |
+| E e2e | `tools/ssa_e2e/`（新規ツール） | `moon run --target native tools/ssa_e2e` |
+
+A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`internal/ssa` は Root を import しない（design §3）ため、A/B を `internal/ssa` 側に置かない。
+
+## 2. 総数と内訳
+
+| 分類 | 件数 | 内訳 |
+|---|---|---|
+| A Wasm 入力の正常系 | 12 | A01-A12（A11/A12 は Phase 2 ゲーティングの正常入力） |
+| B Builder 負例・モード判定 | 12 | B01-B12（B05 は (a) 成功/(b) underflow の 2 変種、B06-B12 はモード・適格性） |
+| C Verifier 負例 | 24 | C01-C24 |
+| P 構造正常系（Verifier） | 5 | P01-P05 |
+| D golden / dump 決定性 | 8 | D01-D08 |
+| E e2e（実行） | 10 | E01-E10（E10 は strict/fallback の 2 variant） |
+| **合計** | **71** | Phase 1 68 / Phase 2 3（§8） |
+
+- B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
+  統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
+- C の「終端欠落」は型で表現できないため Builder の `finish()` エラーで検査し、C 表には置かない。
+
+## 3. A. Wasm 入力の正常系（Builder 経由）
+
+すべて §1.1 の共通形（export `f`）。`C(body)` の body 長は配列から機械的に算出する。
+
+| ID | 目的 | params→results | body 配列 | 期待 IR（要約） | 検査 | Phase |
+|---|---|---|---|---|---|---|
+| A01 | 引数 + `local.get`（非可変は演算を生成しない） | i32→i32 | `[0x00, 0x20, 0x00, 0x0b]` | ops=[] / `Yield([v0])` | Root wbtest: IR assert（ops=[]）と Verifier OK、E07 で実行値 | 1 |
+| A02 | `i32.const` | —→i32 | `[0x00, 0x41, 0x2a, 0x0b]` | `Const(v0, I32 42)` / `Yield([v0])` | D02 golden と IR assert | 1 |
+| A03 | `i32.add` | i32,i32→i32 | `[0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b]` | `Bin(I32Add, v0, v1→v2)` pos=2 / `Yield([v2])` | D03 golden、E01 | 1 |
+| A04 | `i32.mul` | i32,i32→i32 | `[0x00, 0x20, 0x00, 0x20, 0x01, 0x6c, 0x0b]` | `Bin(I32Mul, v0, v1→v2)` / `Yield([v2])` | IR assert | 1 |
+| A05 | `return` + 以降の到達不能コード破棄 | i32→i32 | `[0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x0f, 0x41, 0x2a, 0x0b]` | `Const(v1,1)` pos=1, `Bin(add,v0,v1→v2)` pos=2, `Return([v2])`。pos=4 の `i32.const 42` は IR に無い | D04 golden、E08 | 1 |
+| A06 | 0 引数・0 戻り | —→— | `[0x00, 0x0b]` | ops=[] / `Yield([])`、`-> Unit` 生成 | IR assert、E06（OK:void） | 1 |
+| A07 | 定数 + mul/add の組み合わせ | i32→i32 | `[0x00, 0x20, 0x00, 0x41, 0x05, 0x6c, 0x41, 0x07, 0x6a, 0x0b]` | Const5, BinMul, Const7, BinAdd の順で pos 昇順 / `Yield([v4])` | IR assert、E03（5→32） | 1 |
+| A08 | `unreachable` 後の未到達コード破棄 | —→i32 | `[0x00, 0x00, 0x41, 0x01, 0x0b]` | ops=[] / `Terminator::Unreachable`。後続 `i32.const 1` は構築しない | D05 golden、E09（trap） | 1（§15-4 で確定） |
+| A09 | 到達不能ブロック（`return` 後の Wasm `block`） | —→i32 | `[0x00, 0x41, 0x01, 0x0f, 0x02, 0x7f, 0x41, 0x02, 0x0b, 0x0b]` | ops=[Const(v0,1)] / `Return([v0])`。`return` で事前判定の走査を打ち切るため `block` は不適格理由にならず、IR にも現れない（design §5.5/§15-4） | IR assert（Block op 0 個）、strict SSA 成功 | 1 |
+| A10 | 複数関数 + DCE 対象 | ()→i32 と (i32)→i32 | 特殊（下記） | DCE on: func #0 のみ / off: func #0,#1 昇順 | IR assert、D06、生成物に f_1 が無いこと | 1 |
+| A11 | `i64.const`（正の小値） | —→i64 | `[0x00, 0x42, 0x05, 0x0b]` | Phase 1 は不適格（ホワイトリスト外）。非 strict は理由 `i64.const@0` で Legacy フォールバック、strict は TranspileError。Phase 2/4 で IR assert に切替 | B 系と同じモード検査。E04 は非 strict 実行 | 2 ゲーティング |
+| A12 | `i64.const`（-1、符号・ビット保持） | —→i64 | `[0x00, 0x42, 0x7f, 0x0b]` | Phase 1 は不適格（A11 と同じ）。i64 定数のビット保持は Phase 4 の golden で固定 | E05（非 strict 実行で OK:i64:0xffffffffffffffff） | 2 ゲーティング |
+
+A10 の特殊形:
+
+```
+sections = [(1, T), (3, [2, 0, 1]), (7, [1, 1, 0x66, 0, 0]), (10, C)]
+T = [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f]        // type0: ()->i32, type1: (i32)->i32
+body0 = [0x00, 0x41, 0x2a, 0x0b]                          // f_0: 42
+body1 = [0x00, 0x20, 0x00, 0x0b]                          // f_1: local.get 0（未 export）
+C = [2, 4, 0x00, 0x41, 0x2a, 0x0b, 4, 0x00, 0x20, 0x00, 0x0b]
+```
+
+- A10 は `enable_dce` の on/off を 1 つの fixture の 2 変種として持つ。DCE on で `num_dropped_funcs=1`、`ssa_functions=1`、生成 `chunk_000/funcs.mbt` に `pub fn f_0` のみ。DCE off では `f_0` と `f_1` の 2 関数。
+- A08/A09 の「捨てる」期待は **IR に現れない**ことの assert（Builder が構築しない、§5.5）。Verifier は通ること。
+
+## 4. B. Builder 負例とモード判定
+
+B-1 は `ssa_build` が `Err(BuildError)` を返すこと（panic・無限ループ・不正 IR の握り潰しをしない）。テストは `try` で捕捉し code を assert する。入力 Wasm は Wasm 仕様上は不正であり、Node オラクルとは比較しない（差分テストの対象外）。
+
+| ID | 目的 | params→results | body 配列 | 期待結果 | Phase |
+|---|---|---|---|---|---|
+| B01 | スタック不足 | —→i32 | `[0x00, 0x6a, 0x0b]` | `E_SSA_BUILD_STACK_UNDERFLOW`（pos=0） | 1 |
+| B02 | 型不一致（2 変種） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x42, 0x02, 0x6a, 0x0b]` (b) `[0x00, 0x42, 0x01, 0x0b]` | どちらも `E_SSA_BUILD_TYPE_MISMATCH`（(a) は add の i32/i64、(b) は暗黙 Yield の i64→i32） | 1 |
+| B03 | 分岐深さ範囲外 | —→i32 | `[0x00, 0x02, 0x40, 0x0c, 0x02, 0x0b, 0x41, 0x2a, 0x0b]` | `E_SSA_BUILD_BAD_BRANCH`（block 1 段 + 関数ラベル 1 段の有効深さ 1 に対し `br 2`） | 2 |
+| B04 | 非パラメータ `local.get`（Phase 1 適格性で不適格） | —→i32 | `[0x00, 0x20, 0x05, 0x0b]` | Phase 1 は事前判定で不適格: 非 strict は理由 `local.get@0`（命令位置は 0 始まり）でフォールバック、strict は TranspileError。Builder の `E_SSA_BUILD_BAD_LOCAL` は Phase 2 以降 | 1（適格性として） |
+| B05 | return arity（(a) 余剰スタックは仕様どおり破棄、(b) underflow） | —→i32 | (a) `[0x00, 0x41, 0x01, 0x41, 0x02, 0x0f, 0x0b]` (b) `[0x00, 0x0f, 0x0b]` | (a) 成功: トップの `2` を返す（`return` は余剰スタックを破棄してよい）。(b) `E_SSA_BUILD_RET_ARITY`（文言に `underflow` を含む） | 1 |
+
+- B03 は Phase 2（Builder が `block`/`br` を実装後）。Phase 1 では同じ Wasm が事前判定 `ssa_supported` で未対応扱いになり Legacy 出力へフォールバックする（B06 と同じ経路）ため、Builder の負例としては実行できない。**Phase 1 で Inspector/Builder に「深さ検査だけ先行実装」するなら B03 を Phase 1 へ前倒しできる**（§9-1 と同根）。
+
+B-2（エラーではなくモード判定。すべて `TranspileConfig` の新フィールドで駆動）:
+
+| ID | 目的 | 入力 | 設定 | 期待結果 | Phase |
+|---|---|---|---|---|---|
+| B06 | 未対応命令 → 関数単位フォールバック | A03 系に `i32.div_s` を追加: params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x0b]` | `SsaOptions{ mode: SsaOn }`（非 strict） | `transpile` 成功。`ssa_functions=0`, `ssa_fallback_functions=1`, `ssa_fallback_reasons` に `i32.div_s@2` が 1。生成ファイルは `ssa_mode=Legacy` と全一致（関数単位で丸ごと Legacy） | 1 |
+| B07 | strict モードで不適格関数はエラー（フォールバック禁止） | B06 と同一 | `SsaOptions{ mode: SsaOn, strict: true }` | `TranspileError` を raise。メッセージに `strict SSA`・`i32.div_s@2` を含む（`E_SSA_*` 接頭辞は Verifier エラー専用で、事前判定エラーには付けない）。出力パッケージは書かれない | 1 |
+| B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（div_s→rem_s） | `SsaOptions{ mode: SsaOn }` | `ssa_fallback_reasons` は `i32.div_s@2` のみ（`i32.rem_s` は報告しない）。理由マップの件数 1 | 1 |
+| B09 | 可変 local を含む関数（Phase 1 はフォールバック） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | 非 strict: `ssa_functions=0`, `ssa_fallback_functions=1`, 理由 `mutable-local`。strict: TranspileError。Legacy 出力は従来表示どおり | 1 |
+| B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
+| B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
+| B12 | v128 identity（型で不適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:v128`。strict: TranspileError（V128 は既存未対応） | 1 |
+
+- B06/B07/B08 は B06 の出力差分（Legacy と全一致）が「フォールバック時に意味論を変えない」ことの検査。`ssa_fallback_reasons` のキー形式は §9-5。
+- strict の CLI 経路 `--ssa=on --ssa-strict` は現行 `cmd/main/main.mbt` が `try/catch` で `error:` を印字しても **exit 0** で終わるため、非ゼロ終了の実装が必須（§9-3）。fixture は wbtest の `TranspileError` 検査を主、CLI の非ゼロ終了を従とする。
+
+## 5. C. Verifier 負例（手組み IR）
+
+design §6.4 の 15 項目に一対一対応させ、§6.1 由来の補完 4 項目（C15〜C18）を加える。C01〜C18 の fixture はすべて `verify(f)` が期待コードで失敗すること。C11T は終端欠落（型で表現不能）の扱いを記録する非 fixture 行。IR は §1.2 の記法で構築する。`Func.values` は「保持する型の配列」であり、値の ID と型の対応を明示する。
+
+| ID | §6.4 項目 / §6.1 根拠 | 手組み IR の要点 | 期待コード | Phase |
+|---|---|---|---|---|
+| C01 | 未定義値の使用（§6.4-1、§6.1.1） | Func{params:[i32], results:[i32], values:[i32,i32]}、body ops=`[Const(v1, 1)]`、term=`Yield([v9])`（v9 は values 範囲外） | `E_SSA_UNDEF_VALUE` | 1 |
+| C02 | 型不一致（§6.4-2、§6.1.2） | values=[i32,i64,i32]、body ops=`[Bin(I32Add : v0, v1 -> v2)]`（v0=i32, v1=i64） | `E_SSA_TYPE_MISMATCH` | 1 |
+| C03 | 二重定義（§6.4-3、§6.1.2） | values=[i32]、ops=`[Const(v0, 1), Const(v0, 2)]`、term=`Yield([v0])` | `E_SSA_DUP_DEF` | 1 |
+| C04 | 先行定義前の使用（§6.4-4、§6.1.1） | values=[i32,i32,i32]（v0=param, v1,v2）、ops=`[Bin(I32Add : v0, v2 -> v1), Const(v2, 1)]`、term=`Yield([v1])` | `E_SSA_USE_BEFORE_DEF` | 1 |
+| C05 | スコープ外参照（§6.4-5、§6.1.1） | body ops=`[Block(entry=[], R1(label=L0, ops=[Const(v2,42)], term=Yield([v2])), out=[v1]), Bin(I32Add : v0, v2 -> v3)]`、term=`Yield([v3])`。v2 は子領域 R1 の中 | `E_SSA_OUT_OF_SCOPE` | 2 |
+| C06 | 不正な分岐深さ/ラベル（§6.4-6、§6.1.4） | Func{params:[i32], results:[i32]}、body term=`Br(L0, [v0])`。どの領域も `label=L0` を持たない（関数本体は label=none） | `E_SSA_BAD_LABEL` | 1 |
+| C07 | 分岐引数の個数不一致（§6.4-7、§6.1.4） | 外側 block R1(label=L0, results=[i32,i32]) の内側 R2 の term=`Br(L0, [v0])`（1 個 ≠ 2 個） | `E_SSA_BR_ARITY` | 2 |
+| C08 | 分岐引数の型不一致（§6.4-8、§6.1.4） | 外側 block R1(label=L0, results=[i32]) の内側 term=`Br(L0, [v_i64])` | `E_SSA_BR_TYPE` | 2 |
+| C09 | br_table ターゲット間の型不一致（§6.4-9、§6.1.4） | 二重 block: L0(results=[i32]) と L1(results=[i64]) を作り、内側 term=`BrTable(v_idx, [L1, L0], [v_i64])`。型列が i64 と i32 で不一致 | `E_SSA_BRTABLE_TYPE` | 2 |
+| C10 | If 両枝の結果不一致（§6.4-10、§6.1.3） | ops=`[If(v0, entry=[], R_t(label=L1, results=[i32], term=Yield([v1])), R_e(label=L2, results=[i64], term=Yield([v2])), out=[v3])]` | `E_SSA_IF_ARM` | 2 |
+| C11 | Yield の arity 不一致（§6.4-12、§6.1.5） | Func results=[i32,i32]、body results=[i32,i32]、term=`Yield([v0])` | `E_SSA_YIELD_ARITY` | 1 |
+| C11T | 終端欠落（§6.4-11） | `Region.term` は非オプショナルの型フィールドであり、**型で表現不能**（コンパイル時制約）。Wasm 側の `end` 欠落は既存 `DecodeError`（EOF）で、Builder 終端合成前に必ず終端が付く。**Builder 側のエラーで検査する**（Builder API が領域を閉じずに返す内部不変条件違反として `E_SSA_TERM_MISSING` を防御的に持つ）。代表ケースは C11 | （表現不能。C11 で代表） | — |
+| C12 | 関数結果 arity 不一致（§6.4-13、§6.1.6） | Func results=[i32]、body term=`Return([v0, v1])`（2 個） | `E_SSA_RET_ARITY` | 1 |
+| C13 | 状態 arity 不一致（§6.4-14、§6.1.14） | **規約 (a) で確定**（design §15-13）。関数本体は状態を持たない。`Block`/`Loop`/`If` の領域で `mutable_locals` に対し状態 params/results を 1 個不足させた IR → `E_SSA_STATE_ARITY`。状態部分の型を mutable_local と違える変種 → `E_SSA_STATE_TYPE` | `E_SSA_STATE_ARITY` / `E_SSA_STATE_TYPE` | 1 |
+| C14 | 効果順序逆転（§6.4-15、§6.2） | control も効果順序の対象（design §6.2）。外側領域の `Block` op の pos より小さい pos の `BrIf` を内側領域に置く（DFS 順で pos 逆転）。Phase 1 の型に構造 op があるため実装可能 | `E_SSA_EFFECT_ORDER` | 1 |
+| C15 | Block 入口引数と領域 params の不一致（§6.1.3 補完） | ops=`[Block(entry=[v0], R1(label=L0, params=[i32,i32], results=[], term=Yield([])), out=[])]` | `E_SSA_BLOCK_INPUT` | 2 |
+| C16 | 分岐先が子孫ラベル（§6.1.4 補完） | 親領域から子領域の label へ `Br`（子孫は不可）。※自己ラベルは正例 P01/P02 を参照 | `E_SSA_BAD_LABEL` | 1 |
+| C17 | mutable_locals の昇順・一意違反（§6.1.7 補完） | Func{params:[i32,i32], results:[], mutable_locals:[1,0]}、body results=[]、term=Yield([]) | `E_SSA_STATE_ORDER` | 1 |
+| C18 | loop 自己ラベル分岐の引数型不一致（§4.2、§6.1.4 補完） | loop R1(label=L0, params=[i32], results=[i32]) の内側 term=`Br(L0, [v_i64])`（loop 自己ラベルは continue として合法だが引数型が違う） | `E_SSA_BR_TYPE` | 1 |
+| C19 | Block の出力 arity/型が領域 results と不一致（P2-05） | `Block(entry=[], R1(results=[i32]), out=[])` | `E_SSA_BLOCK_OUT` | 1 |
+| C20 | `value_param_count`/`value_result_count` の不整合（P2-05） | `Region{params=[i32,i32], value_param_count=1, mutable_locals=[]}`（1+0≠2） | `E_SSA_STATE_LAYOUT` | 1 |
+| C21 | If cond が i32 でない（P2-05） | `If(v_i64, ...)` | `E_SSA_TYPE_MISMATCH` | 1 |
+| C22 | BrIf の引数型不一致（P2-05） | block R1(results=[i32]) の内側 op `BrIf(L0, [v_i64])` | `E_SSA_BR_TYPE` | 1 |
+| C23 | ネスト位置での Return arity 不一致（P1-02） | `If` の then 枝の term=`Return([v_i32])`、Func.results=[i64,i64] | `E_SSA_RET_ARITY` | 1 |
+| C24 | `param_values` の型不一致（P1-04） | Region{params=[i32], param_values=[v_i64]} | `E_SSA_PARAM_TYPE` | 1 |
+
+- C09/C10/C15/C16/C18-C24 は OpKind の `Block`/`Loop`/`If`/`BrIf`/`BrTable` が型として存在する必要がある（design §15-1 で Phase 1 に確定）。
+- C13 は規約 (a)（design §15-13）で確定。
+- すべての C fixture は Verifier のみを通し、Builder を通さない。`values` 配列と `ValueId` の整合は手で作る（テストヘルパ `mk_func` を fixture ファイル内に定義）。
+
+### 5.1 正常系の構造 fixture（Phase 1、Verifier 0 エラー）
+
+| ID | 目的 | 手組み IR の要点 | 検査 |
+|---|---|---|---|
+| P01 | Block 自己ラベル Br（脱出） | `Block(entry=[], R(label=L0, results=[i32], ops=[Const(v1,7)], term=Br(L0,[v1])), out=[v2])`、body term=`Yield([v2])` | Verifier 0、dump に `br L0` が出る |
+| P02 | Loop 自己ラベル Br（continue） | `Loop(entry=[v_in], R(label=L1, params=[i32], param_values=[v_p], results=[], ops=[BrIf(v_cond, Label(L1), [v_x])], term=Yield([])), out=[])`（entry と params の個数・型を一致させる） | Verifier 0 |
+| P03 | 関数ラベルへの br_if（条件付き return） | body ops=`[BrIf(v_cond, Function, [v_res])]`、term=`Yield([v_fall])` | Verifier 0 |
+| P04 | 関数ラベルを含む br_table | `BrTable(v_idx, [Label(L0), Function], [v_res])`（L0 と Function の型列一致） | Verifier 0 |
+| P05 | ネストした return（If の else 枝） | `If` の then 枝 term=`Yield([v_i32])`、else 枝 term=`Return([v_i64])`、Func.results=[i64]、If results=[i32] | Verifier 0（Return した枝は結果を渡さない） |
+
+## 6. D. golden / dump 決定性
+
+### 6.1 dump スキーマ v1（design §7.4 で確定・Phase 1 実装で凍結）
+
+正は design §7.4。Phase 1 の平坦関数では次の形式を凍結する（2 スペースインデント、LF、末尾改行 1 個）:
+
+```text
+// func #<fidx> <mbt_name>
+func params=[<types>] results=[<types>] locals=[<types>]
+  v0: param : <ty>
+  v2 = i32.add v0, v1 : i32
+  v3 = const 42 : i32
+  yield v3
+```
+
+- `local.get`（不変）は IR に現れないため行が無い。合成 zero-init は `  init v<id> = const <lit> : <ty>`（design §4.4）。
+- 関数本体の通常出口は `yield <args>`、明示 return は `return <args>`、`unreachable` は `unreachable`。
+- 構造 op の入れ子行（`op pos=N block entry=[..] out=[..]` の後に深さ +1 の `region label=L<n> ...`）は
+  v1 文法に含むが、Phase 1 の golden は平坦関数のみ。
+- スキーマの行の意味を変える変更は v2 として独立 PR。行の追加のみは v1 の範囲。
+
+### 6.2 golden（Phase 1 で固定する期待文字列）
+
+D02（A02 = i32.const 42）:
+
+```text
+// func #0 f_0
+func params=[] results=[i32] locals=[]
+  v0 = const 42 : i32
+  yield v0
+```
+
+D03（A03 = i32.add）:
+
+```text
+// func #0 f_0
+func params=[i32, i32] results=[i32] locals=[]
+  v0: param : i32
+  v1: param : i32
+  v2 = i32.add v0, v1 : i32
+  yield v2
+```
+
+D04（A05 = 早期 return + 到達不能コード破棄。pos=4 の `i32.const 42` が出ないことが要点）:
+
+```text
+// func #0 f_0
+func params=[i32] results=[i32] locals=[]
+  v0: param : i32
+  v1 = const 1 : i32
+  v2 = i32.add v0, v1 : i32
+  return v2
+```
+
+D05（A08 = unreachable 後の破棄）:
+
+```text
+// func #0 f_0
+func params=[] results=[i32] locals=[]
+  unreachable
+```
+
+### 6.3 決定性・golden fixture
+
+| ID | 目的 | 入力 | 期待結果 | 検査 | Phase |
+|---|---|---|---|---|---|
+| D01 | 同一 Wasm から 2 回構築して dump 一致 | A03 | `dump(build(bytes)) == dump(build(bytes))`（文字列完全一致） | Root wbtest（`ssa_fixtures_wbtest.mbt`） | 1 |
+| D02 | const の golden | A02 | 上記 D02 の文字列と完全一致 | Root wbtest の golden assert | 1 |
+| D03 | add の golden（pos と値 ID） | A03 | 上記 D03 | Root wbtest の golden assert | 1 |
+| D04 | 早期 return と pos スキップ | A05 | 上記 D04（pos=4 が無い） | Root wbtest の golden assert | 1 |
+| D05 | unreachable term の golden | A08 | 上記 D05 | Root wbtest の golden assert | 1 |
+| D06 | 複数関数と DCE の dump 順序 | A10 | DCE on: `func #0` のみ。DCE off: `func #0` → `func #1` の昇順、func #1 は `params=[i32] ... yield v0`（ops なし） | Root wbtest の dump assert | 1 |
+| D07 | `--dump-ssa` のファイル決定性 | A03 を `moon run cmd/main` で 2 回（別 cwd）生成 | 2 ファイル byte 一致、絶対パス・時刻を含まない、末尾改行 1 個、LF のみ | CLI 実行 + 文字列 assert | 1 |
+| D08 | 生成パッケージの決定性（dump 以外） | A03 と A10 を `SsaOff`/`SsaOn` で 2 回 `transpile` | `out.files` の (path, content) が全一致。`data_bin` の有無も一致 | wbtest | 1 |
+
+- D02〜D06 の golden は Phase 1 PR で「期待値の変更」ではなく**新規 golden の凍結**として追加する。以後の変更はスキーマ版（v2 等）として扱う（§1.8 と整合）。
+- D07 の CLI 形は Phase 1 実装に合わせて確定: 例 `moon run cmd/main -- --ssa=on --dump-ssa out/main.ssa in.wasm out/gen`。オプション名は design §9 の `--dump-ssa` をそのまま使う。
+
+## 7. E. e2e（strict SSA → native 生成 → 実行 → 期待値比較）
+
+### 7.1 実行契約
+
+1. fixture の Wasm を `SsaOptions{ mode: SsaOn, strict: true }` で `transpile`。`ssa_functions` が対象関数数と一致し、`ssa_fallback_functions=0` を assert（strict の断言、design §9）。
+   例外: **E04/E05（i64.const。A11/A12 は Phase 2/4 の不適格入力）と E10-fallback は §9.1 の fallback モード**
+   （`strict: false`）で実行し、`ssa_fallback_functions=1` と理由キーを assert する。strict の断言は
+   E01/E02/E03/E06/E07/E08/E09 と E10-strict に適用する。
+2. 生成パッケージに runner を 1 つ追加し、`moon build --target native --release runner` → 実行。
+3. runner は生成された boot API（`@boot.Module::new()`、export 名呼び出し）を使う。**生成関数名は `f_<wasm_func_index>`（例 `f_0`）、引数名は `p_0`, `p_1`、シグネチャは `pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int`**（design §8.1、`emitter_func.mbt` の命名）。
+4. 実行結果の正規化（`tools/roundtrip` の既存規約をそのまま使う）:
+   - i32: `OK:i32:0x` + 8 桁小文字 hex（符号なしビット）
+   - i64: `OK:i64:0x` + 16 桁小文字 hex（符号なしビット）
+   - 0 戻り: `OK:void`（既存オラクルの `void` と一致。roundtrip runner は未対応なので e2e 側の拡張）
+   - trap: プロセス非ゼロ終了。stderr に `wasm trap: unreachable` 等。実行時の分類は既存 `classify_mbt_runtime` と同一（`trap:unreachable` 等）
+5. 期待値は Node engine オラクル（既存 `run_node_engine_single` の script、引数 spec `i32:0x..` / `i64:0x..`、値形式 `i32:0x%08x` / `i64:0x%016x` / `void`、trap は `trap:unreachable`）から取得し、runner 出力と完全一致を assert。静的な期待値も fixture に固定する（オラクルは独立性の担保で毎回比較）。
+6. 各 fixture は 1 生成パッケージ・native のみ・1 回実行。trap fixture はプロセスが落ちるため個別パッケージ（後述）。
+7. 実行コマンド（Phase 1 の想定）:
+   - `moon run --target native tools/ssa_e2e -- --oracle engine`
+   - 失敗時は非ゼロ終了し、`PASS/FAIL <ID>: expected=... actual=...` を出力。
+
+### 7.2 e2e fixture
+
+| ID | 目的 | 入力 Wasm（A 参照） | 引数 | 期待 stdout / 動作 | Phase |
+|---|---|---|---|---|---|
+| E01 | strict SSA の最小 add 実行 | A03 | `i32:0x00000005, i32:0x00000007` | `OK:i32:0x0000000c` | 1 |
+| E02 | i32.const 42 | A02 | なし | `OK:i32:0x0000002a` | 1 |
+| E03 | mul/add 組み合わせ | A07 | `i32:0x00000005` | `OK:i32:0x00000020`（=5*5+7=32） | 1 |
+| E04 | i64.const の下位ビット（非 strict フォールバック実行） | A11 | なし | `OK:i64:0x0000000000000005` | 1（ゲーティング経由） |
+| E05 | i64.const -1 のビット保持 | A12 | なし | `OK:i64:0xffffffffffffffff` | 1 |
+| E06 | 0 引数・0 戻り | A06 | なし | `OK:void`、生成関数は `-> Unit` | 1 |
+| E07 | 引数 identity | A01 | `i32:0x0000002a` | `OK:i32:0x0000002a` | 1 |
+| E08 | 早期 return と到達不能コード | A05 | `i32:0x00000005` | `OK:i32:0x00000006` | 1 |
+| E09 | unreachable trap | A08 | なし | exit≠0、stderr に `wasm trap: unreachable`、stdout に `OK:` なし。オラクル `trap:unreachable` | 1 |
+| E10 | strict フォールバック禁止 + 非 strict フォールバック | B06 の div_s モジュール | なし | strict: `strict SSA: function #0 is not eligible: i32.div_s@2` で失敗・出力空。非 strict: `ssa_fallback_functions=1`、生成物は Legacy と一致、runner `OK:i32:0x00000003`（7/2=3） | 1 |
+
+- E01/E02/E03/E06/E07/E08/E09 は先に `ssa_functions=1` / `ssa_fallback_functions=0` を assert してから実行（「strict SSA で生成されたこと」の検査）。E04/E05 は §9.1 の fallback モードで `ssa_fallback_functions=1` を assert する。
+- E10 は strict 経路と非 strict 経路を 1 fixture の 2 変種として持つ。
+- 複数値返却・タプル lower は Phase 1 の範囲外（design §13-3）。Phase 2 で `OK:(i32:.., i32:..)` 形式の追加を検討する（本目録では扱わない）。
+
+### 7.3 e2e 方式の決定（design §15-7）
+
+| 案 | 内容 | 判定 |
+|---|---|---|
+| 案2: 新規 `tools/ssa_e2e`（局所オラクル実装） | 最小ツール。E の手書き Wasm を strict 固定で生成→native ビルド→実行→Node エンジンオラクルと比較 | **採用（Phase 1）** |
+| 案3: 案2 + オラクル核を `tools/diff_oracle` へ共有化 | roundtrip の Node 呼び出し・trap 分類を共有ライブラリ化 | Phase 2 以降の独立 PR（roundtrip smoke 4140/4140 再実測を合格条件に含める） |
+
+決定理由: strict は「全関数が新経路で生成されたことを統計で断言する」ため、roundtrip のセル単位フォールバック意味論と同居しにくい。
+Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準を動かさない）。`tools/ssa_e2e` 内で Node オラクルの JSON 契約
+（status/view/trap 分類、`OK:i32:0x...` / `OK:i64:0x...` / `OK:void`）を実装し、契約テストで固定する。
+
+補足:
+- Phase 1 は E01〜E10 で native release ビルドをケースごとに行う（1〜3 秒/件）。遅ければ Phase 2 で非 trap ケースを統合する。
+- オラクルは `engine` を必須、`wasm5` は Phase 2 以降。
+- 生成パッケージのビルドは既存 roundtrip と同じ `moon build --target native --release runner` を再利用する。
+
+## 8. Phase ゲーティング（design §12 / §15 との対応、v2）
+
+| Phase | 件数 | ID |
+|---|---|---|
+| Phase 1 に置く | 68 | A01-A10（A09 含む） / B01,B02,B04-B12 / C01-C24 / P01-P05 / D01-D08 / E01-E10 |
+| Phase 2 以降へ送る | 3 | A11,A12（i64.const） / B03（Builder の block/br 構築） |
+
+- v1 からの変更: 構造 op の型と Verifier 検査を Phase 1 に含めたため C05/C07-C24・P01-P05 が Phase 1 へ移動。
+  Phase 1 の関数適格性（型・多値・可変 local）で B10-B12 を追加し、B09 は `mutable-local` フォールバックで確定。
+  A09 は `return` 後の到達不能 block を走査しない規則（§5.5/§15-4）により Phase 1 適格（IR に block は現れない）。
+  A11/A12（i64.const）は Phase 2/4、B03 は Builder 未実装のため Phase 2。
+- 合計: 68 + 3 = **71**（A12 / B12 / C24 / P5 / D8 / E10）。
+
+## 9. 未決事項（Phase 0 レビュー後にすべて決定）
+
+以下のとおり design §15 で決定した（v1 の質問は履歴として残さない）。
+
+1. 構造型（Block/Loop/If/BrIf/BrTable）と Verifier の構造検査は **Phase 1 に含める**（design §15-1）。
+   B03 の深さ検査は Verifier/Builder の Phase 2 実装（Builder の block 構築と同時）。
+2. 可変 local は **Phase 1 はフォールバック**（理由 `mutable-local`）。状態スレッディングと lower は Phase 2（§15-2）。
+3. strict/TranspileError の CLI は **非ゼロ終了**（§15-3）。実装は `@env.exit(1)`。
+4. `ssa_eligibility_reason` は到達不能コード（無条件終端後）を走査しない。`unreachable` は Phase 1 ホワイトリスト（§15-4）。
+5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `type:<name>`/`multi-value-result`/`mutable-local`。
+   mnemonic は全 265 命令の表（root `instr_mnemonic.mbt`）に従う（§15-5、§15-16）。
+6. dump v1 を design §7.4 の形式で凍結（§15-6、§15-18）。SSI 生成関数のみ・関数索引昇順。
+7. e2e は `tools/ssa_e2e` 局所実装。roundtrip は変更しない（§15-7）。
+8. `OK:void` は `ssa_e2e` 内で扱う（§15-8）。roundtrip runner は変更しない。
+9. `--dump-ssa` は SSI 生成関数のみ（§15-9）。
+10. 状態は関数終了で破棄し、body の results は `Func.results` のみ。fallthrough は `Yield(Func.results)`（§15-10、§15-13）。
+
+### 9.1 Phase 1 e2e の実行モード（strict / fallback）
+
+`tools/ssa_e2e` は次を区別する（E の区分はこれに従う）:
+
+- **strict モード**: `transpile_with_ssa(..., { mode: SsaOn, strict: true })`。全生成関数が SSA 経由であることを
+  `stats.ssa_functions` で断言し、`ssa_fallback_functions == 0` を検査する。E01/E02/E03/E06/E07/E08/E09/E10-strict。
+- **fallback モード**: `{ mode: SsaOn, strict: false }` で不適格関数が理由付きで Legacy にフォールバックし、
+  生成パッケージが正しく実行できることを検査する。E04/E05（i64.const）と E10-fallback。
+
+`--self-check` は検査器自身の有効性を確認するフラグ:
+1. 期待値を 1 ビット改ざんしたケースを比較器に通し、不一致として検出できること
+2. runner の出力を改ざんしたケースでオラクル不一致として検出できること
+3. strict 期待エラーを成功扱いに変更したケースで失敗すること
+を検査し、`self_check: N/N` を出力する（生成・ビルドは再実行しない）。
+
+## 10. 既存資産の再利用箇所と非改変の約束
+
+| 用途 | 既存資産（読取のみ） |
+|---|---|
+| Wasm バイト列のセクション配列構築 | `wasm2moon_test.mbt` の `make_wasm`（同形ヘルパを新規 wbtest 内に複製）。`tools/eval_order_regression/main.mbt` の `make_i32_module`、`tools/roundtrip/handwritten_suite.mbt` の `hw_make_i32_module`（global/memory/import の拡張例） |
+| 生成関数名・呼び出し規約 | `emitter_func.mbt` の `f_<wasm_idx>` 命名、`emitter_pkg.mbt` の `pub fn` 生成、`tools/common/codegen.mbt` の `parse_chunk_funcs`（`pub fn f_`） |
+| 生成パッケージのビルド・実行 | `tools/roundtrip/main.mbt` の `run_transpiled_single`（gen ディレクトリへ transpile → runner 生成 → `moon build --target <t> --release runner` → node/ネイティブ実行） |
+| Node engine オラクル | `tools/roundtrip/oracles.mbt` の `run_node_engine_single`（値形式 `i32:0x%08x` / `i64:0x%016x` / `void`、trap 分類） |
+| trap 分類 | `tools/roundtrip/main.mbt` の `classify_mbt_runtime`（`wasm trap: unreachable` 等） |
+| 公開 API | `decode : Bytes -> WasmModule raise DecodeError`、`transpile : WasmModule -> TranspileConfig -> TranspileOutput raise TranspileError`（`pkg.generated.mbti`） |
+| 設定・統計 | `emitter_rt.mbt` の `TranspileConfig` / `TranspileStats`。`SsaMode`、`ssa_functions` 等 4 フィールドは加算のみ（design §1.7, §9） |
+
+- **既存テストの期待値・skip・ratchet・テスト構成は改変しない。** 追加するのは新規ファイル（A/B: Root の `ssa_fixtures_wbtest.mbt`、C/D: `internal/ssa` の新規 `_wbtest.mbt`、E: `tools/ssa_e2e/`）のみ。
+- `tools/diff_oracle` 抽出（§7.3 案3）を採用する場合も、roundtrip の**テスト期待値は変えない**。smoke の再実測は既存基準値（4140/4140）との比較で行う。
+
+## 11. 実装マッピング（Phase 1 PR の想定）
+
+| 新規/変更 | ファイル | 本目録の担当 |
+|---|---|---|
+| 新規 | `internal/ssa/`（型、Builder、Verifier、dump） | C/D のテストは `internal/ssa/*_wbtest.mbt` |
+| 新規 | Root `ssa_build.mbt` | A/B |
+| 新規 | Root `ssa_wbtest.mbt` | A/B/D（`make_wasm` ヘルパ含む） |
+| 新規 | `tools/ssa_e2e/`（`moon run --target native`） | E |
+| 加算 | `SsaMode`/`SsaOptions` と `transpile_with_ssa`（`TranspileConfig` は不変） | B06/B07/E10 |
+| 加算 | `TranspileStats` に `ssa_functions` 等 4 フィールド | A/B/E の統計 assert |
+| 加算 | `cmd/main` に `--ssa`, `--ssa-strict`, `--dump-ssa` | B07 CLI 変種、D07 |
+| 変更 | `tools/roundtrip`（オラクル核を `tools/diff_oracle` へ移す場合のみ） | 意味論不変。smoke 4140 再実測が合格条件 |
+
+## 12. 実行予定コマンド（Phase 1）
+
+```bash
+cd <wasm2moon リポジトリ>
+export PATH="$HOME/.moon/bin:$PATH"
+
+# unit / golden / 負例（A-D）
+moon test --target all
+moon check --deny-warn
+
+# e2e（E）
+moon run --target native tools/ssa_e2e -- --oracle engine
+
+# dump golden（D07、CLI 形は Phase 1 で確定）
+moon run cmd/main -- --ssa=on --dump-ssa /tmp/ssa/main.ssa /tmp/ssa/in.wasm /tmp/ssa/gen
+
+# 既存回帰（Phase 0 実測基準の維持確認。数値は Phase 0 基準値（[baseline.md](baseline.md)））
+moon test --target all --release
+moon run tools/eval_order_regression --target native
+# roundtrip smoke 4140/4140（tools/diff_oracle 抽出を採用した場合の必須確認）
+```
+
+## 13. 参考: Phase 0 の実測基準（差分担当が固定済み）
+
+- release 単体: native 54/54, js 36/36, wasm 36/36, wasm-gc 36/36（exit 0）
+- eval_order_regression: 144/144
+- roundtrip smoke（engine+wasm5, off/prior/recover, js/native/wasm）: 4140/4140
+- spec_runner ratchet: js/native 各 7449/7449、0 divergences、0 regressions
+- 詳細: [baseline.md](baseline.md)
+
+本目録の fixture は Phase 1 で追加しても上記既存基準を変えない（E 系は新規ツールの独立実行）。既存基準を変える必要が出た場合は、変更ではなく**加算**として Root の承認を仰ぐ。
