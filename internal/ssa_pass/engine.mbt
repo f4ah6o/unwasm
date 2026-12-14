@@ -70,6 +70,8 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.Cmp(_, _, _, out) => Some(out)
     @ssa.Select(_, _, _, out) => Some(out)
     @ssa.LocalTee(_, _, out) => Some(out)
+    // Phase 7-memory-1: load は単一出力（store は出力なし）。
+    @ssa.Load(_, _, _, out) => Some(out)
     _ => None
   }
 }
@@ -106,6 +108,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
       }
       out
     }
+    // Phase 7-memory-1: メモリ op は移動不可（DCE の依存方向だけを辿る）。
+    @ssa.Load(_, _, addr, _) => [addr]
+    @ssa.Store(_, _, addr, val) => [addr, val]
     @ssa.Const(_, _) | @ssa.LocalGet(_, _) => []
   }
 }
@@ -121,6 +126,8 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Select(_, _, _, _) => true
     @ssa.Bin(op, _, _, _) => !op.may_trap()
     @ssa.Un(op, _, _) => !op.may_trap()
+    // Phase 7-memory-1: load/store は may_trap かつメモリ効果を持つため削除しない。
+    @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     _ => false
   }
 }
@@ -383,6 +390,12 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     @ssa.Bitmask(kind, v, out) => @ssa.Bitmask(kind, self.resolve(v), out)
     @ssa.AllTrue(kind, v, out) => @ssa.AllTrue(kind, self.resolve(v), out)
     @ssa.AnyTrue(v, out) => @ssa.AnyTrue(self.resolve(v), out)
+    // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
+    // （memarg・入出力の形は変えない）。
+    @ssa.Load(kind, memarg, addr, out) =>
+      @ssa.Load(kind, memarg, self.resolve(addr), out)
+    @ssa.Store(kind, memarg, addr, val) =>
+      @ssa.Store(kind, memarg, self.resolve(addr), self.resolve(val))
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)

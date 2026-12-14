@@ -791,6 +791,49 @@ pub fn Builder::any_true(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
+/// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）。
+///
+/// スタック先頭の addr（i32）を pop し、`Load(kind, memarg, addr, out)` を
+/// 発行して結果値（`kind.result_type()`）を push する。返り値は out
+/// （root は `let _ = b.load(...)` で捨ててよい）。
+///
+/// 効果は may_trap（境界検査）+ reads_memory で、Verifier の pos 単調検査に
+/// 参加する。bounds/trap 語彙と checked wrapper は lower（Legacy と同じ
+/// `rt.mem.load_*`）が担う。型違反は E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::load(
+  self : Builder,
+  kind : LoadKind,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(kind.result_type())
+  self.push_op(pos, Load(kind, memarg, addr, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-memory-1 の基本 store（`i32.store` 等 9 種）。
+///
+/// スタックは Wasm のスタック順（addr を積んでから val を積む）なので、
+/// val（`kind.value_type()`）を先に pop し、次に addr（i32）を pop して
+/// `Store(kind, memarg, addr, val)` を発行する（出力なし）。
+/// 効果は may_trap + writes_memory で、Verifier の pos 単調検査に参加する。
+pub fn Builder::store(
+  self : Builder,
+  kind : StoreKind,
+  memarg : MemArg,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let val = self.pop_typed(kind.value_type())
+  let addr = self.pop_typed(I32)
+  self.push_op(pos, Store(kind, memarg, addr, val))
+}
+
+///|
 /// 領域出口の結果値をスタック上から取り、残余は捨てる（Wasm の分岐規則どおり）。
 fn Builder::pop_results(self : Builder) -> Array[ValueId] raise BuildError {
   let n = self.results.length()

@@ -1,7 +1,7 @@
 ///|
-/// tools/ssa_e2e: Structured SSA Phase 1/2a/3/4 の e2e 差分テスト。
+/// tools/ssa_e2e: Structured SSA Phase 1/2a/3/4/6/7-memory-1 の e2e 差分テスト。
 ///
-/// fixtures E01-E16 / E17-E31 / E32-E40（docs/ssa/fixtures.md §7.2）の手書き Wasm を
+/// fixtures E01-E16 / E17-E31 / E32-E40 / E41-E47（docs/ssa/fixtures.md §7.2）の手書き Wasm を
 ///   decode → strict/fallback で transpile → 生成パッケージ書き出し →
 ///   runner パッケージ生成 → `moon build --target native --release runner` →
 ///   実行 → 期待値比較
@@ -12,6 +12,13 @@
 /// 「runner 出力を改ざんするとオラクル比較が不一致になること」に加え、
 /// Phase 4 で「統計期待値・op 名期待値の改ざん」も検出できることを検査し、
 /// 比較器そのものの有効性を確認する（design §11.5）。
+///
+/// Phase 7-memory-1 の E46/E47 は基本 load/store の値・幅・符号・little-endian・
+/// OOB trap・評価順を native 実行と engine オラクルで比較する。E47 の部分 store
+/// 不変だけは runner 側で trap 後のメモリを観測できない（Runtime の trap は
+/// `abort` でプロセス終了）ため、Node の trap 後メモリ読みと、生成された
+/// `rt/memory.mbt` の checked store が境界検査→書き込みの順であることの
+/// 静的検査を組み合わせる。
 ///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
@@ -224,6 +231,36 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       ["f32.const", "i64.trunc_f32_s"]
     "E45-trap-i64u-f64-neg" | "E45-trap-i64u-f64-high" =>
       ["f64.const", "i64.trunc_f64_u"]
+    // E46: load 14 命令のすべてが統計に載る。
+    "E46" =>
+      [
+        "i32.load", "i64.load", "f32.load", "f64.load", "i32.load8_s", "i32.load8_u",
+        "i32.load16_s", "i32.load16_u", "i64.load8_s", "i64.load8_u", "i64.load16_s",
+        "i64.load16_u", "i64.load32_s", "i64.load32_u",
+      ]
+    // E46-store: store 9 命令のすべてが統計に載る（読み戻しの load も確認）。
+    "E46-store" =>
+      [
+        "i32.store", "i64.store", "f32.store", "f64.store", "i32.store8", "i32.store16",
+        "i64.store8", "i64.store16", "i64.store32", "i32.load", "i64.load", "i32.load8_u",
+        "i64.load32_u", "f32.load", "f64.load",
+      ]
+    // E47: 各ケースで実行されるメモリ op と、評価順/境界の関連命令。
+    "E47-last-valid" | "E47-oob-one-byte" => ["i32.load"]
+    "E47-last-valid-i64" | "E47-oob-width8" => ["i64.load"]
+    "E47-oob-width2" => ["i32.load16_u"]
+    "E47-oob-offset" | "E47-oob-huge-offset" | "E47-oob-zero-page" =>
+      ["i32.load"]
+    "E47-partial-store-unchanged" => ["i32.store8", "i32.store"]
+    "E47-store-order" => ["i32.store", "i32.load"]
+    "E47-load-store-order" => ["i32.store", "i32.load"]
+    "E47-order-addr-before-val" => ["i32.div_s", "i32.load", "i32.store"]
+    "E47-order-value-before-bounds" => ["i32.div_s", "i32.store"]
+    "E47-oob-load-unused" => ["i32.load", "drop"]
+    "E47-oob-store-unused" => ["i32.store"]
+    "E47-mem-in-if" | "E47-mem-in-if-else" =>
+      ["i32.store", "i32.load", "local.get"]
+    "E47-mem-in-loop" => ["i32.store", "i32.load", "local.tee", "br_if"]
     _ => []
   }
 }
@@ -310,6 +347,79 @@ fn e2e_run_reject(c : E2eCase, o : CaseOutcome, case_dir : String) -> Unit {
     files[0] == "input.wasm",
     "no generated output after strict error (files=\{files.length()})",
   )
+}
+
+///|
+/// 生成ファイル列から suffix 一致の内容を返す（E47 のランタイム静的検査用）。
+fn e2e_find_generated(
+  files : Array[@w2m.GeneratedFile],
+  suffix : String,
+) -> String? {
+  for f in files {
+    if f.path.has_suffix(suffix) {
+      return Some(f.content)
+    }
+  }
+  None
+}
+
+///|
+/// 生成された `rt/memory.mbt` の checked store が「境界検査（abort）→
+/// 書き込み（unchecked）」の順であることを静的に確認する。
+///
+/// E47 の runner は Runtime の trap が `abort` でプロセス終了するため、
+/// trap 後のメモリを同一プロセスで観測できない。この検査は、実際に生成・
+/// ビルドされるランタイムが部分書き込みをしない構造であることを回帰的に
+/// 固定する（Node の trap 後メモリ検査と対になる）。
+fn e2e_memory_store_guard_ok(rt_src : String, method_name : String) -> Bool {
+  let decl = "pub fn Memory::" +
+    method_name +
+    "(self : Memory, addr : Int, val : Int) -> Unit {"
+  match rt_src.find(decl) {
+    Some(start) => {
+      let tail = rt_src.unsafe_substring(
+        start=start + decl.length(),
+        end=rt_src.length(),
+      )
+      let end = match tail.find("pub fn Memory::") {
+        Some(rel) => start + decl.length() + rel
+        None => rt_src.length()
+      }
+      let block = rt_src.unsafe_substring(start~, end~)
+      let abort_idx = block.find("wasm trap: out of bounds memory access")
+      let write_idx = block.find(method_name + "_unchecked")
+      match (abort_idx, write_idx) {
+        (Some(a), Some(w)) => a < w
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
+///|
+/// E47 部分 store 不変ケースの trap 後メモリ期待値（65532..65535 の 4 バイト）。
+/// 初期値 `AA BB CC DD` に成功した store8(65534, 0x11) だけが反映される。
+fn e2e_e47_partial_expected_mem() -> String {
+  "aabb11dd"
+}
+
+///|
+/// hex 文字列比較（self-check 用に、期待値を 1 文字改ざんすると必ず不一致に
+/// なることを確認できる形にしておく）。
+fn e2e_mem_hex_match(actual : String, expected : String) -> Bool {
+  actual == expected
+}
+
+///|
+/// 16 進文字列の末尾 1 文字を別の nibble に改ざんする（self-check 用）。
+fn e2e_tamper_hex(s : String) -> String {
+  let n = s.length()
+  if n == 0 {
+    return "tampered"
+  }
+  let last = s.get_char(n - 1).unwrap()
+  s.unsafe_substring(start=0, end=n - 1) + (if last == '0' { "1" } else { "0" })
 }
 
 ///|
@@ -438,6 +548,28 @@ fn e2e_run_exec(
         "differential oracle=(\{or.status},\{or.value},host=\{or.host_calls}) runner=(\{actual.status},\{actual.value},host=\{actual.host_calls})",
       )
     None => o.check(false, "differential (oracle unavailable)")
+  }
+  // E47: 部分 store 失敗時のメモリ不変。
+  // runner は abort で終了するため trap 後メモリを観測できない。Node の
+  // trap 後メモリ（同じ wasm の独立実行）で「成功した store8 だけが残る」こと、
+  // 生成された rt の checked store が検査→書き込みの順であることを確認する。
+  if c.id == "E47-partial-store-unchanged" {
+    match oracle_run_engine_mem_after_trap(wasm_path, "f", 65532, 4, case_dir) {
+      Ok(hex) =>
+        o.check(
+          e2e_mem_hex_match(hex, e2e_e47_partial_expected_mem()),
+          "post-trap memory expected=\{e2e_e47_partial_expected_mem()} actual=\{hex}",
+        )
+      Err(e) => o.check(false, "post-trap memory oracle: \{e}")
+    }
+    match e2e_find_generated(out.files, "rt/memory.mbt") {
+      Some(rt_src) =>
+        o.check(
+          e2e_memory_store_guard_ok(rt_src, "store_i32"),
+          "generated rt store_i32 checks bounds before writing",
+        )
+      None => o.check(false, "generated rt/memory.mbt not found")
+    }
   }
 }
 
@@ -582,6 +714,19 @@ fn e2e_self_check(
             }
           }
           None => ()
+        }
+        // (f) Phase 7-memory-1: E47 の trap 後メモリ hex 比較の改ざん検出。
+        // runner は abort で trap 後メモリを観測できないため、Node 側の値と
+        // 生成 rt の検査順を別セルで確認する。ここではその hex 比較器が
+        // 1 nibble の改ざんを検出できることを固定する。
+        if c.id == "E47-partial-store-unchanged" {
+          total += 1
+          if !e2e_mem_hex_match(
+              e2e_e47_partial_expected_mem(),
+              e2e_tamper_hex(e2e_e47_partial_expected_mem()),
+            ) {
+            detected += 1
+          }
         }
       }
     }

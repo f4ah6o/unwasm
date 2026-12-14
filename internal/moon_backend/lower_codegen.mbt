@@ -853,6 +853,41 @@ fn lower_op(
       }
       true
     }
+    // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
+    // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
+    // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。
+    @ssa.Load(kind, memarg, addr, out) => {
+      let name = kind.mnemonic()
+      let expr : @moon_ast.MExpr = @moon_ast.MemLoad(
+        lower_load_kind(kind),
+        lower_memarg(memarg),
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      if ctx.needed[out.index] {
+        emit_let(ctx, out_stmts, out, expr)
+      } else {
+        // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
+        out_stmts.push(@moon_ast.Let("_", expr))
+      }
+      true
+    }
+    // Phase 7-memory-1: 基本 store。全 store は may_trap（境界検査）なので、
+    // 未使用 store でも削除しない。評価順は addr → val（Wasm スタック順）で、
+    // Printer は `rt.mem.store_*(@rt.mem_addr(addr, ...), val)` を出す。
+    @ssa.Store(kind, memarg, addr, val) => {
+      let name = kind.mnemonic()
+      out_stmts.push(
+        @moon_ast.Expr(
+          @moon_ast.MemStore(
+            lower_store_kind(kind),
+            lower_memarg(memarg),
+            use_expr(ctx, addr, "\{name} address"),
+            use_expr(ctx, val, "\{name} value"),
+          ),
+        ),
+      )
+      true
+    }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,
@@ -952,6 +987,8 @@ fn lower_body_region(
 ///   二項算術（add/sub/mul/div/rem/and/or/xor/shl/shr/rot）/ 単項（clz/ctz/
 ///   popcnt/eqz/wrap/extend 系）/ 全 i32/i64 比較 / Phase 6 の float 全 64
 ///   命令（二項 14・単項 14・比較 12・変換 22。trunc は trap を保持）/
+///   Phase 7-memory-1 の基本 load/store 23 命令（memory 0。checked wrapper、
+///   全種 may_trap のため未使用でも文を残す）/
 ///   `local.get/set/tee` / `select` / `drop` /
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable` /

@@ -40,6 +40,15 @@
 /// - E45: 変換 22 命令を i64 チェックサムに畳み、trunc の NaN・範囲外 trap を
 ///   `trap:integer_overflow` 語彙でエンジンと比較する。P2-3 で境界（成功側の
 ///   下限・0.0 と、s/u × i32/i64 の NaN・下限外・上限相当）を追加する。
+/// - E46/E46-store: Phase 7-memory-1 の基本 load 14 / store 9 命令。
+///   offset/align/非アライン、little-endian、sub-width の符号拡張と truncate、
+///   f32/f64 のビット保持（NaN payload・-0.0）、幅外バイトの非上書きを
+///   i64 チェックサムで engine オラクルと比較する。
+/// - E47: 基本 load/store の OOB trap・評価順。最終有効位置/1B 超過/幅超過/
+///   巨大 offset/0 ページ、部分 store 失敗時のメモリ不変（Node の trap 後
+///   メモリ読み + 生成 rt の checked wrapper の検査順）、同一アドレスへの
+///   複数 store、load と store の順序、addr と val の評価順、未使用 load/store
+///   の trap 保持を `trap:out_of_bounds` / `trap:divide_by_zero` で比較する。
 
 ///|
 enum CaseMode {
@@ -528,6 +537,370 @@ fn e2e_e45_conv_body() -> Array[Int32] {
   e2e_e44_acc_f32(b)
   b.append([0x20, 0x01, 0xBF])
   e2e_e44_acc_f64(b)
+  b
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7-memory-1: 基本 load/store（E46）と OOB/順序（E47）。
+// ---------------------------------------------------------------------------
+
+///|
+/// 最小の i32.const（SLEB128、アドレス・値の埋め込み用）。
+fn e2e_i32_const(b : Array[Int32], v : Int32) -> Unit {
+  b.push(0x41)
+  b.append(e2e_sleb64(v.to_int64()))
+}
+
+///|
+/// 最小の i64.const（SLEB128）。
+fn e2e_i64_const(b : Array[Int32], v : Int64) -> Unit {
+  b.push(0x42)
+  b.append(e2e_sleb64(v))
+}
+
+///|
+/// `i32.const addr; <load op> align offset` を積む。`op` は wasm の load
+/// オペコード（0x28-0x35）、`align` は log2 指数、`offset` は u32。
+fn e2e_mem_load(
+  b : Array[Int32],
+  op : Int32,
+  addr : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Unit {
+  e2e_i32_const(b, addr)
+  b.push(op)
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// `i32.const addr; i32.const val; <store op> align offset` を積む。
+fn e2e_mem_store_i32(
+  b : Array[Int32],
+  op : Int32,
+  addr : Int32,
+  val : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Unit {
+  e2e_i32_const(b, addr)
+  e2e_i32_const(b, val)
+  b.push(op)
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// `i32.const addr; i64.const val; <store op> align offset` を積む。
+fn e2e_mem_store_i64(
+  b : Array[Int32],
+  op : Int32,
+  addr : Int32,
+  val : Int64,
+  align : Int32,
+  offset : Int32,
+) -> Unit {
+  e2e_i32_const(b, addr)
+  e2e_i64_const(b, val)
+  b.push(op)
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// E46 のデータ。offset 0 に 32 バイトの既知パターン:
+/// `[0..7]  = EF CD AB 89 67 45 23 01`（i32/i64 の little-endian と符号）
+/// `[8..15] = 10 20 30 40 50 60 70 80`（unaligned / offset 用）
+/// `[16..19] = 01 00 C0 7F`（f32 = 0x7FC00001）
+/// `[20..23] = 00 00 00 00`（f32 = +0.0）
+/// `[24..31] = 00 00 00 00 00 00 00 80`（f64 = -0.0）
+/// `[32..65] = 0x5A`（sub-width store の非上書き検査用センチネル）
+fn e2e_e46_data() -> Array[Int32] {
+  let d : Array[Int32] = [
+    0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01, 0x10, 0x20, 0x30, 0x40, 0x50,
+    0x60, 0x70, 0x80, 0x01, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+  ]
+  while d.length() < 66 {
+    d.push(0x5A)
+  }
+  d
+}
+
+///|
+/// E46 の load 14 命令: データを各幅・符号で読み、値を i64 チェックサム
+/// （acc * 1000003 + k）へ畳む。i32 値は signed は `i64.extend_i32_s`、
+/// unsigned は `i64.extend_i32_u` で拡張して符号差を最終値に出す。
+fn e2e_e46_load_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L) // acc
+  // i32.load（full / unaligned / offset）
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD) // i64.extend_i32_u
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 4, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 1, 0, 0) // 非アライン（addr=1）
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 4, 2, 2) // offset=2
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // i32 sub-width（s/u）
+  e2e_mem_load(b, 0x2C, 0, 0, 0) // i32.load8_s
+  b.push(0xAC) // i64.extend_i32_s
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 0, 0, 0) // i32.load8_u
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2E, 0, 1, 0) // i32.load16_s
+  b.push(0xAC)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2F, 0, 1, 0) // i32.load16_u
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // i64 / i64 sub-width
+  e2e_mem_load(b, 0x29, 0, 3, 0) // i64.load
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x30, 0, 0, 0) // i64.load8_s
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x31, 0, 0, 0) // i64.load8_u
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x32, 0, 1, 0) // i64.load16_s
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x33, 0, 1, 0) // i64.load16_u
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x34, 0, 2, 0) // i64.load32_s
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x35, 0, 2, 0) // i64.load32_u
+  e2e_e44_mix(b)
+  // float はビットで畳む（f32 = i32.reinterpret_f32 → extend_u、f64 = reinterpret）
+  e2e_mem_load(b, 0x2A, 16, 2, 0) // f32.load（0x7FC00001）
+  b.push(0xBC) // i32.reinterpret_f32
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2B, 24, 3, 0) // f64.load（-0.0）
+  b.push(0xBD) // i64.reinterpret_f64
+  e2e_e44_mix(b)
+  b
+}
+
+///|
+/// E46 の store 9 命令 + 読み戻し。sub-width store の truncate、little-endian、
+/// offset/非アライン、幅外バイトを壊さないこと（データの 0x5A センチネル）を
+/// 1 個の i64 チェックサムへ畳む。
+fn e2e_e46_store_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L) // acc
+  // full store
+  e2e_mem_store_i32(b, 0x36, 0, 0xDEADBEEF, 2, 0) // i32.store
+  e2e_mem_store_i64(b, 0x37, 8, 0x1122334455667788L, 3, 0) // i64.store
+  e2e_i32_const(b, 16)
+  e2e_f32_const(b, 0x7FC00002) // NaN payload
+  b.append([0x38, 2, 0]) // f32.store
+  e2e_i32_const(b, 20)
+  e2e_f64_const(b, 0x8000000000000001L) // -NaN payload 1
+  b.append([0x39, 3, 0]) // f64.store
+  // sub-width store（truncate）
+  e2e_mem_store_i32(b, 0x3A, 40, 0x1AB, 0, 0) // i32.store8 → 0xAB
+  e2e_mem_store_i32(b, 0x3B, 42, 0x12345, 1, 0) // i32.store16 → 0x2345
+  e2e_mem_store_i64(b, 0x3C, 44, 0x1FFL, 0, 0) // i64.store8 → 0xFF
+  e2e_mem_store_i64(b, 0x3D, 46, 0x1ABCDL, 1, 0) // i64.store16 → 0xABCD
+  e2e_mem_store_i64(b, 0x3E, 48, 0x1122334489ABCDEFL, 2, 0) // i64.store32
+  // offset=1 の非アライン store（addr=60 → 61..64 を書く）
+  e2e_mem_store_i32(b, 0x36, 60, 0x0A0B0C0D, 0, 1)
+  // 読み戻し（full / float ビット / sub-width / 非上書き）
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x29, 8, 3, 0)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x28, 16, 2, 0) // f32 ビットを i32 として読む
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x29, 20, 3, 0) // f64 ビットを i64 として読む
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 40, 0, 0) // 0xAB
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 41, 0, 0) // 0x5A（store8 の外）
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2F, 42, 1, 0) // 0x2345
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 44, 0, 0) // 0xFF
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 45, 0, 0) // 0x5A（store16 の外）
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2F, 46, 1, 0) // 0xABCD
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x35, 48, 2, 0) // 0x89ABCDEF
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 52, 0, 0) // 0x5A（store32 の外）
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // offset store（61..64）の外側と LE
+  e2e_mem_load(b, 0x2D, 60, 0, 0) // 0x5A
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 61, 0, 0) // 0x0D
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 64, 0, 0) // 0x0A
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2D, 65, 0, 0) // 0x5A
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  // 実際の f32.load / f64.load でビットを読む
+  e2e_mem_load(b, 0x2A, 16, 2, 0)
+  b.push(0xBC)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_load(b, 0x2B, 20, 3, 0)
+  b.push(0xBD)
+  e2e_e44_mix(b)
+  b
+}
+
+///|
+/// E47 の単発 load ケース body。
+fn e2e_e47_load_body(
+  op : Int32,
+  addr : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_mem_load(b, op, addr, align, offset)
+  b
+}
+
+///|
+/// E47: 部分 store 失敗時のメモリ不変。65534 への store8（成功）の後、
+/// 65533 への i32.store（65533+4 > 65536）で trap する。成功した store8 の
+/// 0x11 だけが残り、OOB store は 1 バイトも書かないことを Node オラクルの
+/// trap 後メモリ読みで確認する（runner 側は trap 語彙のみ）。
+fn e2e_e47_partial_store_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_mem_store_i32(b, 0x3A, 65534, 0x11, 0, 0) // store8 成功
+  e2e_mem_store_i32(b, 0x36, 65533, 1, 2, 0) // OOB i32.store → trap
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E47: 同一アドレスへの複数 store の順序。store(0,1) → store(0,2) → load(0)
+/// は 2 を返す（上書き順）。
+fn e2e_e47_store_order_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_mem_store_i32(b, 0x36, 0, 1, 2, 0)
+  e2e_mem_store_i32(b, 0x36, 0, 2, 2, 0)
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b
+}
+
+///|
+/// E47: load と store の順序。store(0,7) → load → store(0,9) → load を
+/// i64 チェックサムへ畳む（load が store を跨いで移動しないこと）。
+fn e2e_e47_load_store_order_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  e2e_mem_store_i32(b, 0x36, 0, 7, 2, 0)
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  e2e_mem_store_i32(b, 0x36, 0, 9, 2, 0)
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b.push(0xAD)
+  e2e_e44_mix(b)
+  b
+}
+
+///|
+/// E47: 評価順 addr → val。addr = 1 / 0（trap）を先に評価し、val 側の
+/// OOB load（addr 65536）より先に divide_by_zero になることを確認する。
+/// lower が val を先に評価すると out_of_bounds になり、このケースで検出する。
+fn e2e_e47_order_addr_before_val_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.push(0x6D) // i32.div_s（addr）
+  e2e_mem_load(b, 0x28, 65536, 2, 0) // val（OOB load）
+  b.append([0x36, 2, 0]) // i32.store
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E47: store の境界検査より前にオペランド評価が完了すること。addr は OOB の
+/// 定数 65536、val = 1 / 0 の trap なので、期待 trap は divide_by_zero
+/// （store の OOB ではない）。
+fn e2e_e47_order_value_trap_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 65536) // addr（境界外だがまだ trap しない）
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.push(0x6D) // val = 1 / 0（trap）
+  b.append([0x36, 2, 0]) // i32.store
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E47: 未使用 load の trap 保持。OOB load の結果を drop しても削除されない。
+fn e2e_e47_oob_load_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_mem_load(b, 0x28, 65536, 2, 0)
+  b.push(0x1A) // drop
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E47: 未使用 store の trap 保持。OOB store は結果を持たないが削除されない。
+fn e2e_e47_oob_store_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_mem_store_i32(b, 0x36, 65536, 1, 2, 0)
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+/// E47: if の両枝で同一アドレスへ store し、join 後に load する（region 内の
+/// メモリ op の lower と DFS 順、状態 join を native で確認する）。
+fn e2e_e47_mem_in_if_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0x20, 0x00]) // local.get 0（cond）
+  b.append([0x04, 0x40]) // if（empty）
+  e2e_mem_store_i32(b, 0x36, 0, 11, 2, 0)
+  b.push(0x05) // else
+  e2e_mem_store_i32(b, 0x36, 0, 22, 2, 0)
+  b.push(0x0B) // end
+  e2e_mem_load(b, 0x28, 0, 2, 0)
+  b
+}
+
+///|
+/// E47: loop 本体で `mem[0] = i` を 3 回 store し（i=0,1,2）、脱出後に load する。
+/// ループを跨ぐ hoist/sink をしないこと（毎反復 source order）を確認する。
+fn e2e_e47_mem_in_loop_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0x03, 0x40]) // loop（empty）
+  e2e_i32_const(b, 0)
+  b.append([0x20, 0x00]) // local.get 0（i）
+  b.append([0x36, 0x02, 0x00]) // i32.store
+  b.append([0x20, 0x00, 0x41, 0x01, 0x6A, 0x22, 0x00]) // i = i + 1
+  b.append([0x41, 0x03, 0x49]) // i32.lt_u（i < 3）
+  b.append([0x0D, 0x00]) // br_if 0（loop continue）
+  b.push(0x0B) // end loop
+  e2e_mem_load(b, 0x28, 0, 2, 0)
   b
 }
 
@@ -1791,6 +2164,460 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E46: Phase 7-memory-1 の load 14 命令。offset/非アライン/little-endian/
+    // sub-width の s/u/float ビットを 1 個の i64 チェックサムで比較する。
+    {
+      id: "E46",
+      fixture: "E46",
+      title: "strict basic load 14 (width/sign/LE/offset/unaligned/float bits)",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e46_load_body(), 1, None, [
+        (0, e2e_e46_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xf54a0c59e1bf25a4",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E46: Phase 7-memory-1 の store 9 命令。sub-width truncate、幅外バイトの
+    // 非上書き（0x5A センチネル）、offset/非アライン store、読み戻しの LE。
+    {
+      id: "E46-store",
+      fixture: "E46",
+      title: "strict basic store 9 (truncate/LE/offset/unaligned/no overwrite)",
+      bytes: e2e_module_mem([], [0x7E], [0], e2e_e46_store_body(), 1, None, [
+        (0, e2e_e46_data()),
+      ]),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x4e50bf1ad8758743",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 1 page の最終有効位置（65532..65535）の i32.load は成功する。
+    {
+      id: "E47-last-valid",
+      fixture: "E47",
+      title: "i32.load at the last valid offset (65532) succeeds",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_load_body(0x28, 65532, 2, 0),
+        1,
+        None,
+        [(65532, [0x44, 0x33, 0x22, 0x11])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x11223344",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 1B 超過（65533）の i32.load は OOB trap。
+    {
+      id: "E47-oob-one-byte",
+      fixture: "E47",
+      title: "i32.load one byte past the end traps (out_of_bounds)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_load_body(0x28, 65533, 2, 0),
+        1,
+        None,
+        [(65532, [0x44, 0x33, 0x22, 0x11])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 8 バイト幅の最終有効位置（65528..65535）は成功する。
+    {
+      id: "E47-last-valid-i64",
+      fixture: "E47",
+      title: "i64.load at 65528 (last valid 8-byte window) succeeds",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e47_load_body(0x29, 65528, 3, 0),
+        1,
+        None,
+        [(65528, [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x1122334455667788",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 8 バイト幅で 1B 超過（65529+8 > 65536）は OOB trap。
+    {
+      id: "E47-oob-width8",
+      fixture: "E47",
+      title: "i64.load crossing the end traps (65529 + 8 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e47_load_body(0x29, 65529, 3, 0),
+        1,
+        None,
+        [(65528, [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 2 バイト幅で 1B 超過（65535+2 > 65536）は OOB trap。
+    {
+      id: "E47-oob-width2",
+      fixture: "E47",
+      title: "i32.load16_u crossing the end traps (65535 + 2 > 65536)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_load_body(0x2F, 65535, 1, 0),
+        1,
+        None,
+        [(65534, [0xAA, 0xBB])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 巨大 offset（65536）。ea = 0 + 65536 で OOB trap。
+    {
+      id: "E47-oob-offset",
+      fixture: "E47",
+      title: "i32.load with offset=65536 traps (out_of_bounds)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_load_body(0x28, 0, 2, 65536),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: offset=0x80000000（u32 の上位ビット）。`mem_addr` の u64 計算で
+    // 0x7FFFFFF0 を超えるため、境界検査より前の実効アドレス計算で trap する。
+    {
+      id: "E47-oob-huge-offset",
+      fixture: "E47",
+      title: "i32.load with offset=0x80000000 traps at effective address",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0x00, // i32.const 0
+           0x28, 0x02, 0x80, 0x80, 0x80, 0x80, 0x08, // i32.load offset=0x80000000
+        ],
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 0 ページメモリへのアクセスは OOB trap（Node/Legacy と同じ語彙）。
+    {
+      id: "E47-oob-zero-page",
+      fixture: "E47",
+      title: "load on a zero-page memory traps (out_of_bounds)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_load_body(0x28, 0, 2, 0),
+        0,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 部分 store 失敗時のメモリ不変。成功した store8(65534, 0x11) は残り、
+    // OOB の i32.store(65533) は 1 バイトも書かない（Node の trap 後メモリで検査）。
+    {
+      id: "E47-partial-store-unchanged",
+      fixture: "E47",
+      title: "failed partial store does not write memory",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_partial_store_body(),
+        1,
+        None,
+        [(65532, [0xAA, 0xBB, 0xCC, 0xDD])],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 同一アドレスへの複数 store の順序（store 1 → store 2 → load = 2）。
+    {
+      id: "E47-store-order",
+      fixture: "E47",
+      title: "two stores to the same address keep program order (2)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_store_order_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000002",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: load と store の順序（store7 → load7 → store9 → load9 のチェックサム）。
+    {
+      id: "E47-load-store-order",
+      fixture: "E47",
+      title: "load/store interleaving keeps program order (checksum)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7E],
+        [0],
+        e2e_e47_load_store_order_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000000f42430",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 評価順 addr → val。addr の 1/0 が val の OOB load より先に trap。
+    {
+      id: "E47-order-addr-before-val",
+      fixture: "E47",
+      title: "store evaluates address before value (divide_by_zero first)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_order_addr_before_val_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: store の境界検査はオペランド評価の後。val の 1/0 が先に trap。
+    {
+      id: "E47-order-value-before-bounds",
+      fixture: "E47",
+      title: "store operand trap precedes the bounds check (divide_by_zero)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_order_value_trap_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:divide_by_zero",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 未使用 load の trap 保持（drop しても削除されない）。
+    {
+      id: "E47-oob-load-unused",
+      fixture: "E47",
+      title: "unused OOB load still traps (not DCE'd)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_oob_load_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: 未使用 store の trap 保持（結果を持たない store も削除されない）。
+    {
+      id: "E47-oob-store-unused",
+      fixture: "E47",
+      title: "OOB store without a following load still traps",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        e2e_e47_oob_store_unused_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: if の両枝の store（cond=1 は 11、cond=0 は 22）と join 後の load。
+    {
+      id: "E47-mem-in-if",
+      fixture: "E47",
+      title: "store in the taken if branch is visible after the join (11)",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        e2e_e47_mem_in_if_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001"],
+      expected_status: "ok",
+      expected_value: "i32:0x0000000b",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    {
+      id: "E47-mem-in-if-else",
+      fixture: "E47",
+      title: "store in the else branch is visible after the join (22)",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        e2e_e47_mem_in_if_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i32:0x00000016",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E47: loop 本体の store を 3 反復（i=0,1,2）し、脱出後の load は 2。
+    {
+      id: "E47-mem-in-loop",
+      fixture: "E47",
+      title: "store in a loop body runs in source order per iteration (2)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [1, 1, 0x7F],
+        e2e_e47_mem_in_loop_body(),
+        1,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000002",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
