@@ -1,0 +1,166 @@
+///|
+/// Node engine オラクル（fixtures.md §7.1, §7.3 案2の局所実装）。
+///
+/// JSON 契約（契約テスト対象）:
+///   { status: "ok"|"trap"|"harness_error", value: String, host_calls: Int }
+///   value: `i32:0x%08x` / `i64:0x%016x` / `void` / `trap:<kind>`
+/// `trap:<kind>` は tools/roundtrip の `classify_mbt_runtime` と同じ分類名。
+///
+/// `tools/diff_oracle` への共有化は Phase 2 以降（design §15-7）。Phase 1 は
+/// このツール内に局所実装し、`--self-check` で比較器の有効性を検査する。
+
+///|
+#derive(Eq)
+struct OracleResult {
+  status : String
+  value : String
+  host_calls : Int32
+}
+
+///|
+fn oracle_parse_json_obj(j : Json) -> Result[OracleResult, String] {
+  match j {
+    Object(obj) => {
+      let status = match obj.get("status") {
+        Some(String(s)) => s
+        _ => return Err("missing status in oracle JSON")
+      }
+      let value = match obj.get("value") {
+        Some(String(s)) => s
+        _ => return Err("missing value in oracle JSON")
+      }
+      let host_calls = match obj.get("host_calls") {
+        Some(Number(n, ..)) => n.to_int()
+        _ => 0
+      }
+      Ok({ status, value, host_calls, })
+    }
+    _ => Err("oracle JSON must be an object")
+  }
+}
+
+///|
+/// 元 Wasm を Node の WebAssembly API で実行し、期待値を独立に取得する。
+/// export は常に "f"、呼び出しは 1 回（fixtures E の実行契約）。
+fn oracle_run_engine(
+  wasm_path : String,
+  arg_specs : Array[String],
+  work_dir : String,
+) -> Result[OracleResult, String] {
+  let js_path = @common.path_join(work_dir, "engine_oracle.mjs")
+  let args_json = Json::array(arg_specs.map(fn(s) { Json::string(s) })).stringify()
+  let script = "import { readFileSync } from 'node:fs';\n" +
+    "const bytes = readFileSync(" +
+    Json::string(wasm_path).stringify() +
+    ");\n" +
+    "const argSpecs = " +
+    args_json +
+    ";\n" +
+    "let hostCalls = 0;\n" +
+    "const imports = {};\n" +
+    "function parseArg(spec) {\n" +
+    "  if (spec.startsWith('i32:')) return (Number(BigInt(spec.slice(4))) | 0);\n" +
+    "  if (spec.startsWith('i64:')) return BigInt.asIntN(64, BigInt(spec.slice(4)));\n" +
+    "  throw new Error('unsupported arg spec: ' + spec);\n" +
+    "}\n" +
+    "function fmtVal(v) {\n" +
+    "  if (typeof v === 'bigint') return 'i64:0x' + BigInt.asUintN(64, v).toString(16).padStart(16, '0');\n" +
+    "  if (typeof v === 'number') return 'i32:0x' + (v >>> 0).toString(16).padStart(8, '0');\n" +
+    "  return 'void';\n" +
+    "}\n" +
+    "function classifyTrap(e) {\n" +
+    "  const msg = String(e && e.message ? e.message : e);\n" +
+    "  if (/divide by zero|division by zero/i.test(msg)) return 'trap:divide_by_zero';\n" +
+    "  if (/integer overflow|remainder by zero|unrepresentable/i.test(msg)) return 'trap:integer_overflow';\n" +
+    "  if (/out of bounds/i.test(msg)) return 'trap:out_of_bounds';\n" +
+    "  if (/unreachable/i.test(msg)) return 'trap:unreachable';\n" +
+    "  if (/indirect call|signature mismatch|type mismatch/i.test(msg)) return 'trap:indirect_call_type_mismatch';\n" +
+    "  return 'trap:other:' + msg;\n" +
+    "}\n" +
+    "try {\n" +
+    "  const mod = new WebAssembly.Module(bytes);\n" +
+    "  const inst = new WebAssembly.Instance(mod, imports);\n" +
+    "  const fn = inst.exports['f'];\n" +
+    "  if (typeof fn !== 'function') {\n" +
+    "    console.log(JSON.stringify({ status: 'harness_error', value: 'export_not_found', host_calls: hostCalls }));\n" +
+    "    process.exit(0);\n" +
+    "  }\n" +
+    "  const args = argSpecs.map(parseArg);\n" +
+    "  const value = fmtVal(fn(...args));\n" +
+    "  console.log(JSON.stringify({ status: 'ok', value: value, host_calls: hostCalls }));\n" +
+    "} catch (e) {\n" +
+    "  if (e instanceof WebAssembly.RuntimeError) {\n" +
+    "    console.log(JSON.stringify({ status: 'trap', value: classifyTrap(e), host_calls: hostCalls }));\n" +
+    "  } else {\n" +
+    "    console.log(JSON.stringify({ status: 'harness_error', value: String(e), host_calls: hostCalls }));\n" +
+    "  }\n" +
+    "}\n"
+  if @sys.write_text(js_path, script) != 0 {
+    return Err("failed to write node engine oracle script")
+  }
+  let res = @sys.run_cmd(["node", js_path], work_dir)
+  if res.code != 0 {
+    return Err("node engine oracle exited rc=\{res.code}: \{res.stderr}")
+  }
+  let j = @json.parse(@common.trim_ascii(res.stdout)) catch {
+    e => return Err("engine oracle JSON parse error: \{e}")
+  }
+  oracle_parse_json_obj(j)
+}
+
+///|
+/// 生成パッケージ runner の実行結果を oracle と同じ語彙へ正規化する。
+/// 分類名は tools/roundtrip の `classify_mbt_runtime` と同一（fixtures §7.1.4）。
+fn oracle_classify_runner(
+  code : Int32,
+  stdout : String,
+  stderr : String,
+) -> OracleResult {
+  let mut host_calls = 0
+  let lines = @common.split_lines(stdout)
+  let mut ok_val : String? = None
+  for line in lines {
+    let t = @common.trim_ascii(line)
+    if t == "HOST:ping" {
+      host_calls += 1
+    } else if t.has_prefix("OK:") {
+      ok_val = Some(t.unsafe_substring(start=3, end=t.length()))
+    }
+  }
+  if code == 0 {
+    match ok_val {
+      Some(v) => return { status: "ok", value: v, host_calls, }
+      None =>
+        return {
+          status: "harness_error",
+          value: "missing_ok_line:\{@common.trim_ascii(stdout)}",
+          host_calls,
+        }
+    }
+  }
+  let combined = stdout + "\n" + stderr
+  if combined.contains("wasm trap: i32.div_s") ||
+    combined.contains("wasm trap: i32.div_u") ||
+    combined.contains("wasm trap: i32.rem_s") ||
+    combined.contains("wasm trap: i32.rem_u") {
+    return { status: "trap", value: "trap:divide_by_zero", host_calls, }
+  }
+  if combined.contains("wasm trap: out of bounds memory access") {
+    return { status: "trap", value: "trap:out_of_bounds", host_calls, }
+  }
+  if combined.contains("wasm trap: unreachable") {
+    return { status: "trap", value: "trap:unreachable", host_calls, }
+  }
+  if combined.contains("wasm trap: indirect call type mismatch") {
+    return {
+      status: "trap",
+      value: "trap:indirect_call_type_mismatch",
+      host_calls,
+    }
+  }
+  {
+    status: "harness_error",
+    value: "unclassified_exit_rc_\{code}",
+    host_calls,
+  }
+}
