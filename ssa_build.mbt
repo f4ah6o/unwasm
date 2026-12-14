@@ -32,6 +32,10 @@ priv struct SsaBuildStats {
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
+  /// SSA で lower した v128 の宣言 local ゼロ初期化の総数（S2）。
+  /// chunk が `@simd.i32x4_const(0, 0, 0, 0)` を出すかを、
+  /// 生成コードの走査ではなく IR の `local_inits` から決める。
+  mut v128_local_inits : Int32
   dump : StringBuilder
 }
 
@@ -44,6 +48,7 @@ fn SsaBuildStats::new() -> SsaBuildStats {
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
+    v128_local_inits: 0,
     dump: StringBuilder(),
   }
 }
@@ -604,20 +609,6 @@ fn ssa_legacy_import_v128_error(fidx : Int32, what : String) -> TranspileError {
     "SIMD requires --ssa=on: imported function #\{fidx} uses v128 in \{what}; " +
     "re-run with --ssa=on",
   )
-}
-
-///|
-/// 定義関数 `def_idx` が v128 を型（引数・戻り値・宣言 local）に使うか。
-/// chunk パッケージの `@simd` import 判定に使う（v128 の local ゼロ初期化は
-/// `@simd.i32x4_const` を必要とする）。
-fn ssa_def_func_decl_uses_v128(
-  m : WasmModule,
-  plan : ModulePlan,
-  def_idx : Int32,
-) -> Bool {
-  let fidx = plan.num_imported_funcs + def_idx
-  let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
-  ssa_func_decl_uses_v128(ft, m.codes[def_idx])
 }
 
 ///|
@@ -1263,6 +1254,16 @@ fn emit_ssa_function(
   }
   let f = build_ssa_func(m, ft, fb, simplify, stats)
   stats.functions += 1
+  // v128 の宣言 local は lower が `@simd.i32x4_const(0, 0, 0, 0)` のゼロ初期化を
+  // 出す（local_inits に載る）。chunk の `@simd` import 判定用に数える。
+  // 引数・戻り値だけの v128 は型名 `V128`（builtin）で @simd を必要としない。
+  for entry in f.local_inits {
+    let (idx, _) = entry
+    match f.local_type(idx) {
+      Some(@ssa.V128) => stats.v128_local_inits += 1
+      _ => ()
+    }
+  }
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")

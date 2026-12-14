@@ -2765,8 +2765,10 @@ test "ssa: A41 legacy SIMD gate only scans DCE-reachable functions" {
 // - Legacy は v128 型を Int に写像するため、到達関数の v128 型で明示エラー。
 // - v128 global は SSA IR が global を扱えない（Phase 7）ため両モードで
 //   明示エラー（A44。get/set の生成はしない）。
-// - chunk の `@simd` import は SIMD 命令の有無に加えて v128 型（signature/
-//   local）でも付与する（v128 local のゼロ初期化が `@simd` を必要とする）。
+// - chunk の `@simd` import は「実際に `@simd` 式を出すか」で決める。SIMD 演算
+//   が 1 つも無く v128 が param/return だけの chunk は import しない（未使用
+//   import が生成パッケージの `moon check --deny-warn` を壊すため。P1 修正）。
+//   v128 local のゼロ初期化（`@simd.i32x4_const`）を出す chunk は import する。
 // ---------------------------------------------------------------------------
 
 ///|
@@ -2938,8 +2940,9 @@ test "ssa: A44 v128 globals are rejected explicitly in every mode" {
 
 ///|
 /// A42: v128 を引数・戻り値に使う関数が strict SSA で生成できる。
-/// identity は追加の SIMD 命令を持たないが、chunk pkg は v128 型の使用により
-/// `@simd` import と experimental 許可を持つ（v128 local のゼロ初期化に必要）。
+/// identity は SIMD 命令も v128 local のゼロ初期化も出さないため、chunk pkg に
+/// 未使用の `@simd` import を付けない（型名 `V128` は builtin。未使用 import は
+/// 生成パッケージの `moon check --deny-warn` を壊すため）。
 test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
   let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
   let out = ssa_test_ssa(bytes, true)
@@ -2961,11 +2964,15 @@ test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
     "  return p_0\n" +
     "}\n",
   )
+  // SIMD 式を出さない chunk は従来の pkg とバイト単位で同一（@simd なし）。
+  // 未使用 import は生成パッケージの `moon check --deny-warn` を壊すため、
+  // v128 が param/return だけの chunk には付けない（P1 修正）。
   assert_eq(
     ssa_test_find(out.files, "chunk_000/moon.pkg"),
-    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
-    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
-    "warnings = \"-1-2-10-14-15-37\"\n",
+    "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+  )
+  assert_true(
+    !ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("@simd."),
   )
   // SsaOff も同じ SSA 経路（生成コードは同一）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
@@ -3423,4 +3430,47 @@ test "ssa: A47 legacy v128 gate only scans DCE-reachable functions" {
   assert_true(msg.contains("SIMD requires --ssa=on:"))
   assert_true(msg.contains("function #1"))
   assert_true(msg.contains("parameter #0"))
+}
+
+///|
+/// A48: 非 SIMD 生成物のバイト一致（S2 で従来経路が変わっていないことの固定）。
+/// base（S1）の出力と同じ literal を chunk pkg / funcs.mbt / dump の 3 点で検証し、
+/// SsaOn と SsaOff の全ファイルが一致することも確認する。
+test "ssa: A48 non-SIMD output is byte-identical to the S1 golden" {
+  let bytes = ssa_test_add_mul_wasm()
+  let on = ssa_test_ssa(bytes, true)
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(
+    ssa_test_find(on.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+  )
+  assert_eq(
+    ssa_test_find(on.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = p_0 + p_1\n" +
+    "  let v_3 = 5\n" +
+    "  let v_4 = v_2 * v_3\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  assert_eq(
+    on.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32, i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  v3 = const 5 : i32\n" +
+    "  v4 = i32.mul v2, v3 : i32\n" +
+    "  yield v4\n\n",
+  )
+  // 非 SIMD は SsaOn / SsaOff で生成物・dump・統計が完全一致する。
+  assert_true(ssa_test_files_equal(on.files, off.files))
+  assert_eq(off.ssa_dump, on.ssa_dump)
+  assert_eq(off.stats.ssa_op_counts, on.stats.ssa_op_counts)
 }

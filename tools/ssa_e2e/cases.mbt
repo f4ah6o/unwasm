@@ -29,6 +29,10 @@
 ///   `i32x4.extract_lane 3` を i32 戻りの関数内で実行し、LE バイト順・lane 選択・
 ///   0xFD+LEB128 subopcode の decode を native 実行と engine オラクルで固定する。
 ///   v128 は関数境界に出さない（S1 の制約。docs/simd/constraints.md §5）。
+/// - E42/E43: SIMD S2。E42 は v128 引数/戻り/local/xor を runner 呼び出しで
+///   実測（engine は v128 を JS 境界で渡せないため、同演算の i32 戻り関数を
+///   オラクルにする）。E43 は整数 lane 23 命令 + replace の隣接 lane 不変 +
+///   splat の切り詰めを i64 チェックサムで 1 関数にまとめて実行する。
 
 ///|
 enum CaseMode {
@@ -113,6 +117,9 @@ fn e2e_e43_acc(b : Array[Int32], value_is_i64 : Bool) -> Unit {
 ///          replace 0 = 0x1122334455667788 / splat lane1 = 0x1122334455667788 /
 ///          bitmask V = 1 / all_true V = 1
 ///   v128.any_true V = 1 / any_true Z = 0 / all_true Z = 0 / bitmask Z = 0
+///   replace の隣接 lane 不変（R8 lane15 / R16 lane1 / R32 lane0,2,3 /
+///   R64 lane1 を置換前後で引き算して 0）と、splat の下位ビット切り詰め
+///   （i8x16.splat(0x1AB)=0xAB、i16x8.splat(0x11234)=0x1234）も直接検査する。
 fn e2e_e43_body() -> Array[Int32] {
   let b : Array[Int32] = []
   b.push(0x42) // i64.const 0
@@ -136,10 +143,26 @@ fn e2e_e43_body() -> Array[Int32] {
   b.append([0xFD, 0x17, 0x00]) // replace_lane 0
   b.append([0xFD, 0x16, 0x00]) // extract_lane_u 0
   e2e_e43_acc(b, false)
+  // replace lane0 の隣接 lane（15）不変: R8 lane15 - V lane15 = 0
+  e2e_e43_const(b, e2e_e43_v())
+  b.push(0x41)
+  b.append(e2e_sleb64(0x41L))
+  b.append([0xFD, 0x17, 0x00]) // replace_lane 0
+  b.append([0xFD, 0x16, 0x0F]) // R8 lane15
+  e2e_e43_const(b, e2e_e43_v())
+  b.append([0xFD, 0x16, 0x0F]) // V lane15
+  b.append([0x6B]) // i32.sub
+  e2e_e43_acc(b, false)
   b.push(0x41) // i32.const 0x41
   b.append(e2e_sleb64(0x41L))
   b.append([0xFD, 0x0F]) // i8x16.splat
   b.append([0xFD, 0x16, 0x0F]) // extract_lane_u 15
+  e2e_e43_acc(b, false)
+  // splat の切り詰め: i32 0x1AB → i8 lane は下位 8bit 0xAB
+  b.push(0x41) // i32.const 0x1AB
+  b.append(e2e_sleb64(0x1ABL))
+  b.append([0xFD, 0x0F]) // i8x16.splat
+  b.append([0xFD, 0x16, 0x00]) // extract_lane_u 0
   e2e_e43_acc(b, false)
   e2e_e43_const(b, e2e_e43_v())
   b.append([0xFD, 0x64]) // i8x16.bitmask
@@ -163,8 +186,24 @@ fn e2e_e43_body() -> Array[Int32] {
   b.append([0xFD, 0x1A, 0x00]) // replace_lane 0
   b.append([0xFD, 0x19, 0x00]) // extract_lane_u 0
   e2e_e43_acc(b, false)
+  // replace lane0 の隣接 lane（1）不変: R16 lane1 - V lane1 = 0
+  e2e_e43_const(b, e2e_e43_v())
+  b.push(0x41)
+  b.append(e2e_sleb64(0x1234L))
+  b.append([0xFD, 0x1A, 0x00]) // replace_lane 0
+  b.append([0xFD, 0x19, 0x01]) // R16 lane1
+  e2e_e43_const(b, e2e_e43_v())
+  b.append([0xFD, 0x19, 0x01]) // V lane1
+  b.append([0x6B]) // i32.sub
+  e2e_e43_acc(b, false)
   b.push(0x41) // i32.const 0x1234
   b.append(e2e_sleb64(0x1234L))
+  b.append([0xFD, 0x10]) // i16x8.splat
+  b.append([0xFD, 0x19, 0x07]) // extract_lane_u 7
+  e2e_e43_acc(b, false)
+  // splat の切り詰め: i32 0x11234 → i16 lane は下位 16bit 0x1234
+  b.push(0x41) // i32.const 0x11234
+  b.append(e2e_sleb64(0x11234L))
   b.append([0xFD, 0x10]) // i16x8.splat
   b.append([0xFD, 0x19, 0x07]) // extract_lane_u 7
   e2e_e43_acc(b, false)
@@ -187,6 +226,18 @@ fn e2e_e43_body() -> Array[Int32] {
   b.append([0xFD, 0x1C, 0x01]) // replace_lane 1
   b.append([0xFD, 0x1B, 0x01]) // extract_lane 1
   e2e_e43_acc(b, false)
+  // replace lane1 の隣接 lane（0/2/3）不変: R32 laneN - V laneN = 0
+  for lane in [0, 2, 3] {
+    e2e_e43_const(b, e2e_e43_v())
+    b.push(0x41)
+    b.append(e2e_sleb64(0x41L))
+    b.append([0xFD, 0x1C, 0x01]) // replace_lane 1
+    b.append([0xFD, 0x1B, lane]) // R32 lane
+    e2e_e43_const(b, e2e_e43_v())
+    b.append([0xFD, 0x1B, lane]) // V lane
+    b.append([0x6B]) // i32.sub
+    e2e_e43_acc(b, false)
+  }
   b.push(0x41) // i32.const 0x41
   b.append(e2e_sleb64(0x41L))
   b.append([0xFD, 0x11]) // i32x4.splat
@@ -213,6 +264,16 @@ fn e2e_e43_body() -> Array[Int32] {
   b.append(e2e_sleb64(0x1122334455667788L))
   b.append([0xFD, 0x1E, 0x00]) // replace_lane 0
   b.append([0xFD, 0x1D, 0x00]) // extract_lane 0
+  e2e_e43_acc(b, true)
+  // replace lane0 の隣接 lane（1）不変: R64 lane1 - V64 lane1 = 0
+  e2e_e43_const(b, e2e_e43_v())
+  b.push(0x42)
+  b.append(e2e_sleb64(0x1122334455667788L))
+  b.append([0xFD, 0x1E, 0x00]) // replace_lane 0
+  b.append([0xFD, 0x1D, 0x01]) // R64 lane1
+  e2e_e43_const(b, e2e_e43_v())
+  b.append([0xFD, 0x1D, 0x01]) // V64 lane1
+  b.append([0x7D]) // i64.sub
   e2e_e43_acc(b, true)
   b.push(0x42) // i64.const 0x1122334455667788
   b.append(e2e_sleb64(0x1122334455667788L))
@@ -1174,7 +1235,7 @@ fn e2e_cases() -> Array[E2eCase] {
       mode: Strict,
       arg_specs: [],
       expected_status: "ok",
-      expected_value: "i64:0x090076e9672bf858",
+      expected_value: "i64:0x090076e96735a075",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

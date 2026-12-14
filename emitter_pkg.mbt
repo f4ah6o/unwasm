@@ -1502,8 +1502,12 @@ pub fn transpile_with_ssa(
   let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
-  // chunk ごとに、実際に lower した SIMD 演算があるかを統計の差分で判定する。
+  // chunk ごとに、実際に lower した SIMD 演算と v128 local のゼロ初期化
+  // （`@simd.i32x4_const`）があるかを統計の差分で判定する。v128 を引数・
+  // 戻り値に使うだけの chunk は `V128`（builtin 型）だけで済むため @simd を
+  // import しない（未使用 import で生成パッケージの deny-warn を壊さない）。
   let mut simd_ops_before = 0
+  let mut v128_local_inits_before = ssa_stats.v128_local_inits
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
     let start_i = c * plan.chunk_size
@@ -1513,20 +1517,14 @@ pub fn transpile_with_ssa(
       num_live
     }
     let sb = StringBuilder(capacity=4096)
-    // S2: v128 を型（引数・戻り値・宣言 local）に使う関数を含む chunk は、
-    // SIMD 命令が無くても `@simd` を必要とし得る（v128 local のゼロ初期化）。
-    // 非 SIMD の chunk は従来とバイト単位で同一の pkg を生成する。
-    let mut chunk_type_uses_v128 = false
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
-      if ssa_def_func_decl_uses_v128(m, plan, def_i) {
-        chunk_type_uses_v128 = true
-      }
       sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
     }
     let simd_ops_after = ssa_simd_op_total(ssa_stats)
-    let chunk_has_simd = chunk_type_uses_v128 ||
-      simd_ops_after > simd_ops_before
+    let chunk_has_simd = simd_ops_after > simd_ops_before ||
+      ssa_stats.v128_local_inits > v128_local_inits_before
+    v128_local_inits_before = ssa_stats.v128_local_inits
     simd_ops_before = simd_ops_after
     files.push({
       path: "\{cname}/moon.pkg",
