@@ -395,6 +395,8 @@ pub(all) enum Instr {
   V128Bitmask(LaneShape)
   V128AllTrue(LaneShape)
   V128AnyTrue
+  V128Load(MemArg)
+  V128Store(MemArg)
 }
 
 #derive(Eq, @debug.Debug)
