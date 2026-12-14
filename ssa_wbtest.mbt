@@ -2551,3 +2551,261 @@ test "ssa: invalid simplify configuration is an explicit error" {
     e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
+
+// SIMD S1（docs/simd/inventory.tsv、plan §0）
+//
+// 最小縦断の 3 命令（v128.const / v128.xor / i32x4.extract_lane）を IR・dump・
+// 生成コード・統計・chunk パッケージの決定性まで固定する。実行意味論は
+// tools/ssa_e2e の E41 が native 実行 + Node engine オラクルで比較する。
+// Legacy（--ssa なし）は SIMD を意味論どおり lower できないため、到達関数に
+// SIMD 命令があれば明示 TranspileError にする（黙った誤生成の禁止）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A41 用の最小 SIMD 関数: f() = i32x4.extract_lane 3 (A xor B)。
+/// A = [0x11111111, 0x22222222, 0x33333333, 0x44444444]、
+/// B = [0x01010101; 4]（いずれも 16B を LE で並べる）。
+/// xor の lane 3 = 0x45454545（LE の lane 順を逆にすると 0x10101010 になる）。
+fn ssa_test_simd_wasm() -> Bytes {
+  ssa_test_wasm([], [0x7F], [0], [
+    0xFD, 0x0C, // v128.const（0xFD + LEB128 subopcode）
+     0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33, 0x44,
+    0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const
+     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
+     0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
+  ])
+}
+
+///|
+/// A41: `v128.const` ×2 → `v128.xor` → `i32x4.extract_lane 3`。
+/// strict SSA で構築でき、dump・生成コード・統計・chunk pkg（@simd import と
+/// experimental options）が決まることを固定する。lane 3 は 0x45454545。
+test "ssa: A41 SIMD const/xor/extract_lane IR and generated golden" {
+  let bytes = ssa_test_simd_wasm()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(out.stats.ssa_op_counts, [
+    ("v128.xor", 1),
+    ("v128.const", 2),
+    ("i32x4.extract_lane", 1),
+  ])
+  // dump: 16B は w1（上位 64bit）→ w0（下位 64bit）の 32 桁 hex。
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = v128.const 0x44444444333333332222222211111111 : v128\n" +
+    "  v1 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "  v2 = v128.xor v0, v1 : v128\n" +
+    "  v3 = i32x4.extract_lane 3 v2 : i32\n" +
+    "  yield v3\n\n",
+  )
+  // 生成コード: @simd 呼び出しを構造ノードから描画する（文字列演算の抜け道なし）。
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n" +
+    "  let v_1 = @simd.i32x4_const(0x01010101, 0x01010101, 0x01010101, 0x01010101)\n" +
+    "  let v_2 = @simd.v128_xor(v_0, v_1)\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 3).reinterpret_as_int()\n" +
+    "  return v_3\n" +
+    "}\n",
+  )
+  // 生成 chunk pkg: SIMD を使う chunk だけ @simd import と experimental 許可を持つ。
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+  // 非 SIMD の chunk pkg は従来とバイト単位で同一（既存生成物の golden 不変）。
+  let plain = ssa_test_ssa(ssa_test_add_mul_wasm(), true)
+  assert_eq(
+    ssa_test_find(plain.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n",
+  )
+  // SsaOff も同じ SSA 経路（最適化パスの有無だけが違う）。
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(off.stats.ssa_functions, 1)
+  assert_eq(off.stats.ssa_fallback_functions, 0)
+}
+
+///|
+/// A41: Legacy（`transpile` = 既定）は SIMD を含む到達関数を明示エラーにする。
+/// 誤生成・ゼロ値置換をせず、`--ssa=on` を要求する文言を返す。
+test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
+  let bytes = ssa_test_simd_wasm()
+  let msg = try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("SIMD requires --ssa=on:"))
+  assert_true(msg.contains("function #0"))
+  assert_true(msg.contains("v128.const"))
+  // `--ssa=legacy` を明示しても同じ（strict の有無に依存しない）。
+  let msg_explicit = try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: Legacy,
+      strict: false,
+      simplify: [],
+    })
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_explicit.contains("SIMD requires --ssa=on:"))
+}
+
+///|
+/// A41: SIMD 関数が他の理由（ここでは Phase 4 時点で未対応の `i32.load`）で
+/// 不適格な場合、
+/// 非 strict でも Legacy へフォールバックせず TranspileError にする（plan §0-2）。
+test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [
+    0xFD, 0x0C, // v128.const A
+     0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33, 0x44,
+    0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
+     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
+     0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（Phase 4 はメモリ未対応）
+     0x1A, // drop
+     0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
+  ])
+  let msg = try {
+    let _ = ssa_test_ssa(bytes, false)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("SIMD"))
+  assert_true(msg.contains("not eligible"))
+  assert_true(msg.contains("i32.load@4"))
+}
+
+///|
+/// A41 用の 2 関数モジュール。func0（export "f"）は `i32.const 1`、func1 は
+/// SIMD 3 命令。func1 は未 export・未被参照なので DCE で落ちる。
+fn ssa_test_two_funcs_dead_simd_wasm() -> Bytes {
+  let body1 : Array[Int32] = [
+    0x00, // local decl 0
+     0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
+     0xFD, 0x1B, 0x00, // i32x4.extract_lane 0
+     0x0B, // end
+  ]
+  let code_payload : Array[Int32] = [2, 4, 0x00, 0x41, 0x01, 0x0B]
+  code_payload.append(ssa_test_uleb(body1.length()))
+  code_payload.append(body1)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (3, [2, 0, 0]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A41: Legacy の SIMD 明示エラーは DCE 後の到達関数だけを対象にする。
+/// 未到達の SIMD 関数は DCE で落ちれば Legacy 成功、DCE 無効なら関数 #1 を
+/// 指してエラーになる。
+test "ssa: A41 legacy SIMD gate only scans DCE-reachable functions" {
+  let bytes = ssa_test_two_funcs_dead_simd_wasm()
+  // DCE 既定: func1 は未到達なので落ち、Legacy は成功する。
+  let out = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(out.stats.num_defined_funcs, 1)
+  assert_eq(out.stats.num_dropped_funcs, 1)
+  assert_eq(out.stats.ssa_functions, 0)
+  // DCE 無効: func1 が到達関数になるため Legacy は明示エラーにする。
+  let msg = try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg_no_dce())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("SIMD requires --ssa=on:"))
+  assert_true(msg.contains("function #1"))
+}
+
+///|
+/// A41 用: v128 グローバル（初期化式が `v128.const`）と、それを参照しない
+/// 単純な export 関数を持つモジュール。S1 は v128 グローバルを lower できない。
+fn ssa_test_v128_global_wasm() -> Bytes {
+  let global_sec : Array[Int32] = [
+    1, // globals: 1
+     0x7B, // v128
+     0x00, // immutable
+     0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x0B, // end
+  ]
+  let code_payload : Array[Int32] = [1, 4, 0x00, 0x41, 0x01, 0x0B]
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (3, [1, 0]),
+    (6, global_sec),
+    (7, [1, 1, 0x66, 0, 0]),
+    (10, code_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A41: v128 グローバル（初期化式の SIMD 命令）は S1 では lower できない。
+/// Legacy のゼロ値写像・SSA の未対応 lower のどちらでも黙って 0 を生成せず、
+/// 明示 TranspileError にする（未完成を成功扱いしない）。
+test "ssa: A41 SIMD global initializer is rejected explicitly in every mode" {
+  let bytes = ssa_test_v128_global_wasm()
+  let msg_ssa = try {
+    let _ = ssa_test_ssa(bytes, false)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_ssa.contains("SIMD global initializers are not supported"))
+  assert_true(msg_ssa.contains("global #0"))
+  assert_true(msg_ssa.contains("v128.const"))
+  let msg_legacy = try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg_legacy.contains("SIMD global initializers are not supported"))
+}

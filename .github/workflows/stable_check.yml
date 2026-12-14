@@ -21,12 +21,17 @@ jobs:
       - name: Install MoonBit toolchain
         if: runner.os != 'Windows'
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          # S0 の制約: `V128` / `moonbitlang/core/simd` は実験的 API のため
+          # ツールチェーン版を固定する（docs/simd/constraints.md §2.4, §6）。
+          version: 0.1.20261207
 
       - name: Install MoonBit toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          MOONBIT_INSTALL_VERSION: latest
+          # 全 OS で同一の MoonBit 版に固定する（S0 の制約）。
+          MOONBIT_INSTALL_VERSION: 0.1.20261207
         run: |
           $ErrorActionPreference = "Stop"
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -145,6 +150,9 @@ jobs:
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          # 全ジョブで同一の MoonBit 版に固定する（S0 の制約）。
+          version: 0.1.20261207
 
       - name: moon update
         run: moon update

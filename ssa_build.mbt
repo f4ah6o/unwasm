@@ -8,6 +8,11 @@
 /// 区切りとして現れ、SSI では `else_`/`end_*` に対応する。
 /// 可変 local は Phase 2a から SSA 対象（状態写像は internal/ssa の Builder が持つ）。
 ///
+/// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
+/// `i32x4.extract_lane`）をホワイトリストへ追加する。SIMD 命令を含む関数は
+/// 不適格時も Legacy へフォールバックせず TranspileError にし、Legacy 経路では
+/// モジュール入口で明示エラーにする（黙った誤生成を防ぐ）。
+///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
 /// lower 失敗はフォールバックせず TranspileError として表面化する。
@@ -173,6 +178,18 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
 }
 
 ///|
+/// SSA で生成した SIMD 演算の総数。chunk パッケージに `@simd` import が
+/// 必要かを、実際に lower した命令（統計）から判定する。
+fn ssa_simd_op_total(stats : SsaBuildStats) -> Int32 {
+  let names = ["v128.const", "v128.xor", "i32x4.extract_lane"]
+  let mut total = 0
+  for name in names {
+    total += stats.op_counts.get(name).unwrap_or(0)
+  }
+  total
+}
+
+///|
 fn ssa_type(vt : ValType) -> @ssa.SType {
   match vt {
     I32 => @ssa.SType::I32
@@ -284,6 +301,8 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I64LeU => Some(Cmp(@ssa.I64LeU))
     I64GeS => Some(Cmp(@ssa.I64GeS))
     I64GeU => Some(Cmp(@ssa.I64GeU))
+    // SIMD S1（0xFD）: v128 のビット XOR。
+    V128Xor => Some(Bin(@ssa.V128Xor))
     _ => None
   }
 }
@@ -302,12 +321,104 @@ fn ssa_instruction_supported(instr : Instr, num_locals : Int32) -> Bool {
     Nop | Unreachable | Return | Select(_) | Drop => true
     LocalGet(idx) | LocalSet(idx) | LocalTee(idx) => local_ok(idx)
     I32Const(_) | I64Const(_) => true
+    // SIMD S1（0xFD）。v128 型だけの関数は従来どおり型ゲートで不適格。
+    V128Const(_, _) | I32x4ExtractLane(_) => true
     _ =>
       match SsaLeaf::of(instr) {
         Some(_) => true
         None => false
       }
   }
+}
+
+///|
+/// S1 の SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
+fn ssa_simd_mnemonic(instr : Instr) -> String? {
+  match instr {
+    V128Const(_, _) => Some("v128.const")
+    V128Xor => Some("v128.xor")
+    I32x4ExtractLane(_) => Some("i32x4.extract_lane")
+    _ => None
+  }
+}
+
+///|
+/// 命令列に含まれる最初の SIMD 命令の mnemonic（ブロック本体も深さ優先で探索し、
+/// 到達不能コードも含める）。Legacy の明示エラーと、SSA でフォールバックを
+/// 禁止する関数の判定に使う。
+fn ssa_find_simd_mnemonic(instrs : Array[Instr]) -> String? {
+  for instr in instrs {
+    match ssa_simd_mnemonic(instr) {
+      Some(op) => return Some(op)
+      None =>
+        match instr {
+          Block(_, body) | Loop(_, body) =>
+            match ssa_find_simd_mnemonic(body) {
+              Some(op) => return Some(op)
+              None => ()
+            }
+          If(_, then_b, else_b) => {
+            match ssa_find_simd_mnemonic(then_b) {
+              Some(op) => return Some(op)
+              None => ()
+            }
+            match ssa_find_simd_mnemonic(else_b) {
+              Some(op) => return Some(op)
+              None => ()
+            }
+          }
+          _ => ()
+        }
+    }
+  }
+  None
+}
+
+///|
+/// 関数本体に SIMD 命令が含まれるか。
+fn ssa_func_uses_simd(fb : FuncBody) -> Bool {
+  ssa_find_simd_mnemonic(fb.body) is Some(_)
+}
+
+///|
+/// Legacy（`--ssa` なし）で SIMD 命令を含むモジュールを変換したときの明示エラー。
+/// CLI はこの prefix を見て非ゼロ終了する（Legacy の他のエラーは exit 0 互換）。
+fn ssa_legacy_simd_error(fidx : Int32, mnemonic : String) -> TranspileError {
+  TranspileError(
+    "SIMD requires --ssa=on: function #\{fidx} contains \{mnemonic}; " +
+    "re-run with --ssa=on",
+  )
+}
+
+///|
+/// モジュールの到達関数（DCE 後）に含まれる最初の SIMD 命令を
+/// `(wasm 関数 index, mnemonic)` として返す。Legacy 明示エラー用。
+fn ssa_module_first_simd(m : WasmModule, plan : ModulePlan) -> (Int32, String)? {
+  for def_i in plan.reachable_def_indices {
+    match ssa_find_simd_mnemonic(m.codes[def_i].body) {
+      Some(op) => return Some((plan.num_imported_funcs + def_i, op))
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+/// モジュールのグローバル初期化式に含まれる最初の SIMD 命令を
+/// `(global index, mnemonic)` として返す。S1 は v128 グローバルを lower できない
+/// （Legacy の v128→Int 写像では `v128.const` がゼロ値に落ちる）ため、どちらの
+/// 経路でも明示エラーにする。
+fn ssa_module_first_global_simd(
+  m : WasmModule,
+  plan : ModulePlan,
+) -> (Int32, String)? {
+  for i = 0; i < m.globals.length(); i = i + 1 {
+    match ssa_find_simd_mnemonic(m.globals[i].init) {
+      Some(op) => return Some((plan.num_imported_globals + i, op))
+      None => ()
+    }
+  }
+  None
 }
 
 ///|
@@ -771,6 +882,14 @@ fn ssa_build_instrs(
           b.const_i64(v)
           stats.record_op("i64.const")
         }
+        V128Const(w0, w1) => {
+          b.const_v128(w0, w1)
+          stats.record_op("v128.const")
+        }
+        I32x4ExtractLane(lane) => {
+          b.extract_lane(@ssa.I32x4, lane)
+          stats.record_op("i32x4.extract_lane")
+        }
         _ =>
           abort("internal error: unsupported instruction reached SSA builder")
       }
@@ -920,6 +1039,13 @@ fn emit_function(
           if ssa.strict {
             raise TranspileError(
               "strict SSA: function #\{fidx} is not eligible: \{reason}",
+            )
+          } else if ssa_func_uses_simd(fb) {
+            // SIMD 関数は Legacy の v128→スカラー写像では意味を保てないため、
+            // 非 strict でもフォールバックせず明示エラーにする（plan §0-2）。
+            raise TranspileError(
+              "SSA cannot fall back to legacy for SIMD function #\{fidx} " +
+              "(not eligible: \{reason})",
             )
           } else {
             stats.record_fallback(reason)

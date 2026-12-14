@@ -1,7 +1,9 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5 の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5 + SIMD S1 の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
-実行する（E25 は Phase 3 の追加ケース: 状態 join）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
+実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
+（`v128.const` ×2 → `v128.xor` → `i32x4.extract_lane 3`）を `docs/simd/inventory.tsv`
+に従って追加する（v128 は関数境界に出さない）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
 非 strict フォールバック）で transpile し、生成パッケージを実際に native release
 ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
 
@@ -31,15 +33,15 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 出力（決定論的。乱数・時刻・並列実行なし）:
 
 ```
-PASS E01 (6/6 cells): strict add (5 + 7 = 12)
+PASS E01 (7/7 cells): strict add (5 + 7 = 12)
 ...
 PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
-...
+PASS E41 (7/7 cells): strict SIMD v128.const/v128.xor/i32x4.extract_lane 3 (0x45454545)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 244/244 tampered cases detected
-ssa_e2e: cases=69 fixtures=46 passed=69 failed=0 cells=928/928
+self_check: 247/247 tampered cases detected
+ssa_e2e: cases=70 fixtures=47 passed=70 failed=0 cells=935/935
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -51,10 +53,12 @@ ssa_e2e: cases=69 fixtures=46 passed=69 failed=0 cells=928/928
 - Phase 4 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=136/136`。
 - Phase 5 時点: `cases=69 fixtures=46 passed=69 failed=0 cells=928/928`、`self_check=244/244`。
   簡約 27 ケースの規則別適用回数は `r01=3, r02=4, r03=7, r04=13, r05=6`、不適用理由は 9 種。
-- 内訳: E01-E40（Phase 1-4、計 42 cases）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S1 追加後: `cases=70 fixtures=47 passed=70 failed=0 cells=935/935`、`self_check=247/247`。
+- 内訳: E01-E41（Phase 1-4 + S1、計 43 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+  E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
+  strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
+  （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
   簡約ケースは 1 ケース = ON/OFF 各 1 ビルド + variant あたり 4 比較セル。
-- 生成パッケージの native release ビルドは 42（E）+ 54（S の ON/OFF）= 96 回。
-  温まった work root での実行で約 56 秒（E のみは約 12 秒）。
 - 2 回連続実行で stdout が完全一致（決定性確認済み）。
 - 終了コード実測: 成功 0、work root 異常時の失敗 1、`--oracle wasm5` の引数エラー 2。
 - 作業ディレクトリ名は case ID を小文字化する（例 `E10-strict` → `e10_strict`）。
@@ -66,8 +70,8 @@ ssa_e2e: cases=69 fixtures=46 passed=69 failed=0 cells=928/928
 | E01 | A03: `i32.add` | strict SSA | `OK:i32:0x0000000c` |
 | E02 | A02: `i32.const 42` | strict SSA | `OK:i32:0x0000002a` |
 | E03 | A07: `x*5+7` | strict SSA | `OK:i32:0x00000020`（x=5） |
-| E04 | A11: `i64.const 5` | fallback（Phase 2 ゲーティング） | `OK:i64:0x0000000000000005` |
-| E05 | A12: `i64.const -1` | fallback（同上） | `OK:i64:0xffffffffffffffff` |
+| E04 | A11: `i64.const 5` | strict SSA（Phase 4 で適格化） | `OK:i64:0x0000000000000005` |
+| E05 | A12: `i64.const -1` | strict SSA（同上） | `OK:i64:0xffffffffffffffff` |
 | E06 | A06: 0 引数 0 戻り | strict SSA | `OK:void` |
 | E07 | A01: identity | strict SSA | `OK:i32:0x0000002a` |
 | E08 | A05: 早期 return | strict SSA | `OK:i32:0x00000006` |
@@ -91,12 +95,14 @@ ssa_e2e: cases=69 fixtures=46 passed=69 failed=0 cells=928/928
 | E29 | 可変 local の state join（if 両枝） | strict SSA | `OK:i32:0x00000015`（c=0, b=7） |
 | E30 | 関数ラベルへの `br_if`（条件付き return） | strict SSA | `OK:i32:0x00000005`（c=1, x=5） |
 | E31 | `br_table` の関数ラベル / block ラベル混在 | strict SSA | `OK:i32:0x00000005`（sel=0, x=5） |
+| E41 | SIMD S1: `v128.const` ×2 → `v128.xor` → `i32x4.extract_lane 3` | strict SSA | `OK:i32:0x45454545`（A xor B の lane 3） |
 
-- E04/E05 は design §12 / §15-15 で `i64.const` が Phase 2/4 送りのため、
-  非 strict フォールバック（Legacy 生成）の native 実行とオラクル一致で
-  意味論・ビット保持を固定する。Phase 2 で strict 版に切り替える。
-- E10 は 1 fixture・2 変種（strict 拒否と非 strict フォールバック）。
-  サマリの `cases` と `fixtures` が 1 だけずれるのはこのため（E10 のみ 2 変種）。
+- E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
+  オラクル一致で意味論・ビット保持を固定する。
+- S-* 27 ケースは Phase 5 の簡約 e2e で、各ケースを簡約 ON（規則明示）・OFF・engine の
+  3 者比較にかけ、`ssa_simplify_applied` / `ssa_simplify_rejected` を assert する。
+- E10 は 1 fixture・3 変種（strict 実行、strict 拒否、非 strict フォールバック）。
+  サマリの `cases` と `fixtures` が 2 だけずれるのはこのため（E10 のみ 3 変種）。
 - trap ケース E09 は生成 runner が `abort("wasm trap: unreachable")` で
   非ゼロ終了することを確認し、stderr 文言から `trap:unreachable` に分類する。
 
