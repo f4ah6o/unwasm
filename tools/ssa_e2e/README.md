@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2 の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -30,6 +30,15 @@ Node の **trap 後メモリ読み**（同じ wasm を実行し、trap 後に `m
 生成された `rt/memory.mbt` の checked store が「境界検査（abort）→書き込み
 （`*_unchecked`）」の順であることの静的検査で確認する。
 
+SIMD S3a は 16B 幅の `v128.load` / `v128.store` の E48 を追加する。1 ページ +
+active data segment の memory に対し、16B の little-endian・lane 選択・offset・
+非アライン（offset=7 / addr=3 / store addr=33）を i64 チェックサムで、
+最終有効位置（65520 = byte_len - 16）成功・1B 超過（65521）・巨大 offset
+（`0x80000000`）の OOB trap、未使用 load/store の trap 保持、store の addr→val
+評価順、load/store の順序を engine オラクルと比較する。16B OOB store の
+「1 バイトも書かない」は E47 と同じ Node の trap 後メモリ読みと、生成コードが
+`rt.mem.check_v128`（`byte_len - 16` の境界式）を経由することの静的検査で確認する。
+
 ## 実行
 
 ```bash
@@ -42,7 +51,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48 の trap 後メモリ hex と生成コードの境界検査（`check_v128`）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -59,11 +68,13 @@ PASS E44 (7/7 cells): strict f32/f64 arithmetic, unary, comparisons and bit rule
 PASS E45 (7/7 cells): strict float conversions and reinterpret checksum
 PASS E46 (7/7 cells): strict basic load 14 (width/sign/LE/offset/unaligned/float bits)
 PASS E47-partial-store-unchanged (9/9 cells): failed partial store does not write memory
+PASS E48-load (8/8 cells): strict v128.load 16B (LE/lanes/offset/unaligned)
+PASS E48-partial-store-unchanged (10/10 cells): failed 16-byte v128.store does not write memory
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 402/402 tampered cases detected
-ssa_e2e: cases=109 fixtures=53 passed=109 failed=0 cells=1210/1210
+self_check: 453/453 tampered cases detected
+ssa_e2e: cases=121 fixtures=54 passed=121 failed=0 cells=1298/1298
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -84,7 +95,12 @@ ssa_e2e: cases=109 fixtures=53 passed=109 failed=0 cells=1210/1210
   `self_check=321/321`。E45 系に成功境界 1 + trap 9 ケースを追加（fixture 数は 51 のまま）。
 - Phase 7-memory-1 追加後: `cases=109 fixtures=53 passed=109 failed=0 cells=1210/1210`、
   `self_check=402/402`。E46 2 + E47 18 ケースを追加（既存 89 ケースは不変）。
-- 内訳: E01-E47（Phase 1-7-memory-1 + SIMD S1/S2、計 82 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S3a 追加後: `cases=121 fixtures=54 passed=121 failed=0 cells=1298/1298`、
+  `self_check=453/453`。E48 系 12 ケース（16B load/store/offset、最終有効位置、OOB trap、
+  未使用 load/store、評価順、部分 store 不変）を追加（既存 109 ケースは不変）。
+  生成パッケージ（E48-load）は native/js/wasm/wasm-gc の全 target で
+  `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E48（Phase 1-7-memory-1 + SIMD S1/S2/S3a、計 94 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -165,6 +181,18 @@ ssa_e2e: cases=109 fixtures=53 passed=109 failed=0 cells=1210/1210
 | E47-mem-in-if | if の then で store(0,11)、join 後 load | strict SSA | `OK:i32:0x0000000b`（cond=1） |
 | E47-mem-in-if-else | if の else で store(0,22)、join 後 load | strict SSA | `OK:i32:0x00000016`（cond=0） |
 | E47-mem-in-loop | loop 本体で store(0,i) を 3 反復、脱出後 load | strict SSA | `OK:i32:0x00000002` |
+| E48-load | 16B `v128.load`（LE/lane/offset=7/addr=3/align=2） | strict SSA | `OK:i64:0x000e7bd6f19773f2` |
+| E48-store | 16B `v128.store` → `v128.load` roundtrip（非アライン addr=33、非上書き） | strict SSA | `OK:i64:0x00124f17f1ed4eaa` |
+| E48-store-offset | 16B `v128.store` offset=16（addr=0 → 実効 16..31）の roundtrip | strict SSA | `OK:i64:0x00246173f72d4a43` |
+| E48-last-valid | 1 page の最終有効位置（65520 = byte_len - 16）の `v128.load` | strict SSA | `OK:i32:0x8f8e8d8c` |
+| E48-oob-one-byte | 65521 の `v128.load`（16B で 1B 超過） | strict SSA | exit≠0、`trap:out_of_bounds` |
+| E48-oob-store | 65521 の `v128.store`（65521+16 > 65536） | strict SSA | exit≠0、`trap:out_of_bounds` |
+| E48-oob-offset-huge | `v128.load` offset=0x80000000（mem_addr 上限） | strict SSA | exit≠0、`trap:out_of_bounds` |
+| E48-oob-load-unused | OOB `v128.load` の結果を drop（trap 保持） | strict SSA | exit≠0、`trap:out_of_bounds` |
+| E48-oob-store-unused | OOB `v128.store` の後に load なし（trap 保持） | strict SSA | exit≠0、`trap:out_of_bounds` |
+| E48-order-addr-before-val | addr=`1/0`、val=OOB `v128.load` の store | strict SSA | exit≠0、`trap:divide_by_zero` |
+| E48-load-store-order | `v128.load` → `v128.store`(64) → `v128.load`(64) のチェックサム | strict SSA | `OK:i64:0x0002273b610d8a48` |
+| E48-partial-store-unchanged | OOB 16B store は 1 バイトも書かない | strict SSA | exit≠0、`trap:out_of_bounds` + trap 後メモリ `aabbccddeeff11223344556677889900` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

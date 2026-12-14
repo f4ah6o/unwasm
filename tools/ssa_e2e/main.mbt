@@ -20,6 +20,13 @@
 /// `rt/memory.mbt` の checked store が境界検査→書き込みの順であることの
 /// 静的検査を組み合わせる。
 ///
+/// SIMD S3a の E48 は 16B 幅の `v128.load` / `v128.store` を同じ経路で検証する。
+/// 16B の LE・lane 選択・offset・非アライン、最終有効位置（byte_len - 16）/
+/// 1B 超過/巨大 offset の OOB trap、未使用 load/store の trap 保持、
+/// addr→val の評価順、load/store の順序を engine オラクルと比較し、
+/// OOB store の「1 バイトも書かない」は E47 と同じ Node の trap 後メモリ読みと
+/// 生成コードの `check_v128` 検査順（16B 幅）の静的検査で確認する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -261,6 +268,21 @@ fn e2e_expected_ops(id : String) -> Array[String] {
     "E47-mem-in-if" | "E47-mem-in-if-else" =>
       ["i32.store", "i32.load", "local.get"]
     "E47-mem-in-loop" => ["i32.store", "i32.load", "local.tee", "br_if"]
+    // E48: SIMD S3a の 16B load/store。各ケースで実行される命令を固定する。
+    "E48-load" => ["v128.load", "i32x4.extract_lane", "i64.extend_i32_u"]
+    "E48-store" | "E48-store-offset" =>
+      [
+        "v128.store", "v128.load", "v128.const", "i32x4.extract_lane", "i32.load",
+      ]
+    "E48-last-valid" => ["v128.load", "i32x4.extract_lane"]
+    "E48-oob-one-byte" => ["v128.load", "i32x4.extract_lane"]
+    "E48-oob-store" => ["v128.store", "v128.const"]
+    "E48-oob-offset-huge" => ["v128.load", "i32x4.extract_lane"]
+    "E48-oob-load-unused" => ["v128.load", "drop"]
+    "E48-oob-store-unused" => ["v128.store", "v128.const"]
+    "E48-order-addr-before-val" => ["i32.div_s", "v128.load", "v128.store"]
+    "E48-load-store-order" => ["v128.load", "v128.store", "i32x4.extract_lane"]
+    "E48-partial-store-unchanged" => ["v128.store", "v128.const"]
     _ => []
   }
 }
@@ -402,6 +424,55 @@ fn e2e_memory_store_guard_ok(rt_src : String, method_name : String) -> Bool {
 /// 初期値 `AA BB CC DD` に成功した store8(65534, 0x11) だけが反映される。
 fn e2e_e47_partial_expected_mem() -> String {
   "aabb11dd"
+}
+
+///|
+/// E48 部分 store 不変ケースの trap 後メモリ期待値（65520..65535 の 16 バイト）。
+/// OOB な v128.store(65521) は 16B のどこか 1 バイトでもはみ出すため、
+/// 初期データが 1 バイトも変わらない。
+fn e2e_e48_partial_expected_mem() -> String {
+  "aabbccddeeff11223344556677889900"
+}
+
+///|
+/// E48: 生成された chunk の v128.load / v128.store が `check_v128` を経由して
+/// いることの静的検査。`@simd.*` の実アクセスは境界検査を持たないため、
+/// 16B 幅の検査（`Memory::check_v128`）を通してから呼ぶ契約を固定する。
+fn e2e_v128_mem_checked_ok(src : String, store : Bool) -> Bool {
+  if store {
+    src.contains("@simd.v128_store(rt.mem.data, rt.mem.check_v128(")
+  } else {
+    src.contains("@simd.v128_load(rt.mem.data, rt.mem.check_v128(")
+  }
+}
+
+///|
+/// E48: 生成された `rt/memory.mbt` の `Memory::check_v128` が
+/// 「16B 幅の境界式（`byte_len - 16`）→ OOB abort → アドレス返却」の順で、
+/// メモリへの書き込みを一切含まないことの静的検査。
+fn e2e_check_v128_guard_ok(rt_src : String) -> Bool {
+  let decl = "pub fn Memory::check_v128(self : Memory, addr : Int) -> Int32 {"
+  match rt_src.find(decl) {
+    Some(start) => {
+      let tail = rt_src.unsafe_substring(
+        start=start + decl.length(),
+        end=rt_src.length(),
+      )
+      let end = match tail.find("pub fn Memory::") {
+        Some(rel) => start + decl.length() + rel
+        None => rt_src.length()
+      }
+      let block = rt_src.unsafe_substring(start~, end~)
+      let limit_idx = block.find("self.byte_len - 16")
+      let abort_idx = block.find("wasm trap: out of bounds memory access")
+      let writes = block.contains("unsafe_set(") || block.contains("self.data[")
+      match (limit_idx, abort_idx) {
+        (Some(l), Some(a)) => l < a && !writes
+        _ => false
+      }
+    }
+    None => false
+  }
 }
 
 ///|
@@ -571,6 +642,48 @@ fn e2e_run_exec(
       None => o.check(false, "generated rt/memory.mbt not found")
     }
   }
+  // E48: 16B OOB store の部分書き込み不変。E47 と同じく runner は abort で
+  // trap 後メモリを観測できないため、Node の trap 後メモリ（同じ wasm の独立
+  // 実行）で 16 バイトが不変であること、生成コードが check_v128（16B 境界）を
+  // 経由していること、rt の check_v128 が検査だけを行うことを確認する。
+  if c.id == "E48-partial-store-unchanged" {
+    match
+      oracle_run_engine_mem_after_trap(wasm_path, "f", 65520, 16, case_dir) {
+      Ok(hex) =>
+        o.check(
+          e2e_mem_hex_match(hex, e2e_e48_partial_expected_mem()),
+          "post-trap memory expected=\{e2e_e48_partial_expected_mem()} actual=\{hex}",
+        )
+      Err(e) => o.check(false, "post-trap memory oracle: \{e}")
+    }
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_v128_mem_checked_ok(src, true),
+          "generated v128.store goes through rt.mem.check_v128",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+    match e2e_find_generated(out.files, "rt/memory.mbt") {
+      Some(rt_src) =>
+        o.check(
+          e2e_check_v128_guard_ok(rt_src),
+          "generated rt check_v128 checks 16 bytes before returning the address",
+        )
+      None => o.check(false, "generated rt/memory.mbt not found")
+    }
+  }
+  // E48: 16B load も check_v128 を経由していること（境界検査の取りこぼし防止）。
+  if c.id == "E48-load" {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_v128_mem_checked_ok(src, false),
+          "generated v128.load goes through rt.mem.check_v128",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
 }
 
 ///|
@@ -725,6 +838,34 @@ fn e2e_self_check(
               e2e_e47_partial_expected_mem(),
               e2e_tamper_hex(e2e_e47_partial_expected_mem()),
             ) {
+            detected += 1
+          }
+        }
+        // (g) SIMD S3a: E48 の trap 後 16B メモリ hex 比較と、生成コードの
+        // check_v128 経由・16B 境界式の静的検査が改ざんを検出できること。
+        if c.id == "E48-partial-store-unchanged" {
+          total += 1
+          if !e2e_mem_hex_match(
+              e2e_e48_partial_expected_mem(),
+              e2e_tamper_hex(e2e_e48_partial_expected_mem()),
+            ) {
+            detected += 1
+          }
+          // 境界検査を経由しない v128.store（plain mem_addr）は不合格になる。
+          total += 1
+          if !e2e_v128_mem_checked_ok(
+              "@simd.v128_store(rt.mem.data, @rt.mem_addr(v_0, 0), v_1)", true,
+            ) {
+            detected += 1
+          }
+          // 16B 幅でない check_v128（8B の limit）や、書き込みを含む実装は不合格。
+          let tampered_rt = "pub fn Memory::check_v128(self : Memory, addr : Int) -> Int32 {\n" +
+            "  let limit = self.byte_len - 8\n" +
+            "  if limit < 0 { abort(\"wasm trap: out of bounds memory access\") }\n" +
+            "  addr\n" +
+            "}\n"
+          total += 1
+          if !e2e_check_v128_guard_ok(tampered_rt) {
             detected += 1
           }
         }

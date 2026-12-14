@@ -25,6 +25,16 @@
 /// `memory-absent`）。`memory.size/grow`・bulk memory・table/call/global は
 /// Phase 7 後続のため従来ゲートのまま Legacy へ回す。
 ///
+/// SIMD S3a は `v128.load` / `v128.store`（16B 幅）を同じ memory 0 ゲートで
+/// ホワイトリストへ加える。IR は `@ssa.LoadKind::V128Load` /
+/// `@ssa.StoreKind::V128Store`（結果/値型 V128、幅 16）で、Verifier は
+/// Phase 7 と同じ addr i32・効果順序検査を行う。lower は
+/// `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// の形で、境界検査だけを rt の `Memory::check_v128`（16B 幅込み）に担わせる
+/// （`@simd` 側のロードは境界検査を持たないため、addr→値の評価順と trap は
+/// Phase 7 と同じ）。Legacy 経路では v128 を生成できないため、S1/S2 と同じ
+/// 明示 TranspileError にする。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -221,7 +231,8 @@ fn ssa_memarg(ma : MemArg) -> @ssa.MemArg {
 }
 
 ///|
-/// Phase 7-memory-1 の load 14 命令を SSI の `LoadKind` へ写す。対象外は None。
+/// Phase 7-memory-1 の load 14 命令と SIMD S3a の `v128.load` を SSI の
+/// `LoadKind` へ写す。対象外は None。
 /// 幅・符号・結果型は `LoadKind` 側が唯一の情報源で、ここでは命令の対応だけを持つ。
 fn ssa_load_kind(instr : Instr) -> (@ssa.LoadKind, @ssa.MemArg)? {
   match instr {
@@ -239,12 +250,14 @@ fn ssa_load_kind(instr : Instr) -> (@ssa.LoadKind, @ssa.MemArg)? {
     I64Load16U(ma) => Some((@ssa.I64Load16U, ssa_memarg(ma)))
     I64Load32S(ma) => Some((@ssa.I64Load32S, ssa_memarg(ma)))
     I64Load32U(ma) => Some((@ssa.I64Load32U, ssa_memarg(ma)))
+    V128Load(ma) => Some((@ssa.V128Load, ssa_memarg(ma)))
     _ => None
   }
 }
 
 ///|
-/// Phase 7-memory-1 の store 9 命令を SSI の `StoreKind` へ写す。対象外は None。
+/// Phase 7-memory-1 の store 9 命令と SIMD S3a の `v128.store` を SSI の
+/// `StoreKind` へ写す。対象外は None。
 /// sub-width（store8/16/32）は書き込み幅だけを変え、値型は元の i32/i64 のまま。
 fn ssa_store_kind(instr : Instr) -> (@ssa.StoreKind, @ssa.MemArg)? {
   match instr {
@@ -257,6 +270,7 @@ fn ssa_store_kind(instr : Instr) -> (@ssa.StoreKind, @ssa.MemArg)? {
     I64Store8(ma) => Some((@ssa.I64Store8, ssa_memarg(ma)))
     I64Store16(ma) => Some((@ssa.I64Store16, ssa_memarg(ma)))
     I64Store32(ma) => Some((@ssa.I64Store32, ssa_memarg(ma)))
+    V128Store(ma) => Some((@ssa.V128Store, ssa_memarg(ma)))
     _ => None
   }
 }
@@ -288,7 +302,7 @@ fn ssa_stype_name(t : @ssa.SType) -> String {
 }
 
 ///|
-/// Phase 4/6 の leaf 演算（二項・単項・比較）と Phase 7-memory-1 の基本
+/// Phase 4/6 の leaf 演算（二項・単項・比較）と Phase 7-memory-1 / SIMD S3a の
 /// load/store。`BinOp`/`UnOp`/`CmpOp`/`LoadKind`/`StoreKind` への写像を
 /// 1 か所に集約し、適格性ホワイトリストと構築時の配線がずれないようにする
 /// （どちらもこの関数を使う）。
@@ -297,14 +311,15 @@ priv enum SsaLeaf {
   Un(@ssa.UnOp)
   Cmp(@ssa.CmpOp)
   /// Phase 7-memory-1: 基本 load/store。memory 0 の適格性は呼び出し側
-  /// （`ssa_instr_reason`）が確認してから Builder へ渡す。
+  /// （`ssa_instr_reason`）が確認してから Builder へ渡す。S3a の
+  /// `V128Load`/`V128Store` も同じ経路（メモリ 0 の 32-bit のみ）。
   Load(@ssa.LoadKind, @ssa.MemArg)
   Store(@ssa.StoreKind, @ssa.MemArg)
 }
 
 ///|
-/// Phase 4/6 の leaf 演算と Phase 7-memory-1 の基本 load/store を SSI の
-/// 演算へ写す。対象外は None。
+/// Phase 4/6 の leaf 演算と Phase 7-memory-1 / SIMD S3a の load/store を
+/// SSI の演算へ写す。対象外は None。
 /// Phase 6 はスカラー float の二項 14・単項 36（算術 14 + 変換 22）・比較 12 を
 /// 加える。float の変換・trunc・reinterpret はすべて `UnOp`（`Builder::un`）。
 fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
@@ -450,6 +465,7 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     // SIMD S1（0xFD）: v128 のビット XOR。
     V128Xor => Some(Bin(@ssa.V128Xor))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
+    // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
     I32Load(_)
     | I64Load(_)
@@ -464,11 +480,13 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     | I64Load16S(_)
     | I64Load16U(_)
     | I64Load32S(_)
-    | I64Load32U(_) =>
+    | I64Load32U(_)
+    | V128Load(_) =>
       match ssa_load_kind(instr) {
         Some((kind, ma)) => Some(Load(kind, ma))
         None => None
       }
+    // SIMD S3a: `v128.store`（16B）を同じ store 経路へ加える。
     I32Store(_)
     | I64Store(_)
     | F32Store(_)
@@ -477,7 +495,8 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     | I32Store16(_)
     | I64Store8(_)
     | I64Store16(_)
-    | I64Store32(_) =>
+    | I64Store32(_)
+    | V128Store(_) =>
       match ssa_store_kind(instr) {
         Some((kind, ma)) => Some(Store(kind, ma))
         None => None
@@ -587,8 +606,8 @@ fn ssa_instr_reason(
 
 ///|
 /// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
-/// S1 の 3 命令に S2 の整数 lane 23 命令を加えた（`instr_mnemonic` が
-/// wasm の命令名と 1 対 1 の正）。
+/// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store` を
+/// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -598,7 +617,9 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | V128Splat(_)
     | V128Bitmask(_)
     | V128AllTrue(_)
-    | V128AnyTrue => Some(instr_mnemonic(instr))
+    | V128AnyTrue
+    | V128Load(_)
+    | V128Store(_) => Some(instr_mnemonic(instr))
     _ => None
   }
 }
