@@ -33,7 +33,7 @@ fn e2e_sanitize(s : String) -> String {
 
 ///|
 /// export "f" の関数型から runner の結果整形方法を決める。
-/// Phase 1 は 0/1 値結果のみ（fixtures §7.2 補足）。
+/// e2e は 0/1 値結果のみ（fixtures §7.2 補足）。
 fn e2e_detect_result_kind(bytes : Bytes) -> Result[String, String] {
   let m = @w2m.decode(bytes) catch { e => return Err("decode failed: \{e}") }
   let mut num_import_funcs = 0
@@ -82,9 +82,9 @@ fn e2e_detect_result_kind(bytes : Bytes) -> Result[String, String] {
       } else if ft.results[0] == I64 {
         Ok("i64")
       } else {
-        Err("phase 1 e2e supports only i32/i64 results")
+        Err("ssa_e2e supports only i32/i64 results")
       }
-    _ => Err("phase 1 e2e does not support multi-value results")
+    _ => Err("ssa_e2e does not support multi-value results")
   }
 }
 

@@ -1,7 +1,7 @@
 ///|
-/// tools/ssa_e2e: Structured SSA Phase 1 の e2e 差分テスト。
+/// tools/ssa_e2e: Structured SSA Phase 1/2a の e2e 差分テスト。
 ///
-/// fixtures E01-E10（docs/ssa/fixtures.md §7.2）の手書き Wasm を
+/// fixtures E01-E16（docs/ssa/fixtures.md §7.2、E11-E16 は Phase 2a）の手書き Wasm を
 ///   decode → strict/fallback で transpile → 生成パッケージ書き出し →
 ///   runner パッケージ生成 → `moon build --target native --release runner` →
 ///   実行 → 期待値比較
@@ -30,7 +30,7 @@ fn e2e_print_usage() -> Unit {
   println(
     "Usage: moon run --target native tools/ssa_e2e -- [options]\n" +
     "Options:\n" +
-    "  --oracle <engine>    Reference oracle (Phase 1: engine only)\n" +
+    "  --oracle <engine>    Reference oracle (Phase 2a: engine only)\n" +
     "  --self-check         Verify that tampered expectations are detected\n" +
     "  --work-root <dir>    Work directory (default: .local/ssa_e2e or W2M_SSA_E2E_WORK)\n" +
     "  -h, --help           Show this help\n" +
@@ -72,7 +72,7 @@ fn e2e_parse_options(args : Array[String]) -> Result[E2eOptions, String] {
   }
   if oracle != "engine" {
     return Err(
-      "unsupported oracle '\{oracle}' (Phase 1 supports only 'engine'; wasm5 is Phase 2)",
+      "unsupported oracle '\{oracle}' (Phase 2a supports only 'engine'; wasm5 is not wired yet)",
     )
   }
   let raw_root = match work_root_opt {

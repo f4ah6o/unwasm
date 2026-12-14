@@ -1,5 +1,5 @@
 ///|
-/// Phase 1 Structured SSA 経路の統合テスト（whitebox）。
+/// Phase 1/2a Structured SSA 経路の統合テスト（whitebox）。
 ///
 /// 生成物の golden・統計・フォールバック・strict・dump の決定性を検証する。
 /// 実行（生成パッケージのビルド・実行）は tools/ssa_e2e が担う。
@@ -8,7 +8,7 @@
 /// （design.md §12）に合わせ、fixtures.md の Phase 1 区分のうち実際に
 /// 実行可能なものだけをここで固定する。i64.const は design.md §12 により
 /// Phase 2/4 送りのため、A11/A12 は「Phase 2 ゲーティング（fallback/strict
-/// 拒否）の固定」として扱う。
+/// 拒否）の固定」として扱う。Phase 2a の A13-A18 / B13-B15 を末尾に追加した。
 
 ///|
 fn ssa_test_uleb(n : Int32) -> Array[Int32] {
@@ -93,11 +93,10 @@ fn ssa_test_add_mul_wasm() -> Bytes {
 }
 
 ///|
-/// f(a) = (a+1) を local に書き戻す（Phase 1 では未対応）
-fn ssa_test_local_set_wasm() -> Bytes {
-  ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7F], [
-    0x20, 0, 0x41, 1, 0x6A, 0x21, 1, 0x20, 1,
-  ])
+/// 未対応命令 `i32.rem_s` を含む関数: f() = 7 % 2。
+/// Phase 2a でも rem 系はホワイトリスト外（v128/f32 と並ぶフォールバックの代表）。
+fn ssa_test_rem_s_wasm() -> Bytes {
+  ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F])
 }
 
 ///|
@@ -133,15 +132,16 @@ test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
 
 ///|
 test "ssa: unsupported function falls back with recorded reason" {
-  let m = decode(ssa_test_local_set_wasm())
+  let m = decode(ssa_test_rem_s_wasm())
   let out = transpile_with_ssa(m, ssa_test_cfg(), {
     mode: SsaOn,
     strict: false,
   })
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  // 適格性検査 (c) が命令走査より先に可変 local を報告する（設計 §5.9）。
-  assert_eq(out.stats.ssa_fallback_reasons, [("mutable-local", 1)])
+  // 未対応命令は最初の 1 個を `<mnemonic>@<instr_index>` で報告する（設計 §9.2）。
+  // i32.div_s は Phase 2a で対応したため、未対応命令の代表を i32.rem_s に変更した。
+  assert_eq(out.stats.ssa_fallback_reasons, [("i32.rem_s@2", 1)])
   // フォールバック先は既存 Legacy 出力（スタック slot を持つ）
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_true(funcs.contains("let mut s_i32_0 : Int = 0"))
@@ -151,7 +151,7 @@ test "ssa: unsupported function falls back with recorded reason" {
 
 ///|
 test "ssa: strict mode rejects unsupported instruction" {
-  let m = decode(ssa_test_local_set_wasm())
+  let m = decode(ssa_test_rem_s_wasm())
   try {
     let _ = transpile_with_ssa(m, ssa_test_cfg(), { mode: SsaOn, strict: true, })
     assert_true(false)
@@ -160,7 +160,7 @@ test "ssa: strict mode rejects unsupported instruction" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("mutable-local"))
+      assert_true(msg.contains("i32.rem_s@2"))
     }
   }
 }
@@ -629,7 +629,7 @@ test "ssa: B04 out-of-range local.get is rejected before the Builder" {
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
       // fixtures v2 は `local.get@1` と書くが、実装は 0 始まりの命令位置で
-      // `local.get@0`（B06 の i32.div_s@2 と同じ規約）。位置の差だけなので
+      // `local.get@0`（B06 の i32.rem_s@2 と同じ規約）。位置の差だけなので
       // ここではプレフィックスで固定し、契約との差異は完了報告に記載する。
       assert_true(msg.contains("local.get@"))
     }
@@ -662,14 +662,15 @@ test "ssa: B05 return arity (a: extra values discarded, b: underflow)" {
 }
 
 ///|
-/// B06: 未対応命令 i32.div_s を含む関数は非 strict で関数単位フォールバック。
-/// 意味: f() = 7 / 2 = 3（E10 の元 Wasm）。生成物は Legacy と全一致。
+/// B06: 未対応命令 i32.rem_s を含む関数は非 strict で関数単位フォールバック。
+/// 意味: f() = 7 % 2 = 1（E10 の元 Wasm）。生成物は Legacy と全一致。
+/// Phase 2a で i32.div_s が対応したため、未対応命令の代表を rem_s に変更した。
 test "ssa: B06 unsupported instruction falls back to legacy with reason" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6D])
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.div_s@2", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("i32.rem_s@2", 1)])
   assert_eq(out.stats.ssa_op_counts.length(), 0)
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_true(ssa_test_files_equal(out.files, legacy.files))
@@ -680,7 +681,7 @@ test "ssa: B06 unsupported instruction falls back to legacy with reason" {
 /// B07: strict モードは未対応命令で TranspileError（フォールバック禁止）。
 /// 文言は現行実装で凍結: "strict SSA: function #<fidx> is not eligible: <reason>"。
 test "ssa: B07 strict mode rejects unsupported instruction" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6D])
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 2, 0x6F])
   try {
     let _ = ssa_test_ssa(bytes, true)
     assert_true(false)
@@ -689,47 +690,42 @@ test "ssa: B07 strict mode rejects unsupported instruction" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("i32.div_s@2"))
+      assert_true(msg.contains("i32.rem_s@2"))
     }
   }
 }
 
 ///|
-/// B08: 未対応命令の報告は関数内で最初の 1 個のみ（div_s → rem_s）。
+/// B08: 未対応命令の報告は関数内で最初の 1 個のみ（rem_s → rem_u）。
 test "ssa: B08 fallback reports only the first unsupported instruction" {
   let bytes = ssa_test_wasm([], [0x7F], [0], [
-    0x41, 7, 0x41, 2, 0x6D, 0x41, 2, 0x6F,
+    0x41, 7, 0x41, 2, 0x6F, 0x41, 2, 0x70,
   ])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
   assert_eq(out.stats.ssa_fallback_reasons.length(), 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.div_s@2", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("i32.rem_s@2", 1)])
 }
 
 ///|
-/// B09: 可変 local を含む関数（Phase 1 はフォールバック。design §5.9 / §15-2）。
-/// 適格性検査 (c) は可変 local を命令走査より先に `mutable-local` として報告する。
-test "ssa: B09 mutable local falls back in Phase 1" {
+/// B09: 可変 local を含む関数（Phase 2a で SSA 対象。design §15-2 の解除）。
+/// Phase 1 の `mutable-local` フォールバックを撤廃したことの回帰固定。
+/// f(x) = x を local 経由で返す（A13 と同じ入力。詳細な dump/生成物は A13）。
+test "ssa: B09 mutable local is SSA-eligible in Phase 2a" {
   let bytes = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7F], [
     0x20, 0, 0x21, 1, 0x20, 1,
   ])
   let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("mutable-local", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
-  } catch {
-    e => {
-      let msg = "\{e}"
-      assert_true(msg.contains("strict SSA"))
-      assert_true(msg.contains("mutable-local"))
-    }
-  }
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_true(out.ssa_dump.contains("local.set"))
+  // strict でもフォールバックせず生成できる。
+  let strict = ssa_test_ssa(bytes, true)
+  assert_eq(strict.stats.ssa_functions, 1)
+  assert_eq(strict.stats.ssa_fallback_functions, 0)
+  assert_eq(strict.ssa_dump, out.ssa_dump)
 }
 
 ///|
@@ -951,6 +947,353 @@ test "ssa: D08 generated package is deterministic for SsaOff/SsaOn" {
       assert_true(ssa_test_files_equal(second.files, first.files))
       assert_eq(second.data_bin is None, first.data_bin is None)
       assert_eq(second.ssa_dump, first.ssa_dump)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2a fixtures（A13-A18 / B13-B15）
+//
+// docs/ssa/fixtures.md の Phase 2a 追加分に対応する。dump の local 行・生成コードの
+// 可変 local 表現（`let mut l_<idx>` / 代入 / 参照）、select の値返し if、drop の
+// 効果保持、除算の Runtime ヘルパ呼び出しを固定する。実行時の値・trap は
+// tools/ssa_e2e（E11-E16）が engine オラクルと比較する。
+// ---------------------------------------------------------------------------
+
+///|
+/// 生成パッケージの Runtime ヘルパ定義（rt/ops.mbt）を取り出す。
+fn ssa_test_rt_ops(files : Array[GeneratedFile]) -> String {
+  ssa_test_find(files, "rt/ops.mbt")
+}
+
+///|
+/// A13: `local.set` + `local.get` の反映。f(x) = x を可変 local 1 経由で返す。
+/// dump に init（入口ゼロ初期化）・local.set・local.get の行が出て、
+/// 生成コードが `let mut l_1` / 代入 / `l_1` 参照を含むこと。
+test "ssa: A13 local.set and local.get reflect the mutable local" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7F], [
+    0x20, 0, 0x21, 1, 0x20, 1,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
+  // dump: 関数行の locals に宣言ローカル型が出て、init / set / get の行が並ぶ。
+  // local.get の out は現在の状態値の別名（この fixture では set 済みの v0）。
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[i32] results=[i32] locals=[i32]\n" +
+    "  v0: param : i32\n  init l1 -> v1 : i32\n" +
+    "  op pos=1 local.set l1 v0\n  op pos=2 local.get l1 -> v0 : i32\n" +
+    "  yield v0\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut l_1 : Int = 0\n  l_1 = p_0\n  return p_0\n}\n",
+  )
+  // Legacy のスタック slot を出さない（SSA 経路で生成されたこと）。
+  assert_true(!funcs.contains("s_i32_"))
+  // 決定性。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A13（可変パラメータの変種）: パラメータへの local.set/tee も状態として扱う。
+/// f(x) = (local0 = x + 1) を local.get 0 で返す。可変パラメータの初期値は
+/// 関数引数値（`let mut l_0 : Int = p_0`）。
+test "ssa: A13 local.set on a mutable parameter threads state" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0, 0x41, 1, 0x6A, 0x21, 0, 0x20, 0,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n  op pos=0 local.get l0 -> v0 : i32\n" +
+    "  v1 = const 1 : i32\n  v2 = i32.add v0, v1 : i32\n" +
+    "  op pos=3 local.set l0 v2\n  op pos=4 local.get l0 -> v2 : i32\n" +
+    "  yield v2\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut l_0 : Int = p_0\n  let v_1 = 1\n  let v_2 = p_0 + v_1\n" +
+    "  l_0 = v_2\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// A13（不変の非パラメータ local の変種）: 書き込みのない非パラメータ local の
+/// local.get はゼロ値（Phase 1 と同じ規則）を参照し、LocalGet op を出さない。
+/// init 行だけが dump に現れ、生成コードは `let v_0 = 0` になる。
+test "ssa: A13 immutable non-parameter local.get uses the zero value" {
+  let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x7F], [0x20, 0])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 1)
+  assert_true(!out.ssa_dump.contains("local.get l0"))
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[] results=[i32] locals=[i32]\n" +
+    "  init l0 -> v0 : i32\n  yield v0\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 0\n  return v_0\n}\n",
+  )
+}
+
+///|
+/// A14: `local.tee` は状態を更新しつつ同じ値をスタックに残す。
+/// f(x) = tee(local1, x) + local.get(1) = 2 * x（21 → 42 は E12）。
+test "ssa: A14 local.tee assigns and keeps the value on the stack" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7F], [
+    0x20, 0, 0x22, 1, 0x20, 1, 0x6A,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.tee"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
+  assert_true(out.ssa_dump.contains("local.tee"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // tee の出力（v2）と get の値（v0）の両方が add に使われる（tee の値を残す）。
+  assert_eq(
+    funcs,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut l_1 : Int = 0\n  l_1 = p_0\n  let v_2 = p_0\n" +
+    "  let v_3 = v_2 + p_0\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// A15: select は両辺を評価済みの値として取り、値返し if へ lower される。
+/// f(a, c) = select(a + 5, a * 7, c)。両辺の let が if より先に出る（ANF）。
+test "ssa: A15 select lowers both operands and a value-returning if" {
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x20, 0, 0x41, 5, 0x6A, 0x20, 0, 0x41, 7, 0x6C, 0x20, 1, 0x1B,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "select"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 1)
+  assert_true(out.ssa_dump.contains("select"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // v0/v1 = params、v2/v3 = a 側（const 5, add）、v4/v5 = b 側（const 7, mul）、
+  // v6 = select。両辺の let が if の前に出る（ANF）。cond は i32 を `!= 0` で Bool 化。
+  assert_eq(
+    funcs,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = 5\n  let v_3 = p_0 + v_2\n  let v_4 = 7\n" +
+    "  let v_5 = p_0 * v_4\n" +
+    "  let v_6 = if p_1 != 0 { v_3 } else { v_5 }\n  return v_6\n}\n",
+  )
+}
+
+///|
+/// A16: drop は値生成演算の効果を消さない。
+/// (1) div を drop しても trap するヘルパ呼び出しは残る（DCE しない）。
+/// (2) 純粋な const を drop すると lower の DCE で let ごと消える。
+test "ssa: A16 drop keeps the trapping div but DCEs a dropped const" {
+  // (1) f() = { 7 / 0 ; 1 } → drop 後も div は残る。
+  let trap_bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x41, 7, 0x41, 0, 0x6D, 0x1A, 0x41, 1,
+  ])
+  let out = ssa_test_ssa(trap_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.div_s"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
+  assert_true(out.ssa_dump.contains("drop v"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // drop 自体は no-op（評価を捨てる構文を新設しない）。div は may_trap なので残る。
+  assert_eq(
+    funcs,
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 7\n  let v_1 = 0\n" +
+    "  let v_2 = @rt.i32_div_s(v_0, v_1)\n  let v_3 = 1\n  return v_3\n}\n",
+  )
+  // (2) f() = { 5 ; 1 } → drop された const は DCE で消える。
+  let dce_bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 5, 0x1A, 0x41, 1])
+  let dce_out = ssa_test_ssa(dce_bytes, true)
+  assert_eq(ssa_test_op_count(dce_out.stats.ssa_op_counts, "i32.const"), 2)
+  assert_eq(ssa_test_op_count(dce_out.stats.ssa_op_counts, "drop"), 1)
+  let dce_funcs = ssa_test_find(dce_out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    dce_funcs, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_1 = 1\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// A17: i32.div_s / i32.div_u。
+/// trap（ゼロ除算・MIN/-1）は Legacy と同じ Runtime ヘルパへ委譲する。
+/// 実行時のゼロ除算 trap は E15 が engine オラクルと比較する。
+test "ssa: A17 i32.div_s and i32.div_u lower to runtime helpers" {
+  let div_s = ssa_test_ssa(
+    ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [0x20, 0, 0x20, 1, 0x6D]),
+    true,
+  )
+  assert_eq(div_s.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(div_s.stats.ssa_op_counts, "i32.div_s"), 1)
+  assert_eq(
+    div_s.ssa_dump,
+    "// func #0 f_0\nfunc params=[i32, i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n  v1: param : i32\n" +
+    "  v2 = i32.div_s v0, v1 : i32\n  yield v2\n\n",
+  )
+  let funcs_s = ssa_test_find(div_s.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs_s,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = @rt.i32_div_s(p_0, p_1)\n  return v_2\n}\n",
+  )
+  // MIN/-1 の trap 条件は生成された Runtime ヘルパに含まれる（Wasm 仕様: div_s は trap）。
+  let rt_s = ssa_test_rt_ops(div_s.files)
+  assert_true(rt_s.contains("a == -2147483648 && b == -1"))
+  assert_true(rt_s.contains("abort(\"wasm trap: i32.div_s\")"))
+  let div_u = ssa_test_ssa(
+    ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [0x20, 0, 0x20, 1, 0x6E]),
+    true,
+  )
+  assert_eq(ssa_test_op_count(div_u.stats.ssa_op_counts, "i32.div_u"), 1)
+  let funcs_u = ssa_test_find(div_u.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs_u,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = @rt.i32_div_u(p_0, p_1)\n  return v_2\n}\n",
+  )
+  assert_true(
+    ssa_test_rt_ops(div_u.files).contains("abort(\"wasm trap: i32.div_u\")"),
+  )
+}
+
+///|
+/// A18: i64.div_s / i64.div_u（i64 引数。i64.const は Phase 4 のため使わない）。
+test "ssa: A18 i64.div_s and i64.div_u lower to runtime helpers" {
+  let div_s = ssa_test_ssa(
+    ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [0x20, 0, 0x20, 1, 0x7F]),
+    true,
+  )
+  assert_eq(div_s.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(div_s.stats.ssa_op_counts, "i64.div_s"), 1)
+  let funcs_s = ssa_test_find(div_s.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs_s,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64, p_1 : Int64) -> Int64 {\n" +
+    "  let v_2 = @rt.i64_div_s(p_0, p_1)\n  return v_2\n}\n",
+  )
+  // MIN/-1 は i64.div_s でも trap（Wasm 仕様）。
+  let rt_s = ssa_test_rt_ops(div_s.files)
+  assert_true(rt_s.contains("a == -9223372036854775808L && b == -1L"))
+  assert_true(rt_s.contains("abort(\"wasm trap: i64.div_s\")"))
+  let div_u = ssa_test_ssa(
+    ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [0x20, 0, 0x20, 1, 0x80]),
+    true,
+  )
+  assert_eq(ssa_test_op_count(div_u.stats.ssa_op_counts, "i64.div_u"), 1)
+  let funcs_u = ssa_test_find(div_u.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs_u,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64, p_1 : Int64) -> Int64 {\n" +
+    "  let v_2 = @rt.i64_div_u(p_0, p_1)\n  return v_2\n}\n",
+  )
+  assert_true(
+    ssa_test_rt_ops(div_u.files).contains("abort(\"wasm trap: i64.div_u\")"),
+  )
+}
+
+///|
+/// B13: 可変 local が SSA 対象になること（フォールバック理由の撤廃）。
+/// f(x) = (local1 = x + 1) + 1 = x + 2。状態更新を挟んだ計算が SSA で通る。
+test "ssa: B13 mutable local is eligible and threads state" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7F], [
+    0x20, 0, 0x41, 1, 0x6A, 0x21, 1, 0x20, 1, 0x41, 1, 0x6A,
+  ])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 2)
+  assert_true(out.ssa_dump.contains("init l1 -> v"))
+  assert_true(out.ssa_dump.contains("local.set"))
+  assert_true(out.ssa_dump.contains("local.get"))
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // init l1 (v1) は let mut に吸収され、get は set 済みの v3 の別名になる。
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[i32] results=[i32] locals=[i32]\n" +
+    "  v0: param : i32\n  init l1 -> v1 : i32\n" +
+    "  v2 = const 1 : i32\n  v3 = i32.add v0, v2 : i32\n" +
+    "  op pos=3 local.set l1 v3\n  op pos=4 local.get l1 -> v3 : i32\n" +
+    "  v4 = const 1 : i32\n  v5 = i32.add v3, v4 : i32\n  yield v5\n\n",
+  )
+  assert_eq(
+    funcs,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut l_1 : Int = 0\n  let v_2 = 1\n  let v_3 = p_0 + v_2\n" +
+    "  l_1 = v_3\n  let v_4 = 1\n  let v_5 = v_3 + v_4\n  return v_5\n}\n",
+  )
+}
+
+///|
+/// B13（local 型の変種）: Phase 2a の lower は i32/i64 のみを扱うため、
+/// 宣言ローカルに f32/f64/v128 を含む関数は安全側で Legacy へ回す。
+/// ここでは未使用の f32 local を持つ i32 関数が `type:f32` でフォールバックする。
+test "ssa: B13 non-i32/i64 declared local falls back with type reason" {
+  let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x7D], [0x41, 1])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("type:f32", 1)])
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(out.files, legacy.files))
+  try {
+    let _ = ssa_test_ssa(bytes, true)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("type:f32"))
+  }
+}
+
+///|
+/// B14: 未対応の構造型命令（block）は非 strict で関数単位フォールバック。
+/// 生成物は Legacy と全一致し、dump には現れない（明示的に未対応の命令のみが理由）。
+test "ssa: B14 structural instruction falls back to legacy with reason" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x40, 0x0B, 0x41, 1])
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("block@0", 1)])
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(out.files, legacy.files))
+  assert_eq(out.ssa_dump, "")
+}
+
+///|
+/// B15: strict モードは未対応の構造型命令でも TranspileError（フォールバック禁止）。
+test "ssa: B15 strict mode rejects a structural instruction" {
+  let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x40, 0x0B, 0x41, 1])
+  try {
+    let _ = ssa_test_ssa(bytes, true)
+    assert_true(false)
+  } catch {
+    e => {
+      let msg = "\{e}"
+      assert_true(msg.contains("strict SSA"))
+      assert_true(msg.contains("not eligible"))
+      assert_true(msg.contains("block@0"))
     }
   }
 }
