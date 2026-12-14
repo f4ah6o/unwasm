@@ -42,7 +42,15 @@ S2_MNEMONICS = S1_MNEMONICS | S2_LANE
 S1_STATUS = {m: ("S1", "S1", "S1", "未実装", "S1") for m in S1_MNEMONICS}
 S2_STATUS = {m: ("S2", "S2", "S2", "未実装", "S2") for m in S2_MNEMONICS}
 S2_STATUS.update(S1_STATUS)
-S3_MNEMONICS = {"v128.load", "v128.store"}
+S3A_MNEMONICS = {"v128.load", "v128.store"}
+S3B_MNEMONICS = {
+    "v128.load8x8_s", "v128.load8x8_u", "v128.load16x4_s", "v128.load16x4_u",
+    "v128.load32x2_s", "v128.load32x2_u", "v128.load8_splat", "v128.load16_splat",
+    "v128.load32_splat", "v128.load64_splat", "v128.load32_zero", "v128.load64_zero",
+    "v128.load8_lane", "v128.load16_lane", "v128.load32_lane", "v128.load64_lane",
+    "v128.store8_lane", "v128.store16_lane", "v128.store32_lane", "v128.store64_lane",
+}
+S3_MNEMONICS = S3A_MNEMONICS | S3B_MNEMONICS
 S3_STATUS = {m: ("S3", "S3", "S3", "未実装", "S3") for m in S3_MNEMONICS}
 S3_STATUS.update(S2_STATUS)
 
@@ -378,7 +386,7 @@ def main() -> int:
             "ssa": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
             "scalar": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
             "native": S3_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
-            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"))),
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)")))),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -465,7 +473,7 @@ def main() -> int:
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S2 注記と命令表・§4/§6.2 を正とする。**
-> **S3a 時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 命令 + S3a の v128.load/store 2 命令）。
+> **S3 完了時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 命令 + S3 の 22 命令）。
 > 残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
@@ -615,7 +623,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2/S3a で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22 / v128.load/store）を実装。残り {len(rows) - implemented} 件は
+- 実装状態: S1/S2/S3 で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22 / SIMD メモリ 22）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 25 命令は E41/E42/E43 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
@@ -729,14 +737,17 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
 - S1 からの仕様変更: `I32x4ExtractLane(lane)` を `V128ExtractLane(shape, lane)` に統一（decode 0x1B は
   shape=I32x4）。v128 local の「未対応」テスト 1 件と B12 の Legacy フォールバック期待を S2 仕様へ更新。
 
-## 6.3 S3a（v128.load / v128.store）
+## 6.3 S3（SIMD メモリ 22 命令）
 
 - 0xFD 0x00 / 0x0B + memarg（align/offset u32 LEB）。16B 幅で `Memory::check_v128`（`byte_len - 16`）が境界検査し、
   `@simd.v128_load/store(rt.mem.data, check_v128(...))` を生成。OOB は Legacy と同じ語彙。
 - 効果は Phase 7 の Load/Store と同一（`may_trap` + read/write、pos 順序、DCE/簡約対象外）。
-- 検証: e2e E48（16B LE・offset・非アライン・最終有効位置・1B 超過・未使用 trap・addr→val 順・load/store 順序・
-  部分 store 不変）。wbtest A64/A65。Legacy は 2 命令を明示エラー。
-- 残り 20 命令（拡張 load/splat/zero/lane）は S3b。
+- 追加 20 命令: 拡張 load 6（load8x8 / load16x4 / load32x2 の s/u、すべて 8B 読み）、splat 4、zero 2、
+  lane load 4 / lane store 4。lane 数は 8→16 / 16→8 / 32→4 / 64→2。
+- 幅ごとの `check_bytes(addr, width)` で境界検査（OOB は Legacy と同じ語彙）。lane 系は `OpKind::LoadLane` /
+  `StoreLane`（addr と vec の 2 入力、lane 即値）で、`@simd.v128_load*_lane` / `store*_lane` へ lower。
+- 検証: e2e E48（16B load/store）と E49（20 命令の拡張/splat/zero/lane、幅ごとの境界、部分 lane store 不変、
+  未使用 trap 保持、addr→vec 順）。wbtest A64-A68。Legacy は 22 命令すべて明示エラー。
 
 ## 7. 未解決事項
 

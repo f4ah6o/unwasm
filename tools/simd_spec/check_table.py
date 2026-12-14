@@ -54,8 +54,16 @@ S2_EXPECTED_MNEMONICS = S1_EXPECTED_MNEMONICS | {
     "i8x16.bitmask", "i16x8.bitmask", "i32x4.bitmask", "i64x2.bitmask",
     "v128.any_true", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
 }
-S3_EXPECTED_MNEMONICS = S2_EXPECTED_MNEMONICS | {"v128.load", "v128.store"}
-S3_EXPECTED = {m: {"decode": ("S3" if m in {"v128.load", "v128.store"} else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "verify": ("S3" if m in {"v128.load", "v128.store"} else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "ssa": ("S3" if m in {"v128.load", "v128.store"} else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "scalar": "未実装", "native": ("S3" if m in {"v128.load", "v128.store"} else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))} for m in S3_EXPECTED_MNEMONICS}
+S3A_EXPECTED_MNEMONICS = {"v128.load", "v128.store"}
+S3B_EXPECTED_MNEMONICS = {
+    "v128.load8x8_s", "v128.load8x8_u", "v128.load16x4_s", "v128.load16x4_u",
+    "v128.load32x2_s", "v128.load32x2_u", "v128.load8_splat", "v128.load16_splat",
+    "v128.load32_splat", "v128.load64_splat", "v128.load32_zero", "v128.load64_zero",
+    "v128.load8_lane", "v128.load16_lane", "v128.load32_lane", "v128.load64_lane",
+    "v128.store8_lane", "v128.store16_lane", "v128.store32_lane", "v128.store64_lane",
+}
+S3_EXPECTED_MNEMONICS = S2_EXPECTED_MNEMONICS | S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS
+S3_EXPECTED = {m: {"decode": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "verify": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "ssa": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "scalar": "未実装", "native": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))} for m in S3_EXPECTED_MNEMONICS}
 S2_EXPECTED = {m: {"decode": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "verify": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "ssa": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "scalar": "未実装", "native": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")} for m in S2_EXPECTED_MNEMONICS}
 S1_EXPECTED = {m: {"decode": "S1", "verify": "S1", "ssa": "S1", "scalar": "未実装", "native": "S1"} for m in S1_EXPECTED_MNEMONICS}
 
@@ -140,9 +148,12 @@ def main() -> int:
         elif r["mnemonic"] in S2_EXPECTED_MNEMONICS:
             if "E43" not in r["test_id"]:
                 fail(f"{r['mnemonic']}: S2 test_id must reference E43, got {r['test_id']}")
-        elif r["mnemonic"] in S3_EXPECTED_MNEMONICS:
+        elif r["mnemonic"] in S3A_EXPECTED_MNEMONICS:
             if "E48" not in r["test_id"]:
-                fail(f"{r['mnemonic']}: S3 test_id must reference E48, got {r['test_id']}")
+                fail(f"{r['mnemonic']}: S3a test_id must reference E48, got {r['test_id']}")
+        elif r["mnemonic"] in S3B_EXPECTED_MNEMONICS:
+            if "E49" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S3b test_id must reference E49, got {r['test_id']}")
         elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:

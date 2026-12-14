@@ -707,7 +707,11 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   Legacy は 2 命令を明示 `TranspileError`。
 - 検証: e2e E48（16B LE・offset・非アライン・最終有効位置 65520・1B 超過 65521・offset 0x80000000・
   未使用 load/store の trap 保持・addr→val 順・load/store 順序・部分 store 不変）、wbtest A64/A65。
-- 残り 20 命令（load8x8/16x8/32x4、extend、splat、zero、lane load/store）は S3b。
+- S3b で残り 20 命令を追加: 拡張 load 6（load8x8 / load16x4 / load32x2 の s/u、すべて 8B 読み）、
+  splat 4（1/2/4/8B）、zero 2（4/8B）、lane load/store 8（幅 1/2/4/8B、lane 数 16/8/4/2）。
+  幅ごとに `Memory::check_bytes(addr, width)` で境界検査し、`@simd.v128_load*` / `v128_store*_lane` へ lower。
+  lane 系は `OpKind::LoadLane(kind, memarg, lane, addr, vec, out)` / `StoreLane(kind, memarg, lane, addr, vec)`。
+  検証: e2e E49（153 cases / 1549 cells / self-check 586）、wbtest A66-A68。これで S3 の 22 命令が完了。
 - O1（4GiB 超未対応）は Phase 7 のまま。
 
 ## 13. 未決事項
