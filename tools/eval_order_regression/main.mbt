@@ -16,7 +16,7 @@ struct RegressionCase {
   expected : String // e.g. "ok:1,2", "ok:-6|host=1", "trap:divide_by_zero", "trap:out_of_bounds"
   has_host_ping : Bool // imports env.ping : () -> i32
   forbid_host_ping : Bool // if true, stdout must NOT contain "HOST:ping"
-  expected_rules : (Int32, Int32, Int32)? // exact R02, R03, R05 counts in recover mode
+  expected_rules : (Int32, Int32, Int32, Int32)? // exact R01, R02, R03, R05 counts in recover mode
 }
 
 ///|
@@ -313,6 +313,19 @@ fn build_regression_cases() -> Array[RegressionCase] {
       forbid_host_ping: false,
       expected_rules: None,
     },
+    // Pack clz(8)=60, ctz(8)=3 and popcnt(-1)=64 into separate bytes.
+    {
+      name: "count64_wrap",
+      wasm_bytes: make_i32_module([
+        0x42, 8, 0x79, 0xa7, 0x42, 8, 0x7a, 0xa7, 0x41, 8, 0x74, 0x72, 0x42, 0x7f,
+        0x7b, 0xa7, 0x41, 16, 0x74, 0x72,
+      ]),
+      calls: 1,
+      expected: "ok:4195132",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      expected_rules: Some((3, 0, 0, 0)),
+    },
     // Each comparison contributes a distinct bit. Only 2^32-1 may fire R05.
     {
       name: "extension_boundaries",
@@ -327,7 +340,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:7",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((1, 0, 1)),
+      expected_rules: Some((0, 1, 0, 1)),
     },
     // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
@@ -345,7 +358,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:13",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((1, 1, 0)),
+      expected_rules: Some((0, 1, 1, 0)),
     },
   ]
 }
@@ -609,13 +622,14 @@ fn main {
       }
       if mode == "recover" && c.expected_rules is Some(expected) {
         let actual = (
+          stats.opt_recover_r01_applied,
           stats.opt_recover_r02_applied,
           stats.opt_recover_r03_applied,
           stats.opt_recover_r05_applied,
         )
         if actual != expected {
           println(
-            "RULE FIRE FAILURE for \{c.name}: R02/R03/R05 expected \{expected.0}/\{expected.1}/\{expected.2}, got \{actual.0}/\{actual.1}/\{actual.2}",
+            "RULE FIRE FAILURE for \{c.name}: R01/R02/R03/R05 expected \{expected.0}/\{expected.1}/\{expected.2}/\{expected.3}, got \{actual.0}/\{actual.1}/\{actual.2}/\{actual.3}",
           )
           fail_cells += 1
         }

@@ -3177,45 +3177,15 @@ fn FuncEmitter::emit_instr(
       if self.plan.enable_recover {
         match ameta.recover {
           Some(I64Clz(x)) => {
-            let x = self.expr_text(x, I64)
-            self.opt_stats.recover_candidates += 1
-            self.opt_stats.recover_r01_applied += 1
-            self.push_val_full(
-              I32,
-              "(\{x}).clz()",
-              FI32(I32Fact::from_u_range(0UL, 64UL)),
-              None,
-              None,
-              may_trap=ameta.may_trap,
-            )
+            self.recover_count(Leading, x)
             return
           }
           Some(I64Ctz(x)) => {
-            let x = self.expr_text(x, I64)
-            self.opt_stats.recover_candidates += 1
-            self.opt_stats.recover_r01_applied += 1
-            self.push_val_full(
-              I32,
-              "(\{x}).ctz()",
-              FI32(I32Fact::from_u_range(0UL, 64UL)),
-              None,
-              None,
-              may_trap=ameta.may_trap,
-            )
+            self.recover_count(Trailing, x)
             return
           }
           Some(I64Popcnt(x)) => {
-            let x = self.expr_text(x, I64)
-            self.opt_stats.recover_candidates += 1
-            self.opt_stats.recover_r01_applied += 1
-            self.push_val_full(
-              I32,
-              "(\{x}).popcnt()",
-              FI32(I32Fact::from_u_range(0UL, 64UL)),
-              None,
-              None,
-              may_trap=ameta.may_trap,
-            )
+            self.recover_count(Population, x)
             return
           }
           Some(I64ExtendI32S(x)) | Some(I64ExtendI32U(x)) => {
@@ -3642,4 +3612,21 @@ fn is_trivially_pure_atom(expr : String) -> Bool {
     return true
   }
   false
+}
+
+///|
+fn FuncEmitter::recover_count(
+  self : FuncEmitter,
+  op : CountOp,
+  source : ExprId,
+) -> Unit raise TranspileError {
+  if source.ty != I64 {
+    raise TranspileError("invalid bit count operand type")
+  }
+  self.opt_stats.recover_candidates += 1
+  self.opt_stats.recover_r01_applied += 1
+  self.push_ref(I32, Some(Count64(op, source)), {
+    ..StackMeta::top(),
+    fact: FI32(I32Fact::from_u_range(0UL, 64UL)),
+  })
 }
