@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v6 総数 **165**（A40 / B21 / C24 / P5 / D8 / E40 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27。決定は §9。
+- v8 総数 **168**（A40 / B21 / C24 / P5 / D8 / E43 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -432,7 +432,7 @@ func params=[] results=[i32] locals=[]
 | E40 | rotl/rotr | A30 | パターン値 | `OK:i64:0x12468acf13579ace` | 4 |
 | E41 | SIMD S1（v128.const / v128.xor / i32x4.extract_lane） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（A xor B の lane 3）。strict SSA・生成パッケージ native 実行・engine 一致 | S1 |
 | E42 | SIMD S2（v128 引数→local.set/get→`v128.const`→xor→v128 戻り） | A41 相当（S0 inventory） | なし | `OK:i32:0x45454545`（runner が v128 を構築し lane 3 を比較） | S2 |
-| E43 | SIMD S2（整数 lane 23 命令のチェックサム） | A41 相当（S0 inventory） | なし | `OK:i64:0x090076e9672bf858`（splat/extract/replace/bitmask/any_true/all_true） | S2 |
+| E43 | SIMD S2（整数 lane 23 命令のチェックサム） | A41 相当（S0 inventory） | なし | `OK:i64:0x090076e96735a075`（splat/extract/replace/bitmask/any_true/all_true） | S2 |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -461,7 +461,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 = **165**（A40 / B21 / C24 / P5 / D8 / E40 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 = **168**（A40 / B21 / C24 / P5 / D8 / E43 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

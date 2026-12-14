@@ -457,11 +457,12 @@ def main() -> int:
         )
     md_table = "\n".join(md_rows)
 
+    implemented = len(S2_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。実装はまだ行っていない。**
-> **S2 時点: 236 命令のうち 26 命令を実装済み**（S1 の 3 命令 + S2 の整数 lane 23 命令）。
-> 残り 210 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> **S2 時点: 236 命令のうち {implemented} 命令を実装済み**（S1 の 3 命令 + S2 の整数 lane 23 命令のうち
+> i32x4.extract_lane は S1 と共通）。残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
@@ -520,7 +521,7 @@ $ grep -n '0xFC\\|0xFE' decoder.mbt
 $ python3 - <<'EOF'  （V128 と Instr variant の確認）
 ast.mbt:8   V128
 decoder.mbt:175   0x7B => V128
-Instr variants: 265 / SIMD・V128・Lane variant: 0
+Instr variants: 273 / SIMD・V128・Lane variant: 8
 EOF
 ```
 
@@ -548,7 +549,8 @@ tools/simd_spec/probe_current_state.sh
   セクション不整合による偽陽性ではない。
 - **CLI の終了コード**: Legacy の CLI は decode エラーでも exit 0（design §15-3）である。
   上の PASS 判定は終了コードではなくメッセージで行っている。
-- `Instr` enum は 265 variant で SIMD variant を持たない。`instr_mnemonic.mbt` の mnemonic 表も 265 件。
+- `Instr` enum は 273 variant（SIMD 系 8: V128Const / V128Xor / V128ExtractLane / V128ReplaceLane /
+  V128Splat / V128Bitmask / V128AllTrue / V128AnyTrue）。mnemonic 表も 273 件。
 
 **過去の調査結果（事実）と今後の実装方針（計画）の区別**:
 - 事実: V128 値型は decode 可能。0xFD 命令は decode 不能。SSA の `SType::V128` はあるが
@@ -609,7 +611,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2 で 26 命令（v128.const / v128.xor / 整数 lane 23）を実装。残り {len(rows) - 26} 件は
+- 実装状態: S1/S2 で {implemented} 命令（v128.const / v128.xor / 整数 lane 23 のうち 22）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。**テストは未作成**。
 
