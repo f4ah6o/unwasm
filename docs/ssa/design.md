@@ -191,8 +191,9 @@ pub(all) enum OpKind {
   その `pos` は関数の先頭命令より小さい連番（負値）とする。dump では
   `  init l<idx> -> v<out> : <ty>`（合成 zero-init 専用行。`pos` は表示しない）として表現し、
   最適化パスの効果順序検査（`pos >= 0` の実命令由来の op のみ対象）には含めない。
-- 可変パラメータの初期化は関数引数値 (`p_<idx>`) をそのまま `local_inits` に対応させ、
-  合成 `Const` は作らない。可変パラメータの `local.get` は `LocalGet` 演算を発行する。
+- 可変パラメータの初期化は関数引数値 (`p_<idx>`) をそのまま使い、**`local_inits` には含めない**
+  （`local_inits` の値は必ず fresh な合成 `Const`。関数引数を参照してはならない）。
+  可変パラメータの `local.get` は `LocalGet` 演算を発行する。
 - 不変の非パラメータ local の `local.get` は `local_inits` のゼロ値 `Const` を直接スタックに積み、
   `LocalGet` 演算は発行しない（生成コードは `let v = 0` 等）。
 - 不変パラメータの `local.get` は関数引数値をそのまま積む（演算なし）。
