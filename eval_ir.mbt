@@ -180,6 +180,7 @@ priv enum CountOp {
 
 ///|
 priv enum PureExpr {
+  Complement(ExprId)
   Count64(CountOp, ExprId)
   Reference(ValueId)
   Parameter(Int32)
@@ -217,6 +218,10 @@ fn FuncEmitter::expr_text(
     Reference(value) => value.name()
     Parameter(idx) => "l_\{idx}"
     Slot(depth) => physical_slot(depth, expected)
+    Complement(source) => {
+      let arg = self.expr_text(source, expected)
+      "(\{arg}).lnot()"
+    }
     Count64(op, source) => {
       let arg = self.expr_text(source, I64)
       match op {
@@ -237,7 +242,7 @@ fn FuncEmitter::pop_operand(
   let pending = self.stack.last().map(fn(v) { v.pending })
   let (text, ty, meta) = self.pop_slot_meta()
   if ty != expected {
-    raise TranspileError("invalid conversion operand type")
+    raise TranspileError("invalid operand type")
   }
   let id = match pending {
     Some(Some(id)) => id

@@ -313,6 +313,20 @@ fn build_regression_cases() -> Array[RegressionCase] {
       forbid_host_ping: false,
       expected_rules: None,
     },
+    // Check both operand orders at both widths, including the high i64 bits.
+    {
+      name: "xor_complement",
+      wasm_bytes: make_i32_module([
+        0x41, 0x7f, 0x41, 5, 0x73, 0x41, 0x7a, 0x46, 0x41, 6, 0x41, 0x7f, 0x73, 0x41,
+        0x79, 0x46, 0x6a, 0x42, 0x7f, 0x42, 7, 0x85, 0x42, 0x78, 0x51, 0x6a, 0x42,
+        8, 0x42, 0x7f, 0x85, 0x42, 0x77, 0x51, 0x6a,
+      ]),
+      calls: 1,
+      expected: "ok:4",
+      has_host_ping: false,
+      forbid_host_ping: false,
+      expected_rules: Some((0, 0, 4, 0)),
+    },
     // Pack clz(8)=60, ctz(8)=3 and popcnt(-1)=64 into separate bytes.
     {
       name: "count64_wrap",

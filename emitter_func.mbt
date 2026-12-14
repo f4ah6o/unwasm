@@ -2674,29 +2674,29 @@ fn FuncEmitter::emit_instr(
         FI32(I32Fact::bit_or(fa.i32_or_top(), fb.i32_or_top()))
       })
     I32Xor => {
-      let (b, _, bmeta) = self.pop_slot_meta()
-      let (a, _, ameta) = self.pop_slot_meta()
-      let fa = ameta.fact.i32_or_top()
-      let fb = bmeta.fact.i32_or_top()
-      let out_fact = FI32(I32Fact::bit_xor(fa, fb))
-      // Only drop the `-1` operand when it cannot trap; a single-point ValFact
-      // alone does not prove the operand expression is trap-free.
-      let (expr, out_trap) = if self.plan.enable_recover &&
-        !bmeta.may_trap &&
-        fb.as_const() == Some(-1) {
-        self.opt_stats.recover_candidates += 1
-        self.opt_stats.recover_r03_applied += 1
-        ("(\{a}).lnot()", ameta.may_trap)
-      } else if self.plan.enable_recover &&
-        !ameta.may_trap &&
-        fa.as_const() == Some(-1) {
-        self.opt_stats.recover_candidates += 1
-        self.opt_stats.recover_r03_applied += 1
-        ("(\{b}).lnot()", bmeta.may_trap)
-      } else {
-        ("(\{a} ^ \{b})", ameta.may_trap || bmeta.may_trap)
+      let (b, bid, bm) = self.pop_operand(I32)
+      let (a, aid, am) = self.pop_operand(I32)
+      let fa = am.fact.i32_or_top()
+      let fb = bm.fact.i32_or_top()
+      let fact = FI32(I32Fact::bit_xor(fa, fb))
+      if self.plan.enable_recover && !am.may_trap && !bm.may_trap {
+        if fb.as_const() == Some(-1) {
+          self.recover_not(aid, a, fact)
+          return
+        }
+        if fa.as_const() == Some(-1) {
+          self.recover_not(bid, b, fact)
+          return
+        }
       }
-      self.push_val_full(I32, expr, out_fact, None, None, may_trap=out_trap)
+      self.push_val_full(
+        I32,
+        "(\{a} ^ \{b})",
+        fact,
+        None,
+        None,
+        may_trap=am.may_trap || bm.may_trap,
+      )
     }
     I32Shl => {
       let (b, _, bmeta) = self.pop_slot_meta()
@@ -2946,27 +2946,29 @@ fn FuncEmitter::emit_instr(
         FI64(I64Fact::bit_or(fa.i64_or_top(), fb.i64_or_top()))
       })
     I64Xor => {
-      let (b, _, bmeta) = self.pop_slot_meta()
-      let (a, _, ameta) = self.pop_slot_meta()
-      let fa = ameta.fact.i64_or_top()
-      let fb = bmeta.fact.i64_or_top()
-      let out_fact = FI64(I64Fact::bit_xor(fa, fb))
-      let (expr, out_trap) = if self.plan.enable_recover &&
-        !bmeta.may_trap &&
-        fb.as_const() == Some(-1L) {
-        self.opt_stats.recover_candidates += 1
-        self.opt_stats.recover_r03_applied += 1
-        ("(\{a}).lnot()", ameta.may_trap)
-      } else if self.plan.enable_recover &&
-        !ameta.may_trap &&
-        fa.as_const() == Some(-1L) {
-        self.opt_stats.recover_candidates += 1
-        self.opt_stats.recover_r03_applied += 1
-        ("(\{b}).lnot()", bmeta.may_trap)
-      } else {
-        ("(\{a} ^ \{b})", ameta.may_trap || bmeta.may_trap)
+      let (b, bid, bm) = self.pop_operand(I64)
+      let (a, aid, am) = self.pop_operand(I64)
+      let fa = am.fact.i64_or_top()
+      let fb = bm.fact.i64_or_top()
+      let fact = FI64(I64Fact::bit_xor(fa, fb))
+      if self.plan.enable_recover && !am.may_trap && !bm.may_trap {
+        if fb.as_const() == Some(-1L) {
+          self.recover_not(aid, a, fact)
+          return
+        }
+        if fa.as_const() == Some(-1L) {
+          self.recover_not(bid, b, fact)
+          return
+        }
       }
-      self.push_val_full(I64, expr, out_fact, None, None, may_trap=out_trap)
+      self.push_val_full(
+        I64,
+        "(\{a} ^ \{b})",
+        fact,
+        None,
+        None,
+        may_trap=am.may_trap || bm.may_trap,
+      )
     }
     I64Shl => {
       let (b, _, bmeta) = self.pop_slot_meta()
@@ -3629,4 +3631,22 @@ fn FuncEmitter::recover_count(
     ..StackMeta::top(),
     fact: FI32(I32Fact::from_u_range(0UL, 64UL)),
   })
+}
+
+///|
+fn FuncEmitter::recover_not(
+  self : FuncEmitter,
+  source : ExprId,
+  arg : String,
+  fact : ValFact,
+) -> Unit {
+  self.opt_stats.recover_candidates += 1
+  self.opt_stats.recover_r03_applied += 1
+  // Keep the existing inline size bound even for long chains of complements.
+  let node : PureExpr = if arg.length() + 9 > 240 {
+    Reference(self.bind_value(source.ty, "(\{arg}).lnot()"))
+  } else {
+    Complement(source)
+  }
+  self.push_ref(source.ty, Some(node), { ..StackMeta::top(), fact, })
 }
