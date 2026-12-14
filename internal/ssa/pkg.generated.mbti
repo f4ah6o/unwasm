@@ -20,12 +20,37 @@ pub impl Show for BuildError
 #derive(Eq, @debug.Debug)
 pub(all) enum BinOp {
   I32Add
+  I32Sub
   I32Mul
   I32DivS
   I32DivU
+  I32RemS
+  I32RemU
+  I32And
+  I32Or
+  I32Xor
+  I32Shl
+  I32ShrS
+  I32ShrU
+  I32Rotl
+  I32Rotr
+  I64Add
+  I64Sub
+  I64Mul
   I64DivS
   I64DivU
+  I64RemS
+  I64RemU
+  I64And
+  I64Or
+  I64Xor
+  I64Shl
+  I64ShrS
+  I64ShrU
+  I64Rotl
+  I64Rotr
 }
+pub fn BinOp::may_trap(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum BranchTarget {
@@ -69,6 +94,7 @@ pub fn Builder::block(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::br(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
+pub fn Builder::cmp(Self, CmpOp) -> Unit raise BuildError
 pub fn Builder::const_i32(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
 pub fn Builder::drop(Self) -> Unit raise BuildError
@@ -89,6 +115,7 @@ pub fn Builder::new_with_mutable_locals(Array[SType], Array[SType], Array[SType]
 pub fn Builder::nop(Self) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
+pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 
 pub(all) struct BuilderFrame {
@@ -117,6 +144,30 @@ pub(all) enum BuilderRegionKind {
   BlockRegion
   LoopRegion
   IfRegion
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CmpOp {
+  I32Eq
+  I32Ne
+  I32LtS
+  I32LtU
+  I32GtS
+  I32GtU
+  I32LeS
+  I32LeU
+  I32GeS
+  I32GeU
+  I64Eq
+  I64Ne
+  I64LtS
+  I64LtU
+  I64GtS
+  I64GtU
+  I64LeS
+  I64LeU
+  I64GeS
+  I64GeU
 }
 
 #derive(Eq, @debug.Debug)
@@ -169,6 +220,8 @@ pub(all) struct Op {
 pub(all) enum OpKind {
   Const(ConstLit, ValueId)
   Bin(BinOp, ValueId, ValueId, ValueId)
+  Un(UnOp, ValueId, ValueId)
+  Cmp(CmpOp, ValueId, ValueId, ValueId)
   LocalGet(Int32, ValueId)
   LocalSet(Int32, ValueId)
   LocalTee(Int32, ValueId, ValueId)
@@ -208,6 +261,26 @@ pub(all) enum Terminator {
   BrTable(ValueId, Array[BranchTarget], Array[ValueId])
   Return(Array[ValueId])
   Unreachable
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UnOp {
+  I32Clz
+  I32Ctz
+  I32Popcnt
+  I32Eqz
+  I64Clz
+  I64Ctz
+  I64Popcnt
+  I64Eqz
+  I32WrapI64
+  I32Extend8S
+  I32Extend16S
+  I64Extend8S
+  I64Extend16S
+  I64Extend32S
+  I64ExtendI32S
+  I64ExtendI32U
 }
 
 #derive(Eq, @debug.Debug)

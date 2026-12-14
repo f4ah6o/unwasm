@@ -531,6 +531,8 @@ fn collect_defs(
     match op.kind {
       Const(_, out) => record_def(ctx, out, path, op_index, "const output")
       Bin(_, _, _, out) => record_def(ctx, out, path, op_index, "bin output")
+      Un(_, _, out) => record_def(ctx, out, path, op_index, "un output")
+      Cmp(_, _, _, out) => record_def(ctx, out, path, op_index, "cmp output")
       LocalGet(_, _) => ()
       LocalSet(_, _) => ()
       LocalTee(_, _, out) =>
@@ -1450,6 +1452,51 @@ fn verify_op(
         op_index,
         "bin",
       )
+    }
+    Un(unop, v, out) => {
+      // Phase 4: 単項演算のオペランド/結果型（wrap/extend の型遷移を含む）。
+      let (operand_ty, result_ty) = un_types(unop)
+      use_value(
+        ctx,
+        v,
+        Some(operand_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "un operand",
+      )
+      define_value(
+        ctx,
+        out,
+        Some(result_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "un",
+      )
+    }
+    Cmp(cmpop, lhs, rhs, out) => {
+      // Phase 4: 比較の両オペランドは同じ幅、結果は常に I32（design §4.3）。
+      let operand_ty = cmp_operand_type(cmpop)
+      use_value(
+        ctx,
+        lhs,
+        Some(operand_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "cmp lhs",
+      )
+      use_value(
+        ctx,
+        rhs,
+        Some(operand_ty),
+        TypeMismatch,
+        path,
+        op_index,
+        "cmp rhs",
+      )
+      define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "cmp")
     }
     LocalGet(idx, out) => verify_local_get(ctx, idx, out, path, op_index)
     LocalSet(idx, v) => verify_local_set(ctx, idx, v, path, op_index)

@@ -40,16 +40,146 @@ pub(all) enum ConstLit {
 }
 
 ///|
-/// 二項演算。Phase 1 の `I32Add`/`I32Mul` に、Phase 2a の除算
-/// （ゼロ除算・`MIN / -1` で trap し得る。結果は 1 値）を加算する。
+/// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
+/// （i32 系は i32、i64 系は i64）で、結果は常に 1 値。
+///
+/// Phase 1 の `I32Add`/`I32Mul`、Phase 2a の除算を後方互換に含み、
+/// Phase 4 で減算・剰余・論理・シフト・回転を追加する。
+/// `div_s/div_u/rem_s/rem_u` は may_trap（ゼロ除算。`div` は `MIN / -1` でも
+/// trap し、`rem` は `MIN % -1` が 0 で trap しない。§4.3/§4.5）。
 #derive(Eq, Debug)
 pub(all) enum BinOp {
+  // i32（15）
   I32Add
+  I32Sub
   I32Mul
   I32DivS
   I32DivU
+  I32RemS
+  I32RemU
+  I32And
+  I32Or
+  I32Xor
+  I32Shl
+  I32ShrS
+  I32ShrU
+  I32Rotl
+  I32Rotr
+  // i64（15）
+  I64Add
+  I64Sub
+  I64Mul
   I64DivS
   I64DivU
+  I64RemS
+  I64RemU
+  I64And
+  I64Or
+  I64Xor
+  I64Shl
+  I64ShrS
+  I64ShrU
+  I64Rotl
+  I64Rotr
+}
+
+///|
+/// 二項演算が trap し得るか（design §4.5）。ゼロ除算を起こし得る
+/// div/rem の 8 種のみ true。`rem_s` の `MIN % -1` は 0 を返し trap しないが、
+/// 除数が 0 の場合は trap するため may_trap とする。
+pub fn BinOp::may_trap(self : BinOp) -> Bool {
+  match self {
+    I32DivS
+    | I32DivU
+    | I32RemS
+    | I32RemU
+    | I64DivS
+    | I64DivU
+    | I64RemS
+    | I64RemU => true
+    I32Add
+    | I32Sub
+    | I32Mul
+    | I32And
+    | I32Or
+    | I32Xor
+    | I32Shl
+    | I32ShrS
+    | I32ShrU
+    | I32Rotl
+    | I32Rotr => false
+    I64Add
+    | I64Sub
+    | I64Mul
+    | I64And
+    | I64Or
+    | I64Xor
+    | I64Shl
+    | I64ShrS
+    | I64ShrU
+    | I64Rotl
+    | I64Rotr => false
+  }
+}
+
+///|
+/// 単項演算（Phase 4: 計数・eqz・幅変換・符号拡張）。型遷移は §4.3 の `Un`。
+///
+/// 基本は同幅（`I32*: i32 -> i32`, `I64*: i64 -> i64`）。例外は
+/// `I64Eqz: i64 -> i32`、`I32WrapI64: i64 -> i32`、`I64ExtendI32S/U: i32 -> i64`。
+/// 幅は variant 名の接頭辞で表す（オペランド型から推論しない）。
+#derive(Eq, Debug)
+pub(all) enum UnOp {
+  // i32
+  I32Clz
+  I32Ctz
+  I32Popcnt
+  I32Eqz
+  // i64
+  I64Clz
+  I64Ctz
+  I64Popcnt
+  I64Eqz
+  // 幅変換
+  I32WrapI64
+  // 符号拡張（i32 内 / i64 内）
+  I32Extend8S
+  I32Extend16S
+  I64Extend8S
+  I64Extend16S
+  I64Extend32S
+  // 符号・ゼロ拡張（i32 -> i64）
+  I64ExtendI32S
+  I64ExtendI32U
+}
+
+///|
+/// 比較演算（Phase 4: i32/i64 の整数比較）。オペランドは同じ幅で、
+/// 結果は常に I32（0/1）。幅は variant 名の接頭辞で表す（§4.3 の `Cmp`）。
+#derive(Eq, Debug)
+pub(all) enum CmpOp {
+  // i32
+  I32Eq
+  I32Ne
+  I32LtS
+  I32LtU
+  I32GtS
+  I32GtU
+  I32LeS
+  I32LeU
+  I32GeS
+  I32GeU
+  // i64
+  I64Eq
+  I64Ne
+  I64LtS
+  I64LtU
+  I64GtS
+  I64GtU
+  I64LeS
+  I64LeU
+  I64GeS
+  I64GeU
 }
 
 ///|
@@ -80,6 +210,9 @@ pub(all) enum OpKind {
   // Phase 1/2a（Builder が構築する）
   Const(ConstLit, ValueId) // 出力 1
   Bin(BinOp, ValueId, ValueId, ValueId) // lhs, rhs -> 出力 1
+  // Phase 4: 単項・比較（Un は入力 1 / 出力 1、Cmp は結果 I32 の 1 値）
+  Un(UnOp, ValueId, ValueId) // in -> 出力 1
+  Cmp(CmpOp, ValueId, ValueId, ValueId) // lhs, rhs -> 出力 1（i32 0/1）
   LocalGet(Int32, ValueId) // local_idx, 現在の状態値の別名（新規 ValueId ではない）
   LocalSet(Int32, ValueId) // local_idx, value -> 出力なし（状態更新）
   LocalTee(Int32, ValueId, ValueId) // local_idx, value -> 出力 1
@@ -233,11 +366,18 @@ fn op_effect(kind : OpKind) -> Effect {
     nan: false,
   }
   match kind {
-    Const(_, _) | Select(_, _, _, _) | Drop(_) | LocalGet(_, _) => pure
+    Const(_, _)
+    | Select(_, _, _, _)
+    | Drop(_)
+    | LocalGet(_, _)
+    | Un(_, _, _)
+    | Cmp(_, _, _, _) => pure
+    // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     Bin(op, _, _, _) =>
-      match op {
-        I32DivS | I32DivU | I64DivS | I64DivU => { ..pure, may_trap: true, }
-        I32Add | I32Mul => pure
+      if op.may_trap() {
+        { ..pure, may_trap: true, }
+      } else {
+        pure
       }
     // 状態更新は元命令順に固定する（movable ではない）。
     LocalSet(_, _) | LocalTee(_, _, _) => { ..pure, writes_local: true, }
