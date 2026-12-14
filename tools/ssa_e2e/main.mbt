@@ -202,6 +202,12 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "i64x2.bitmask", "i8x16.all_true", "i16x8.all_true", "i32x4.all_true", "i64x2.all_true",
         "v128.any_true",
       ]
+    // E50: v128 の block/if/loop 運搬。構文・分岐・lane 抽出が統計に載る。
+    "E50" =>
+      [
+        "v128.const", "v128.xor", "i32x4.bitmask", "i32x4.extract_lane", "if", "loop",
+        "br_if",
+      ]
     // E44: f32/f64 の二項 14・単項 14・比較 12・定数 2 が統計に載る。
     "E44" =>
       [

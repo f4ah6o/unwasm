@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v12 総数 **187**（A53 / B21 / C24 / P5 / D8 / E49 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4（A66-A68 / E49）。決定は §9。
+- v13 総数 **190**（A55 / B21 / C24 / P5 / D8 / E50 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3（A69/A70 / E50）。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -125,14 +125,14 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 | 分類 | 件数 | 内訳 |
 |---|---|---|
-| A Wasm 入力の正常系 | 53 | A01-A40 / A50-A53 / A60-A68 |
+| A Wasm 入力の正常系 | 55 | A01-A40 / A50-A53 / A60-A70 |
 | B Builder 負例・モード判定 | 21 | B01-B21（B05 は (a) 成功/(b) underflow、B06-B21 はモード・適格性） |
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 49 | E01-E49（E10 は 3 variant、E41-E43 は SIMD、E44/E45 は float、E46/E47 は Phase 7 memory、E48/S3a・E49/S3b） |
+| E e2e（実行） | 50 | E01-E50（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **187** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4（§8） |
+| **合計** | **190** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -197,6 +197,8 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A66 | S3b 拡張 load 6・splat 4・zero 2 の dump/生成/rt/統計 golden | memory 1 page | 特殊 | `check_bytes` 幅 8/1/2/4/8、`@simd` import、`check_v128` 残存 | A66 | 9 |
 | A67 | S3b lane load/store 8 の golden | memory 1 page | 特殊 | dump/生成・addr→vec 順・未使用 trap 保持・lane 範囲負例 | A67 | 9 |
 | A68 | S3b ゲーティング | 特殊 | 特殊 | memory64/multi/absent、Legacy 20 mnemonic の明示エラー、import memory 適格 | A68 | 9 |
+| A69 | v128 block 結果 + br 0、if then/else 結果 | 特殊 | 特殊 | strict SSA、dump/生成 `V128` slot、`type:v128` ゲート撤廃 | A69 | 10 |
+| A70 | v128 loop param/result + br_if backedge | 特殊 | 特殊 | strict SSA、パラメータ/結果 slot・backedge 運搬 | A70 | 10 |
 
 A10 の特殊形:
 
@@ -235,7 +237,7 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 | B09 | 可変 local を含む関数（Phase 2a で SSA 適格） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`, fallback 0。dump に `init l1 -> ...`/`local.set`/`local.get`、生成コードに `let mut l_1`。strict も成功 | 2a |
 | B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
 | B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
-| B12 | v128 identity（型で不適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:v128`。strict: TranspileError（V128 は既存未対応） | 1 |
+| B12 | v128 identity（S2 以降は SSA 適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | strict SSA: 成功（v128 signature）。Legacy: 明示 TranspileError（`SIMD requires --ssa=on: ...`）。Phase 1 時点は `type:v128` fallback だった | 1→S2 |
 | B13 | 可変 local の適格性（型） | 宣言 local f32 を含む関数 | `SsaOptions{ mode: SsaOn }` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError（lower の対応型は i32/i64 のみ） | 2a |
 | B14 | 構造命令 `block` は Phase 3 で SSA 適格 | block を含む関数 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、fallback 0。block の構造 dump/生成コードが出力される | 3 |
 | B15 | 同上 strict も成功 | 同上 | `SsaOptions{ mode: SsaOn, strict: true }` | 成功（TranspileError にならない） | 3 |
@@ -452,6 +454,7 @@ func params=[] results=[i32] locals=[]
 | E47 | Phase 7 memory: OOB/部分 store 不変/store 順序/未使用 trap | strict SSA | `trap:out_of_bounds`、部分 store は Node の trap 後メモリと静的順序で検証 |
 | E48 | S3a v128.load/store（16B LE/offset/非アライン/境界/OOB/trap 保持/順序） | strict SSA | `i64:0x000e7bd6f19773f2` 等、OOB は `trap:out_of_bounds` |
 | E49 | S3b SIMD メモリ 20 命令（拡張/splat/zero/lane、境界、部分 lane store 不変） | strict SSA | `i64:0x001fceb03c65322a` 等、trap は `trap:out_of_bounds` |
+| E50 | S4 前確認: v128 を block/if/loop で運搬 | strict SSA | `OK:i32:...`（lane 抽出、Node engine 一致） |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -480,7 +483,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 = **187**（A53 / B21 / C24 / P5 / D8 / E49 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 = **190**（A55 / B21 / C24 / P5 / D8 / E50 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

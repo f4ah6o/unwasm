@@ -1016,11 +1016,12 @@ fn ssa_blocktype_shape(
 
 ///|
 /// 現行 lower が扱える値型か。Phase 6 は宣言 local 型・関数型と同じく
-/// i32/i64/f32/f64 を許可する（v128 は S2 で別ゲート。ref 型は未対応のため
+/// i32/i64/f32/f64 を許可し、S4 準備で v128 の block/loop/if 領域値も許可する
+/// （lower の型付き結果 slot は S2 で V128 対応済み。ref 型は未対応のため
 /// `type:<name>` で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
 fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 | F32 | F64 => true
+    I32 | I64 | F32 | F64 | V128 => true
     _ => false
   }
 }

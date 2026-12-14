@@ -6114,3 +6114,187 @@ test "ssa: A68 legacy rejects all 20 S3b SIMD memory mnemonics explicitly" {
   }
   assert_eq(checked, 20)
 }
+
+///|
+/// A69: v128 の block 結果型と `br 0` による運搬、if の then/else 両枝の
+/// v128 結果。S4 準備で `ssa_region_type_ok` が V128 を許可し、`type:v128`
+/// ゲートが撤廃された（ref 型のゲートは不変）。lower の V128 結果 slot は S2
+/// 実装済み。dump は region の results=[v128] と slot への break を固定する。
+test "ssa: A69 v128 block result (br 0) and if result golden" {
+  // block (result v128) { v128.const A; br 0 } → extract_lane 3
+  let block_bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x02, 0x7B, 0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33,
+    0x33, 0x33, 0x33, 0x44, 0x44, 0x44, 0x44, 0x0C, 0x00, 0x0B, 0xFD, 0x1B, 0x03,
+  ])
+  let block_out = ssa_test_ssa(block_bytes, true)
+  assert_eq(block_out.stats.ssa_functions, 1)
+  assert_eq(block_out.stats.ssa_fallback_functions, 0)
+  assert_eq(block_out.stats.ssa_fallback_reasons, [])
+  assert_eq(
+    block_out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  op pos=0 block entry=[] out=[v1]\n" +
+    "    region label=L0 params=[] results=[v128]\n" +
+    "      v0 = v128.const 0x44444444333333332222222211111111 : v128\n" +
+    "      br L0 v0\n" +
+    "  v2 = i32x4.extract_lane 3 v1 : i32\n" +
+    "  yield v2\n" +
+    "\n",
+  )
+  assert_eq(
+    ssa_test_find(block_out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let mut rs_0_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  b0~: {\n" +
+    "    let v_0 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n" +
+    "    rs_0_0 = v_0\n" +
+    "    break b0~\n" +
+    "  }\n" +
+    "  let v_1 = rs_0_0\n" +
+    "  let v_2 = @simd.i32x4_extract_lane(v_1, 3).reinterpret_as_int()\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+  // if (result v128): then = A, else = B。
+  let if_bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0x00, 0x04, 0x7B, 0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22,
+    0x22, 0x33, 0x33, 0x33, 0x33, 0x44, 0x44, 0x44, 0x44, 0x05, 0xFD, 0x0C, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x0B, 0xFD, 0x1B, 0x00,
+  ])
+  let if_out = ssa_test_ssa(if_bytes, true)
+  assert_eq(if_out.stats.ssa_functions, 1)
+  assert_eq(if_out.stats.ssa_fallback_functions, 0)
+  assert_eq(
+    if_out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  op pos=1 if cond=v0 entry=[] out=[v3]\n" +
+    "    region label=L0 params=[] results=[v128 : v1]\n" +
+    "      v1 = v128.const 0x44444444333333332222222211111111 : v128\n" +
+    "      yield v1\n" +
+    "    region label=L0 params=[] results=[v128 : v2]\n" +
+    "      v2 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "      yield v2\n" +
+    "  v4 = i32x4.extract_lane 0 v3 : i32\n" +
+    "  yield v4\n" +
+    "\n",
+  )
+  assert_eq(
+    ssa_test_find(if_out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut rs_1_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  if p_0 != 0 {\n" +
+    "    let v_1 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n" +
+    "    rs_1_0 = v_1\n" +
+    "  } else {\n" +
+    "    let v_2 = @simd.i32x4_const(0x01010101, 0x01010101, 0x01010101, 0x01010101)\n" +
+    "    rs_1_0 = v_2\n" +
+    "  }\n" +
+    "  let v_3 = rs_1_0\n" +
+    "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  // 型ゲート: ref の block 型は従来どおり `type:funcref` で Legacy へ回る。
+  let ref_bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x02, 0x70, 0xD0, 0x70, 0x0B, 0x1A, 0x41, 0x00,
+  ])
+  let ref_out = ssa_test_ssa(ref_bytes, false)
+  assert_eq(ref_out.stats.ssa_functions, 0)
+  assert_eq(ref_out.stats.ssa_fallback_functions, 1)
+  assert_eq(ref_out.stats.ssa_fallback_reasons, [("type:funcref", 1)])
+  let ref_msg = try {
+    let _ = ssa_test_ssa(ref_bytes, true)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(ref_msg.contains("strict SSA"))
+  assert_true(ref_msg.contains("type:funcref"))
+}
+
+///|
+/// A70: loop のパラメータ/結果に v128（`loop (param v128) (result v128)`）と
+/// `br_if 0` の後方分岐。v128 が loop 入口 slot（lp_*）と結果 slot（rs_*）を
+/// 通り、分岐で値が運搬されることを dump/生成コードで固定する。
+test "ssa: A70 v128 loop param/result with br_if backedge golden" {
+
+  // type0 = (i32)->(i32)（関数）, type1 = (v128)->(v128)（loop の blocktype）
+  let bytes = ssa_test_wasm_ex([([0x7F], [0x7F]), ([0x7B], [0x7B])], 0, [0], [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, 0x03, 0x01, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD,
+    0x51, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00, 0x0B, 0xFD, 0x1B,
+    0x03,
+  ])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "loop"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_if"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.xor"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = v128.const 0x44444444333333332222222211111111 : v128\n" +
+    "  op pos=1 loop entry=[v1, v0] out=[v9, v10]\n" +
+    "    region label=L0 params=[v128 : v2, i32 : v3] results=[v128 : v5, i32 : v7] vp=1 vr=1\n" +
+    "      v4 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "      v5 = v128.xor v2, v4 : v128\n" +
+    "      op pos=4 local.get l0 -> v3 : i32\n" +
+    "      v6 = const 1 : i32\n" +
+    "      v7 = i32.sub v3, v6 : i32\n" +
+    "      op pos=7 local.tee l0 v7 -> v8\n" +
+    "      op pos=8 br_if cond=v8 target=L0 args=[v5, v7]\n" +
+    "      yield v5, v7\n" +
+    "  v11 = i32x4.extract_lane 3 v9 : i32\n" +
+    "  yield v11\n" +
+    "\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let mut l_0 : Int = p_0\n" +
+    "  let v_1 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n" +
+    "  let mut lp_0_0 : V128 = v_1\n" +
+    "  let mut rs_1_0 : V128 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  l0~: while true {\n" +
+    "    let v_2 = lp_0_0\n" +
+    "    let v_3 = l_0\n" +
+    "    let v_4 = @simd.i32x4_const(0x01010101, 0x01010101, 0x01010101, 0x01010101)\n" +
+    "    let v_5 = @simd.v128_xor(v_2, v_4)\n" +
+    "    let v_6 = 1\n" +
+    "    let v_7 = v_3 - v_6\n" +
+    "    l_0 = v_7\n" +
+    "    let v_8 = v_7\n" +
+    "    if v_8 != 0 {\n" +
+    "      lp_0_0 = v_5\n" +
+    "      l_0 = v_7\n" +
+    "      continue l0~\n" +
+    "    } else {\n" +
+    "    }\n" +
+    "    rs_1_0 = v_5\n" +
+    "    l_0 = v_7\n" +
+    "    break l0~\n" +
+    "  }\n" +
+    "  let v_9 = rs_1_0\n" +
+    "  let v_11 = @simd.i32x4_extract_lane(v_9, 3).reinterpret_as_int()\n" +
+    "  return v_11\n" +
+    "}\n",
+  )
+  // loop 結果 slot のゼロ初期化に @simd を使うため chunk pkg は import する。
+  assert_true(
+    ssa_test_find(out.files, "chunk_000/moon.pkg").contains(
+      "\"moonbitlang/core/simd\" @simd",
+    ),
+  )
+}
