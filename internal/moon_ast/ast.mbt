@@ -12,7 +12,7 @@ pub(all) enum MType {
   Float
   Double
   Tuple(Array[MType])
-  // 参照型（table 要素・将来の参照 lower 用。Phase 2a の lower は生成しない）。
+  // 参照型（table 要素・将来の参照 lower 用。Phase 3 の lower は生成しない）。
   // 描画は MoonBit の `Ref[T]` 表記に合わせる。
   Ref(MType)
 }
@@ -23,7 +23,7 @@ pub(all) enum MType {
 /// - `MStr` は診断文字列（`abort` のメッセージ等）専用。演算コードを文字列で
 ///   合成する用途には使わない。
 /// - `MUnit` は `()`。
-/// 浮動小数点のビット保持リテラル（`F32Bits`/`F64Bits`）は Phase 2 で追加する
+/// 浮動小数点のビット保持リテラル（`F32Bits`/`F64Bits`）は Phase 4 で追加する
 /// （design §7.3。十進小数へ変換してビットを失わないこと）。
 pub(all) enum MLit {
   MI32(Int32)
@@ -47,10 +47,13 @@ pub(all) enum MBinOp {
 ///|
 /// 式。演算は構造化ノードのみで表現する（`Raw(String)` 等の文字列式は禁止）。
 ///
-/// Phase 1 で Pretty Printer が描画するのは `Lit` / `Var` / `Bin` / `Abort` だけ。
-/// Phase 2a で `Call`（除算 Runtime ヘルパ）と `If`（値返し if。Select）を実装した。
-/// `MethodCall` 以降は Phase 2b 以降の予約で、Printer は到達したら明示的に
-/// abort する（黙って別表現にしない）。
+/// - Phase 1: `Lit` / `Var` / `Bin` / `Abort`。
+/// - Phase 2a: `Call`（除算 Runtime ヘルパ）と `If`（値返し if。Select）。
+/// - Phase 3: `Tuple`（多値 return）/`Field`/`Index`/`Break`/`Continue`。
+///   `Break`/`Continue` のラベル名は `~` を付けない基底名で保持し、Printer が
+///   MoonBit のラベル参照 `break <lbl>~` / `continue <lbl>~` へ描画する。
+///   これらは文位置専用（式の子としては描画できない）。
+///   `MethodCall` は将来のメソッド呼び出し用（Printer は実装済み。lower は未使用）。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
@@ -58,11 +61,12 @@ pub(all) enum MExpr {
   Abort(MExpr)
   Call(MExpr, Array[MExpr]) // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数）
   If(MExpr, MExpr, MExpr) // 値返し if: 条件, then, else
-  // 以下は Phase 2b 以降の予約（型のみ先行定義。Printer 未実装）。
   MethodCall(MExpr, String, Array[MExpr]) // レシーバ, メソッド名, 引数
-  Tuple(Array[MExpr])
-  Field(MExpr, String)
-  Index(MExpr, MExpr)
+  Tuple(Array[MExpr]) // 多値（2 個以上）。0 個は `()`、1 個は描画不可
+  Field(MExpr, String) // フィールド参照
+  Index(MExpr, MExpr) // 配列・メモリアクセス
+  Break(String, MExpr?) // ラベル付き break。値返しは Wasm の多値ブロック結果用
+  Continue(String) // ラベル付き continue
 }
 
 ///|
@@ -77,12 +81,20 @@ pub(all) struct MBind {
 ///|
 /// 文。Phase 1 は平坦な let 列 + 終端のみ。
 /// Phase 2a で `LetMut`（可変 local の宣言）と `Assign`（local.set / local.tee）を
-/// 追加した。文 `If` / `While` / `LabeledWhile` / `LabeledBlock` は Phase 2b 以降。
+/// 追加した。Phase 3 で構造化制御（`If` / `While` / `LabeledWhile` /
+/// `LabeledBlock`）を追加した。
+///
+/// `LabeledWhile` / `LabeledBlock` のラベル名は `~` を付けない基底名で保持し、
+/// Printer が `<lbl>~: while true {` / `<lbl>~: {` へ描画する。
 pub(all) enum MStmt {
   Let(String, MExpr)
   LetMut(Array[MBind])
   Assign(MExpr, MExpr) // 代入先（変数・Index）, 値
-  Expr(MExpr)
+  Expr(MExpr) // 式文（Unit 型の式のみ: abort / break / continue 等）
+  If(MExpr, Array[MStmt], Array[MStmt]) // 文 if（cond, then, else）
+  While(MExpr, Array[MStmt]) // 通常 while（ラベルなし）
+  LabeledWhile(String, Array[MStmt]) // <lbl>~: while true { ... }
+  LabeledBlock(String, Array[MStmt]) // <lbl>~: { ... }
   Return(MExpr?)
 }
 
@@ -126,7 +138,7 @@ fn mtype_str(ty : MType) -> String {
 
 ///|
 /// 文字列リテラルのエスケープ。`\n` / `\t` / `\r` / `\\` / `"` のみ扱う。
-/// Phase 1 の診断文字列は ASCII の wasm trap メッセージのみなので、これで足りる。
+/// 診断文字列は ASCII の wasm trap メッセージのみなので、これで足りる。
 fn escape_str(s : String) -> String {
   let sb = StringBuilder()
   for i = 0; i < s.length(); i = i + 1 {
@@ -177,6 +189,13 @@ fn bin_str(op : MBinOp) -> String {
 }
 
 ///|
+/// ラベル宣言・参照の MoonBit 表記。AST は基底名 `lbl` を保持し、
+/// Printer が必ず `~` を付ける（部分適用で不整合を作らない）。
+fn label_str(lbl : String) -> String {
+  lbl + "~"
+}
+
+///|
 /// 子式の描画。必要最小限の括弧だけを付ける（契約 §7.3）。
 ///
 /// 規則:
@@ -184,7 +203,10 @@ fn bin_str(op : MBinOp) -> String {
 /// - 右子が同じ優先順位のときは結合方向の曖昧さを避けるため常に括弧を付ける
 ///   （左結合演算子でも `a - (b - c)` / `a + (b + c)` は括弧を残す保守側）。
 /// - 負の数値リテラルは演算子のオペランド位置では括弧で包む。
-/// - `Var` / `Abort` は原子式（呼び出し相当）として括弧を付けない。
+/// - `Var` / `Abort` / 呼び出し / フィールド / インデックス / タプルは原子式
+///   （呼び出し相当）として扱い、外側の括弧を付けない。
+/// - タプルは 2 個以上のみ描画可能。0 個は `()`、1 個は MoonBit に対応表記が
+///   無いため明示的に abort する（黙って括弧だけにしない）。
 fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
   match e {
     Lit(lit) => {
@@ -230,6 +252,23 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       sb.write_char(')')
       sb.to_string()
     }
+    // メソッド呼び出し（`recv.name(args)`）。レシーバは原子的な式だけを
+    // そのまま置き、複合式は括弧で包む。
+    MethodCall(recv, name, args) => {
+      let sb = StringBuilder()
+      sb.write_string(expr_str(recv, 4, false))
+      sb.write_char('.')
+      sb.write_string(name)
+      sb.write_char('(')
+      for i, arg in args {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_string(expr_str(arg, 0, false))
+      }
+      sb.write_char(')')
+      sb.to_string()
+    }
     // 値返し if。文脈（二項演算のオペランド等）では保守的に括弧で包む。
     If(cond, then_expr, else_expr) => {
       let body = "if " +
@@ -245,16 +284,46 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
         body
       }
     }
-    // Phase 2b 以降の予約 variant。Printer 未実装のまま出力すると誤った
-    // 文字列を生成してしまうため、明示的に失敗させる（契約 §1.5/§1.6）。
-    MethodCall(_, _, _) =>
-      abort("moon_ast: MethodCall is not supported by the phase 2a printer")
-    Tuple(_) =>
-      abort("moon_ast: Tuple is not supported by the phase 2a printer")
-    Field(_, _) =>
-      abort("moon_ast: Field is not supported by the phase 2a printer")
-    Index(_, _) =>
-      abort("moon_ast: Index is not supported by the phase 2a printer")
+    Tuple(items) =>
+      match items.length() {
+        0 => "()"
+        1 =>
+          abort(
+            "moon_ast: a 1-element Tuple is not representable in MoonBit (use the element directly)",
+          )
+        _ => {
+          let sb = StringBuilder()
+          sb.write_char('(')
+          for i, item in items {
+            if i > 0 {
+              sb.write_string(", ")
+            }
+            sb.write_string(expr_str(item, 0, false))
+          }
+          sb.write_char(')')
+          sb.to_string()
+        }
+      }
+    Field(base, name) => expr_str(base, 4, false) + "." + name
+    Index(base, index) =>
+      expr_str(base, 4, false) + "[" + expr_str(index, 0, false) + "]"
+    // break / continue は文位置専用。式の子（parent_prec > 0）としては
+    // MoonBit に対応表記が無いため明示的に失敗させる。
+    Break(lbl, value) => {
+      if parent_prec > 0 {
+        abort("moon_ast: break is only representable in statement position")
+      }
+      match value {
+        None => "break " + label_str(lbl)
+        Some(expr) => "break " + label_str(lbl) + " " + expr_str(expr, 0, false)
+      }
+    }
+    Continue(lbl) => {
+      if parent_prec > 0 {
+        abort("moon_ast: continue is only representable in statement position")
+      }
+      "continue " + label_str(lbl)
+    }
   }
 }
 
@@ -265,6 +334,18 @@ fn indent_str(n : Int32) -> String {
     sb.write_char(' ')
   }
   sb.to_string()
+}
+
+///|
+/// 文の並びを 1 段深いインデントで描画する。
+fn stmt_lines_block(
+  sb : StringBuilder,
+  stmts : Array[MStmt],
+  indent : Int32,
+) -> Unit {
+  for stmt in stmts {
+    stmt_lines(sb, stmt, indent)
+  }
 }
 
 ///|
@@ -296,6 +377,28 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
         pad + expr_str(lhs, 0, false) + " = " + expr_str(rhs, 0, false) + "\n",
       )
     Expr(expr) => sb.write_string(pad + expr_str(expr, 0, false) + "\n")
+    If(cond, then_stmts, else_stmts) => {
+      sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
+      stmt_lines_block(sb, then_stmts, indent + 2)
+      sb.write_string(pad + "} else {\n")
+      stmt_lines_block(sb, else_stmts, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
+    While(cond, body) => {
+      sb.write_string(pad + "while " + expr_str(cond, 0, false) + " {\n")
+      stmt_lines_block(sb, body, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
+    LabeledWhile(lbl, body) => {
+      sb.write_string(pad + label_str(lbl) + ": while true {\n")
+      stmt_lines_block(sb, body, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
+    LabeledBlock(lbl, body) => {
+      sb.write_string(pad + label_str(lbl) + ": {\n")
+      stmt_lines_block(sb, body, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
     Return(None) => sb.write_string(pad + "return\n")
     Return(Some(expr)) =>
       sb.write_string(pad + "return " + expr_str(expr, 0, false) + "\n")

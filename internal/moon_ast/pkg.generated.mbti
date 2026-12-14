@@ -31,6 +31,8 @@ pub(all) enum MExpr {
   Tuple(Array[MExpr])
   Field(MExpr, String)
   Index(MExpr, MExpr)
+  Break(String, MExpr?)
+  Continue(String)
 }
 
 pub(all) struct MFunc {
@@ -53,6 +55,10 @@ pub(all) enum MStmt {
   LetMut(Array[MBind])
   Assign(MExpr, MExpr)
   Expr(MExpr)
+  If(MExpr, Array[MStmt], Array[MStmt])
+  While(MExpr, Array[MStmt])
+  LabeledWhile(String, Array[MStmt])
+  LabeledBlock(String, Array[MStmt])
   Return(MExpr?)
 }
 

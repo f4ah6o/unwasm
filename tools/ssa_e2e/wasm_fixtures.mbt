@@ -50,11 +50,39 @@ fn e2e_module(
   locals_decl : Array[Int32],
   body : Array[Int32],
 ) -> Bytes {
-  let type_sec : Array[Int32] = [1, 0x60]
-  type_sec.push(params.length())
-  type_sec.append(params)
-  type_sec.push(results.length())
-  type_sec.append(results)
+  e2e_module_ex([(params, results)], 0, locals_decl, body)
+}
+
+///|
+/// 型 1 個分の type セクションエントリ（`0x60 params results`）。
+fn e2e_type_entry(
+  params : Array[Int32],
+  results : Array[Int32],
+) -> Array[Int32] {
+  let out : Array[Int32] = [0x60]
+  out.push(params.length())
+  out.append(params)
+  out.push(results.length())
+  out.append(results)
+  out
+}
+
+///|
+/// 複数 type を持つモジュール（Phase 3 の `TypeIdx` ブロック型用）。
+///
+/// `types` の添字がそのまま type index になる。関数（func 0）の型は
+/// `func_type_idx`、export "f" = func 0 は共通形と同じ。
+fn e2e_module_ex(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_idx : Int32,
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (p, r) = entry
+    type_sec.append(e2e_type_entry(p, r))
+  }
   let body_full : Array[Int32] = []
   body_full.append(locals_decl)
   body_full.append(body)
@@ -64,7 +92,7 @@ fn e2e_module(
   code_payload.append(body_full)
   e2e_sections([
     (1, type_sec),
-    (3, [1, 0]),
+    (3, [1, func_type_idx]),
     (7, [1, 1, 0x66, 0, 0]),
     (10, code_payload),
   ])

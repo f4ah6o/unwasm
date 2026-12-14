@@ -258,7 +258,10 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
    | `If` の枝 | 両枝とも到達不能なら親も到達不能、片方でも到達可能なら到達可能 | 選択枝 |
    | Block/Loop op の後続 | Block: その領域への正常出口（Yield/self Br）が存在すれば到達可能。**Loop: 正常終了（`Yield`）の経路が存在する場合のみ**到達可能（outer Br / Return は後続を実行しない） | 構造的出口 |
 
-   Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装）。Phase 1 の平坦関数は
+   **入れ子からの脱出**: 子孫領域から祖先の Block/If 自身のラベルへ分岐した場合、それは祖先の正常出口経路
+   である（例: `if (c) { block { br 1 } }` の if 後の後続は到達可能）。祖先より外（祖先の親）への脱出は
+   祖先の後続を到達不能にする。
+   Builder と `ssa_eligibility_reason` は同一の伝播規則を使う（Phase 3 で実装済み）。Phase 1 の平坦関数は
    「無条件終端後の同一命令列を捨てる」だけで足りる。
 6. **select**: 3 オペランド（真値・偽値は評価済みの値）を消費し `OpKind::Select`。両辺を遅延評価しない構造にする。
 7. **drop**: `OpKind::Drop`。値生成演算が効果・trap を持つ場合は演算列に残るため、drop が効果を消さない。
@@ -323,9 +326,13 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
     `params.length() == value_param_count + mutable_locals.length()`、
     `results.length() == value_result_count + mutable_locals.length()`、
     状態部分の型列が `mutable_locals` の型と一致する。関数本体には状態 arity 検査を適用しない。
-18. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意で、
-    定義する領域は 1 つ。
-19. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`BranchTarget::Function` も状態部分を運び、関数終了時に破棄する。`Return` は状態を運ばない）。
+18. `If`/`BrIf`/`BrTable` の `cond`/`index` は i32。`LabelId` は関数内で一意（同一 `If` の then/else の
+    2 領域だけは同じ LabelId を共有してよい。Wasm の if は 1 ラベルであるため）。定義する領域は 1 つ
+    （共有 If の場合は 2 つ）。非 body 領域はラベル必須（`E_SSA_BAD_LABEL`）。
+19. `If` の両枝は `params`/`results`/`value_param_count`/`value_result_count` が一致する。
+    `Yield`/`Br`/`BrIf`/`BrTable`/構造 op の状態部分は **現在の状態写像値と同一 ValueId（identity）**であること
+    （領域入口 `entry` の状態部分は型一致のみ）。領域入口では `param_values` が params と同順・同数。
+20. 状態結果の arity・型は `Yield`/`Br`/`BrIf`/`BrTable` の全出口で一致する（`BranchTarget::Function` も状態部分を運び、関数終了時に破棄する。`Return` は状態を運ばない）。
 
 ### 6.2 効果順序検査
 
@@ -461,11 +468,13 @@ func params=[i32, i32] results=[i32] locals=[]
   `  op pos=<n> select v<cond>, v<a>, v<b> -> v<out> : <ty>` /
   `  op pos=<n> drop v<val>`。
   除算は平坦 Bin 行（`  v<out> = i32.div_s v<a>, v<b> : i32`）で描画する。
-- 構造 op の行形式:
+- 構造 op の行形式（Phase 3 実装で凍結）:
   `  op pos=N block entry=[v..] out=[v..]` / `  op pos=N loop entry=[v..] out=[v..]` /
-  `  op pos=N if v<cond> entry=[v..] then=region#K else=region#M out=[v..]` /
-  `  op pos=N br_if v<cond> -> L<n>|fn [args]` / `  op pos=N br_table v<index> -> [L.., fn] [args]` /
-  `  op pos=N drop v<id>`。
+  `  op pos=N if cond=v<id> entry=[v..] out=[v..]`（直後に then → else の順で `region` 行）/
+  `  op pos=N br_if cond=v<id> target=L<n>|fn args=[v..]` / `  op pos=N br_table [L<n>, fn] v<index> <args>` /
+  `  op pos=N drop v<val>`。
+  入れ子 `region` 行は `    region label=L<n> params=[<ty>:v<id>, ..] results=[..]` で、stateful な関数では
+  末尾に ` vp=<n> vr=<n>` を付す（行追加のみ。平坦関数の dump は byte 不変）。
 - 終端行は `yield <args>` / `br L<n> <args>` / `br fn <args>` / `br_table [L.., fn] <args>` /
   `return <args>` / `unreachable` を表示する。
 - 関数本体の `func` 行は `params`/`results`/`locals` のみ（関数本体に状態・mutable は無い）。
@@ -582,6 +591,21 @@ pub fn transpile_with_ssa(
 - テスト: internal/ssa 98、moon_ast 16、moon_backend 32、root SSA 50、e2e 17 cases/99 cells/self-check 33。
 - 送り: 値を返す `if`（Phase 2b）、ホスト副作用（Phase 7）、MIN/-1 trap の e2e 比較（Runtime の trap 文言が
   `div_s` で同一のため、e2e はゼロ除算のみ。MIN/-1 は生成 rt のガード存在を assert）。
+
+### 12.2 Phase 3（構造化制御）
+
+- 対象命令: `block`/`loop`/`if`/`else`/`end`、`br`/`br_if`/`br_table`（Block/If = 脱出、Loop = continue、
+  関数ラベル = Return/BranchTarget::Function）。多値ブロック（params/results）、入れ子、早期 return、
+  到達不能、状態 join/loop 運搬。
+- IR: `OpKind::{Block,Loop,If,BrIf}`、`Terminator::{Br,BrTable}` を構築・lower。状態は領域 params/results
+  として運搬し、出口の状態部分は現在の状態写像値と identity。If の then/else は同一 LabelId を共有。
+- Verifier: design §6.1 の完全化（分岐型/状態 identity、If 両枝 join、Function ターゲットの状態 arity、
+  共有 If ラベル、非 body ラベルの必須性）。
+- AST/lower: ラベル付き block / `while true` ループ / if 式、break/continue、多値タプル、状態 slot への
+  コピー。多値**関数**結果は `tools/common/codegen.mbt` の再パース契約が未対応のため root では
+  `multi-value-result` フォールバックを維持（コード生成はタプル対応済み・Phase 7 で解放検討）。
+- テスト: internal/ssa 163、moon_ast/printer 20・lower 70、root SSA 61、e2e 32 cases/189 cells/self-check 63。
+- 送り: 構造制御をまたぐ最適化（Phase 9-11）、多値関数結果の解放（codegen 追随後）。
 
 ## 13. 未決事項
 

@@ -141,7 +141,7 @@ priv struct VerifyCtx {
   mut next_region_id : Int32
   mut last_effect_pos : Int32
   // 可変 local の現在値（データフロー事実）。未初期化は index=-1。
-  mut local_state : Array[ValueId]
+  local_state : Array[ValueId]
 }
 
 ///|
@@ -493,11 +493,14 @@ fn check_local_init_ops(ctx : VerifyCtx) -> Unit {
 ///|
 /// 定義点の収集: 関数引数・領域 param_values・演算出力。二重定義を検出し、
 /// 使用側のスコープ判定に使う定義領域パスを記録する。
+/// `skip_label` は If の then/else が同一ラベル（Wasm の if ラベル）を共有する
+/// 場合に、両枝で二重計上しないためのフラグ。
 fn collect_defs(
   ctx : VerifyCtx,
   region : Region,
   path : Array[Int32],
   kind : RegionKind,
+  skip_label~ : Bool = false,
 ) -> Unit {
   let is_body = kind is Body
   match region.label {
@@ -510,12 +513,8 @@ fn collect_defs(
           "function body region must not have a label",
         )
       }
-      match ctx.label_counts.get(label.index) {
-        Some(n) => {
-          ctx.label_counts[label.index] = n + 1
-          ctx.add(BadLabel, path, -1, "duplicate label L\{label.index}")
-        }
-        None => ctx.label_counts[label.index] = 1
+      if !skip_label {
+        count_label(ctx, label, path)
       }
     }
     None => ()
@@ -562,12 +561,48 @@ fn collect_defs(
         }
         let tid = ctx.next_region_id
         ctx.next_region_id = tid + 1
-        collect_defs(ctx, then_region, path_child(path, tid), If)
+        let tpath = path_child(path, tid)
+        let shared = if_arms_share_label(then_region, else_region)
+        if shared {
+          match then_region.label {
+            Some(label) => count_label(ctx, label, tpath)
+            None => ()
+          }
+        }
+        collect_defs(ctx, then_region, tpath, If, skip_label=shared)
         let eid = ctx.next_region_id
         ctx.next_region_id = eid + 1
-        collect_defs(ctx, else_region, path_child(path, eid), If)
+        collect_defs(
+          ctx,
+          else_region,
+          path_child(path, eid),
+          If,
+          skip_label=shared,
+        )
       }
     }
+  }
+}
+
+///|
+/// ラベル定義を 1 回計上する。2 回目以降は E_SSA_BAD_LABEL（関数内で一意）。
+fn count_label(ctx : VerifyCtx, label : LabelId, path : Array[Int32]) -> Unit {
+  match ctx.label_counts.get(label.index) {
+    Some(n) => {
+      ctx.label_counts[label.index] = n + 1
+      ctx.add(BadLabel, path, -1, "duplicate label L\{label.index}")
+    }
+    None => ctx.label_counts[label.index] = 1
+  }
+}
+
+///|
+/// If の then/else が同一 LabelId を共有しているか（Builder は Wasm の if ラベル
+/// として両枝に同じ ID を付与する。契約修正案: design §6.1.18）。
+fn if_arms_share_label(then_region : Region, else_region : Region) -> Bool {
+  match (then_region.label, else_region.label) {
+    (Some(a), Some(b)) => a.index == b.index
+    _ => false
   }
 }
 
@@ -772,7 +807,35 @@ fn resolve_label(stack : Array[RegionEntry], label : LabelId) -> RegionEntry? {
 }
 
 ///|
-/// 分岐ターゲットの引数型列を解決する。解決できなければ E_SSA_BAD_LABEL。
+/// 型列の先頭 count 個（設計の `params[0..value_param_count]` 相当）。
+fn slice_types(types : Array[SType], count : Int32) -> Array[SType] {
+  let out : Array[SType] = []
+  if count <= 0 {
+    return out
+  }
+  let n = if count > types.length() { types.length() } else { count }
+  for i = 0; i < n; i = i + 1 {
+    out.push(types[i])
+  }
+  out
+}
+
+///|
+/// 分岐ターゲットの **Wasm 型列**（状態部分を除く）を返す。
+/// Loop は `params[0..value_param_count]`、Block/If は
+/// `results[0..value_result_count]`、関数ラベルは `Func.results`（design §4.2）。
+fn target_wasm_types(entry : RegionEntry) -> Array[SType] {
+  match entry.kind {
+    Loop => slice_types(entry.region.params, entry.region.value_param_count)
+    Block | If =>
+      slice_types(entry.region.results, entry.region.value_result_count)
+    Body => entry.region.results
+  }
+}
+
+///|
+/// 分岐ターゲットの Wasm 型列を解決する。解決できなければ E_SSA_BAD_LABEL を
+/// 記録して None。
 fn try_resolve_target(
   ctx : VerifyCtx,
   stack : Array[RegionEntry],
@@ -780,16 +843,12 @@ fn try_resolve_target(
   path : Array[Int32],
   op_index : Int32,
   what : String,
-) -> (Bool, Array[SType]) {
+) -> Array[SType]? {
   match target {
-    Function => (true, ctx.f.results)
+    Function => Some(ctx.f.results)
     Label(label) =>
       match resolve_label(stack, label) {
-        Some(entry) =>
-          match entry.kind {
-            Loop => (true, entry.region.params)
-            Body | Block | If => (true, entry.region.results)
-          }
+        Some(entry) => Some(target_wasm_types(entry))
         None => {
           ctx.add(
             BadLabel,
@@ -797,9 +856,156 @@ fn try_resolve_target(
             op_index,
             "\{what}: label L\{label.index} is not visible (self or outer regions only)",
           )
-          (false, [])
+          None
         }
       }
+  }
+}
+
+///|
+/// 現在の状態写像値（未初期化・範囲外は index=-1）。
+fn current_state_value(ctx : VerifyCtx, idx : Int32) -> ValueId {
+  if idx >= 0 && idx < ctx.local_state.length() {
+    ctx.local_state[idx]
+  } else {
+    { index: -1, }
+  }
+}
+
+///|
+/// 領域入口で状態写像を領域の状態引数（新しい ValueId）へ束縛する（design §4.4）。
+fn bind_region_state(ctx : VerifyCtx, region : Region) -> Unit {
+  let n = region.value_param_count
+  let m = ctx.f.mutable_locals.length()
+  if n < 0 || n + m != region.param_values.length() {
+    return
+  }
+  for i, idx in ctx.f.mutable_locals {
+    let v = region.param_values[n + i]
+    if idx >= 0 && idx < ctx.local_state.length() {
+      ctx.local_state[idx] = v
+    }
+  }
+}
+
+///|
+/// 構造 op の出力の状態部分で親の状態写像を更新する（design §4.4）。
+/// arity 不一致は E_SSA_BLOCK_OUT / E_SSA_STATE_ARITY が報告済みなので何もしない。
+fn update_state_from_out(
+  ctx : VerifyCtx,
+  out : Array[ValueId],
+  value_result_count : Int32,
+) -> Unit {
+  let m = ctx.f.mutable_locals.length()
+  if out.length() != value_result_count + m {
+    return
+  }
+  for i, idx in ctx.f.mutable_locals {
+    let pos = value_result_count + i
+    if idx >= 0 &&
+      idx < ctx.local_state.length() &&
+      pos >= 0 &&
+      pos < out.length() {
+      ctx.local_state[idx] = out[pos]
+    }
+  }
+}
+
+///|
+/// 分岐引数の型検査: 「ターゲットの Wasm 型列 ++ 現在の状態値列」（design §6.1.8）。
+/// Wasm 部分は `BrType`、状態部分は `StateType`（値 ID は現在の状態写像と同一で
+/// なければならない）。
+fn check_branch_args(
+  ctx : VerifyCtx,
+  args : Array[ValueId],
+  wasm_types : Array[SType],
+  path : Array[Int32],
+  op_index : Int32,
+  what : String,
+  arity_code : VerifyErrorCode,
+) -> Unit {
+  let n_wasm = wasm_types.length()
+  let n_state = ctx.f.mutable_locals.length()
+  let expected_len = n_wasm + n_state
+  if args.length() != expected_len {
+    ctx.add(
+      arity_code,
+      path,
+      op_index,
+      "\{what}: \{args.length()} argument(s), expected \{expected_len} (wasm \{n_wasm} + state \{n_state})",
+    )
+    for v in args {
+      use_value(ctx, v, None, BrType, path, op_index, what)
+    }
+    return
+  }
+  for i = 0; i < n_wasm; i = i + 1 {
+    use_value(
+      ctx,
+      args[i],
+      Some(wasm_types[i]),
+      BrType,
+      path,
+      op_index,
+      "\{what} wasm arg",
+    )
+  }
+  for i, idx in ctx.f.mutable_locals {
+    let v = args[n_wasm + i]
+    match local_type(ctx.f, idx) {
+      Some(ty) =>
+        use_value(
+          ctx,
+          v,
+          Some(ty),
+          StateType,
+          path,
+          op_index,
+          "\{what} state arg",
+        )
+      None =>
+        use_value(ctx, v, None, StateType, path, op_index, "\{what} state arg")
+    }
+    let cur = current_state_value(ctx, idx)
+    if cur.index >= 0 && v.index >= 0 && v.index != cur.index {
+      ctx.add(
+        StateType,
+        path,
+        op_index,
+        "\{what}: state arg v\{v.index} is not the current state value v\{cur.index} of local \{idx}",
+      )
+    }
+  }
+}
+
+///|
+/// Yield の引数型（region.results）と、状態部分が現在の状態写像と同一であること
+/// （design §4.4/§6.1.19）。関数本体領域は状態を持たないため対象外。
+fn check_yield_state(
+  ctx : VerifyCtx,
+  args : Array[ValueId],
+  region : Region,
+  path : Array[Int32],
+) -> Unit {
+  let n = region.value_result_count
+  let m = ctx.f.mutable_locals.length()
+  if n < 0 || n + m != region.results.length() {
+    return
+  }
+  if args.length() != region.results.length() {
+    return
+  }
+  for i, idx in ctx.f.mutable_locals {
+    let v = args[n + i]
+    let cur = current_state_value(ctx, idx)
+    if cur.index >= 0 && v.index != cur.index {
+      ctx.add(
+        StateType,
+        path,
+        -1,
+        "yield: state arg v\{v.index} is not the current state value v\{cur.index} of local \{idx}",
+      )
+    }
   }
 }
 
@@ -853,6 +1059,15 @@ fn check_region_shape(
       }
     }
     Block | Loop | If => {
+      // 分岐ターゲットになる領域はラベルを持つ（関数本体のみ None。design §4.1）。
+      if region.label is None {
+        ctx.add(
+          BadLabel,
+          path,
+          -1,
+          "non-body region must have a label (branch target)",
+        )
+      }
       let mutable = mutable_state_types(f)
       if region.value_param_count < 0 ||
         region.value_param_count > region.params.length() {
@@ -972,10 +1187,12 @@ fn verify_region(
   }
   let entry = { region, kind, }
   stack.push(entry)
-  // 状態写像はデータフロー事実なので、子領域の検査後に親の状態へ戻す
-  // （Phase 2b の分岐マージ規則は未実装。Phase 2a は構造 op を Builder が
-  // 構築しないため、子領域内の局所的な整合検査だけを行う）。
-  let saved_state = ctx.local_state.copy()
+  // 領域に入ると状態写像を領域の状態引数へ束縛する（design §4.4）。
+  // 関数本体は params/results に状態を持たない（入口で初期化済み）。
+  match kind {
+    Body => ()
+    _ => bind_region_state(ctx, region)
+  }
   let mut last_pos = -1
   for op_index, op in region.ops {
     if op.pos < 0 {
@@ -1016,7 +1233,6 @@ fn verify_region(
   }
   verify_terminator(ctx, region.term, region, path, stack)
   let _ = stack.pop()
-  ctx.local_state = saved_state
 }
 
 ///|
@@ -1251,24 +1467,21 @@ fn verify_op(
         op_index,
         "br_if cond",
       )
-      let (ok, expected) = try_resolve_target(
-        ctx, stack, target, path, op_index, "br_if",
-      )
-      if ok {
-        check_args(
-          ctx,
-          args,
-          expected,
-          path,
-          op_index,
-          "br_if",
-          BrArity,
-          BrType,
-        )
-      } else {
-        for v in args {
-          use_value(ctx, v, None, BrType, path, op_index, "br_if")
-        }
+      match try_resolve_target(ctx, stack, target, path, op_index, "br_if") {
+        Some(wasm_types) =>
+          check_branch_args(
+            ctx,
+            args,
+            wasm_types,
+            path,
+            op_index,
+            "br_if",
+            BrArity,
+          )
+        None =>
+          for v in args {
+            use_value(ctx, v, None, BrType, path, op_index, "br_if")
+          }
       }
     }
     Block(entry_args, child, out) => {
@@ -1286,6 +1499,7 @@ fn verify_op(
       ctx.next_region_id = cid + 1
       verify_region(ctx, child, path_child(path, cid), stack, Block)
       check_block_out(ctx, out, child.results, path, op_index, "block")
+      update_state_from_out(ctx, out, child.value_result_count)
     }
     Loop(entry_args, child, out) => {
       check_args(
@@ -1302,6 +1516,7 @@ fn verify_op(
       ctx.next_region_id = cid + 1
       verify_region(ctx, child, path_child(path, cid), stack, Loop)
       check_block_out(ctx, out, child.results, path, op_index, "loop")
+      update_state_from_out(ctx, out, child.value_result_count)
     }
     If(cond, entry_args, then_region, else_region, out) => {
       use_value(ctx, cond, Some(I32), TypeMismatch, path, op_index, "if cond")
@@ -1331,6 +1546,22 @@ fn verify_op(
           "if arm results \{list_value_types(then_region.results)} != \{list_value_types(else_region.results)}",
         )
       }
+      if then_region.value_param_count != else_region.value_param_count {
+        ctx.add(
+          IfArm,
+          path,
+          op_index,
+          "if arm value_param_count \{then_region.value_param_count} != \{else_region.value_param_count}",
+        )
+      }
+      if then_region.value_result_count != else_region.value_result_count {
+        ctx.add(
+          IfArm,
+          path,
+          op_index,
+          "if arm value_result_count \{then_region.value_result_count} != \{else_region.value_result_count}",
+        )
+      }
       let tid = ctx.next_region_id
       ctx.next_region_id = tid + 1
       verify_region(ctx, then_region, path_child(path, tid), stack, If)
@@ -1338,6 +1569,7 @@ fn verify_op(
       ctx.next_region_id = eid + 1
       verify_region(ctx, else_region, path_child(path, eid), stack, If)
       check_block_out(ctx, out, then_region.results, path, op_index, "if")
+      update_state_from_out(ctx, out, then_region.value_result_count)
     }
   }
 }
@@ -1378,7 +1610,7 @@ fn verify_terminator(
   stack : Array[RegionEntry],
 ) -> Unit {
   match term {
-    Yield(args) =>
+    Yield(args) => {
       check_args(
         ctx,
         args,
@@ -1389,14 +1621,13 @@ fn verify_terminator(
         YieldArity,
         YieldArity,
       )
+      check_yield_state(ctx, args, region, path)
+    }
     Br(label, args) =>
       match resolve_label(stack, label) {
         Some(entry) => {
-          let expected = match entry.kind {
-            Loop => entry.region.params
-            Body | Block | If => entry.region.results
-          }
-          check_args(ctx, args, expected, path, -1, "br", BrArity, BrType)
+          let wasm_types = target_wasm_types(entry)
+          check_branch_args(ctx, args, wasm_types, path, -1, "br", BrArity)
         }
         None =>
           ctx.add(
@@ -1414,27 +1645,28 @@ fn verify_terminator(
       let mut common : Array[SType] = []
       let mut have_common = false
       for target in targets {
-        let (ok, types) = try_resolve_target(
-          ctx, stack, target, path, -1, "br_table",
-        )
-        if ok {
-          if have_common {
-            if !type_lists_equal(types, common) {
-              ctx.add(
-                BrTableType,
-                path,
-                -1,
-                "br_table target type \{list_value_types(types)} != \{list_value_types(common)}",
-              )
+        match try_resolve_target(ctx, stack, target, path, -1, "br_table") {
+          Some(types) =>
+            if have_common {
+              if !type_lists_equal(types, common) {
+                ctx.add(
+                  BrTableType,
+                  path,
+                  -1,
+                  "br_table target type \{list_value_types(types)} != \{list_value_types(common)}",
+                )
+              }
+            } else {
+              common = types
+              have_common = true
             }
-          } else {
-            common = types
-            have_common = true
-          }
+          None => ()
         }
       }
       if have_common {
-        check_args(ctx, args, common, path, -1, "br_table", BrArity, BrType)
+        // 比較は Wasm 型列のみ。状態部分は全ターゲットで同一の現在値列
+        // （design §4.2/§6.1.10）。
+        check_branch_args(ctx, args, common, path, -1, "br_table", BrArity)
       } else {
         for v in args {
           use_value(ctx, v, None, BrType, path, -1, "br_table")

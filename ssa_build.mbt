@@ -1,14 +1,19 @@
 ///|
-/// Phase 1/2a の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
+/// Phase 1/2a/3 の Structured SSA 経路（Wasm AST → SSI → MoonBit AST → ソース）。
 ///
-/// 契約: docs/ssa/design.md。Phase 2a ホワイトリストは Phase 1 の 7 命令に
-/// `local.get`（全 local）/ `local.set` / `local.tee` / `select` / `drop` /
-/// `i32.div_s` / `i32.div_u` / `i64.div_s` / `i64.div_u` を加えたもの。
+/// 契約: docs/ssa/design.md。Phase 3 ホワイトリストは Phase 2a の命令に
+/// 構造化制御（`block` / `loop` / `if` / `else` / `end` / `br` / `br_if` /
+/// `br_table`）を加えたもの。`else`/`end` は Wasm AST ではブロック本体の
+/// 区切りとして現れ、SSI では `else_`/`end_*` に対応する。
 /// 可変 local は Phase 2a から SSA 対象（状態写像は internal/ssa の Builder が持つ）。
 ///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
 /// lower 失敗はフォールバックせず TranspileError として表面化する。
+///
+/// 適格性の走査は到達不能コードをスキップする（設計 §5.5）。構造化制御では
+/// 「領域の正常出口（Yield/self Br）が存在するか」で親の後続への到達性を伝播する
+/// （Block は self Br も正常出口、Loop は Yield のみ、If は両枝のいずれか）。
 
 ///|
 priv struct SsaBuildStats {
@@ -81,12 +86,27 @@ fn ssa_type(vt : ValType) -> @ssa.SType {
 }
 
 ///|
-/// Phase 2a で SSI 構築できる命令の wasm mnemonic。
+fn ssa_stype_name(t : @ssa.SType) -> String {
+  match t {
+    I32 => "i32"
+    I64 => "i64"
+    F32 => "f32"
+    F64 => "f64"
+    V128 => "v128"
+    FuncRef => "funcref"
+    ExternRef => "externref"
+  }
+}
+
+///|
+/// Phase 3 で SSI 構築できる命令の wasm mnemonic（構造命令を除く）。
 /// `local.get` / `local.set` / `local.tee` は全 local（可変・不変）を許すが、
 /// 範囲外の local 添字は不正 Wasm なので事前判定で不適格にする。
 /// `select` は typed select（`Select(Some(types))`）も同じ演算として扱う
 /// （型は Builder がオペランドから解決して検査する）。
-fn ssa_phase2a_mnemonic(instr : Instr, num_locals : Int32) -> String? {
+/// 構造命令（`Block`/`Loop`/`If`/`Br`/`BrIf`/`BrTable`）は適格性走査の
+/// 到達性判定と一緒に扱うため、この関数には含めない。
+fn ssa_phase3_mnemonic(instr : Instr, num_locals : Int32) -> String? {
   let local_ok = fn(idx : Int32) { idx >= 0 && idx < num_locals }
   match instr {
     Nop => Some("nop")
@@ -109,14 +129,267 @@ fn ssa_phase2a_mnemonic(instr : Instr, num_locals : Int32) -> String? {
 }
 
 ///|
-/// Phase 2a の関数適格性を判定し、不適格なら理由キーを返す（設計 §9.2）。
+/// Wasm のブロック型を SSI の (params, results) へ解決する。
 ///
-/// 検査順は (a) シグネチャ型、(b) 結果個数、(c) local 宣言型、(d) 命令ホワイトリスト。
-/// Phase 1 の `mutable-local` 拒否は撤廃した（可変 local は SSA 対象）。
-/// local 宣言型の検査は Phase 2a の lower が i32/i64 のみを扱うための追加であり、
-/// 未使用の f32/f64/v128 local も安全側で Legacy へ回す（理由は `type:<name>`）。
-/// 理由キーは `"type:<name>"` / `"multi-value-result"` / `"<mnemonic>@<instr_index>"`。
-fn ssa_eligibility_reason(ft : FuncType, fb : FuncBody) -> String? {
+/// `TypeIdx` はモジュールの型表（関数型）を引く。多値ブロック型は
+/// その関数型の params/results がそのままブロックの引数・結果になる。
+/// 範囲外の type index は不正 Wasm なので Err（適格性では理由、構築では
+/// BuildError として表面化する）。
+fn ssa_blocktype_shape(
+  m : WasmModule,
+  bt : BlockType,
+) -> Result[(Array[@ssa.SType], Array[@ssa.SType]), String] {
+  match bt {
+    Empty => Ok(([], []))
+    Val(vt) => Ok(([], [ssa_type(vt)]))
+    TypeIdx(idx) =>
+      if idx < 0 || idx.to_int() >= m.types.length() {
+        Err("block-type-index:\{idx}")
+      } else {
+        let ft = m.types[idx.to_int()]
+        let params : Array[@ssa.SType] = []
+        for p in ft.params {
+          params.push(ssa_type(p))
+        }
+        let results : Array[@ssa.SType] = []
+        for r in ft.results {
+          results.push(ssa_type(r))
+        }
+        Ok((params, results))
+      }
+  }
+}
+
+///|
+/// Phase 3 の lower が扱える値型か。宣言 local 型と同じく i32/i64 のみを
+/// 許可する（内部の型付き SSA は全 SType を表現できるが、生成コードの
+/// 表現が決まるまでは安全側で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
+fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
+  match ty {
+    I32 | I64 => true
+    _ => false
+  }
+}
+
+///|
+/// ブロック型に lower 未対応の値型が含まれる場合の理由キー。
+/// 到達不能だけのブロックでも型付き slot の lower が必要になるため、
+/// 関数シグネチャ・宣言 local と同じ `type:<name>` のゲートを掛ける
+/// （lower は f32/f64 の領域値を LowerError にするため、mixed モードで
+/// 内部エラーにしないよう root 側で安全側に倒す。moonbit-backend-p3 と合意）。
+fn ssa_blocktype_reason(
+  shape : (Array[@ssa.SType], Array[@ssa.SType]),
+) -> String? {
+  let (params, results) = shape
+  for ty in params {
+    if !ssa_region_type_ok(ty) {
+      return Some("type:" + ssa_stype_name(ty))
+    }
+  }
+  for ty in results {
+    if !ssa_region_type_ok(ty) {
+      return Some("type:" + ssa_stype_name(ty))
+    }
+  }
+  None
+}
+
+///|
+/// 構造化制御の到達性走査で使う領域種別。
+/// 自己ラベル分岐が「正常出口」になるかが Block/If と Loop で異なる。
+priv enum SsaScanKind {
+  SsaScanBlock
+  SsaScanIf
+  SsaScanLoop
+}
+
+///|
+/// 適格性走査の状態。`kinds`/`exits` は現在開いている領域のスタックで、
+/// `exits[i]` は「その領域（Block/If）への分岐が 1 つ以上あった」ことを表す。
+/// `next_idx` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数え、
+/// Wasm AST に存在しない end は数えない）。`reason` は最初の不適格理由。
+priv struct SsaScan {
+  mut next_idx : Int32
+  mut reason : String?
+  kinds : Array[SsaScanKind]
+  exits : Array[Bool]
+}
+
+///|
+fn SsaScan::new() -> SsaScan {
+  { next_idx: 0, reason: None, kinds: [], exits: [], }
+}
+
+///|
+fn SsaScan::set_reason(self : SsaScan, key : String) -> Unit {
+  if self.reason is None {
+    self.reason = Some(key)
+  }
+}
+
+///|
+/// 分岐深さ `depth` のターゲットに「正常出口」フラグを立てる。
+/// 関数ラベル（depth == 領域数）・不正深さはここでは何もしない
+/// （関数ラベルは親の後続を持たず、不正 Wasm は Builder がエラーにする）。
+/// Loop 自己ラベルは continue であり正常出口ではない。
+fn SsaScan::mark_branch_exit(self : SsaScan, depth : Int32) -> Unit {
+  let n = self.kinds.length()
+  if depth < 0 || depth.to_int() >= n {
+    return
+  }
+  let pos = n - 1 - depth.to_int()
+  match self.kinds[pos] {
+    SsaScanBlock | SsaScanIf => self.exits[pos] = true
+    SsaScanLoop => ()
+  }
+}
+
+///|
+/// 現在の領域を閉じ、その領域への分岐（正常出口）があったかを返す。
+fn SsaScan::close_region(self : SsaScan) -> Bool {
+  let _ = self.kinds.pop()
+  match self.exits.pop() {
+    Some(b) => b
+    None => false
+  }
+}
+
+///|
+/// 命令列を深さ優先で走査し、終端まで到達可能（fallthrough する）なら true。
+/// 到達不能になった時点で残りは走査しない（設計 §5.5）。構造命令は
+/// 子領域の走査結果と分岐先フラグから親の後続への到達性を決める:
+/// - Block: 子が fallthrough するか、Block 自身への br があれば到達可能
+/// - Loop: 子が fallthrough する場合のみ到達可能（self br は continue）
+/// - If: then/else のいずれかが fallthrough、または If 自身への br があれば到達可能
+fn SsaScan::scan_instrs(
+  self : SsaScan,
+  m : WasmModule,
+  instrs : Array[Instr],
+  num_locals : Int32,
+) -> Bool {
+  let mut reachable = true
+  for instr in instrs {
+    if !reachable || self.reason is Some(_) {
+      break
+    }
+    let idx = self.next_idx
+    self.next_idx += 1
+    match instr {
+      Block(bt, body) =>
+        reachable = self.scan_braced(m, bt, body, num_locals, SsaScanBlock, idx)
+      Loop(bt, body) =>
+        reachable = self.scan_braced(m, bt, body, num_locals, SsaScanLoop, idx)
+      If(bt, then_b, else_b) =>
+        reachable = self.scan_if(m, bt, then_b, else_b, num_locals, idx)
+      Br(depth) => {
+        self.mark_branch_exit(depth)
+        reachable = false
+      }
+      BrIf(depth) => self.mark_branch_exit(depth)
+      BrTable(targets, default) => {
+        self.mark_branch_exit(default)
+        for t in targets {
+          self.mark_branch_exit(t)
+        }
+        reachable = false
+      }
+      Unreachable => reachable = false
+      Return => reachable = false
+      _ =>
+        match ssa_phase3_mnemonic(instr, num_locals) {
+          Some(_) => ()
+          None => self.set_reason(instr_mnemonic(instr) + "@" + idx.to_string())
+        }
+    }
+  }
+  reachable
+}
+
+///|
+/// block/loop の本体を走査する。
+fn SsaScan::scan_braced(
+  self : SsaScan,
+  m : WasmModule,
+  bt : BlockType,
+  body : Array[Instr],
+  num_locals : Int32,
+  kind : SsaScanKind,
+  idx : Int32,
+) -> Bool {
+  match ssa_blocktype_shape(m, bt) {
+    Err(key) => {
+      self.set_reason(key + "@" + idx.to_string())
+      false
+    }
+    Ok(shape) =>
+      match ssa_blocktype_reason(shape) {
+        Some(key) => {
+          self.set_reason(key)
+          false
+        }
+        None => {
+          self.kinds.push(kind)
+          self.exits.push(false)
+          let falls = self.scan_instrs(m, body, num_locals)
+          let exit = self.close_region()
+          match kind {
+            SsaScanLoop => falls
+            _ => falls || exit
+          }
+        }
+      }
+  }
+}
+
+///|
+/// if の両枝を走査する。then/else は同じ If ラベルを共有するため、
+/// どちらの枝の `br` も If の正常出口として数える。
+fn SsaScan::scan_if(
+  self : SsaScan,
+  m : WasmModule,
+  bt : BlockType,
+  then_b : Array[Instr],
+  else_b : Array[Instr],
+  num_locals : Int32,
+  idx : Int32,
+) -> Bool {
+  match ssa_blocktype_shape(m, bt) {
+    Err(key) => {
+      self.set_reason(key + "@" + idx.to_string())
+      false
+    }
+    Ok(shape) =>
+      match ssa_blocktype_reason(shape) {
+        Some(key) => {
+          self.set_reason(key)
+          false
+        }
+        None => {
+          self.kinds.push(SsaScanIf)
+          self.exits.push(false)
+          let then_falls = self.scan_instrs(m, then_b, num_locals)
+          let else_falls = self.scan_instrs(m, else_b, num_locals)
+          let exit = self.close_region()
+          then_falls || else_falls || exit
+        }
+      }
+  }
+}
+
+///|
+/// Phase 3 の関数適格性を判定し、不適格なら理由キーを返す（設計 §9.2）。
+///
+/// 検査順は (a) シグネチャ型、(b) 結果個数、(c) local 宣言型、
+/// (d) 命令ホワイトリストと構造命令のブロック型。
+/// Phase 2a の `mutable-local` 拒否・Phase 2a の構造命令ゲートは撤廃した。
+/// 理由キーは `"type:<name>"` / `"multi-value-result"` /
+/// `"<mnemonic>@<instr_index>"`。
+/// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
+fn ssa_eligibility_reason(
+  m : WasmModule,
+  ft : FuncType,
+  fb : FuncBody,
+) -> String? {
   for p in ft.params {
     match p {
       I32 | I64 => ()
@@ -139,18 +412,9 @@ fn ssa_eligibility_reason(ft : FuncType, fb : FuncBody) -> String? {
     }
   }
   let num_locals = ft.params.length() + fb.locals.length()
-  for i, instr in fb.body {
-    match ssa_phase2a_mnemonic(instr, num_locals) {
-      Some(_) => ()
-      None => return Some(instr_mnemonic(instr) + "@" + i.to_string())
-    }
-    // 無条件終端より後の到達不能コードは走査しない（実行不能コードを理由に
-    // フォールバックしない。設計 §5.5 / §15-4）。
-    if instr is Unreachable || instr is Return {
-      break
-    }
-  }
-  None
+  let scan = SsaScan::new()
+  let _ = scan.scan_instrs(m, fb.body, num_locals)
+  scan.reason
 }
 
 ///|
@@ -181,8 +445,149 @@ fn ssa_mutable_locals(body : Array[Instr]) -> Array[Int32] {
 }
 
 ///|
+/// ブロック型を構築用に解決する。不正な type index は BuildError
+/// （E_SSA_BUILD_BAD_REGION）として表面化する。
+fn ssa_blocktype_build(
+  m : WasmModule,
+  bt : BlockType,
+) -> (Array[@ssa.SType], Array[@ssa.SType]) raise @ssa.BuildError {
+  match ssa_blocktype_shape(m, bt) {
+    Ok(shape) => shape
+    Err(key) =>
+      raise @ssa.BuildError(
+        @ssa.BuildErrorKind::BadRegion,
+        "invalid block type: \{key}",
+      )
+  }
+}
+
+///|
+/// 関数本体の命令列を深さ優先で構築する。
+///
+/// 現在の領域が到達不能になったら（`is_terminated()`）その領域の残り命令は
+/// 構築しない（設計 §5.5）。構造命令は Builder のイベント列 API へ写す。
+fn ssa_build_instrs(
+  m : WasmModule,
+  b : @ssa.Builder,
+  instrs : Array[Instr],
+  stats : SsaBuildStats,
+) -> Unit raise @ssa.BuildError {
+  for instr in instrs {
+    if b.is_terminated() {
+      break
+    }
+    match instr {
+      Block(bt, body) => {
+        let (params, results) = ssa_blocktype_build(m, bt)
+        b.block(params, results)
+        stats.record_op("block")
+        ssa_build_instrs(m, b, body, stats)
+        b.end_block()
+      }
+      Loop(bt, body) => {
+        let (params, results) = ssa_blocktype_build(m, bt)
+        b.loop_(params, results)
+        stats.record_op("loop")
+        ssa_build_instrs(m, b, body, stats)
+        b.end_loop()
+      }
+      If(bt, then_b, else_b) => {
+        let (params, results) = ssa_blocktype_build(m, bt)
+        b.if_(params, results)
+        stats.record_op("if")
+        ssa_build_instrs(m, b, then_b, stats)
+        b.else_()
+        ssa_build_instrs(m, b, else_b, stats)
+        b.end_if()
+      }
+      Br(depth) => {
+        b.br(depth)
+        stats.record_op("br")
+      }
+      BrIf(depth) => {
+        b.br_if(depth)
+        stats.record_op("br_if")
+      }
+      BrTable(targets, default) => {
+        // Builder の API は default を先頭にした深さ列を取る（設計 §4.2 の
+        // BrTable は「先頭が default」）。
+        let depths : Array[Int32] = [default]
+        for t in targets {
+          depths.push(t)
+        }
+        b.br_table(depths)
+        stats.record_op("br_table")
+      }
+      Nop => {
+        stats.record_op("nop")
+        b.nop()
+      }
+      Unreachable => {
+        b.unreachable_()
+        stats.record_op("unreachable")
+      }
+      Return => {
+        b.return_()
+        stats.record_op("return")
+      }
+      LocalGet(idx) => {
+        b.local_get(idx)
+        stats.record_op("local.get")
+      }
+      LocalSet(idx) => {
+        b.local_set(idx)
+        stats.record_op("local.set")
+      }
+      LocalTee(idx) => {
+        b.local_tee(idx)
+        stats.record_op("local.tee")
+      }
+      Select(_) => {
+        // typed select の注釈は Builder がオペランド型から再検査する。
+        b.select()
+        stats.record_op("select")
+      }
+      Drop => {
+        b.drop()
+        stats.record_op("drop")
+      }
+      I32Const(v) => {
+        b.const_i32(v.to_int())
+        stats.record_op("i32.const")
+      }
+      I32Add => {
+        b.bin(@ssa.I32Add)
+        stats.record_op("i32.add")
+      }
+      I32Mul => {
+        b.bin(@ssa.I32Mul)
+        stats.record_op("i32.mul")
+      }
+      I32DivS => {
+        b.bin_div(@ssa.I32DivS)
+        stats.record_op("i32.div_s")
+      }
+      I32DivU => {
+        b.bin_div(@ssa.I32DivU)
+        stats.record_op("i32.div_u")
+      }
+      I64DivS => {
+        b.bin_div(@ssa.I64DivS)
+        stats.record_op("i64.div_s")
+      }
+      I64DivU => {
+        b.bin_div(@ssa.I64DivU)
+        stats.record_op("i64.div_u")
+      }
+      _ => abort("internal error: unsupported instruction reached SSA builder")
+    }
+  }
+}
+
+///|
 /// 関数本体を Builder で構築し、Verifier を通す。
 fn build_ssa_func(
+  m : WasmModule,
   ft : FuncType,
   fb : FuncBody,
   stats : SsaBuildStats,
@@ -204,76 +609,7 @@ fn build_ssa_func(
     let b = @ssa.Builder::new_with_mutable_locals(
       params, results, locals, mutable_locals,
     )
-    for instr in fb.body {
-      if b.is_terminated() {
-        break
-      }
-      match instr {
-        Nop => {
-          stats.record_op("nop")
-          b.nop()
-        }
-        Unreachable => {
-          b.unreachable_()
-          stats.record_op("unreachable")
-        }
-        Return => {
-          b.return_()
-          stats.record_op("return")
-        }
-        LocalGet(idx) => {
-          b.local_get(idx)
-          stats.record_op("local.get")
-        }
-        LocalSet(idx) => {
-          b.local_set(idx)
-          stats.record_op("local.set")
-        }
-        LocalTee(idx) => {
-          b.local_tee(idx)
-          stats.record_op("local.tee")
-        }
-        Select(_) => {
-          // typed select の注釈は Builder がオペランド型から再検査する。
-          b.select()
-          stats.record_op("select")
-        }
-        Drop => {
-          b.drop()
-          stats.record_op("drop")
-        }
-        I32Const(v) => {
-          b.const_i32(v.to_int())
-          stats.record_op("i32.const")
-        }
-        I32Add => {
-          b.bin(@ssa.I32Add)
-          stats.record_op("i32.add")
-        }
-        I32Mul => {
-          b.bin(@ssa.I32Mul)
-          stats.record_op("i32.mul")
-        }
-        I32DivS => {
-          b.bin_div(@ssa.I32DivS)
-          stats.record_op("i32.div_s")
-        }
-        I32DivU => {
-          b.bin_div(@ssa.I32DivU)
-          stats.record_op("i32.div_u")
-        }
-        I64DivS => {
-          b.bin_div(@ssa.I64DivS)
-          stats.record_op("i64.div_s")
-        }
-        I64DivU => {
-          b.bin_div(@ssa.I64DivU)
-          stats.record_op("i64.div_u")
-        }
-        _ =>
-          abort("internal error: unsupported instruction reached SSA builder")
-      }
-    }
+    ssa_build_instrs(m, b, fb.body, stats)
     if !b.is_terminated() {
       // 関数本体の通常出口（Wasm の暗黙 end）は Yield（design §4.1/§7.4）。
       b.fallthrough()
@@ -305,7 +641,7 @@ fn emit_ssa_function(
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
-  let f = build_ssa_func(ft, fb, stats)
+  let f = build_ssa_func(m, ft, fb, stats)
   stats.functions += 1
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
@@ -335,7 +671,7 @@ fn emit_function(
       let fidx = plan.num_imported_funcs + def_idx
       let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
       let fb = m.codes[def_idx]
-      match ssa_eligibility_reason(ft, fb) {
+      match ssa_eligibility_reason(m, ft, fb) {
         Some(reason) =>
           if ssa.strict {
             raise TranspileError(

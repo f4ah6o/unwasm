@@ -1,9 +1,9 @@
-# tools/ssa_e2e — Structured SSA Phase 1 の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3 の e2e 差分テスト
 
-`docs/ssa/fixtures.md` §7 の E01-E10 を実行する。手書きの最小 Wasm を
-`decode` → strict SSA（または Phase 2 ゲーティングの非 strict フォールバック）
-で transpile し、生成パッケージを実際に native release ビルド・実行して、
-期待値と Node engine オラクルの両方に一致することを確認する。
+`docs/ssa/fixtures.md` §7 の E01-E20（Phase 1/2a）と E21-E31（Phase 3: 構造化制御）を
+実行する（E25 は Phase 3 の追加ケース: 状態 join）。手書きの最小 Wasm を `decode` → strict SSA（または Phase 2 ゲーティングの
+非 strict フォールバック）で transpile し、生成パッケージを実際に native release
+ビルド・実行して、期待値と Node engine オラクルの両方に一致することを確認する。
 
 ## 実行
 
@@ -28,16 +28,21 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 ```
 PASS E01 (6/6 cells): strict add (5 + 7 = 12)
 ...
-self_check: 21/21 tampered cases detected
-ssa_e2e: cases=11 fixtures=10 passed=11 failed=0 cells=63/63
+PASS E25 (6/6 cells): strict mutable-local state joins across if (7 * 3 = 21)
+self_check: 55/55 tampered cases detected
+ssa_e2e: cases=32 fixtures=31 passed=32 failed=0 cells=189/189
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
 
 ### 実測（2026-12-14, Linux, moon 0.1.20261207）
 
-- `cases=11 fixtures=10 passed=11 failed=0 cells=63/63`、`self_check=21/21`。
-- work root を空にしてからの実行（生成パッケージの native release ビルド 10 回を含む）で約 4.6 秒。
+- Phase 2a 時点: `cases=17 fixtures=16 passed=17 failed=0 cells=99/99`、`self_check=33/33`。
+- Phase 3 時点: `cases=32 fixtures=31 passed=32 failed=0 cells=189/189`、`self_check=63/63`。
+- Phase 3 の内訳: E01-E20（Phase 1/2a、E10 は 2 変種）+ E21-E31（Phase 3 構造化制御）
+  + E25-E27（Phase 3 追加: 状態 join、関数ラベルへの br_if / br_table）。
+  exec ケース 27 件 × 6 セル + strict 拒否 1 件 × 3 セル = 165 セル。
+- work root を空にしてからの実行（生成パッケージの native release ビルド 25 回を含む）で約 11.8 秒。
 - 2 回連続実行で stdout が完全一致（決定性確認済み）。
 - 終了コード実測: 成功 0、work root 異常時の失敗 1、`--oracle wasm5` の引数エラー 2。
 - 作業ディレクトリ名は case ID を小文字化する（例 `E10-strict` → `e10_strict`）。
@@ -55,14 +60,31 @@ ssa_e2e: cases=11 fixtures=10 passed=11 failed=0 cells=63/63
 | E07 | A01: identity | strict SSA | `OK:i32:0x0000002a` |
 | E08 | A05: 早期 return | strict SSA | `OK:i32:0x00000006` |
 | E09 | A08: `unreachable` | strict SSA | exit≠0、`trap:unreachable` |
-| E10-strict | B06: `i32.div_s` | strict | `TranspileError`（`strict SSA` + `i32.div_s`）、生成物なし |
-| E10-fallback | B06: `i32.div_s` | fallback | `OK:i32:0x00000003`、理由 `i32.div_s@2` |
+| E10-strict | B06: `i32.rem_s` | strict | `TranspileError`（`strict SSA` + `i32.rem_s@2`）、生成物なし |
+| E10-fallback | B06: `i32.rem_s` | fallback | `OK:i32:0x00000001`、理由 `i32.rem_s@2` |
+| E11 | A13: `local.set`/`local.get` | strict SSA | `OK:i32:0x0000002a` |
+| E12 | A14: `local.tee` | strict SSA | `OK:i32:0x0000002a`（2 * 21） |
+| E13 | A15: `select` | strict SSA | `OK:i32:0x00000007` |
+| E14 | A17: `i32.div_s`（負値） | strict SSA | `OK:i32:0xfffffffd`（-7 / 2） |
+| E15 | A17: ゼロ除算 | strict SSA | exit≠0、`trap:divide_by_zero` |
+| E16 | A18: `i64.div_s`（負値） | strict SSA | `OK:i64:0xfffffffffffffffd` |
+| E21 | 値を返す `if` | strict SSA | `OK:i32:0x0000000a`（c=1, a=5, b=7） |
+| E22 | `block` 脱出（`br 0`） | strict SSA | `OK:i32:0x0000002a`（41 + 1） |
+| E23 | `loop` の運搬引数 + `br_if` continue | strict SSA | `OK:i32:0x00000008`（5 + 2 + 1） |
+| E24 | `br_table` dispatch（default） | strict SSA | `OK:i32:0x0000006b`（7 + 100） |
+| E25 | `block` 内の `if` 入れ子 | strict SSA | `OK:i32:0x0000000f`（5 * 3） |
+| E26 | 多値ブロック（`TypeIdx` ブロック型） | strict SSA | `OK:i32:0x0000002a`（20 + 22） |
+| E27 | `if` 内の早期 return + 到達不能 | strict SSA | `OK:i32:0x00000006`（5 + 1） |
+| E28 | `if` 内の unreachable | strict SSA | exit≠0、`trap:unreachable` |
+| E29 | 可変 local の state join（if 両枝） | strict SSA | `OK:i32:0x00000015`（c=0, b=7） |
+| E30 | 関数ラベルへの `br_if`（条件付き return） | strict SSA | `OK:i32:0x00000005`（c=1, x=5） |
+| E31 | `br_table` の関数ラベル / block ラベル混在 | strict SSA | `OK:i32:0x00000005`（sel=0, x=5） |
 
 - E04/E05 は design §12 / §15-15 で `i64.const` が Phase 2/4 送りのため、
   非 strict フォールバック（Legacy 生成）の native 実行とオラクル一致で
   意味論・ビット保持を固定する。Phase 2 で strict 版に切り替える。
 - E10 は 1 fixture・2 変種（strict 拒否と非 strict フォールバック）。
-  サマリの `cases=11 fixtures=10` はこのため。
+  サマリの `cases` と `fixtures` が 1 だけずれるのはこのため（E10 のみ 2 変種）。
 - trap ケース E09 は生成 runner が `abort("wasm trap: unreachable")` で
   非ゼロ終了することを確認し、stderr 文言から `trap:unreachable` に分類する。
 
@@ -126,8 +148,10 @@ strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照�
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
   `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外
   共有ディレクトリを指定し、`git status` を汚さないこと。
-- Phase 1 は結果 0/1 値のみ（multi-value はオラクル・runner とも対象外）。
-  f32/f64/参照型は Phase 1 の適格性外のため E 系では使わない。
+- 関数の結果は 0/1 値のみ（runner/オラクルの `OK:` 形式は関数結果の多値に未対応。
+  関数結果 >1 は root 適格性で `multi-value-result` として Legacy へ回す）。
+  関数内ブロックの多値（E22 の `block (result i32 i32)`）は SSA で lower するため
+  対象内。f32/f64/参照型は適格性外のため E 系では使わない。
 
 ## 再現
 
