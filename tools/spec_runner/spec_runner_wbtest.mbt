@@ -380,7 +380,7 @@ test "fmt_check v128 handles f32/f64 normal bits and nan:canonical/nan:arithmeti
   match fmt_check("v", f32_normal, [], false) {
     Some(chk) =>
       assert_eq(
-        chk, "(@simd.f32x4_extract_lane(v, 0).reinterpret_as_uint() == 1065353216U && @simd.f32x4_extract_lane(v, 1).reinterpret_as_uint() == 2147483648U && @simd.f32x4_extract_lane(v, 2).reinterpret_as_uint() == 2139095040U && @simd.f32x4_extract_lane(v, 3).reinterpret_as_uint() == 0U)",
+        chk, "(@simd.i32x4_extract_lane(v, 0) == 1065353216U && @simd.i32x4_extract_lane(v, 1) == 2147483648U && @simd.i32x4_extract_lane(v, 2) == 2139095040U && @simd.i32x4_extract_lane(v, 3) == 0U)",
       )
     None => fail("expected f32x4 normal check")
   }
@@ -390,7 +390,7 @@ test "fmt_check v128 handles f32/f64 normal bits and nan:canonical/nan:arithmeti
   match fmt_check("v", f32_nans, [], false) {
     Some(chk) =>
       assert_eq(
-        chk, "(((@simd.f32x4_extract_lane(v, 0).reinterpret_as_uint() & 0x7FFFFFFFU) == 0x7FC00000U) && ((@simd.f32x4_extract_lane(v, 1).reinterpret_as_uint() & 0x7FC00000U) == 0x7FC00000U) && @simd.f32x4_extract_lane(v, 2).reinterpret_as_uint() == 1065353216U && ((@simd.f32x4_extract_lane(v, 3).reinterpret_as_uint() & 0x7FFFFFFFU) == 0x7FC00000U))",
+        chk, "(((@simd.i32x4_extract_lane(v, 0) & 0x7FFFFFFFU) == 0x7FC00000U) && ((@simd.i32x4_extract_lane(v, 1) & 0x7FC00000U) == 0x7FC00000U) && @simd.i32x4_extract_lane(v, 2) == 1065353216U && ((@simd.i32x4_extract_lane(v, 3) & 0x7FFFFFFFU) == 0x7FC00000U))",
       )
     None => fail("expected f32x4 nan check")
   }
@@ -400,7 +400,7 @@ test "fmt_check v128 handles f32/f64 normal bits and nan:canonical/nan:arithmeti
   match fmt_check("v", f64_normal, [], false) {
     Some(chk) =>
       assert_eq(
-        chk, "(@simd.f64x2_extract_lane(v, 0).reinterpret_as_uint64() == 4607182418800017408UL && @simd.f64x2_extract_lane(v, 1).reinterpret_as_uint64() == 9223372036854775808UL)",
+        chk, "(@simd.i64x2_extract_lane(v, 0) == 4607182418800017408UL && @simd.i64x2_extract_lane(v, 1) == 9223372036854775808UL)",
       )
     None => fail("expected f64x2 normal check")
   }
@@ -408,7 +408,7 @@ test "fmt_check v128 handles f32/f64 normal bits and nan:canonical/nan:arithmeti
   match fmt_check("v", f64_nans, [], false) {
     Some(chk) =>
       assert_eq(
-        chk, "(((@simd.f64x2_extract_lane(v, 0).reinterpret_as_uint64() & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF8000000000000UL) && ((@simd.f64x2_extract_lane(v, 1).reinterpret_as_uint64() & 0x7FF8000000000000UL) == 0x7FF8000000000000UL))",
+        chk, "(((@simd.i64x2_extract_lane(v, 0) & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF8000000000000UL) && ((@simd.i64x2_extract_lane(v, 1) & 0x7FF8000000000000UL) == 0x7FF8000000000000UL))",
       )
     None => fail("expected f64x2 nan check")
   }

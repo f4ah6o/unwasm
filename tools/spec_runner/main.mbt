@@ -571,45 +571,38 @@ fn v128_lane_check(
         }
       }
     "f32" =>
+      // f32/f64 lane もビット比較は整数 lane 抽出で行う。Float へ取り出して
+      // reinterpret すると JS ターゲットで signaling NaN が quiet 化され、
+      // ビット保持を要求する assert_return（pmin/pmax 等）が誤判定になる。
       for i = 0; i < 4; i = i + 1 {
-        let lane_expr = "@simd.f32x4_extract_lane(\{var_name}, \{i})"
+        let lane_expr = "@simd.i32x4_extract_lane(\{var_name}, \{i})"
         match lanes[i] {
           "nan:canonical" =>
-            checks.push(
-              "((\{lane_expr}.reinterpret_as_uint() & 0x7FFFFFFFU) == 0x7FC00000U)",
-            )
+            checks.push("((\{lane_expr} & 0x7FFFFFFFU) == 0x7FC00000U)")
           "nan:arithmetic" =>
-            checks.push(
-              "((\{lane_expr}.reinterpret_as_uint() & 0x7FC00000U) == 0x7FC00000U)",
-            )
+            checks.push("((\{lane_expr} & 0x7FC00000U) == 0x7FC00000U)")
           s =>
             match parse_lane_uint(s, 0xFFFFFFFFUL) {
-              Some(v) =>
-                checks.push(
-                  "\{lane_expr}.reinterpret_as_uint() == \{v.to_string()}U",
-                )
+              Some(v) => checks.push("\{lane_expr} == \{v.to_string()}U")
               None => return None
             }
         }
       }
     "f64" =>
       for i = 0; i < 2; i = i + 1 {
-        let lane_expr = "@simd.f64x2_extract_lane(\{var_name}, \{i})"
+        let lane_expr = "@simd.i64x2_extract_lane(\{var_name}, \{i})"
         match lanes[i] {
           "nan:canonical" =>
             checks.push(
-              "((\{lane_expr}.reinterpret_as_uint64() & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF8000000000000UL)",
+              "((\{lane_expr} & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF8000000000000UL)",
             )
           "nan:arithmetic" =>
             checks.push(
-              "((\{lane_expr}.reinterpret_as_uint64() & 0x7FF8000000000000UL) == 0x7FF8000000000000UL)",
+              "((\{lane_expr} & 0x7FF8000000000000UL) == 0x7FF8000000000000UL)",
             )
           s =>
             match parse_unsigned_decimal(s) {
-              Some(v) =>
-                checks.push(
-                  "\{lane_expr}.reinterpret_as_uint64() == \{v.to_string()}UL",
-                )
+              Some(v) => checks.push("\{lane_expr} == \{v.to_string()}UL")
               None => return None
             }
         }
