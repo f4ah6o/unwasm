@@ -224,6 +224,70 @@ fn v128_cmp_mnemonic(kind : V128CmpKind) -> String {
 }
 
 ///|
+/// S4f の narrow（飽和変換）の wasm mnemonic 全体
+/// （`i8x16.narrow_i16x8_s` 〜 `i16x8.narrow_i32x4_u`）。
+fn v128_narrow_mnemonic(kind : V128NarrowKind) -> String {
+  match kind {
+    I8x16I16x8S => "i8x16.narrow_i16x8_s"
+    I8x16I16x8U => "i8x16.narrow_i16x8_u"
+    I16x8I32x4S => "i16x8.narrow_i32x4_s"
+    I16x8I32x4U => "i16x8.narrow_i32x4_u"
+  }
+}
+
+///|
+/// S4f の extend（整数幅拡張）の wasm mnemonic 全体
+/// （`i16x8.extend_low_i8x16_s` 等 12 命令）。
+fn v128_extend_mnemonic(kind : V128ExtendKind) -> String {
+  match kind {
+    I16x8LowI8x16S => "i16x8.extend_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8.extend_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8.extend_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8.extend_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4.extend_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4.extend_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4.extend_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4.extend_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2.extend_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2.extend_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2.extend_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2.extend_high_i32x4_u"
+  }
+}
+
+///|
+/// S4f の extmul（拡張乗算）の wasm mnemonic 全体
+/// （`i16x8.extmul_low_i8x16_s` 等 12 命令）。
+fn v128_extmul_mnemonic(kind : V128ExtMulKind) -> String {
+  match kind {
+    I16x8LowI8x16S => "i16x8.extmul_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8.extmul_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8.extmul_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8.extmul_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4.extmul_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4.extmul_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4.extmul_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4.extmul_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2.extmul_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2.extmul_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2.extmul_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2.extmul_high_i32x4_u"
+  }
+}
+
+///|
+/// S4f の extadd_pairwise（隣接ペアの拡張加算）の wasm mnemonic 全体
+/// （`i16x8.extadd_pairwise_i8x16_s` 〜 `i32x4.extadd_pairwise_i16x8_u`）。
+fn v128_extadd_mnemonic(kind : V128ExtAddKind) -> String {
+  match kind {
+    I16x8I8x16S => "i16x8.extadd_pairwise_i8x16_s"
+    I16x8I8x16U => "i16x8.extadd_pairwise_i8x16_u"
+    I32x4I16x8S => "i32x4.extadd_pairwise_i16x8_s"
+    I32x4I16x8U => "i32x4.extadd_pairwise_i16x8_u"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
@@ -543,5 +607,11 @@ fn instr_mnemonic(instr : Instr) -> String {
     I64x2Unary(op) => "i64x2." + i64x2_un_op_name(op)
     I64x2Shift(kind) => "i64x2." + shift_kind_suffix(kind)
     I64x2Bin(op) => "i64x2." + i64x2_bin_op_name(op)
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot の 33 命令。
+    V128Narrow(kind) => v128_narrow_mnemonic(kind)
+    V128Extend(kind) => v128_extend_mnemonic(kind)
+    V128ExtMul(kind) => v128_extmul_mnemonic(kind)
+    V128ExtAddPairwise(kind) => v128_extadd_mnemonic(kind)
+    V128DotI16x8S => "i32x4.dot_i16x8_s"
   }
 }

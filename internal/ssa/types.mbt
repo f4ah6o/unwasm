@@ -540,6 +540,139 @@ pub fn V128CmpKind::name(self : V128CmpKind) -> String {
 }
 
 ///|
+/// SIMD S4f: narrow（飽和変換）の種別（4 命令）。入力 2 つは v128、結果は
+/// v128。`i8x16.narrow_i16x8_s/u` と `i16x8.narrow_i32x4_s/u`。
+/// 符号付き（S）は符号付きレンジへ、符号なし（U）は入力を符号付きとして
+/// 0..最大値へ飽和する（実装は lower が呼ぶ core simd library が担う）。
+#derive(Eq, Debug)
+pub(all) enum V128NarrowKind {
+  I8x16I16x8S
+  I8x16I16x8U
+  I16x8I32x4S
+  I16x8I32x4U
+}
+
+///|
+/// narrow の wasm mnemonic 全体（`"i8x16.narrow_i16x8_s"` 等）。
+/// dump・Verifier のエラー文言・lower の診断に使う。
+pub fn V128NarrowKind::name(self : V128NarrowKind) -> String {
+  match self {
+    I8x16I16x8S => "i8x16.narrow_i16x8_s"
+    I8x16I16x8U => "i8x16.narrow_i16x8_u"
+    I16x8I32x4S => "i16x8.narrow_i32x4_s"
+    I16x8I32x4U => "i16x8.narrow_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: extend（整数幅拡張）の種別（12 命令）。入力 1 つ・出力 1 つとも
+/// v128。入力の下位（Low）または上位（High）半分の lane を符号拡張（S）または
+/// ゼロ拡張（U）する。`i16x8.extend_{low,high}_i8x16_{s,u}` /
+/// `i32x4.extend_{low,high}_i16x8_{s,u}` /
+/// `i64x2.extend_{low,high}_i32x4_{s,u}`。
+#derive(Eq, Debug)
+pub(all) enum V128ExtendKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// extend の wasm mnemonic 全体（`"i16x8.extend_low_i8x16_s"` 等）。
+pub fn V128ExtendKind::name(self : V128ExtendKind) -> String {
+  match self {
+    I16x8LowI8x16S => "i16x8.extend_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8.extend_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8.extend_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8.extend_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4.extend_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4.extend_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4.extend_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4.extend_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2.extend_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2.extend_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2.extend_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2.extend_high_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: extmul（拡張乗算）の種別（12 命令）。入力 2 つ・出力 1 つとも
+/// v128。2 入力の下位（Low）または上位（High）半分の lane を符号拡張（S）/
+/// ゼロ拡張（U）してから乗算し、幅の広い lane に配置する（結果の下位ビットを
+/// 保持。仕様上、結果幅に収まる）。`i16x8.extmul_{low,high}_i8x16_{s,u}` /
+/// `i32x4.extmul_{low,high}_i16x8_{s,u}` /
+/// `i64x2.extmul_{low,high}_i32x4_{s,u}`。
+#derive(Eq, Debug)
+pub(all) enum V128ExtMulKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// extmul の wasm mnemonic 全体（`"i16x8.extmul_low_i8x16_s"` 等）。
+pub fn V128ExtMulKind::name(self : V128ExtMulKind) -> String {
+  match self {
+    I16x8LowI8x16S => "i16x8.extmul_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8.extmul_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8.extmul_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8.extmul_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4.extmul_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4.extmul_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4.extmul_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4.extmul_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2.extmul_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2.extmul_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2.extmul_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2.extmul_high_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: extadd_pairwise（隣接ペアの拡張加算）の種別（4 命令）。入力 1 つ・
+/// 出力 1 つとも v128。入力の隣接 2 lane を符号拡張（S）/ゼロ拡張（U）して
+/// 加算し、幅を倍にした lane に配置する。
+/// `i16x8.extadd_pairwise_i8x16_s/u` / `i32x4.extadd_pairwise_i16x8_s/u`。
+#derive(Eq, Debug)
+pub(all) enum V128ExtAddKind {
+  I16x8I8x16S
+  I16x8I8x16U
+  I32x4I16x8S
+  I32x4I16x8U
+}
+
+///|
+/// extadd_pairwise の wasm mnemonic 全体
+/// （`"i16x8.extadd_pairwise_i8x16_s"` 等）。
+pub fn V128ExtAddKind::name(self : V128ExtAddKind) -> String {
+  match self {
+    I16x8I8x16S => "i16x8.extadd_pairwise_i8x16_s"
+    I16x8I8x16U => "i16x8.extadd_pairwise_i8x16_u"
+    I32x4I16x8S => "i32x4.extadd_pairwise_i16x8_s"
+    I32x4I16x8U => "i32x4.extadd_pairwise_i16x8_u"
+  }
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -1136,6 +1269,15 @@ pub(all) enum OpKind {
   // （スカラー比較の i32 0/1 とは異なる）。効果は pure（may_trap=false、
   // 副作用なし、movable、DCE 可能）。
   V128Cmp(V128CmpKind, ValueId, ValueId, ValueId)
+  // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot（33 命令）。
+  // 入出力はすべて v128、効果は pure（may_trap=false、副作用なし、movable、
+  // DCE 可能）。2 入力（narrow / extmul / dot）は [a, b] の順（b が上）、
+  // 1 入力（extend / extadd_pairwise）は [v]。dot は i32x4.dot_i16x8_s 固定。
+  V128Narrow(V128NarrowKind, ValueId, ValueId, ValueId) // a, b -> out
+  V128Extend(V128ExtendKind, ValueId, ValueId) // v -> out
+  V128ExtMul(V128ExtMulKind, ValueId, ValueId, ValueId) // a, b -> out
+  V128ExtAddPairwise(V128ExtAddKind, ValueId, ValueId) // v -> out
+  V128Dot(ValueId, ValueId, ValueId) // a, b -> out
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1313,7 +1455,12 @@ fn op_effect(kind : OpKind) -> Effect {
     | V128Bitselect(_, _, _, _)
     | I8x16Shuffle(_, _, _, _)
     | V128Shift(_, _, _, _, _)
-    | V128Cmp(_, _, _, _) => pure
+    | V128Cmp(_, _, _, _)
+    | V128Narrow(_, _, _, _)
+    | V128Extend(_, _, _)
+    | V128ExtMul(_, _, _, _)
+    | V128ExtAddPairwise(_, _, _)
+    | V128Dot(_, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

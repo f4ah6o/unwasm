@@ -102,6 +102,21 @@
 /// Legacy では従来どおり明示 TranspileError にし、SSA で不適格な SIMD 関数も
 /// フォールバックしない。
 ///
+/// SIMD S4f は残り 33 命令（narrow 4・extend 12・extmul 12・extadd_pairwise 4・
+/// `i32x4.dot_i16x8_s` 1）をホワイトリストへ加える。AST は
+/// `Instr::V128Narrow(V128NarrowKind)` / `V128Extend(V128ExtendKind)` /
+/// `V128ExtMul(V128ExtMulKind)` / `V128ExtAddPairwise(V128ExtAddKind)` /
+/// `V128DotI16x8S`、IR は `OpKind::V128Narrow(kind, a, b, out)`（2 入力） /
+/// `V128Extend(kind, v, out)`（1 入力） / `V128ExtMul(kind, a, b, out)`（2 入力） /
+/// `V128ExtAddPairwise(kind, v, out)`（1 入力） / `V128Dot(a, b, out)`（2 入力）
+/// に写す（Builder は `v128_narrow` / `v128_extend` / `v128_extmul` /
+/// `v128_extadd_pairwise` / `v128_dot`、いずれも wasm のスタック順で pop し
+/// 結果 V128 を push）。narrow の飽和・extend の下位/上位半分と符号/ゼロ拡張・
+/// extmul の拡張乗算・extadd_pairwise の隣接ペア和・dot のペア積和（wrap）は
+/// lower が呼ぶ core simd library の実 API が担う。すべて pure（may_trap=false、
+/// DCE 可能）。Legacy では従来どおり明示 TranspileError にし、SSA で不適格な
+/// SIMD 関数もフォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -403,6 +418,75 @@ fn ssa_i64x2_binop(op : I64x2BinOp) -> @ssa.BinOp {
 }
 
 ///|
+/// SIMD S4f: narrow 4 命令の種別（AST `V128NarrowKind`）を IR の
+/// `V128NarrowKind` へ写す唯一の変換点（1:1 の 4 variant）。2 入力
+/// (v128, v128) -> v128 の pure 飽和変換で、引数順（a が下位、b が上位）は
+/// そのまま op へ渡す。
+fn ssa_v128_narrow_kind(kind : V128NarrowKind) -> @ssa.V128NarrowKind {
+  match kind {
+    I8x16I16x8S => @ssa.I8x16I16x8S
+    I8x16I16x8U => @ssa.I8x16I16x8U
+    I16x8I32x4S => @ssa.I16x8I32x4S
+    I16x8I32x4U => @ssa.I16x8I32x4U
+  }
+}
+
+///|
+/// SIMD S4f: extend 12 命令の種別（AST `V128ExtendKind`）を IR の
+/// `V128ExtendKind` へ写す唯一の変換点（1:1 の 12 variant）。1 入力
+/// v128 -> v128 の pure 拡張で、下位/上位半分と符号/ゼロ拡張は kind が表す。
+fn ssa_v128_extend_kind(kind : V128ExtendKind) -> @ssa.V128ExtendKind {
+  match kind {
+    I16x8LowI8x16S => @ssa.I16x8LowI8x16S
+    I16x8HighI8x16S => @ssa.I16x8HighI8x16S
+    I16x8LowI8x16U => @ssa.I16x8LowI8x16U
+    I16x8HighI8x16U => @ssa.I16x8HighI8x16U
+    I32x4LowI16x8S => @ssa.I32x4LowI16x8S
+    I32x4HighI16x8S => @ssa.I32x4HighI16x8S
+    I32x4LowI16x8U => @ssa.I32x4LowI16x8U
+    I32x4HighI16x8U => @ssa.I32x4HighI16x8U
+    I64x2LowI32x4S => @ssa.I64x2LowI32x4S
+    I64x2HighI32x4S => @ssa.I64x2HighI32x4S
+    I64x2LowI32x4U => @ssa.I64x2LowI32x4U
+    I64x2HighI32x4U => @ssa.I64x2HighI32x4U
+  }
+}
+
+///|
+/// SIMD S4f: extmul 12 命令の種別（AST `V128ExtMulKind`）を IR の
+/// `V128ExtMulKind` へ写す唯一の変換点（1:1 の 12 variant）。2 入力
+/// (v128, v128) -> v128 の pure 拡張乗算。
+fn ssa_v128_extmul_kind(kind : V128ExtMulKind) -> @ssa.V128ExtMulKind {
+  match kind {
+    I16x8LowI8x16S => @ssa.I16x8LowI8x16S
+    I16x8HighI8x16S => @ssa.I16x8HighI8x16S
+    I16x8LowI8x16U => @ssa.I16x8LowI8x16U
+    I16x8HighI8x16U => @ssa.I16x8HighI8x16U
+    I32x4LowI16x8S => @ssa.I32x4LowI16x8S
+    I32x4HighI16x8S => @ssa.I32x4HighI16x8S
+    I32x4LowI16x8U => @ssa.I32x4LowI16x8U
+    I32x4HighI16x8U => @ssa.I32x4HighI16x8U
+    I64x2LowI32x4S => @ssa.I64x2LowI32x4S
+    I64x2HighI32x4S => @ssa.I64x2HighI32x4S
+    I64x2LowI32x4U => @ssa.I64x2LowI32x4U
+    I64x2HighI32x4U => @ssa.I64x2HighI32x4U
+  }
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令の種別（AST `V128ExtAddKind`）を IR の
+/// `V128ExtAddKind` へ写す唯一の変換点（1:1 の 4 variant）。1 入力
+/// v128 -> v128 の pure 隣接ペア拡張加算。
+fn ssa_v128_extadd_kind(kind : V128ExtAddKind) -> @ssa.V128ExtAddKind {
+  match kind {
+    I16x8I8x16S => @ssa.I16x8I8x16S
+    I16x8I8x16U => @ssa.I16x8I8x16U
+    I32x4I16x8S => @ssa.I32x4I16x8S
+    I32x4I16x8U => @ssa.I32x4I16x8U
+  }
+}
+
+///|
 /// SIMD S4b: i8x16 の shift 種別（shl/shr_s/shr_u）を IR の `ShiftKind` へ
 /// 写す唯一の変換点。シフト量のマスク（`count & 7`）は lower と MoonBit
 /// simd ライブラリが担い、IR では i32 のまま保持する。
@@ -649,6 +733,21 @@ priv enum SsaLeaf {
   /// SIMD S4c: 整数比較（36 命令）。スタックは [a, b]（b が上）で、結果は
   /// V128 のマスク（各 lane 全ビット 1/0）。Builder の `v128_cmp` へ写す。
   CmpV128(@ssa.V128CmpKind)
+  /// SIMD S4f: narrow（4 命令）。スタックは [a, b]（b が上）で、結果は
+  /// V128。Builder の `v128_narrow` へ写す（飽和は core simd library）。
+  NarrowV128(@ssa.V128NarrowKind)
+  /// SIMD S4f: extend（12 命令）。スタックは [v] で、結果は V128。
+  /// Builder の `v128_extend` へ写す（下位/上位半分・s/u は kind）。
+  ExtendV128(@ssa.V128ExtendKind)
+  /// SIMD S4f: extmul（12 命令）。スタックは [a, b]（b が上）で、結果は
+  /// V128。Builder の `v128_extmul` へ写す。
+  ExtMulV128(@ssa.V128ExtMulKind)
+  /// SIMD S4f: extadd_pairwise（4 命令）。スタックは [v] で、結果は V128。
+  /// Builder の `v128_extadd_pairwise` へ写す。
+  ExtAddPairwiseV128(@ssa.V128ExtAddKind)
+  /// SIMD S4f: `i32x4.dot_i16x8_s`（1 命令）。スタックは [a, b]（b が上）で、
+  /// 結果は V128。Builder の `v128_dot` へ写す。
+  DotI16x8S
 }
 
 ///|
@@ -831,6 +930,15 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I64x2Unary(op) => Some(Un(ssa_i64x2_unop(op)))
     I64x2Bin(op) => Some(Bin(ssa_i64x2_binop(op)))
     I64x2Shift(kind) => Some(Shift64(ssa_shift_kind(kind)))
+    // SIMD S4f（0xFD）: narrow / extend / extmul / extadd_pairwise / dot の
+    // 33 命令。2 入力系は [a, b]（b が上）、1 入力系は [v] を消費し、いずれも
+    // V128 を push する専用 leaf から Builder の v128_* へ写す。
+    V128Narrow(kind) => Some(NarrowV128(ssa_v128_narrow_kind(kind)))
+    V128Extend(kind) => Some(ExtendV128(ssa_v128_extend_kind(kind)))
+    V128ExtMul(kind) => Some(ExtMulV128(ssa_v128_extmul_kind(kind)))
+    V128ExtAddPairwise(kind) =>
+      Some(ExtAddPairwiseV128(ssa_v128_extadd_kind(kind)))
+    V128DotI16x8S => Some(DotI16x8S)
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -988,7 +1096,8 @@ fn ssa_instr_reason(
 /// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store`、
 /// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令、
 /// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令、S4d の i16x8
-/// 整数演算 18 命令、S4e の i32x4 整数演算 12 命令と i64x2 整数演算 8 命令を
+/// 整数演算 18 命令、S4e の i32x4 整数演算 12 命令と i64x2 整数演算 8 命令、
+/// S4f の narrow 4・extend 12・extmul 12・extadd_pairwise 4・dot 1 命令を
 /// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
@@ -1026,7 +1135,12 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | I64x2Unary(_)
     | I64x2Bin(_)
     | I64x2Shift(_)
-    | V128Cmp(_) => Some(instr_mnemonic(instr))
+    | V128Cmp(_)
+    | V128Narrow(_)
+    | V128Extend(_)
+    | V128ExtMul(_)
+    | V128ExtAddPairwise(_)
+    | V128DotI16x8S => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -1720,6 +1834,35 @@ fn ssa_emit_leaf(
     // する。kind は 36 命令の比較種別（signed/unsigned を含む）。
     Some(CmpV128(kind)) => {
       b.v128_cmp(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4f: narrow / extmul / dot はスタック [a, b]（b が上）を消費し、
+    // extend / extadd_pairwise は [v] を消費して V128 を push する。Builder の
+    // 専用 API へ kind をそのまま渡す（飽和・拡張・乗算・ペア和は lower と
+    // core simd library が担う）。
+    Some(NarrowV128(kind)) => {
+      b.v128_narrow(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ExtendV128(kind)) => {
+      b.v128_extend(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ExtMulV128(kind)) => {
+      b.v128_extmul(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ExtAddPairwiseV128(kind)) => {
+      b.v128_extadd_pairwise(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(DotI16x8S) => {
+      b.v128_dot()
       stats.record_op(instr_mnemonic(instr))
       true
     }

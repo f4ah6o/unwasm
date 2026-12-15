@@ -507,6 +507,11 @@ pub(all) enum Instr {
   I64x2Unary(I64x2UnOp)
   I64x2Shift(ShiftKind)
   I64x2Bin(I64x2BinOp)
+  V128Narrow(V128NarrowKind)
+  V128Extend(V128ExtendKind)
+  V128ExtMul(V128ExtMulKind)
+  V128ExtAddPairwise(V128ExtAddKind)
+  V128DotI16x8S
 }
 
 #derive(Eq, @debug.Debug)
@@ -657,6 +662,54 @@ pub(all) enum V128CmpKind {
   I64x2GtS
   I64x2LeS
   I64x2GeS
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ExtAddKind {
+  I16x8I8x16S
+  I16x8I8x16U
+  I32x4I16x8S
+  I32x4I16x8U
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ExtMulKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ExtendKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128NarrowKind {
+  I8x16I16x8S
+  I8x16I16x8U
+  I16x8I32x4S
+  I16x8I32x4U
 }
 
 #derive(Eq, Hash, @debug.Debug)

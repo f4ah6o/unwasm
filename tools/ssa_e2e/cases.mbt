@@ -2977,6 +2977,466 @@ fn e2e_e55_i64x2_shift_body(sub : Int32) -> Array[Int32] {
   b
 }
 
+// SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot の 33 命令（E56）。
+//
+// narrow 4（i8x16/i16x8 の s/u 飽和と 2 入力の連結順）、extend 12
+// （i16x8/i32x4/i64x2 の low/high × s/u）、extmul 12（同じ 3 形状の low/high × s/u）、
+// extadd_pairwise 4（i8x16→i16x8 と i16x8→i32x4 の s/u）、dot 1
+// （i32x4.dot_i16x8_s）を data 不要・trap なしの 11 ケースで実行し、各結果の
+// 全 lane を抽出して順序依存の i64 チェックサム（重み 131^(op_i*lane数+lane+1)、
+// mod 2^64）へ畳む。narrow の `_u` は入力を符号付きとして 0..max に飽和し
+// （-1/65535 などの負値は 0）、extend の `_s`/`_u` は符号/ゼロ拡張を区別する。
+// subopcode は 0x65/0x66/0x7C-0x7F が 1 バイト、0x85 以上が ULEB128 2 バイト。
+// ---------------------------------------------------------------------------
+
+///|
+/// E56: S4f の 0xFD subopcode を積む（`e2e_uleb` が最小長で符号化する）。
+fn e2e_e56_op(b : Array[Int32], sub : Int32) -> Unit {
+  b.push(0xFD)
+  b.append(e2e_uleb(sub))
+}
+
+///|
+/// E56-narrow-i8x16 の入力 A（i16x8 LE 16B）: 127 / 128 / -128 / -129 / 255 / -1 /
+/// 32767 / -32768。`_s` の飽和境界（127/128/-128/-129）と `_u` で 255 が
+/// 127 に飽和しないこと、負値（-128/-1/-32768）が 0 になることを作る。
+fn e2e_e56_narrow_i8_a() -> Array[Int32] {
+  [
+    0x7F, 0x00, 0x80, 0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF,
+    0x7F, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E56-narrow-i8x16 の入力 B（i16x8 LE 16B）: 0 / 256 / 65535(-1) / 126 / 254 /
+/// -256 / 1 / -2。A と値域が異なるため、2 入力の連結順（A が下位 8 lane、
+/// B が上位 8 lane）を入れ替えるとチェックサムが変わる。65535 は i16 として -1
+/// なので `_u` では 0 に飽和する。
+fn e2e_e56_narrow_i8_b() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0x7E, 0x00, 0xFE, 0x00, 0x00, 0xFF, 0x01,
+    0x00, 0xFE, 0xFF,
+  ]
+}
+
+///|
+/// E56-narrow-i16x8 の入力対 1 A（i32x4 LE 16B）: 32767 / 32768 / -32768 /
+/// -32769。`_s` の 16-bit 飽和境界と `_u` の 32768 非飽和・負値 0 を作る。
+fn e2e_e56_narrow_i16_a1() -> Array[Int32] {
+  [
+    0x7F, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF,
+    0x7F, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E56-narrow-i16x8 の入力対 1 B: -1 / 65535 / 65536 / -2147483648。
+/// `_u` の上限 65535 と上限超過、`_s` の 65535→32767 飽和、負値飽和を含む。
+fn e2e_e56_narrow_i16_b1() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E56-narrow-i16x8 の入力対 2 A: 2147483647 / -2147483648 / 0 / 1。
+/// `_s` の INT_MAX/INT_MIN 飽和と `_u` の負値 0 を作る。
+fn e2e_e56_narrow_i16_a2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E56-narrow-i16x8 の入力対 2 B: 65534 / -65536 / 254 / -256。
+/// `_u` の 65534 非飽和と -65536→0、`_s` の -65536→-32768 飽和を含む。
+fn e2e_e56_narrow_i16_b2() -> Array[Int32] {
+  [
+    0xFE, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E56-extend-i16x8 の入力（i8x16 LE 16B）: 下位 8 lane は 0x80/0xFF/0x7F/0x00/
+/// 0x01/0xFE/0x81/0x7E、上位 8 lane は 0x10/0x9C/0x7F/0x80/0xF0/0x00/0xFF/0x01。
+/// 符号ビットを持つ/持たない値と下位/上位で異なる値を混在させ、low/high と s/u の
+/// 取り違えを全て検出できる。
+fn e2e_e56_extend_i16_vec() -> Array[Int32] {
+  [
+    0x80, 0xFF, 0x7F, 0x00, 0x01, 0xFE, 0x81, 0x7E, 0x10, 0x9C, 0x7F, 0x80, 0xF0,
+    0x00, 0xFF, 0x01,
+  ]
+}
+
+///|
+/// E56-extend-i32x4 の入力（i16x8 LE 16B）: 下位 4 lane は -32768/32767/-1/256、
+/// 上位 4 lane は -32767/0/32766/-512。s の符号拡張と u のゼロ拡張を区別する。
+fn e2e_e56_extend_i32_vec() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0x01, 0x01, 0x80, 0x00, 0x00, 0xFE,
+    0x7F, 0x00, 0xFE,
+  ]
+}
+
+///|
+/// E56-extend-i64x2 の入力（i32x4 LE 16B）: 0x80000000 / 0x7FFFFFFF /
+/// 0xFFFFFFFF(-1) / 1。i64 への sign/zero extension を区別する
+/// （0x80000000 は s で -2147483648、u で +2147483648）。
+fn e2e_e56_extend_i64_vec() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E56-extmul-i16x8 の入力 A（i8x16 LE 16B）: 下位 8 lane は -128/-1/127/-128/-1/
+/// 1/-127/0、上位 8 lane は 127/-128/-2/15/-128/-1/2/-127。
+fn e2e_e56_extmul_i16_a() -> Array[Int32] {
+  [
+    0x80, 0xFF, 0x7F, 0x80, 0xFF, 0x01, 0x81, 0x00, 0x7F, 0x80, 0xFE, 0x0F, 0x80,
+    0xFF, 0x02, 0x81,
+  ]
+}
+
+///|
+/// E56-extmul-i16x8 の入力 B（i8x16 LE 16B）: A と組で -128*-128=16384、
+/// 255*255=65025（u）、-1*-1=1（s）、127*127=16129、-128*127=-16256 等の境界を
+/// 下位/上位の両半分に作る。
+fn e2e_e56_extmul_i16_b() -> Array[Int32] {
+  [
+    0x80, 0xFF, 0x7F, 0x7F, 0x02, 0x80, 0xFF, 0x7F, 0x80, 0x80, 0x03, 0x80, 0x7F,
+    0xFF, 0x03, 0xFF,
+  ]
+}
+
+///|
+/// E56-extmul-i32x4 の入力 A（i16x8 LE 16B）: 下位 4 lane は -32768/-1/32767/
+/// -32768、上位 4 lane は 32767/-32768/2/-2。
+fn e2e_e56_extmul_i32_a() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x80, 0xFF, 0x7F, 0x00, 0x80, 0x02,
+    0x00, 0xFE, 0xFF,
+  ]
+}
+
+///|
+/// E56-extmul-i32x4 の入力 B（i16x8 LE 16B）: 下位 4 lane は -32768/-1/32767/2、
+/// 上位 4 lane は -32768/-32768/-32768/32767。A と組で -32768*-32768=
+/// 1073741824、65535*65535=0xFFFE0001（u）、32767*32767、-1*-1=1（s）等を作る。
+fn e2e_e56_extmul_i32_b() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0x02, 0x00, 0x00, 0x80, 0x00, 0x80, 0x00,
+    0x80, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E56-extmul-i64x2 の入力 A（i32x4 LE 16B）: -1 / -2147483648 / 2147483647 / 2。
+fn e2e_e56_extmul_i64_a() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0x02,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E56-extmul-i64x2 の入力 B（i32x4 LE 16B）: -1 / -2147483648 / -2147483648 /
+/// -1。A と組で (-1)*(-1)=1（s）と 0xFFFFFFFF*0xFFFFFFFF=0xFFFFFFFE00000001（u）、
+/// (-2^31)*(-2^31)=0x4000000000000000、2*(-1)=-2 等を作る。
+fn e2e_e56_extmul_i64_b() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E56-extadd-i16x8 の入力（i8x16 LE 16B）: [FF,FF]=255+255（u）/-1+-1（s）、
+/// [80,80]=-128+-128、[00,01]、[FF,00]、[80,7F]、[FE,FE]=-2+-2、[01,02]、[0A,14]。
+fn e2e_e56_extadd_i16_vec() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0x80, 0x80, 0x00, 0x01, 0xFF, 0x00, 0x80, 0x7F, 0xFE, 0xFE, 0x01,
+    0x02, 0x0A, 0x14,
+  ]
+}
+
+///|
+/// E56-extadd-i32x4 の入力（i16x8 LE 16B）: [-32768,-32768] / [-1,-1] /
+/// [32767,32767] / [-32768,-2]。s は -65536/-2/65534/-32770、u は
+/// 32768+32768=65536、65535+65535=131070、65534、32768+65534=98302 になる。
+fn e2e_e56_extadd_i32_vec() -> Array[Int32] {
+  [
+    0x00, 0x80, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0x7F, 0x00,
+    0x80, 0xFE, 0xFF,
+  ]
+}
+
+///|
+/// E56-dot-i16x8 の入力対 1 A（i16x8 LE 16B）: -32768 / -32768 / 32767 / 32767 /
+/// -1 / 2 / 1000 / -2000。B1 と組で lane 0 が (-32768)*(-32768)*2=2^32→0x80000000
+/// の wrap、lane 1 が 32767^2*2=2147352578、lane 2 が -11、lane 3 が -4000000 に
+/// なる。
+fn e2e_e56_dot_a1() -> Array[Int32] {
+  [
+    0x00, 0x80, 0x00, 0x80, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0xFF, 0x02, 0x00, 0xE8,
+    0x03, 0x30, 0xF8,
+  ]
+}
+
+///|
+/// E56-dot-i16x8 の入力対 1 B: -32768 / -32768 / 32767 / 32767 / 3 / -4 / -3000 /
+/// 500。
+fn e2e_e56_dot_b1() -> Array[Int32] {
+  [
+    0x00, 0x80, 0x00, 0x80, 0xFF, 0x7F, 0xFF, 0x7F, 0x03, 0x00, 0xFC, 0xFF, 0x48,
+    0xF4, 0xF4, 0x01,
+  ]
+}
+
+///|
+/// E56-dot-i16x8 の入力対 2 A: 32767 / 32767 / -32768 / 32767 / 1 / 2 / 3 / 4。
+fn e2e_e56_dot_a2() -> Array[Int32] {
+  [
+    0xFF, 0x7F, 0xFF, 0x7F, 0x00, 0x80, 0xFF, 0x7F, 0x01, 0x00, 0x02, 0x00, 0x03,
+    0x00, 0x04, 0x00,
+  ]
+}
+
+///|
+/// E56-dot-i16x8 の入力対 2 B: 32767 / 32767 / 32767 / -32768 / -1 / -2 / -3 / -4。
+/// A2 と組で lane 0 = 2147352578、lane 1 = -2147418112、lane 2 = -5、lane 3 = -25。
+fn e2e_e56_dot_b2() -> Array[Int32] {
+  [
+    0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0x00, 0x80, 0xFF, 0xFF, 0xFE, 0xFF, 0xFD,
+    0xFF, 0xFC, 0xFF,
+  ]
+}
+
+///|
+/// E56 のチェックサム畳み込み（i8x16）: スタック上の結果を local 0 へ保存し、
+/// 全 16 lane を `i8x16.extract_lane_u`（0xFD 0x16）で取り出して
+/// `acc + v * 131^(op_i*16+lane+1)` にする。
+fn e2e_e56_fold_i8x16(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 16; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x16, lane]) // local.get 0; i8x16.extract_lane_u
+    e2e_e53_acc_i32(b, op_i * 16 + lane)
+  }
+}
+
+///|
+/// E56 のチェックサム畳み込み（i16x8）: 全 8 lane を `i16x8.extract_lane_u`
+/// （0xFD 0x19）で取り出して畳み込む。
+fn e2e_e56_fold_i16x8(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 8; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x19, lane])
+    e2e_e53_acc_i32(b, op_i * 8 + lane)
+  }
+}
+
+///|
+/// E56 のチェックサム畳み込み（i32x4）: 全 4 lane を `i32x4.extract_lane`
+/// （0xFD 0x1B）で取り出し、負値は `i64.extend_i32_s` で符号拡張して畳み込む。
+fn e2e_e56_fold_i32x4(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1B, lane])
+    e2e_e53_acc_i32(b, op_i * 4 + lane)
+  }
+}
+
+///|
+/// E56 のチェックサム畳み込み（i64x2）: 全 2 lane を `i64x2.extract_lane`
+/// （0xFD 0x1D）で取り出してそのまま畳み込む。
+fn e2e_e56_fold_i64x2(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1D, lane])
+    e2e_e53_acc_i64(b, op_i * 2 + lane)
+  }
+}
+
+///|
+/// E56-narrow-i8x16 の body: (i16x8 A, i16x8 B) に i8x16.narrow_i16x8_s (0x65) と
+/// _u (0x66) を適用し、各 16 lane の i8x16 結果を畳む（op_i は 0..1）。
+fn e2e_e56_narrow_i8_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  let va = e2e_e56_narrow_i8_a()
+  let vb = e2e_e56_narrow_i8_b()
+  for i, sub in [0x65, 0x66] {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i8x16(b, i)
+  }
+  b
+}
+
+///|
+/// E56-narrow-i16x8 の body: 2 組の (i32x4 A, i32x4 B) に i16x8.narrow_i32x4_s
+/// (0x85) と _u (0x86) を適用し、各 8 lane の i16x8 結果を畳む（op_i は 0..3）。
+fn e2e_e56_narrow_i16_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let pairs = [
+    (e2e_e56_narrow_i16_a1(), e2e_e56_narrow_i16_b1()),
+    (e2e_e56_narrow_i16_a2(), e2e_e56_narrow_i16_b2()),
+  ]
+  let mut op_i = 0
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0x85, 0x86] {
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e56_op(b, sub)
+      e2e_e56_fold_i16x8(b, op_i)
+      op_i += 1
+    }
+  }
+  b
+}
+
+///|
+/// E56-extend-i16x8 の body: E56 の i8x16 入力に extend_{low,high}_i8x16_{s,u}
+/// (0x87-0x8A) を順に適用し、各 8 lane を畳む（op_i は 0..3）。
+fn e2e_e56_extend_i16_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e56_extend_i16_vec()
+  for i, sub in [0x87, 0x88, 0x89, 0x8A] {
+    e2e_e51_vconst(b, v)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i16x8(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extend-i32x4 の body: i16x8 入力に extend_{low,high}_i16x8_{s,u}
+/// (0xA7-0xAA) を順に適用し、各 4 lane を畳む。
+fn e2e_e56_extend_i32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e56_extend_i32_vec()
+  for i, sub in [0xA7, 0xA8, 0xA9, 0xAA] {
+    e2e_e51_vconst(b, v)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i32x4(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extend-i64x2 の body: i32x4 入力に extend_{low,high}_i32x4_{s,u}
+/// (0xC7-0xCA) を順に適用し、各 2 lane を畳む。
+fn e2e_e56_extend_i64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e56_extend_i64_vec()
+  for i, sub in [0xC7, 0xC8, 0xC9, 0xCA] {
+    e2e_e51_vconst(b, v)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i64x2(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extmul-i16x8 の body: (i8x16 A, i8x16 B) に extmul_{low,high}_i8x16_{s,u}
+/// (0x9C-0x9F) を順に適用し、各 8 lane を畳む。
+fn e2e_e56_extmul_i16_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let va = e2e_e56_extmul_i16_a()
+  let vb = e2e_e56_extmul_i16_b()
+  for i, sub in [0x9C, 0x9D, 0x9E, 0x9F] {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i16x8(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extmul-i32x4 の body: (i16x8 A, i16x8 B) に extmul_{low,high}_i16x8_{s,u}
+/// (0xBC-0xBF) を順に適用し、各 4 lane を畳む。
+fn e2e_e56_extmul_i32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let va = e2e_e56_extmul_i32_a()
+  let vb = e2e_e56_extmul_i32_b()
+  for i, sub in [0xBC, 0xBD, 0xBE, 0xBF] {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i32x4(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extmul-i64x2 の body: (i32x4 A, i32x4 B) に extmul_{low,high}_i32x4_{s,u}
+/// (0xDC-0xDF) を順に適用し、各 2 lane を畳む。
+fn e2e_e56_extmul_i64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let va = e2e_e56_extmul_i64_a()
+  let vb = e2e_e56_extmul_i64_b()
+  for i, sub in [0xDC, 0xDD, 0xDE, 0xDF] {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i64x2(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extadd-i16x8 の body: i8x16 入力に extadd_pairwise_i8x16_s (0x7C) と _u
+/// (0x7D) を適用し、各 8 lane を畳む。
+fn e2e_e56_extadd_i16_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e56_extadd_i16_vec()
+  for i, sub in [0x7C, 0x7D] {
+    e2e_e51_vconst(b, v)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i16x8(b, i)
+  }
+  b
+}
+
+///|
+/// E56-extadd-i32x4 の body: i16x8 入力に extadd_pairwise_i16x8_s (0x7E) と _u
+/// (0x7F) を適用し、各 4 lane を畳む。
+fn e2e_e56_extadd_i32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e56_extadd_i32_vec()
+  for i, sub in [0x7E, 0x7F] {
+    e2e_e51_vconst(b, v)
+    e2e_e56_op(b, sub)
+    e2e_e56_fold_i32x4(b, i)
+  }
+  b
+}
+
+///|
+/// E56-dot-i16x8 の body: 2 組の (i16x8 A, i16x8 B) に i32x4.dot_i16x8_s (0xBA)
+/// を適用し、各 4 lane を畳む（op_i は 0..1）。
+fn e2e_e56_dot_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let pairs = [
+    (e2e_e56_dot_a1(), e2e_e56_dot_b1()),
+    (e2e_e56_dot_a2(), e2e_e56_dot_b2()),
+  ]
+  for i, pair in pairs {
+    let (va, vb) = pair
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e56_op(b, 0xBA)
+    e2e_e56_fold_i32x4(b, i)
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -6372,6 +6832,182 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x5930d644f1af2b77",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-narrow-i8x16: i8x16.narrow_i16x8_s/u の飽和境界（127/128/-128/-129、
+    // 255、-1、65535→0（u））と 2 入力の連結順（A が下位 8 lane、B が上位 8 lane）。
+    {
+      id: "E56-narrow-i8x16",
+      fixture: "E56",
+      title: "strict i8x16.narrow_i16x8_s/u saturation boundaries and operand order (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_narrow_i8_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x4992e1208b5ce826",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-narrow-i16x8: i16x8.narrow_i32x4_s/u の飽和境界（32767/32768/-32768/
+    // -32769、65535/65536、INT_MIN、負値→0（u））を 2 入力対で確認する。
+    {
+      id: "E56-narrow-i16x8",
+      fixture: "E56",
+      title: "strict i16x8.narrow_i32x4_s/u saturation boundaries and operand order (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_narrow_i16_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xdd42f8dfa234326d",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extend-i16x8: i16x8.extend_{low,high}_i8x16_{s,u} の下位/上位半分と
+    // 符号拡張/ゼロ拡張（-128/-1 等）。
+    {
+      id: "E56-extend-i16x8",
+      fixture: "E56",
+      title: "strict i16x8.extend_{low,high}_i8x16_{s,u} sign/zero extension (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extend_i16_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x6c6a5b125418ffba",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extend-i32x4: i32x4.extend_{low,high}_i16x8_{s,u}（-32768/-1 等）。
+    {
+      id: "E56-extend-i32x4",
+      fixture: "E56",
+      title: "strict i32x4.extend_{low,high}_i16x8_{s,u} sign/zero extension (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extend_i32_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xdbf885902b688412",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extend-i64x2: i64x2.extend_{low,high}_i32x4_{s,u}（0x80000000 が
+    // s で -2147483648、u で +2147483648 になる境界を含む）。
+    {
+      id: "E56-extend-i64x2",
+      fixture: "E56",
+      title: "strict i64x2.extend_{low,high}_i32x4_{s,u} sign/zero extension (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extend_i64_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x50b316dffe640f6a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extmul-i16x8: i16x8.extmul_{low,high}_i8x16_{s,u} の境界
+    // （-128*-128=16384、255*255=65025（u）、-128*127=-16256）と low/high。
+    {
+      id: "E56-extmul-i16x8",
+      fixture: "E56",
+      title: "strict i16x8.extmul_{low,high}_i8x16_{s,u} boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extmul_i16_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x78b9b9e20fbeebd6",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extmul-i32x4: i32x4.extmul_{low,high}_i16x8_{s,u} の境界
+    // （-32768*-32768=0x40000000、65535*65535=0xFFFE0001（u））。
+    {
+      id: "E56-extmul-i32x4",
+      fixture: "E56",
+      title: "strict i32x4.extmul_{low,high}_i16x8_{s,u} boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extmul_i32_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xb38f7cf1c00ba58c",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extmul-i64x2: i64x2.extmul_{low,high}_i32x4_{s,u} の境界
+    // （(-1)*(-1)=1（s）、0xFFFFFFFF*0xFFFFFFFF=0xFFFFFFFE00000001（u）、
+    // (-2^31)*(-2^31)=0x4000000000000000）。
+    {
+      id: "E56-extmul-i64x2",
+      fixture: "E56",
+      title: "strict i64x2.extmul_{low,high}_i32x4_{s,u} boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extmul_i64_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x7d0ff9daa6465412",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extadd-i16x8: i16x8.extadd_pairwise_i8x16_s/u の隣接ペア和
+    // （255+255=510（u）、-128+-128=-256（s）、-1+-1 等）。
+    {
+      id: "E56-extadd-i16x8",
+      fixture: "E56",
+      title: "strict i16x8.extadd_pairwise_i8x16_s/u pairwise sums (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extadd_i16_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x5efe753886920458",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-extadd-i32x4: i32x4.extadd_pairwise_i16x8_s/u の隣接ペア和
+    // （-32768+-32768=-65536（s）、65536（u）、65535+65535=131070（u））。
+    {
+      id: "E56-extadd-i32x4",
+      fixture: "E56",
+      title: "strict i32x4.extadd_pairwise_i16x8_s/u pairwise sums (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_extadd_i32_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x91ef7a77efdd2f0c",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E56-dot-i16x8: i32x4.dot_i16x8_s のペア積和（-32768*-32768*2 の wrap で
+    // 0x80000000、32767^2*2、負値 -11/-4000000/-25 等）。
+    {
+      id: "E56-dot-i16x8",
+      fixture: "E56",
+      title: "strict i32x4.dot_i16x8_s pairwise dot products with 2^31 wrap (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e56_dot_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x09c8942f400e615f",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

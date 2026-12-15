@@ -94,6 +94,21 @@
 /// `& 31` / `& 63` を付けないことも静的に検査する（mod 32 / mod 64 は MoonBit
 /// simd ライブラリ側の契約）。
 ///
+/// SIMD S4f の E56 は narrow 4（i8x16/i16x8 の s/u 飽和）・extend 12
+/// （i16x8/i32x4/i64x2 の low/high × s/u）・extmul 12（同じ 3 形状の
+/// low/high × s/u）・extadd_pairwise 4（i8x16→i16x8 と i16x8→i32x4 の s/u）・
+/// dot 1（i32x4.dot_i16x8_s）を data 不要の 11 ケースで検証する。narrow は
+/// 127/128/-128/-129・255・-1・65535→0（u）の飽和境界と 2 入力の連結順、
+/// extend は負値の符号拡張とゼロ拡張、extmul は -128*-128=16384・255*255=65025・
+/// -32768*-32768・0xFFFFFFFF*0xFFFFFFFF などの境界、extadd_pairwise は隣接ペア和
+/// （負値・255+255・-32768+-32768）、dot は -32768*-32768*2 の 2^31 wrap と
+/// 負値のペア積和を、演算番号と lane の通し番号を重みに使う i64 チェックサムで
+/// engine オラクルと比較する。生成コードが実 API 名（`@simd.i8x16_narrow_i16x8_s` /
+/// `i16x8_extend_low_i8x16_s` / `i64x2_extmul_high_i32x4_u` /
+/// `i32x4_extadd_pairwise_i16x8_u` / `i32x4_dot_i16x8_s` など）と正しい引数個数
+/// （1 入力/2 入力）で、呼び出し回数どおりかつ V128 のまま現れることも静的に
+/// 検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -628,6 +643,72 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       [
         "i64x2.shr_u", "v128.const", "i32.const", "i64x2.extract_lane", "local.set",
         "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    // E56: SIMD S4f の narrow 4・extend 12・extmul 12・extadd_pairwise 4・dot 1。
+    // 各ケースで実行される命令とチェックサム畳み込み（extract_lane(_u) /
+    // i64.extend_i32_s / i64.const / i64.mul / i64.add）を固定する。
+    "E56-narrow-i8x16" =>
+      [
+        "i8x16.narrow_i16x8_s", "i8x16.narrow_i16x8_u", "v128.const", "i8x16.extract_lane_u",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-narrow-i16x8" =>
+      [
+        "i16x8.narrow_i32x4_s", "i16x8.narrow_i32x4_u", "v128.const", "i16x8.extract_lane_u",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extend-i16x8" =>
+      [
+        "i16x8.extend_low_i8x16_s", "i16x8.extend_high_i8x16_s", "i16x8.extend_low_i8x16_u",
+        "i16x8.extend_high_i8x16_u", "v128.const", "i16x8.extract_lane_u", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extend-i32x4" =>
+      [
+        "i32x4.extend_low_i16x8_s", "i32x4.extend_high_i16x8_s", "i32x4.extend_low_i16x8_u",
+        "i32x4.extend_high_i16x8_u", "v128.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extend-i64x2" =>
+      [
+        "i64x2.extend_low_i32x4_s", "i64x2.extend_high_i32x4_s", "i64x2.extend_low_i32x4_u",
+        "i64x2.extend_high_i32x4_u", "v128.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extmul-i16x8" =>
+      [
+        "i16x8.extmul_low_i8x16_s", "i16x8.extmul_high_i8x16_s", "i16x8.extmul_low_i8x16_u",
+        "i16x8.extmul_high_i8x16_u", "v128.const", "i16x8.extract_lane_u", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extmul-i32x4" =>
+      [
+        "i32x4.extmul_low_i16x8_s", "i32x4.extmul_high_i16x8_s", "i32x4.extmul_low_i16x8_u",
+        "i32x4.extmul_high_i16x8_u", "v128.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extmul-i64x2" =>
+      [
+        "i64x2.extmul_low_i32x4_s", "i64x2.extmul_high_i32x4_s", "i64x2.extmul_low_i32x4_u",
+        "i64x2.extmul_high_i32x4_u", "v128.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E56-extadd-i16x8" =>
+      [
+        "i16x8.extadd_pairwise_i8x16_s", "i16x8.extadd_pairwise_i8x16_u", "v128.const",
+        "i16x8.extract_lane_u", "local.set", "local.get", "i64.extend_i32_s", "i64.const",
+        "i64.mul", "i64.add",
+      ]
+    "E56-extadd-i32x4" =>
+      [
+        "i32x4.extadd_pairwise_i16x8_s", "i32x4.extadd_pairwise_i16x8_u", "v128.const",
+        "i32x4.extract_lane", "local.set", "local.get", "i64.extend_i32_s", "i64.const",
+        "i64.mul", "i64.add",
+      ]
+    "E56-dot-i16x8" =>
+      [
+        "i32x4.dot_i16x8_s", "v128.const", "i32x4.extract_lane", "local.set", "local.get",
+        "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
       ]
     _ => []
   }
@@ -1480,6 +1561,139 @@ fn e2e_e55_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// E56: S4f 各ケースで生成コードに現れるべき `@simd.<api>` 呼び出し
+/// （API 名、引数個数、出現回数）。narrow_i16x8 は 2 入力対 × 2 演算で各 2 回、
+/// dot は 2 入力対で 2 回、その他は各 1 回。
+fn e2e_e56_api_calls(id : String) -> Array[(String, Int32, Int32)] {
+  match id {
+    "E56-narrow-i8x16" =>
+      [("i8x16_narrow_i16x8_s", 2, 1), ("i8x16_narrow_i16x8_u", 2, 1)]
+    "E56-narrow-i16x8" =>
+      [("i16x8_narrow_i32x4_s", 2, 2), ("i16x8_narrow_i32x4_u", 2, 2)]
+    "E56-extend-i16x8" =>
+      [
+        ("i16x8_extend_low_i8x16_s", 1, 1),
+        ("i16x8_extend_high_i8x16_s", 1, 1),
+        ("i16x8_extend_low_i8x16_u", 1, 1),
+        ("i16x8_extend_high_i8x16_u", 1, 1),
+      ]
+    "E56-extend-i32x4" =>
+      [
+        ("i32x4_extend_low_i16x8_s", 1, 1),
+        ("i32x4_extend_high_i16x8_s", 1, 1),
+        ("i32x4_extend_low_i16x8_u", 1, 1),
+        ("i32x4_extend_high_i16x8_u", 1, 1),
+      ]
+    "E56-extend-i64x2" =>
+      [
+        ("i64x2_extend_low_i32x4_s", 1, 1),
+        ("i64x2_extend_high_i32x4_s", 1, 1),
+        ("i64x2_extend_low_i32x4_u", 1, 1),
+        ("i64x2_extend_high_i32x4_u", 1, 1),
+      ]
+    "E56-extmul-i16x8" =>
+      [
+        ("i16x8_extmul_low_i8x16_s", 2, 1),
+        ("i16x8_extmul_high_i8x16_s", 2, 1),
+        ("i16x8_extmul_low_i8x16_u", 2, 1),
+        ("i16x8_extmul_high_i8x16_u", 2, 1),
+      ]
+    "E56-extmul-i32x4" =>
+      [
+        ("i32x4_extmul_low_i16x8_s", 2, 1),
+        ("i32x4_extmul_high_i16x8_s", 2, 1),
+        ("i32x4_extmul_low_i16x8_u", 2, 1),
+        ("i32x4_extmul_high_i16x8_u", 2, 1),
+      ]
+    "E56-extmul-i64x2" =>
+      [
+        ("i64x2_extmul_low_i32x4_s", 2, 1),
+        ("i64x2_extmul_high_i32x4_s", 2, 1),
+        ("i64x2_extmul_low_i32x4_u", 2, 1),
+        ("i64x2_extmul_high_i32x4_u", 2, 1),
+      ]
+    "E56-extadd-i16x8" =>
+      [
+        ("i16x8_extadd_pairwise_i8x16_s", 1, 1),
+        ("i16x8_extadd_pairwise_i8x16_u", 1, 1),
+      ]
+    "E56-extadd-i32x4" =>
+      [
+        ("i32x4_extadd_pairwise_i16x8_s", 1, 1),
+        ("i32x4_extadd_pairwise_i16x8_u", 1, 1),
+      ]
+    "E56-dot-i16x8" => [("i32x4_dot_i16x8_s", 2, 2)]
+    _ => []
+  }
+}
+
+///|
+/// E56: 生成コード中の `@simd.<name>(...)` を全出現検査する。
+/// - 各呼び出しの引数個数が `nargs` に一致する（1 入力/2 入力の取り違え検出）
+/// - 出現回数が `expect_count` に一致する
+/// - 呼び出し直後に `.` メソッド（`.reinterpret_as_int()` 等の int 化）が
+///   付いていない（結果は V128 のまま）
+fn e2e_e56_calls_ok(
+  src : String,
+  name : String,
+  nargs : Int32,
+  expect_count : Int32,
+) -> Bool {
+  let key = "@simd." + name + "("
+  let mut rest = src
+  let mut count = 0
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        count += 1
+        let after_key = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+        match after_key.find(")") {
+          Some(close) => {
+            let args = after_key.unsafe_substring(start=0, end=close)
+            if e2e_split_args(args).length() != nargs {
+              return false
+            }
+            if close + 1 < after_key.length() {
+              let next = after_key.get_char(close + 1).unwrap()
+              if next == '.' {
+                return false
+              }
+            }
+            rest = after_key.unsafe_substring(
+              start=close + 1,
+              end=after_key.length(),
+            )
+          }
+          None => return false
+        }
+      }
+      None => break
+    }
+  }
+  count == expect_count
+}
+
+///|
+/// E56: S4f 33 命令の生成コード契約の静的検査（実 API 名・引数個数・
+/// 呼び出し回数・結果を int 化しないこと）。
+fn e2e_e56_generated_ok(id : String, src : String) -> Bool {
+  let calls = e2e_e56_api_calls(id)
+  if calls.length() == 0 {
+    return true
+  }
+  for entry in calls {
+    let (name, nargs, expect_count) = entry
+    if !e2e_e56_calls_ok(src, name, nargs, expect_count) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -1768,6 +1982,18 @@ fn e2e_run_exec(
         o.check(
           e2e_e55_generated_ok(c.id, src),
           "generated @simd calls for " + c.id + " match the S4e contract",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
+  // E56: S4f 33 命令の生成コード契約（実 API 名・引数数・呼び出し回数・
+  // 結果を V128 のまま int 化しない）の静的検査。
+  if c.id.has_prefix("E56-") {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_e56_generated_ok(c.id, src),
+          "generated @simd calls for " + c.id + " match the S4f contract",
         )
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
@@ -2371,6 +2597,184 @@ fn e2e_self_check(
           total += 1
           if !e2e_e55_generated_ok(
               "E55-i64x2-shift-shr-u", "@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        // (n) SIMD S4f: E56 の生成コード検査（実 API 名・引数数・呼び出し回数・
+        // s/u と low/high の取り違え・1 入力/2 入力の取り違え・V128 のまま）が
+        // 改ざんを検出できること。
+        if c.id == "E56-narrow-i8x16" {
+          // _u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-narrow-i8x16", "@simd.i8x16_narrow_i16x8_s(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 2 入力 API を 1 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-narrow-i8x16", "@simd.i8x16_narrow_i16x8_s(v_0)\n@simd.i8x16_narrow_i16x8_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-narrow-i16x8" {
+          // 2 入力対のうち 1 組分しかない（呼び出し 1 回）生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-narrow-i16x8", "@simd.i16x8_narrow_i32x4_s(v_0, v_1)\n@simd.i16x8_narrow_i32x4_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // _s が _u に化けた（s/u 取り違え）生成コードは不合格。
+          let swapped = "@simd.i16x8_narrow_i32x4_u(v_0, v_1)\n@simd.i16x8_narrow_i32x4_u(v_0, v_1)\n@simd.i16x8_narrow_i32x4_u(v_0, v_1)\n@simd.i16x8_narrow_i32x4_u(v_0, v_1)\n"
+          total += 1
+          if !e2e_e56_generated_ok("E56-narrow-i16x8", swapped) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extend-i16x8" {
+          // high_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i16x8", "@simd.i16x8_extend_low_i8x16_s(v_0)\n@simd.i16x8_extend_high_i8x16_s(v_0)\n@simd.i16x8_extend_low_i8x16_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+          // 1 入力 API を 2 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i16x8", "@simd.i16x8_extend_low_i8x16_s(v_0, v_1)\n@simd.i16x8_extend_high_i8x16_s(v_0)\n@simd.i16x8_extend_low_i8x16_u(v_0)\n@simd.i16x8_extend_high_i8x16_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extend-i32x4" {
+          // high_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i32x4", "@simd.i32x4_extend_low_i16x8_s(v_0)\n@simd.i32x4_extend_high_i16x8_s(v_0)\n@simd.i32x4_extend_low_i16x8_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+          // 結果を `.reinterpret_as_int()` で int 化した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i32x4", "@simd.i32x4_extend_low_i16x8_s(v_0).reinterpret_as_int()\n@simd.i32x4_extend_high_i16x8_s(v_0)\n@simd.i32x4_extend_low_i16x8_u(v_0)\n@simd.i32x4_extend_high_i16x8_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extend-i64x2" {
+          // high_s が high_u に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i64x2", "@simd.i64x2_extend_low_i32x4_s(v_0)\n@simd.i64x2_extend_high_i32x4_u(v_0)\n@simd.i64x2_extend_low_i32x4_u(v_0)\n@simd.i64x2_extend_high_i32x4_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+          // 結果を `.reinterpret_as_int64()` で i64 化した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extend-i64x2", "@simd.i64x2_extend_low_i32x4_s(v_0)\n@simd.i64x2_extend_high_i32x4_s(v_0)\n@simd.i64x2_extend_low_i32x4_u(v_0).reinterpret_as_int64()\n@simd.i64x2_extend_high_i32x4_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extmul-i16x8" {
+          // high_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i16x8", "@simd.i16x8_extmul_low_i8x16_s(v_0, v_1)\n@simd.i16x8_extmul_high_i8x16_s(v_0, v_1)\n@simd.i16x8_extmul_low_i8x16_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 2 入力 API を 1 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i16x8", "@simd.i16x8_extmul_low_i8x16_s(v_0)\n@simd.i16x8_extmul_high_i8x16_s(v_0, v_1)\n@simd.i16x8_extmul_low_i8x16_u(v_0, v_1)\n@simd.i16x8_extmul_high_i8x16_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extmul-i32x4" {
+          // high_s が high_u に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i32x4", "@simd.i32x4_extmul_low_i16x8_s(v_0, v_1)\n@simd.i32x4_extmul_high_i16x8_u(v_0, v_1)\n@simd.i32x4_extmul_low_i16x8_u(v_0, v_1)\n@simd.i32x4_extmul_high_i16x8_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 結果を `.reinterpret_as_int()` で int 化した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i32x4", "@simd.i32x4_extmul_low_i16x8_s(v_0, v_1)\n@simd.i32x4_extmul_high_i16x8_s(v_0, v_1)\n@simd.i32x4_extmul_low_i16x8_u(v_0, v_1).reinterpret_as_int()\n@simd.i32x4_extmul_high_i16x8_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extmul-i64x2" {
+          // high_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i64x2", "@simd.i64x2_extmul_low_i32x4_s(v_0, v_1)\n@simd.i64x2_extmul_high_i32x4_s(v_0, v_1)\n@simd.i64x2_extmul_low_i32x4_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 2 入力 API を 1 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extmul-i64x2", "@simd.i64x2_extmul_low_i32x4_s(v_0)\n@simd.i64x2_extmul_high_i32x4_s(v_0, v_1)\n@simd.i64x2_extmul_low_i32x4_u(v_0, v_1)\n@simd.i64x2_extmul_high_i32x4_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extadd-i16x8" {
+          // _u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extadd-i16x8", "@simd.i16x8_extadd_pairwise_i8x16_s(v_0)\n",
+            ) {
+            detected += 1
+          }
+          // 1 入力 API を 2 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extadd-i16x8", "@simd.i16x8_extadd_pairwise_i8x16_s(v_0, v_1)\n@simd.i16x8_extadd_pairwise_i8x16_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-extadd-i32x4" {
+          // _s が _u に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extadd-i32x4", "@simd.i32x4_extadd_pairwise_i16x8_u(v_0)\n@simd.i32x4_extadd_pairwise_i16x8_u(v_0)\n",
+            ) {
+            detected += 1
+          }
+          // 結果を `.reinterpret_as_int()` で int 化した生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-extadd-i32x4", "@simd.i32x4_extadd_pairwise_i16x8_s(v_0)\n@simd.i32x4_extadd_pairwise_i16x8_u(v_0).reinterpret_as_int()\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E56-dot-i16x8" {
+          // 2 入力対のうち 1 回しかない生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-dot-i16x8", "@simd.i32x4_dot_i16x8_s(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 2 入力 API を 1 引数で呼ぶ生成コードは不合格。
+          total += 1
+          if !e2e_e56_generated_ok(
+              "E56-dot-i16x8", "@simd.i32x4_dot_i16x8_s(v_0)\n@simd.i32x4_dot_i16x8_s(v_0, v_1)\n",
             ) {
             detected += 1
           }

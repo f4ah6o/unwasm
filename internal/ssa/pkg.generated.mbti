@@ -189,6 +189,11 @@ pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise Bui
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 pub fn Builder::v128_cmp(Self, V128CmpKind) -> Unit raise BuildError
+pub fn Builder::v128_dot(Self) -> Unit raise BuildError
+pub fn Builder::v128_extadd_pairwise(Self, V128ExtAddKind) -> Unit raise BuildError
+pub fn Builder::v128_extend(Self, V128ExtendKind) -> Unit raise BuildError
+pub fn Builder::v128_extmul(Self, V128ExtMulKind) -> Unit raise BuildError
+pub fn Builder::v128_narrow(Self, V128NarrowKind) -> Unit raise BuildError
 pub fn Builder::v128_shift(Self, ShiftKind) -> Unit raise BuildError
 pub fn Builder::v128_shift_w(Self, ShiftShape, ShiftKind) -> Unit raise BuildError
 
@@ -376,6 +381,11 @@ pub(all) enum OpKind {
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
   V128Shift(ShiftShape, ShiftKind, ValueId, ValueId, ValueId)
   V128Cmp(V128CmpKind, ValueId, ValueId, ValueId)
+  V128Narrow(V128NarrowKind, ValueId, ValueId, ValueId)
+  V128Extend(V128ExtendKind, ValueId, ValueId)
+  V128ExtMul(V128ExtMulKind, ValueId, ValueId, ValueId)
+  V128ExtAddPairwise(V128ExtAddKind, ValueId, ValueId)
+  V128Dot(ValueId, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
@@ -574,6 +584,49 @@ pub fn V128CmpKind::op_name(Self) -> String
 pub fn V128CmpKind::shape_name(Self) -> String
 
 #derive(Eq, @debug.Debug)
+pub(all) enum V128ExtAddKind {
+  I16x8I8x16S
+  I16x8I8x16U
+  I32x4I16x8S
+  I32x4I16x8U
+}
+pub fn V128ExtAddKind::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ExtMulKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+pub fn V128ExtMulKind::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ExtendKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+pub fn V128ExtendKind::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
 pub(all) enum V128LaneKind {
   I8x16S
   I8x16U
@@ -587,6 +640,15 @@ pub fn V128LaneKind::extract_result_type(Self) -> SType
 pub fn V128LaneKind::lane_count(Self) -> Int32
 pub fn V128LaneKind::scalar_type(Self) -> SType
 pub fn V128LaneKind::shape_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128NarrowKind {
+  I8x16I16x8S
+  I8x16I16x8U
+  I16x8I32x4S
+  I16x8I32x4U
+}
+pub fn V128NarrowKind::name(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ValueId {

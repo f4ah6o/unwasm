@@ -1277,10 +1277,11 @@ test "simd decode S4b: unimplemented gaps 0x74/0x75/0x7a stay explicit errors" {
     simd_module_with_body([0x00, 0xFD, 0x7A, 0x0B]),
     "unsupported 0xFD sub-opcode 122",
   )
-  // 0x7C は i16x8.extadd_pairwise_i8x16_s（未実装）。
+  // 0x7C は S4f で i16x8.extadd_pairwise_i8x16_s として実装済みのため、
+  // 未実装の f32x4.ceil（0x67 = 103）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x7C, 0x0B]),
-    "unsupported 0xFD sub-opcode 124",
+    simd_module_with_body([0x00, 0xFD, 0x67, 0x0B]),
+    "unsupported 0xFD sub-opcode 103",
   )
   // S4b 命令の直後で本体が終端しても panic せず DecodeError。
   simd_expect_decode_error(
@@ -1431,9 +1432,11 @@ test "simd decode S4c: unknown subopcodes around the compare ranges stay errors"
     simd_module_with_body([0x00, 0xFD, 0xD4, 0x01, 0x0B]),
     "unsupported 0xFD sub-opcode 212",
   )
+  // 0xDC は S4f で i64x2.extmul_low_i32x4_s として実装済みのため、
+  // 未実装の f32x4.abs（0xE0 = 224）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0xDC, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 220",
+    simd_module_with_body([0x00, 0xFD, 0xE0, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 224",
   )
   // 0xD6 の 2 バイト目が欠落した切断は panic せず DecodeError。
   simd_expect_decode_error(
@@ -1569,10 +1572,11 @@ test "simd decode S4d: i16x8 subopcodes are read as unsigned LEB128" {
 
 ///|
 test "simd decode S4d: subopcodes around the i16x8 ranges stay explicit errors" {
-  // 0x8A 0x01 = 138（i16x8.extend_high_i8x16_u、未実装）。0x8B（shl）の直前。
+  // 0x8A 0x01 = 138 は S4f で i16x8.extend_high_i8x16_u として実装済みのため、
+  // 未実装の f64x2.ceil（0x74 = 116）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x8A, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 138",
+    simd_module_with_body([0x00, 0xFD, 0x74, 0x0B]),
+    "unsupported 0xFD sub-opcode 116",
   )
   // 0x94 0x01 = 148（f64x2.nearest、未実装）。0x95（mul）の直前。
   simd_expect_decode_error(
@@ -1584,10 +1588,11 @@ test "simd decode S4d: subopcodes around the i16x8 ranges stay explicit errors" 
     simd_module_with_body([0x00, 0xFD, 0x9A, 0x01, 0x0B]),
     "unsupported 0xFD sub-opcode 154",
   )
-  // 0x9C 0x01 = 156（i16x8.extmul_low_i8x16_s、未実装）。0x9B（avgr_u）の直後。
+  // 0x9C 0x01 = 156 は S4f で i16x8.extmul_low_i8x16_s として実装済みのため、
+  // 未実装の f64x2.floor（0x75 = 117）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x9C, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 156",
+    simd_module_with_body([0x00, 0xFD, 0x75, 0x0B]),
+    "unsupported 0xFD sub-opcode 117",
   )
   // 0xA0 0x01 = 160（i32x4.abs）は S4e で実装済みのため、未定義ギャップの
   // 0xA2 0x01 = 162 に付け替える（0xA1 neg と 0xA3 all_true の間）。
@@ -1595,10 +1600,11 @@ test "simd decode S4d: subopcodes around the i16x8 ranges stay explicit errors" 
     simd_module_with_body([0x00, 0xFD, 0xA2, 0x01, 0x0B]),
     "unsupported 0xFD sub-opcode 162",
   )
-  // 0x7F（i32x4.extadd_pairwise_i16x8_u、未実装）。
+  // 0x7F は S4f で i32x4.extadd_pairwise_i16x8_u として実装済みのため、
+  // 未実装の f64x2.trunc（0x7A = 122）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0x7F, 0x0B]),
-    "unsupported 0xFD sub-opcode 127",
+    simd_module_with_body([0x00, 0xFD, 0x7A, 0x0B]),
+    "unsupported 0xFD sub-opcode 122",
   )
   // 0x8B の 2 バイト目が欠落した切断は panic せず DecodeError。
   simd_expect_decode_error(
@@ -1755,15 +1761,17 @@ test "simd decode S4e: subopcodes around the i32x4/i64x2 ranges stay explicit er
     simd_module_with_body([0x00, 0xFD, 0xB0, 0x01, 0x0B]),
     "unsupported 0xFD sub-opcode 176",
   )
-  // 0xBA 0x01 = 186（i32x4.dot_i16x8_s、S4f 未実装）。max_u（0xB9）の直後。
+  // 0xBA 0x01 = 186 は S4f で i32x4.dot_i16x8_s として実装済みのため、
+  // 未実装の f32x4.abs（0xE0 = 224）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0xBA, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 186",
+    simd_module_with_body([0x00, 0xFD, 0xE0, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 224",
   )
-  // 0xBC 0x01 = 188（i32x4.extmul_low_i16x8_s、S4f 未実装）。
+  // 0xBC 0x01 = 188 は S4f で i32x4.extmul_low_i16x8_s として実装済みのため、
+  // 未実装の f32x4.neg（0xE1 = 225）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0xBC, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 188",
+    simd_module_with_body([0x00, 0xFD, 0xE1, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 225",
   )
   // 0xC5 0x01 = 197（未定義）。i64x2.bitmask（0xC4）と i64x2.extend_low_i32x4_s
   // （0xC7）の間。
@@ -1781,15 +1789,218 @@ test "simd decode S4e: subopcodes around the i32x4/i64x2 ranges stay explicit er
     simd_module_with_body([0x00, 0xFD, 0xD2, 0x01, 0x0B]),
     "unsupported 0xFD sub-opcode 210",
   )
-  // 0xDC 0x01 = 220（i64x2.extmul_low_i32x4_s、S4f 未実装）。mul（0xD5）の後、
-  // 比較（0xD6-0xDB）のさらに後ろ。
+  // 0xDC 0x01 = 220 は S4f で i64x2.extmul_low_i32x4_s として実装済みのため、
+  // 未実装の f32x4.sqrt（0xE3 = 227）に付け替える。
   simd_expect_decode_error(
-    simd_module_with_body([0x00, 0xFD, 0xDC, 0x01, 0x0B]),
-    "unsupported 0xFD sub-opcode 220",
+    simd_module_with_body([0x00, 0xFD, 0xE3, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 227",
   )
   // 0xD5 の 2 バイト目が欠落した切断は panic せず DecodeError。
   simd_expect_decode_error(
     simd_module_with_body([0x00, 0xFD, 0xD5]),
     "unexpected EOF",
+  )
+}
+
+// ---------------------------------------------------------------------------
+// S4f: narrow / extend / extmul / extadd_pairwise / dot の 33 命令。
+// ---------------------------------------------------------------------------
+
+///|
+/// S4f の 33 subopcode（narrow 4 → extadd_pairwise 4 → extend 12 →
+/// extmul 12 → dot 1 の順）。
+fn simd_s4f_decode_subs() -> Array[Int32] {
+  [
+    // narrow 4（i8x16.narrow_i16x8_s/u、i16x8.narrow_i32x4_s/u）。
+    0x65, 0x66, 0x85, 0x86,
+    // extadd_pairwise 4（i16x8/i32x4 の s/u）。
+     0x7C, 0x7D, 0x7E, 0x7F,
+    // extend 12（i16x8 / i32x4 / i64x2 の low/high s/u）。
+     0x87, 0x88, 0x89, 0x8A, 0xA7, 0xA8, 0xA9, 0xAA, 0xC7, 0xC8, 0xC9, 0xCA,
+    // extmul 12（i16x8 / i32x4 / i64x2 の low/high s/u）。
+     0x9C, 0x9D, 0x9E, 0x9F, 0xBC, 0xBD, 0xBE, 0xBF, 0xDC, 0xDD, 0xDE, 0xDF,
+    // dot 1（i32x4.dot_i16x8_s）。
+     0xBA,
+  ]
+}
+
+///|
+/// S4f の 33 mnemonic（subopcode と同じ順）。
+fn simd_s4f_decode_names() -> Array[String] {
+  [
+    // narrow 4
+    "i8x16.narrow_i16x8_s", "i8x16.narrow_i16x8_u", "i16x8.narrow_i32x4_s", "i16x8.narrow_i32x4_u",
+    // extadd_pairwise 4
+     "i16x8.extadd_pairwise_i8x16_s", "i16x8.extadd_pairwise_i8x16_u", "i32x4.extadd_pairwise_i16x8_s",
+    "i32x4.extadd_pairwise_i16x8_u",
+    // extend 12
+     "i16x8.extend_low_i8x16_s", "i16x8.extend_high_i8x16_s", "i16x8.extend_low_i8x16_u",
+    "i16x8.extend_high_i8x16_u", "i32x4.extend_low_i16x8_s", "i32x4.extend_high_i16x8_s",
+    "i32x4.extend_low_i16x8_u", "i32x4.extend_high_i16x8_u", "i64x2.extend_low_i32x4_s",
+    "i64x2.extend_high_i32x4_s", "i64x2.extend_low_i32x4_u", "i64x2.extend_high_i32x4_u",
+    // extmul 12
+     "i16x8.extmul_low_i8x16_s", "i16x8.extmul_high_i8x16_s", "i16x8.extmul_low_i8x16_u",
+    "i16x8.extmul_high_i8x16_u", "i32x4.extmul_low_i16x8_s", "i32x4.extmul_high_i16x8_s",
+    "i32x4.extmul_low_i16x8_u", "i32x4.extmul_high_i16x8_u", "i64x2.extmul_low_i32x4_s",
+    "i64x2.extmul_high_i32x4_s", "i64x2.extmul_low_i32x4_u", "i64x2.extmul_high_i32x4_u",
+    // dot 1
+     "i32x4.dot_i16x8_s",
+  ]
+}
+
+///|
+test "simd decode S4f: 33 narrow/extend/extmul/extadd_pairwise/dot ops decode to grouped variants" {
+  let subs = simd_s4f_decode_subs()
+  let names = simd_s4f_decode_names()
+  assert_eq(subs.length(), 33)
+  assert_eq(names.length(), 33)
+  let body : Array[Int32] = [0x00]
+  for sub in subs {
+    simd_push_sub(body, sub)
+  }
+  body.push(0x0B)
+  let m = decode(simd_module_with_body(body))
+  assert_eq(m.codes.length(), 1)
+  let instrs = m.codes[0].body
+  assert_eq(instrs.length(), 33)
+
+  // narrow 4（順序は i8x16_s/u → i16x8_s/u）。
+  let narrows : Array[V128NarrowKind] = [
+    I8x16I16x8S,
+    I8x16I16x8U,
+    I16x8I32x4S,
+    I16x8I32x4U,
+  ]
+  for i, kind in narrows {
+    match instrs[i] {
+      V128Narrow(got) => assert_eq(got, kind)
+      _ => abort("instrs[\{i}]: expected V128Narrow")
+    }
+  }
+  // extadd_pairwise 4（i16x8_s/u → i32x4_s/u）。
+  let extadds : Array[V128ExtAddKind] = [
+    I16x8I8x16S,
+    I16x8I8x16U,
+    I32x4I16x8S,
+    I32x4I16x8U,
+  ]
+  for i, kind in extadds {
+    match instrs[4 + i] {
+      V128ExtAddPairwise(got) => assert_eq(got, kind)
+      _ => abort("instrs[\{4 + i}]: expected V128ExtAddPairwise")
+    }
+  }
+  // extend 12（各形状 low_s/high_s/low_u/high_u）。
+  let extends : Array[V128ExtendKind] = [
+    I16x8LowI8x16S,
+    I16x8HighI8x16S,
+    I16x8LowI8x16U,
+    I16x8HighI8x16U,
+    I32x4LowI16x8S,
+    I32x4HighI16x8S,
+    I32x4LowI16x8U,
+    I32x4HighI16x8U,
+    I64x2LowI32x4S,
+    I64x2HighI32x4S,
+    I64x2LowI32x4U,
+    I64x2HighI32x4U,
+  ]
+  for i, kind in extends {
+    match instrs[8 + i] {
+      V128Extend(got) => assert_eq(got, kind)
+      _ => abort("instrs[\{8 + i}]: expected V128Extend")
+    }
+  }
+  // extmul 12（各形状 low_s/high_s/low_u/high_u）。
+  let extmuls : Array[V128ExtMulKind] = [
+    I16x8LowI8x16S,
+    I16x8HighI8x16S,
+    I16x8LowI8x16U,
+    I16x8HighI8x16U,
+    I32x4LowI16x8S,
+    I32x4HighI16x8S,
+    I32x4LowI16x8U,
+    I32x4HighI16x8U,
+    I64x2LowI32x4S,
+    I64x2HighI32x4S,
+    I64x2LowI32x4U,
+    I64x2HighI32x4U,
+  ]
+  for i, kind in extmuls {
+    match instrs[20 + i] {
+      V128ExtMul(got) => assert_eq(got, kind)
+      _ => abort("instrs[\{20 + i}]: expected V128ExtMul")
+    }
+  }
+  // dot 1（kind なし）。
+  match instrs[32] {
+    V128DotI16x8S => ()
+    _ => abort("instrs[32]: expected V128DotI16x8S")
+  }
+  for i, name in names {
+    assert_eq(instr_mnemonic(instrs[i]), name)
+  }
+}
+
+///|
+test "simd decode S4f: subopcodes are read as unsigned LEB128" {
+  // 0x85 0x01 = 0x85（i16x8.narrow_i32x4_s）の 2 バイト LEB128。1 バイト固定ではない。
+  let m = decode(simd_module_with_body([0x00, 0xFD, 0x85, 0x01, 0x0B]))
+  let instrs = m.codes[0].body
+  assert_eq(instrs.length(), 1)
+  match instrs[0] {
+    V128Narrow(I16x8I32x4S) => ()
+    _ => abort("expected V128Narrow(I16x8I32x4S) for 2-byte LEB128 subopcode")
+  }
+  // 0xDF 0x01 = 0xDF（i64x2.extmul_high_i32x4_u）。
+  let m2 = decode(simd_module_with_body([0x00, 0xFD, 0xDF, 0x01, 0x0B]))
+  let instrs2 = m2.codes[0].body
+  assert_eq(instrs2.length(), 1)
+  match instrs2[0] {
+    V128ExtMul(I64x2HighI32x4U) => ()
+    _ =>
+      abort("expected V128ExtMul(I64x2HighI32x4U) for 2-byte LEB128 subopcode")
+  }
+  // 0xBA 0x01 = 0xBA（i32x4.dot_i16x8_s）。
+  let m3 = decode(simd_module_with_body([0x00, 0xFD, 0xBA, 0x01, 0x0B]))
+  let instrs3 = m3.codes[0].body
+  assert_eq(instrs3.length(), 1)
+  match instrs3[0] {
+    V128DotI16x8S => ()
+    _ => abort("expected V128DotI16x8S for 2-byte LEB128 subopcode")
+  }
+  // 0xE5 0x00 = 0x65（i8x16.narrow_i16x8_s）の非最短 2 バイト表現も受理する。
+  let m4 = decode(simd_module_with_body([0x00, 0xFD, 0xE5, 0x00, 0x0B]))
+  let instrs4 = m4.codes[0].body
+  assert_eq(instrs4.length(), 1)
+  match instrs4[0] {
+    V128Narrow(I8x16I16x8S) => ()
+    _ =>
+      abort("expected V128Narrow(I8x16I16x8S) for non-minimal LEB128 subopcode")
+  }
+  // 0x9C の 2 バイト目が欠落した切断は panic せず DecodeError。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x9C]),
+    "unexpected EOF",
+  )
+}
+
+///|
+test "simd decode S4f: unknown subopcodes around the S4f ranges stay errors" {
+  // 0xBB = 187 は未定義（i32x4.dot_i16x8_s 0xBA と i32x4.extmul_low 0xBC の間）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0xBB, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 187",
+  )
+  // 0xE0 0x01 = 224 は f32x4.abs（S5 の範囲で未実装）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0xE0, 0x01, 0x0B]),
+    "unsupported 0xFD sub-opcode 224",
+  )
+  // 0x80 と 0x84 は実装済み（i16x8.abs / i16x8.bitmask）なので、
+  // S4f の narrow 直前の未実装 f32x4.ceil 0x67 で境界を確認する。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x67, 0x0B]),
+    "unsupported 0xFD sub-opcode 103",
   )
 }

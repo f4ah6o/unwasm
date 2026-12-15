@@ -892,6 +892,46 @@ fn Reader::read_instrs(
           0xCE => I64x2Bin(Add)
           0xD1 => I64x2Bin(Sub)
           0xD5 => I64x2Bin(Mul)
+          // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot の
+          // 33 命令（S4 の最後の整数 SIMD）。subopcode は u32 LEB128。
+          // narrow（4）: i8x16.narrow_i16x8_s/u、i16x8.narrow_i32x4_s/u。
+          0x65 => V128Narrow(I8x16I16x8S)
+          0x66 => V128Narrow(I8x16I16x8U)
+          0x85 => V128Narrow(I16x8I32x4S)
+          0x86 => V128Narrow(I16x8I32x4U)
+          // extadd_pairwise（4）: 隣接 2 lane を幅倍に拡張して加算。
+          0x7C => V128ExtAddPairwise(I16x8I8x16S)
+          0x7D => V128ExtAddPairwise(I16x8I8x16U)
+          0x7E => V128ExtAddPairwise(I32x4I16x8S)
+          0x7F => V128ExtAddPairwise(I32x4I16x8U)
+          // extend（12）: 下位/上位半分の lane を符号/ゼロ拡張。
+          0x87 => V128Extend(I16x8LowI8x16S)
+          0x88 => V128Extend(I16x8HighI8x16S)
+          0x89 => V128Extend(I16x8LowI8x16U)
+          0x8A => V128Extend(I16x8HighI8x16U)
+          0xA7 => V128Extend(I32x4LowI16x8S)
+          0xA8 => V128Extend(I32x4HighI16x8S)
+          0xA9 => V128Extend(I32x4LowI16x8U)
+          0xAA => V128Extend(I32x4HighI16x8U)
+          0xC7 => V128Extend(I64x2LowI32x4S)
+          0xC8 => V128Extend(I64x2HighI32x4S)
+          0xC9 => V128Extend(I64x2LowI32x4U)
+          0xCA => V128Extend(I64x2HighI32x4U)
+          // extmul（12）: 2 入力の下位/上位半分を拡張して乗算。
+          0x9C => V128ExtMul(I16x8LowI8x16S)
+          0x9D => V128ExtMul(I16x8HighI8x16S)
+          0x9E => V128ExtMul(I16x8LowI8x16U)
+          0x9F => V128ExtMul(I16x8HighI8x16U)
+          0xBC => V128ExtMul(I32x4LowI16x8S)
+          0xBD => V128ExtMul(I32x4HighI16x8S)
+          0xBE => V128ExtMul(I32x4LowI16x8U)
+          0xBF => V128ExtMul(I32x4HighI16x8U)
+          0xDC => V128ExtMul(I64x2LowI32x4S)
+          0xDD => V128ExtMul(I64x2HighI32x4S)
+          0xDE => V128ExtMul(I64x2LowI32x4U)
+          0xDF => V128ExtMul(I64x2HighI32x4U)
+          // dot（1）: i32x4.dot_i16x8_s。
+          0xBA => V128DotI16x8S
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

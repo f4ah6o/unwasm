@@ -2,8 +2,8 @@
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S3 注記と命令表・§4/§6.3 を正とする。**
-> **S4e 時点: 236 命令のうち 145 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4a の 7 + S4b の 17 + S4c の 36 + S4d の 18 + S4e の 20）。
-> 残り 91 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> **S4 完了時点: 236 命令のうち 178 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4 の 131）。残りの 58 命令は S5（SIMD float 演算・変換）。
+> 残り 58 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
@@ -152,7 +152,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: 22 件（load 17 / store 5）
 - lane index 即値を持つ命令: 23 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2/S3/S4a/S4b/S4c/S4d/S4e で 145 命令（整数 lane 22 / SIMD メモリ 22 / 論理・bitselect・shuffle/swizzle 7 / 比較 36 / i8x16 17 / i16x8 18 / i32x4 12 / i64x2 8）を実装。残り 91 件は
+- 実装状態: S1/S2/S3/S4 で 178 命令（整数 lane 22 / SIMD メモリ 22 / 論理・bitselect・shuffle/swizzle 7 / 比較 36 / i8x16 17 / i16x8 18 / i32x4 12 / i64x2 8 / narrow 4 / extend 12 / extmul 12 / extadd_pairwise 4 / dot 1）を実装。残り 58 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 47 命令は E41/E42/E43/E48/E49 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
@@ -336,8 +336,8 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 99 | `i8x16.popcnt` | 0x62 | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E52 (実装済み・実行比較) | popcnt | 1 |
 | 100 | `i8x16.all_true` | 0x63 | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 4 |
 | 101 | `i8x16.bitmask` | 0x64 | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 1 |
-| 102 | `i8x16.narrow_i16x8_s` | 0x65 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x65 (未作成) | narrow | 1 |
-| 103 | `i8x16.narrow_i16x8_u` | 0x66 | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x66 (未作成) | narrow | 1 |
+| 102 | `i8x16.narrow_i16x8_s` | 0x65 | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | narrow | 1 |
+| 103 | `i8x16.narrow_i16x8_u` | 0x66 | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | narrow | 1 |
 | 104 | `f32x4.ceil` | 0x67 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x67 (未作成) | 浮動小数点丸め | 1 |
 | 105 | `f32x4.floor` | 0x68 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x68 (未作成) | 浮動小数点丸め | 1 |
 | 106 | `f32x4.trunc` | 0x69 | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x69 (未作成) | 浮動小数点丸め | 1 |
@@ -359,21 +359,21 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 122 | `i8x16.max_u` | 0x79 | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E52 (実装済み・実行比較) | 整数 min/max | 1 |
 | 123 | `f64x2.trunc` | 0x7a | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7a (未作成) | 浮動小数点丸め | 1 |
 | 124 | `i8x16.avgr_u` | 0x7b | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E52 (実装済み・実行比較) | 丸め平均 | 1 |
-| 125 | `i16x8.extadd_pairwise_i8x16_s` | 0x7c | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7c (未作成) | extadd_pairwise | 1 |
-| 126 | `i16x8.extadd_pairwise_i8x16_u` | 0x7d | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7d (未作成) | extadd_pairwise | 1 |
-| 127 | `i32x4.extadd_pairwise_i16x8_s` | 0x7e | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7e (未作成) | extadd_pairwise | 1 |
-| 128 | `i32x4.extadd_pairwise_i16x8_u` | 0x7f | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x7f (未作成) | extadd_pairwise | 1 |
+| 125 | `i16x8.extadd_pairwise_i8x16_s` | 0x7c | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extadd_pairwise | 1 |
+| 126 | `i16x8.extadd_pairwise_i8x16_u` | 0x7d | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extadd_pairwise | 1 |
+| 127 | `i32x4.extadd_pairwise_i16x8_s` | 0x7e | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extadd_pairwise | 1 |
+| 128 | `i32x4.extadd_pairwise_i16x8_u` | 0x7f | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extadd_pairwise | 1 |
 | 129 | `i16x8.abs` | 0x80 (0x80 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | 整数 abs/neg | 1 |
 | 130 | `i16x8.neg` | 0x81 (0x81 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | 整数 abs/neg | 2 |
 | 131 | `i16x8.q15mulr_sat_s` | 0x82 (0x82 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | Q15 | 1 |
 | 132 | `i16x8.all_true` | 0x83 (0x83 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 2 |
 | 133 | `i16x8.bitmask` | 0x84 (0x84 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 1 |
-| 134 | `i16x8.narrow_i32x4_s` | 0x85 (0x85 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x85 (未作成) | narrow | 1 |
-| 135 | `i16x8.narrow_i32x4_u` | 0x86 (0x86 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x86 (未作成) | narrow | 1 |
-| 136 | `i16x8.extend_low_i8x16_s` | 0x87 (0x87 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x87 (未作成) | extend | 2 |
-| 137 | `i16x8.extend_high_i8x16_s` | 0x88 (0x88 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x88 (未作成) | extend | 1 |
-| 138 | `i16x8.extend_low_i8x16_u` | 0x89 (0x89 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x89 (未作成) | extend | 2 |
-| 139 | `i16x8.extend_high_i8x16_u` | 0x8a (0x8a 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x8a (未作成) | extend | 1 |
+| 134 | `i16x8.narrow_i32x4_s` | 0x85 (0x85 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | narrow | 1 |
+| 135 | `i16x8.narrow_i32x4_u` | 0x86 (0x86 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | narrow | 1 |
+| 136 | `i16x8.extend_low_i8x16_s` | 0x87 (0x87 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 2 |
+| 137 | `i16x8.extend_high_i8x16_s` | 0x88 (0x88 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
+| 138 | `i16x8.extend_low_i8x16_u` | 0x89 (0x89 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 2 |
+| 139 | `i16x8.extend_high_i8x16_u` | 0x8a (0x8a 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
 | 140 | `i16x8.shl` | 0x8b (0x8b 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | シフト | 1 |
 | 141 | `i16x8.shr_s` | 0x8c (0x8c 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | シフト | 2 |
 | 142 | `i16x8.shr_u` | 0x8d (0x8d 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | シフト | 1 |
@@ -390,18 +390,18 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 153 | `i16x8.max_s` | 0x98 (0x98 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | 整数 min/max | 1 |
 | 154 | `i16x8.max_u` | 0x99 (0x99 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | 整数 min/max | 1 |
 | 155 | `i16x8.avgr_u` | 0x9b (0x9b 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E54 (実装済み・実行比較) | 丸め平均 | 1 |
-| 156 | `i16x8.extmul_low_i8x16_s` | 0x9c (0x9c 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9c (未作成) | extmul | 1 |
-| 157 | `i16x8.extmul_high_i8x16_s` | 0x9d (0x9d 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9d (未作成) | extmul | 1 |
-| 158 | `i16x8.extmul_low_i8x16_u` | 0x9e (0x9e 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9e (未作成) | extmul | 1 |
-| 159 | `i16x8.extmul_high_i8x16_u` | 0x9f (0x9f 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0x9f (未作成) | extmul | 1 |
+| 156 | `i16x8.extmul_low_i8x16_s` | 0x9c (0x9c 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 157 | `i16x8.extmul_high_i8x16_s` | 0x9d (0x9d 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 158 | `i16x8.extmul_low_i8x16_u` | 0x9e (0x9e 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 159 | `i16x8.extmul_high_i8x16_u` | 0x9f (0x9f 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
 | 160 | `i32x4.abs` | 0xa0 (0xa0 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 abs/neg | 1 |
 | 161 | `i32x4.neg` | 0xa1 (0xa1 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 abs/neg | 1 |
 | 162 | `i32x4.all_true` | 0xa3 (0xa3 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 2 |
 | 163 | `i32x4.bitmask` | 0xa4 (0xa4 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 1 |
-| 164 | `i32x4.extend_low_i16x8_s` | 0xa7 (0xa7 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa7 (未作成) | extend | 2 |
-| 165 | `i32x4.extend_high_i16x8_s` | 0xa8 (0xa8 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa8 (未作成) | extend | 1 |
-| 166 | `i32x4.extend_low_i16x8_u` | 0xa9 (0xa9 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xa9 (未作成) | extend | 2 |
-| 167 | `i32x4.extend_high_i16x8_u` | 0xaa (0xaa 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xaa (未作成) | extend | 1 |
+| 164 | `i32x4.extend_low_i16x8_s` | 0xa7 (0xa7 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 2 |
+| 165 | `i32x4.extend_high_i16x8_s` | 0xa8 (0xa8 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
+| 166 | `i32x4.extend_low_i16x8_u` | 0xa9 (0xa9 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 2 |
+| 167 | `i32x4.extend_high_i16x8_u` | 0xaa (0xaa 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
 | 168 | `i32x4.shl` | 0xab (0xab 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 1 |
 | 169 | `i32x4.shr_s` | 0xac (0xac 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 2 |
 | 170 | `i32x4.shr_u` | 0xad (0xad 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 1 |
@@ -412,19 +412,19 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 175 | `i32x4.min_u` | 0xb7 (0xb7 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 min/max | 1 |
 | 176 | `i32x4.max_s` | 0xb8 (0xb8 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 min/max | 1 |
 | 177 | `i32x4.max_u` | 0xb9 (0xb9 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 min/max | 1 |
-| 178 | `i32x4.dot_i16x8_s` | 0xba (0xba 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xba (未作成) | dot | 1 |
-| 179 | `i32x4.extmul_low_i16x8_s` | 0xbc (0xbc 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbc (未作成) | extmul | 1 |
-| 180 | `i32x4.extmul_high_i16x8_s` | 0xbd (0xbd 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbd (未作成) | extmul | 1 |
-| 181 | `i32x4.extmul_low_i16x8_u` | 0xbe (0xbe 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbe (未作成) | extmul | 1 |
-| 182 | `i32x4.extmul_high_i16x8_u` | 0xbf (0xbf 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xbf (未作成) | extmul | 1 |
+| 178 | `i32x4.dot_i16x8_s` | 0xba (0xba 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | dot | 1 |
+| 179 | `i32x4.extmul_low_i16x8_s` | 0xbc (0xbc 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 180 | `i32x4.extmul_high_i16x8_s` | 0xbd (0xbd 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 181 | `i32x4.extmul_low_i16x8_u` | 0xbe (0xbe 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 182 | `i32x4.extmul_high_i16x8_u` | 0xbf (0xbf 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
 | 183 | `i64x2.abs` | 0xc0 (0xc0 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 abs/neg | 1 |
 | 184 | `i64x2.neg` | 0xc1 (0xc1 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | 整数 abs/neg | 1 |
 | 185 | `i64x2.all_true` | 0xc3 (0xc3 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 1 |
 | 186 | `i64x2.bitmask` | 0xc4 (0xc4 0x01) | なし | v128 | i32 | なし | なし | S2 | S2 | S2 | 未実装 | S2 | E43 (実装済み・実行比較) | bool/bitmask | 1 |
-| 187 | `i64x2.extend_low_i32x4_s` | 0xc7 (0xc7 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc7 (未作成) | extend | 1 |
-| 188 | `i64x2.extend_high_i32x4_s` | 0xc8 (0xc8 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc8 (未作成) | extend | 1 |
-| 189 | `i64x2.extend_low_i32x4_u` | 0xc9 (0xc9 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xc9 (未作成) | extend | 1 |
-| 190 | `i64x2.extend_high_i32x4_u` | 0xca (0xca 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xca (未作成) | extend | 1 |
+| 187 | `i64x2.extend_low_i32x4_s` | 0xc7 (0xc7 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
+| 188 | `i64x2.extend_high_i32x4_s` | 0xc8 (0xc8 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
+| 189 | `i64x2.extend_low_i32x4_u` | 0xc9 (0xc9 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
+| 190 | `i64x2.extend_high_i32x4_u` | 0xca (0xca 0x01) | なし | v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extend | 1 |
 | 191 | `i64x2.shl` | 0xcb (0xcb 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 1 |
 | 192 | `i64x2.shr_s` | 0xcc (0xcc 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 1 |
 | 193 | `i64x2.shr_u` | 0xcd (0xcd 0x01) | なし | v128, i32 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E55 (実装済み・実行比較) | シフト | 1 |
@@ -437,10 +437,10 @@ S6 では assert_return / assert_trap と、invalid/malformed を別集計する
 | 200 | `i64x2.gt_s` | 0xd9 (0xd9 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E53 (実装済み・実行比較) | 整数比較 | 1 |
 | 201 | `i64x2.le_s` | 0xda (0xda 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E53 (実装済み・実行比較) | 整数比較 | 1 |
 | 202 | `i64x2.ge_s` | 0xdb (0xdb 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E53 (実装済み・実行比較) | 整数比較 | 1 |
-| 203 | `i64x2.extmul_low_i32x4_s` | 0xdc (0xdc 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdc (未作成) | extmul | 1 |
-| 204 | `i64x2.extmul_high_i32x4_s` | 0xdd (0xdd 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdd (未作成) | extmul | 1 |
-| 205 | `i64x2.extmul_low_i32x4_u` | 0xde (0xde 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xde (未作成) | extmul | 1 |
-| 206 | `i64x2.extmul_high_i32x4_u` | 0xdf (0xdf 0x01) | なし | v128, v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xdf (未作成) | extmul | 1 |
+| 203 | `i64x2.extmul_low_i32x4_s` | 0xdc (0xdc 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 204 | `i64x2.extmul_high_i32x4_s` | 0xdd (0xdd 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 205 | `i64x2.extmul_low_i32x4_u` | 0xde (0xde 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
+| 206 | `i64x2.extmul_high_i32x4_u` | 0xdf (0xdf 0x01) | なし | v128, v128 | v128 | なし | なし | S4 | S4 | S4 | 未実装 | S4 | E56 (実装済み・実行比較) | extmul | 1 |
 | 207 | `f32x4.abs` | 0xe0 (0xe0 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe0 (未作成) | 浮動小数点 abs/neg | 3 |
 | 208 | `f32x4.neg` | 0xe1 (0xe1 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe1 (未作成) | 浮動小数点 abs/neg | 1 |
 | 209 | `f32x4.sqrt` | 0xe3 (0xe3 0x01) | なし | v128 | v128 | なし | なし | 未実装 | 未実装 | 未実装 | 未実装 | 未実装 | SIMD-OP-0xe3 (未作成) | sqrt | 1 |
@@ -595,6 +595,17 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
   すべて pure（movable、DCE 可能）。shift count のマスクは core simd library 内（i32x4 `& 31`、i64x2 `& 63`）。
 - lower: `@simd.i32x4_*` / `@simd.i64x2_*`（shift は `(v, s)`、他は `(a, b)`/`(v)`）。Legacy は 20 命令を明示エラー。
 - 検証: e2e E55（13 cases、trap なし、engine 一致）、wbtest A83-A85。inventory 145/236。
+
+## 6.9 S4f（narrow / extend / extmul / extadd_pairwise / dot 33 命令）
+
+- narrow 4（i8x16.narrow_i16x8_s/u、i16x8.narrow_i32x4_s/u）、extend 12（i16x8/i32x4/i64x2 の low/high s/u）、
+  extmul 12、extadd_pairwise 4、i32x4.dot_i16x8_s 1。
+  narrow の `_u` は**入力を符号付きとして 0..max に飽和**する仕様どおり（core simd 実装で確認）。
+- IR: `V128NarrowKind`(4) / `V128ExtendKind`(12) / `V128ExtMulKind`(12) / `V128ExtAddKind`(4) と
+  `OpKind::V128Narrow/Extend/ExtMul/ExtAddPairwise/Dot`。入出力 V128、pure（movable、DCE 可能）。
+- lower: `@simd.<mnemonic の . を _ に置換>`（2 入力 `(a, b)`、1 入力 `(v)`、dot は `(a, b)`）。
+  Legacy は 33 命令を明示エラー。
+- 検証: e2e E56（11 cases、trap なし、engine 一致）、wbtest A86-A88。inventory 178/236（残り 58 は S5）。
 
 ## 7. 未解決事項
 

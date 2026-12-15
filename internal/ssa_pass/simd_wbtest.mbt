@@ -424,3 +424,253 @@ test "simd s4c pass: used integer compares survive DCE" {
   assert_true(t_dump(out).contains("v2 = i8x16.lt_s v0, v1 : v128"))
   assert_true(t_dump(out).contains("v3 = i64x2.eq v2, v1 : v128"))
 }
+
+///|
+/// S4f の 33 kind（narrow 4 / extend 12 / extmul 12 / extadd_pairwise 4 /
+/// dot 1）の代表。全 kind が pure で removable であることは各ループで固定する。
+fn simd_s4f_pass_narrows() -> Array[@ssa.V128NarrowKind] {
+  [@ssa.I8x16I16x8S, @ssa.I8x16I16x8U, @ssa.I16x8I32x4S, @ssa.I16x8I32x4U]
+}
+
+///|
+fn simd_s4f_pass_extends() -> Array[@ssa.V128ExtendKind] {
+  [
+    @ssa.I16x8LowI8x16S,
+    @ssa.I16x8HighI8x16S,
+    @ssa.I16x8LowI8x16U,
+    @ssa.I16x8HighI8x16U,
+    @ssa.I32x4LowI16x8S,
+    @ssa.I32x4HighI16x8S,
+    @ssa.I32x4LowI16x8U,
+    @ssa.I32x4HighI16x8U,
+    @ssa.I64x2LowI32x4S,
+    @ssa.I64x2HighI32x4S,
+    @ssa.I64x2LowI32x4U,
+    @ssa.I64x2HighI32x4U,
+  ]
+}
+
+///|
+fn simd_s4f_pass_extmuls() -> Array[@ssa.V128ExtMulKind] {
+  [
+    @ssa.I16x8LowI8x16S,
+    @ssa.I16x8HighI8x16S,
+    @ssa.I16x8LowI8x16U,
+    @ssa.I16x8HighI8x16U,
+    @ssa.I32x4LowI16x8S,
+    @ssa.I32x4HighI16x8S,
+    @ssa.I32x4LowI16x8U,
+    @ssa.I32x4HighI16x8U,
+    @ssa.I64x2LowI32x4S,
+    @ssa.I64x2HighI32x4S,
+    @ssa.I64x2LowI32x4U,
+    @ssa.I64x2HighI32x4U,
+  ]
+}
+
+///|
+fn simd_s4f_pass_extadds() -> Array[@ssa.V128ExtAddKind] {
+  [@ssa.I16x8I8x16S, @ssa.I16x8I8x16U, @ssa.I32x4I16x8S, @ssa.I32x4I16x8U]
+}
+
+///|
+test "simd s4f pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new ops" {
+  // narrow: 2 入力（a, b）-> 出力 1。
+  let narrow = @ssa.V128Narrow(@ssa.I8x16I16x8S, t_v(0), t_v(1), t_v(3))
+  assert_eq(op_output(narrow), Some(t_v(3)))
+  let narrow_inputs = op_inputs(narrow)
+  assert_eq(narrow_inputs.length(), 2)
+  assert_eq(narrow_inputs[0].index, 0)
+  assert_eq(narrow_inputs[1].index, 1)
+  assert_true(op_is_removable(narrow))
+
+  // extend: 1 入力（v）-> 出力 1。
+  let ext_op = @ssa.V128Extend(@ssa.I16x8HighI8x16U, t_v(0), t_v(2))
+  assert_eq(op_output(ext_op), Some(t_v(2)))
+  let ext_inputs = op_inputs(ext_op)
+  assert_eq(ext_inputs.length(), 1)
+  assert_eq(ext_inputs[0].index, 0)
+  assert_true(op_is_removable(ext_op))
+
+  // extmul: 2 入力（a, b）-> 出力 1。
+  let extmul = @ssa.V128ExtMul(@ssa.I64x2LowI32x4S, t_v(0), t_v(1), t_v(3))
+  assert_eq(op_output(extmul), Some(t_v(3)))
+  let extmul_inputs = op_inputs(extmul)
+  assert_eq(extmul_inputs.length(), 2)
+  assert_eq(extmul_inputs[0].index, 0)
+  assert_eq(extmul_inputs[1].index, 1)
+  assert_true(op_is_removable(extmul))
+
+  // extadd_pairwise: 1 入力（v）-> 出力 1。
+  let extadd = @ssa.V128ExtAddPairwise(@ssa.I32x4I16x8U, t_v(0), t_v(2))
+  assert_eq(op_output(extadd), Some(t_v(2)))
+  let extadd_inputs = op_inputs(extadd)
+  assert_eq(extadd_inputs.length(), 1)
+  assert_eq(extadd_inputs[0].index, 0)
+  assert_true(op_is_removable(extadd))
+
+  // dot: 2 入力（a, b）-> 出力 1。
+  let dot = @ssa.V128Dot(t_v(0), t_v(1), t_v(3))
+  assert_eq(op_output(dot), Some(t_v(3)))
+  let dot_inputs = op_inputs(dot)
+  assert_eq(dot_inputs.length(), 2)
+  assert_eq(dot_inputs[0].index, 0)
+  assert_eq(dot_inputs[1].index, 1)
+  assert_true(op_is_removable(dot))
+
+  // 33 kind / 命令すべて pure なので removable。
+  let narrows = simd_s4f_pass_narrows()
+  let ext_kinds = simd_s4f_pass_extends()
+  let extmuls = simd_s4f_pass_extmuls()
+  let extadds = simd_s4f_pass_extadds()
+  assert_eq(
+    narrows.length() +
+    ext_kinds.length() +
+    extmuls.length() +
+    extadds.length() +
+    1,
+    33,
+  )
+  for kind in narrows {
+    assert_true(op_is_removable(@ssa.V128Narrow(kind, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in ext_kinds {
+    assert_true(op_is_removable(@ssa.V128Extend(kind, t_v(0), t_v(2))))
+  }
+  for kind in extmuls {
+    assert_true(op_is_removable(@ssa.V128ExtMul(kind, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in extadds {
+    assert_true(op_is_removable(@ssa.V128ExtAddPairwise(kind, t_v(0), t_v(2))))
+  }
+  assert_true(op_is_removable(@ssa.V128Dot(t_v(0), t_v(1), t_v(2))))
+
+  // rebuild_kind は入力を置換写像で解決し、kind と入出力の形は保つ。
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [],
+    @ssa.Yield([]),
+  )
+  let ctx = RuleCtx::new(f)
+  ctx.substitute(t_v(0), t_v(1))
+  match ctx.rebuild_kind(narrow) {
+    @ssa.V128Narrow(kind, a, b, out) => {
+      assert_eq(kind, @ssa.I8x16I16x8S)
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s4f-rebuild-narrow: expected V128Narrow")
+  }
+  match ctx.rebuild_kind(ext_op) {
+    @ssa.V128Extend(kind, v, out) => {
+      assert_eq(kind, @ssa.I16x8HighI8x16U)
+      assert_eq(v.index, 1)
+      assert_eq(out.index, 2)
+    }
+    _ => abort("simd-s4f-rebuild-extend: expected V128Extend")
+  }
+  match ctx.rebuild_kind(extmul) {
+    @ssa.V128ExtMul(kind, a, b, out) => {
+      assert_eq(kind, @ssa.I64x2LowI32x4S)
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s4f-rebuild-extmul: expected V128ExtMul")
+  }
+  match ctx.rebuild_kind(extadd) {
+    @ssa.V128ExtAddPairwise(kind, v, out) => {
+      assert_eq(kind, @ssa.I32x4I16x8U)
+      assert_eq(v.index, 1)
+      assert_eq(out.index, 2)
+    }
+    _ => abort("simd-s4f-rebuild-extadd: expected V128ExtAddPairwise")
+  }
+  match ctx.rebuild_kind(dot) {
+    @ssa.V128Dot(a, b, out) => {
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s4f-rebuild-dot: expected V128Dot")
+  }
+}
+
+///|
+/// 未使用の S4f 演算は pure なので DCE で削除され、依存方向（narrow →
+/// extend / extmul の入力）も `op_inputs` 経由で連鎖削除される。
+test "simd s4f pass: unused narrow/extend/extmul/extadd/dot are removed by DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      t_op(0, @ssa.V128Narrow(@ssa.I8x16I16x8S, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.V128Extend(@ssa.I16x8LowI8x16S, t_v(2), t_v(3))),
+      t_op(2, @ssa.V128ExtMul(@ssa.I32x4LowI16x8S, t_v(2), t_v(1), t_v(4))),
+      t_op(3, @ssa.V128ExtAddPairwise(@ssa.I16x8I8x16U, t_v(0), t_v(5))),
+      t_op(4, @ssa.V128Dot(t_v(0), t_v(1), t_v(6))),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  ctx.seed(t_v(5))
+  ctx.seed(t_v(6))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 0)
+  assert_eq(t_error_codes(out), "")
+}
+
+///|
+/// 使用中の S4f 演算は DCE で残る（narrow → extend の入力使用が `op_inputs`
+/// に計上され、seed しても使用回数 > 0 で削除されない）。
+test "simd s4f pass: used narrow/extend survive DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      t_op(0, @ssa.V128Narrow(@ssa.I8x16I16x8U, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.V128Extend(@ssa.I16x8HighI8x16U, t_v(2), t_v(3))),
+      t_op(2, @ssa.V128Dot(t_v(0), t_v(1), t_v(4))),
+      t_op(3, @ssa.V128ExtMul(@ssa.I64x2HighI32x4U, t_v(2), t_v(1), t_v(5))),
+      t_op(4, @ssa.V128ExtAddPairwise(@ssa.I32x4I16x8S, t_v(0), t_v(6))),
+    ],
+    @ssa.Yield([t_v(3)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  // v3 は Yield が使う。v2 は v3 の入力、v4/v5/v6 は未使用なので削除。
+  ctx.seed(t_v(2))
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  ctx.seed(t_v(5))
+  ctx.seed(t_v(6))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 2)
+  assert_eq(t_error_codes(out), "")
+  assert_true(t_dump(out).contains("v2 = i8x16.narrow_i16x8_u v0, v1 : v128"))
+  assert_true(t_dump(out).contains("v3 = i16x8.extend_high_i8x16_u v2 : v128"))
+}
