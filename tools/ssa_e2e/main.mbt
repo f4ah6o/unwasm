@@ -109,6 +109,25 @@
 /// （1 入力/2 入力）で、呼び出し回数どおりかつ V128 のまま現れることも静的に
 /// 検査する。
 ///
+/// SIMD S5a の E57 は f32x4 / f64x2 の浮動小数点 36 命令（splat 2・lane 4・
+/// 丸め 8・演算 22）を data 不要の 8 ケースで検証する。splat は -0.0・最小
+/// subnormal・±inf・NaN を含む値で全 lane 一致、lane は全 lane の extract と
+/// replace 後の全 lane チェックサムで他 lane 不変を確認する。arith は通常値・
+/// ±0・±inf・subnormal・NaN・0 除算・overflow/underflow で add/sub/mul/div、
+/// abs/neg の符号（-0→+0、+0→-0、-0→+0）、sqrt（0, -0, 4, 2, -1, ±inf,
+/// subnormal）を比較する。min/max/pmin/pmax は NaN の引数順依存
+/// （pmin(NaN,1) と pmin(1,NaN)、pmax も同様）と ±0 の規則差を固定し、丸めは
+/// ceil/floor/trunc/nearest の 0.5 ties（nearest の ties-to-even）、負値、
+/// ±0、整数境界、±inf、NaN を確認する。
+/// NaN lane は payload が engine 間で異なるため生ビット一致を要求せず、抽出した
+/// scalar の `f32.ne(x,x)` / `f64.ne(x,x)` で NaN 性を検査し、NaN は既知の
+/// canonical NaN（f32 0x7FC00000 / f64 0x7FF8000000000000）、非 NaN は生ビットへ
+/// 正規化してから全 lane を重み付き i64 チェックサムへ畳み込む（SIMD の float
+/// 比較は S5c のため、抽出後の scalar 比較を使う）。生成コードは実 API 名・
+/// 引数個数・呼び出し回数に加え、extract_lane の lane 分布と replace_lane の
+/// `(v, x, lane)` 引数順（第 3 引数が lane 即値、第 2 引数が f32/f64 式）を
+/// 静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -709,6 +728,58 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       [
         "i32x4.dot_i16x8_s", "v128.const", "i32x4.extract_lane", "local.set", "local.get",
         "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    // E57: SIMD S5a の f32x4 / f64x2 float 36 命令。各ケースで実行される命令と
+    // NaN 正規化付きチェックサム畳み込み（extract_lane / f32.ne or f64.ne /
+    // select / reinterpret / i64.const / i64.mul / i64.add）を固定する。
+    "E57-splat-lane-f32x4" =>
+      [
+        "f32x4.splat", "f32x4.extract_lane", "f32x4.replace_lane", "f32.const", "v128.const",
+        "local.set", "local.get", "f32.ne", "select", "i32.const", "i32.reinterpret_f32",
+        "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E57-splat-lane-f64x2" =>
+      [
+        "f64x2.splat", "f64x2.extract_lane", "f64x2.replace_lane", "f64.const", "v128.const",
+        "local.set", "local.get", "f64.ne", "select", "i64.const", "i64.reinterpret_f64",
+        "i64.mul", "i64.add",
+      ]
+    "E57-arith-f32x4" =>
+      [
+        "f32x4.abs", "f32x4.neg", "f32x4.sqrt", "f32x4.add", "f32x4.sub", "f32x4.mul",
+        "f32x4.div", "f32x4.extract_lane", "v128.const", "local.set", "local.get",
+        "f32.ne", "select", "i32.const", "i32.reinterpret_f32", "i64.extend_i32_u",
+        "i64.const", "i64.mul", "i64.add",
+      ]
+    "E57-arith-f64x2" =>
+      [
+        "f64x2.abs", "f64x2.neg", "f64x2.sqrt", "f64x2.add", "f64x2.sub", "f64x2.mul",
+        "f64x2.div", "f64x2.extract_lane", "v128.const", "local.set", "local.get",
+        "f64.ne", "select", "i64.const", "i64.reinterpret_f64", "i64.mul", "i64.add",
+      ]
+    "E57-minmax-f32x4" =>
+      [
+        "f32x4.min", "f32x4.max", "f32x4.pmin", "f32x4.pmax", "f32x4.extract_lane",
+        "v128.const", "local.set", "local.get", "f32.ne", "select", "i32.const",
+        "i32.reinterpret_f32", "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E57-minmax-f64x2" =>
+      [
+        "f64x2.min", "f64x2.max", "f64x2.pmin", "f64x2.pmax", "f64x2.extract_lane",
+        "v128.const", "local.set", "local.get", "f64.ne", "select", "i64.const",
+        "i64.reinterpret_f64", "i64.mul", "i64.add",
+      ]
+    "E57-rounding-f32x4" =>
+      [
+        "f32x4.ceil", "f32x4.floor", "f32x4.trunc", "f32x4.nearest", "f32x4.extract_lane",
+        "v128.const", "local.set", "local.get", "f32.ne", "select", "i32.const",
+        "i32.reinterpret_f32", "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E57-rounding-f64x2" =>
+      [
+        "f64x2.ceil", "f64x2.floor", "f64x2.trunc", "f64x2.nearest", "f64x2.extract_lane",
+        "v128.const", "local.set", "local.get", "f64.ne", "select", "i64.const",
+        "i64.reinterpret_f64", "i64.mul", "i64.add",
       ]
     _ => []
   }
@@ -1694,6 +1765,327 @@ fn e2e_e56_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// E57: `@simd.<name>(` 呼び出しの括弧内引数リストを括弧の入れ子を考慮して
+/// 分割する（`f32x4_splat(Float::reinterpret_from_int(1065353216))` の内側の
+/// 括弧を引数の終端と誤認しない）。返り値は (引数列, 呼び出しの閉じ括弧位置)。
+fn e2e_e57_parse_call_args(after_open : String) -> (Array[String], Int32)? {
+  let args : Array[String] = []
+  let mut depth = 0
+  let mut start = 0
+  let mut i = 0
+  while i < after_open.length() {
+    let c = after_open.get_char(i).unwrap()
+    if c == '(' {
+      depth += 1
+    } else if c == ')' {
+      if depth == 0 {
+        args.push(
+          @common.trim_ascii(after_open.unsafe_substring(start~, end=i)),
+        )
+        return Some((args, i))
+      }
+      depth -= 1
+    } else if c == ',' && depth == 0 {
+      args.push(@common.trim_ascii(after_open.unsafe_substring(start~, end=i)))
+      start = i + 1
+    }
+    i += 1
+  }
+  None
+}
+
+///|
+/// E57: 生成コード中の `@simd.<name>(...)` 全呼び出しの引数リストを出現順で
+/// 返す。
+fn e2e_e57_call_args(src : String, name : String) -> Array[Array[String]] {
+  let key = "@simd." + name + "("
+  let out : Array[Array[String]] = []
+  let mut rest = src
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        let after = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+        match e2e_e57_parse_call_args(after) {
+          Some((args, close)) => {
+            out.push(args)
+            rest = after.unsafe_substring(start=close + 1, end=after.length())
+          }
+          None => break
+        }
+      }
+      None => break
+    }
+  }
+  out
+}
+
+///|
+/// E57: 生成コード中の `@simd.<name>(...)` を全出現検査する。
+/// - 各呼び出しの引数個数が `nargs` に一致する（入れ子括弧を考慮）
+/// - 出現回数が `expect_count` に一致する
+/// - 呼び出し直後に `.` メソッド（`.reinterpret_as_int()` 等の型変換）が
+///   付いていない（V128 は V128 のまま、extract は Float/Double のまま）
+fn e2e_e57_calls_ok(
+  src : String,
+  name : String,
+  nargs : Int32,
+  expect_count : Int32,
+) -> Bool {
+  let key = "@simd." + name + "("
+  let mut rest = src
+  let mut count = 0
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        count += 1
+        let after = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+        match e2e_e57_parse_call_args(after) {
+          Some((args, close)) => {
+            if args.length() != nargs {
+              return false
+            }
+            if close + 1 < after.length() {
+              let next = after.get_char(close + 1).unwrap()
+              if next == '.' {
+                return false
+              }
+            }
+            rest = after.unsafe_substring(start=close + 1, end=after.length())
+          }
+          None => return false
+        }
+      }
+      None => break
+    }
+  }
+  count == expect_count
+}
+
+///|
+/// E57: 各ケースで生成コードに現れるべき `@simd.<api>` 呼び出し
+/// （API 名、引数個数、出現回数）。fold が全 lane を extract_lane で
+/// 取り出すため、extract_lane の回数は「畳み込んだ lane 総数」になる。
+fn e2e_e57_api_calls(id : String) -> Array[(String, Int32, Int32)] {
+  match id {
+    "E57-splat-lane-f32x4" =>
+      [
+        ("f32x4_splat", 1, 6),
+        ("f32x4_extract_lane", 2, 45),
+        ("f32x4_replace_lane", 3, 4),
+      ]
+    "E57-splat-lane-f64x2" =>
+      [
+        ("f64x2_splat", 1, 6),
+        ("f64x2_extract_lane", 2, 25),
+        ("f64x2_replace_lane", 3, 4),
+      ]
+    "E57-arith-f32x4" =>
+      [
+        ("f32x4_abs", 1, 2),
+        ("f32x4_neg", 1, 2),
+        ("f32x4_sqrt", 1, 2),
+        ("f32x4_add", 2, 3),
+        ("f32x4_sub", 2, 3),
+        ("f32x4_mul", 2, 3),
+        ("f32x4_div", 2, 3),
+        ("f32x4_extract_lane", 2, 72),
+      ]
+    "E57-arith-f64x2" =>
+      [
+        ("f64x2_abs", 1, 4),
+        ("f64x2_neg", 1, 4),
+        ("f64x2_sqrt", 1, 4),
+        ("f64x2_add", 2, 6),
+        ("f64x2_sub", 2, 6),
+        ("f64x2_mul", 2, 6),
+        ("f64x2_div", 2, 6),
+        ("f64x2_extract_lane", 2, 72),
+      ]
+    "E57-minmax-f32x4" =>
+      [
+        ("f32x4_min", 2, 3),
+        ("f32x4_max", 2, 3),
+        ("f32x4_pmin", 2, 3),
+        ("f32x4_pmax", 2, 3),
+        ("f32x4_extract_lane", 2, 48),
+      ]
+    "E57-minmax-f64x2" =>
+      [
+        ("f64x2_min", 2, 4),
+        ("f64x2_max", 2, 4),
+        ("f64x2_pmin", 2, 4),
+        ("f64x2_pmax", 2, 4),
+        ("f64x2_extract_lane", 2, 32),
+      ]
+    "E57-rounding-f32x4" =>
+      [
+        ("f32x4_ceil", 1, 5),
+        ("f32x4_floor", 1, 5),
+        ("f32x4_trunc", 1, 5),
+        ("f32x4_nearest", 1, 5),
+        ("f32x4_extract_lane", 2, 80),
+      ]
+    "E57-rounding-f64x2" =>
+      [
+        ("f64x2_ceil", 1, 9),
+        ("f64x2_floor", 1, 9),
+        ("f64x2_trunc", 1, 9),
+        ("f64x2_nearest", 1, 9),
+        ("f64x2_extract_lane", 2, 72),
+      ]
+    _ => []
+  }
+}
+
+///|
+/// E57: `extract_lane` 呼び出し全体で、第 2 引数（lane 即値）の出現回数が
+/// lane ごとに `expected` と一致することを確認する（即値の取り違え・欠落の
+/// 検出）。`expected[i]` は lane i の出現回数。
+fn e2e_e57_lane_distribution_ok(
+  src : String,
+  api : String,
+  expected : Array[Int32],
+) -> Bool {
+  let args_all = e2e_e57_call_args(src, api)
+  let mut total = 0
+  for i, want in expected {
+    let target = i.to_string()
+    let mut got = 0
+    for args in args_all {
+      if args.length() >= 2 && args[1] == target {
+        got += 1
+      }
+    }
+    if got != want {
+      return false
+    }
+    total += want
+  }
+  total == args_all.length()
+}
+
+///|
+/// E57: `replace_lane` の生成コードが実 API の `(v, x, lane)` 引数順であること
+/// （第 0 引数が V128 変数、第 1 引数が f32/f64 式 `scalar_marker`、第 3 引数が
+/// lane 即値）と、lane 即値の出現順が `expected_lanes` と一致することを確認する。
+fn e2e_e57_replace_lane_order_ok(
+  src : String,
+  api : String,
+  expected_lanes : Array[String],
+  scalar_marker : String,
+) -> Bool {
+  let args_all = e2e_e57_call_args(src, api)
+  if args_all.length() != expected_lanes.length() {
+    return false
+  }
+  for i, args in args_all {
+    if args.length() != 3 {
+      return false
+    }
+    if args[2] != expected_lanes[i] {
+      return false
+    }
+    if !args[0].has_prefix("v_") {
+      return false
+    }
+    // スカラー引数は変数（lower が f32/f64 定数を let で外出しする）か、
+    // 直接の f32/f64 ビット復元式のどちらか。lane 即値が第 2 引数に来ない
+    // ことは `args[2] == expected_lanes[i]` で固定する。
+    if !(args[1].has_prefix("v_") || args[1].contains(scalar_marker)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// E57: `splat` の生成コードが 1 引数で、定数 splat の引数が f32/f64 の
+/// ビット復元式（`scalar_marker`）を持つこと。`count - 1` 回が定数、残り 1 回は
+/// extract → splat の往復（変数）になる。
+fn e2e_e57_splat_args_ok(
+  src : String,
+  api : String,
+  scalar_marker : String,
+  count : Int32,
+) -> Bool {
+  let args_all = e2e_e57_call_args(src, api)
+  if args_all.length() != count {
+    return false
+  }
+  let mut literals = 0
+  for args in args_all {
+    if args.length() != 1 {
+      return false
+    }
+    if args[0].has_prefix("v_") || args[0].contains(scalar_marker) {
+      literals += 1
+    }
+  }
+  // 生成コード全体に f32/f64 のビット復元リテラルが現れること。
+  literals == count && src.contains(scalar_marker)
+}
+
+///|
+/// E57: S5a 36 命令の生成コード契約の静的検査（実 API 名・引数個数・呼び出し
+/// 回数・引数順・lane 即値分布）。
+fn e2e_e57_generated_ok(id : String, src : String) -> Bool {
+  let calls = e2e_e57_api_calls(id)
+  if calls.length() == 0 {
+    return true
+  }
+  for entry in calls {
+    let (name, nargs, expect_count) = entry
+    if !e2e_e57_calls_ok(src, name, nargs, expect_count) {
+      return false
+    }
+  }
+  if id == "E57-splat-lane-f32x4" {
+    // fold 10 回 × 4 lane + 明示 extract 4 + 往復 extract 1 = 45 回。
+    // 内訳: lane0=11, lane1=12（往復分 +1）, lane2=11, lane3=11。
+    if !e2e_e57_lane_distribution_ok(src, "f32x4_extract_lane", [11, 12, 11, 11]) {
+      return false
+    }
+    if !e2e_e57_replace_lane_order_ok(
+        src,
+        "f32x4_replace_lane",
+        ["0", "1", "2", "3"],
+        "Float::reinterpret_from_int(",
+      ) {
+      return false
+    }
+    if !e2e_e57_splat_args_ok(
+        src, "f32x4_splat", "Float::reinterpret_from_int(", 6,
+      ) {
+      return false
+    }
+  } else if id == "E57-splat-lane-f64x2" {
+    // fold 10 回 × 2 lane + 明示 extract 4 + 往復 extract 1 = 25 回。
+    // 内訳: lane0=12, lane1=13（往復分 +1）。
+    if !e2e_e57_lane_distribution_ok(src, "f64x2_extract_lane", [12, 13]) {
+      return false
+    }
+    if !e2e_e57_replace_lane_order_ok(
+        src,
+        "f64x2_replace_lane",
+        ["0", "1", "0", "1"],
+        "reinterpret_as_double()",
+      ) {
+      return false
+    }
+    if !e2e_e57_splat_args_ok(src, "f64x2_splat", "reinterpret_as_double()", 6) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -1994,6 +2386,19 @@ fn e2e_run_exec(
         o.check(
           e2e_e56_generated_ok(c.id, src),
           "generated @simd calls for " + c.id + " match the S4f contract",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
+  // E57: S5a 36 命令の生成コード契約（実 API 名・引数数・呼び出し回数・
+  // replace_lane の (v, x, lane) 引数順・extract_lane の lane 即値分布）の
+  // 静的検査。
+  if c.id.has_prefix("E57-") {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_e57_generated_ok(c.id, src),
+          "generated @simd calls for " + c.id + " match the S5a contract",
         )
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
@@ -2776,6 +3181,121 @@ fn e2e_self_check(
           if !e2e_e56_generated_ok(
               "E56-dot-i16x8", "@simd.i32x4_dot_i16x8_s(v_0)\n@simd.i32x4_dot_i16x8_s(v_0, v_1)\n",
             ) {
+            detected += 1
+          }
+        }
+        // (o) SIMD S5a: E57 の生成コード検査（入れ子括弧引数・replace_lane の
+        // (v, x, lane) 引数順・extract_lane の lane 分布・呼び出し回数・
+        // `.` による型変換禁止）が改ざんを検出できること。
+        if c.id == "E57-splat-lane-f32x4" {
+          // 入れ子括弧を含む 1 引数 splat は 1 引数として解析される。
+          total += 1
+          if e2e_e57_calls_ok(
+              "@simd.f32x4_splat(Float::reinterpret_from_int(1065353216))", "f32x4_splat",
+              1, 1,
+            ) {
+            detected += 1
+          }
+          // 入れ子括弧を 2 引数と誤認する実装は不合格（期待 2 引数と照合）。
+          total += 1
+          if !e2e_e57_calls_ok(
+              "@simd.f32x4_splat(Float::reinterpret_from_int(1065353216))", "f32x4_splat",
+              2, 1,
+            ) {
+            detected += 1
+          }
+          // 呼び出し回数が不足した生成コードは不合格。
+          total += 1
+          if !e2e_e57_generated_ok(
+              "E57-splat-lane-f32x4", "@simd.f32x4_splat(Float::reinterpret_from_int(1065353216))\n",
+            ) {
+            detected += 1
+          }
+          // replace_lane の引数順が (v, lane, x) に入れ替わった生成コードは不合格。
+          total += 1
+          if !e2e_e57_replace_lane_order_ok(
+              "@simd.f32x4_replace_lane(v_0, 0, Float::reinterpret_from_int(1065353216))",
+              "f32x4_replace_lane",
+              ["0"],
+              "Float::reinterpret_from_int(",
+            ) {
+            detected += 1
+          }
+          // 実 API 順 (v, x, lane) は合格する（対照）。
+          total += 1
+          if e2e_e57_replace_lane_order_ok(
+              "@simd.f32x4_replace_lane(v_0, Float::reinterpret_from_int(1065353216), 0)",
+              "f32x4_replace_lane",
+              ["0"],
+              "Float::reinterpret_from_int(",
+            ) {
+            detected += 1
+          }
+          // extract_lane の lane 即値分布が期待と違う生成コードは不合格。
+          total += 1
+          if !e2e_e57_lane_distribution_ok(
+              "@simd.f32x4_extract_lane(v_0, 0)\n@simd.f32x4_extract_lane(v_0, 1)\n",
+              "f32x4_extract_lane",
+              [11, 12, 11, 11],
+            ) {
+            detected += 1
+          }
+          // extract_lane の結果を `.reinterpret_as_int()` で int 化した生成コード
+          // は不合格（抽出結果は Float のまま）。
+          total += 1
+          if !e2e_e57_calls_ok(
+              "@simd.f32x4_extract_lane(v_0, 0).reinterpret_as_int()", "f32x4_extract_lane",
+              2, 1,
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E57-splat-lane-f64x2" {
+          // f64x2.replace_lane の (v, x, lane) 引数順と f64 リテラル。
+          total += 1
+          if e2e_e57_replace_lane_order_ok(
+              "@simd.f64x2_replace_lane(v_0, (4607182418800017408L).reinterpret_as_double(), 1)",
+              "f64x2_replace_lane",
+              ["1"],
+              "reinterpret_as_double()",
+            ) {
+            detected += 1
+          }
+          // lane が 2（範囲外）の抽出呼び出しは期待分布と不一致で不合格。
+          total += 1
+          if !e2e_e57_lane_distribution_ok(
+              "@simd.f64x2_extract_lane(v_0, 2)",
+              "f64x2_extract_lane",
+              [12, 13],
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E57-arith-f32x4" {
+          // add の引数が 1 個（2 引数契約違反）の生成コードは不合格。
+          total += 1
+          if !e2e_e57_calls_ok("@simd.f32x4_add(v_0)", "f32x4_add", 2, 1) {
+            detected += 1
+          }
+          // 呼び出し回数が期待より少ない生成コードは不合格。
+          total += 1
+          if !e2e_e57_generated_ok(
+              "E57-arith-f32x4", "@simd.f32x4_abs(v_0)\n@simd.f32x4_neg(v_0)\n@simd.f32x4_sqrt(v_0)\n@simd.f32x4_add(v_0, v_1)\n@simd.f32x4_sub(v_0, v_1)\n@simd.f32x4_mul(v_0, v_1)\n@simd.f32x4_div(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E57-minmax-f64x2" {
+          // pmax が pmin に化けた（呼び出し名の取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e57_calls_ok("@simd.f64x2_pmin(v_0, v_1)", "f64x2_pmax", 2, 4) {
+            detected += 1
+          }
+        }
+        if c.id == "E57-rounding-f32x4" {
+          // nearest が ceil に化けた生成コードは不合格。
+          total += 1
+          if !e2e_e57_calls_ok("@simd.f32x4_ceil(v_0)", "f32x4_nearest", 1, 5) {
             detected += 1
           }
         }

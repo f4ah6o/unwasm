@@ -3437,6 +3437,458 @@ fn e2e_e56_dot_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S5a: f32x4 / f64x2 の浮動小数点 36 命令（splat 2・lane 4・丸め 8・
+// 演算 22）を data 無しの 8 ケースで検証する（E57-*）。
+//
+// NaN lane の比較方針: NaN の payload（符号・ビットパターン）は engine 間で
+// 差が出るため、生ビット一致を要求しない。各 lane を scalar へ取り出した後、
+// `f32.ne(x, x)` / `f64.ne(x, x)` が真なら既知の canonical NaN
+// （f32: 0x7FC00000、f64: 0x7FF8000000000000）へ置換し、非 NaN lane は
+// 生ビットのまま i64 チェックサムへ畳み込む。これにより「NaN であること」は
+// canonical NaN との一致で、非 NaN lane はビット一致で検証される。
+// SIMD の float 比較（f32x4.eq 等）は S5a の対象外（S5c）なので、抽出後の
+// scalar 比較で NaN 性を判定する。
+// ---------------------------------------------------------------------------
+
+///|
+/// E57: S5a の 0xFD subopcode を積む（`e2e_uleb` が最小長で符号化する）。
+fn e2e_e57_op(b : Array[Int32], sub : Int32) -> Unit {
+  b.push(0xFD)
+  b.append(e2e_uleb(sub))
+}
+
+///|
+/// E57: f32x4 の 4 lane ビット（LE 順）を 16 バイトの `v128.const` ペイロードへ。
+fn e2e_e57_f32x4_bytes(bits : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for w in bits {
+    out.append(e2e_le32(w))
+  }
+  out
+}
+
+///|
+/// E57: f64x2 の 2 lane ビット（LE 順）を 16 バイトの `v128.const` ペイロードへ。
+fn e2e_e57_f64x2_bytes(bits : Array[Int64]) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for w in bits {
+    out.append(e2e_le64(w))
+  }
+  out
+}
+
+///|
+/// E57: スタック上の f32 スカラーを NaN 正規化（NaN なら 0x7FC00000、非 NaN なら
+/// 生ビット）して i64 へ拡張し、重み index でチェックサムへ畳み込む。
+/// local 1 は f32 として宣言済みであること。
+fn e2e_e57_fold_f32_value(b : Array[Int32], index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (f32)
+  e2e_i32_const(b, 0x7FC00000) // val1: canonical NaN
+  b.append([0x20, 0x01, 0xBC]) // local.get 1; i32.reinterpret_f32
+  b.append([0x20, 0x01, 0x20, 0x01, 0x5C]) // f32.ne(x, x) → NaN なら 1
+  b.push(0x1B) // select（NaN なら canonical、そうでなければ生ビット）
+  b.push(0xAD) // i64.extend_i32_u
+  e2e_e53_acc_i64(b, index)
+}
+
+///|
+/// E57: スタック上の f64 スカラーを NaN 正規化（NaN なら 0x7FF8000000000000、
+/// 非 NaN なら生ビット）してチェックサムへ畳み込む。local 1 は f64 として
+/// 宣言済みであること。
+fn e2e_e57_fold_f64_value(b : Array[Int32], index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (f64)
+  b.push(0x42) // i64.const canonical NaN
+  b.append(e2e_sleb64(0x7FF8000000000000L))
+  b.append([0x20, 0x01, 0xBD]) // local.get 1; i64.reinterpret_f64
+  b.append([0x20, 0x01, 0x20, 0x01, 0x62]) // f64.ne(x, x) → NaN なら 1
+  b.push(0x1B) // select
+  e2e_e53_acc_i64(b, index)
+}
+
+///|
+/// E57: スタック上の f32x4 結果を local 0（v128）へ保存し、全 4 lane を
+/// `f32x4.extract_lane`（0xFD 0x1F）で取り出して NaN 正規化付きで畳み込む。
+fn e2e_e57_fold_f32x4(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0 (v128)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1F, lane]) // local.get 0; f32x4.extract_lane
+    e2e_e57_fold_f32_value(b, start_index + lane)
+  }
+}
+
+///|
+/// E57: スタック上の f64x2 結果を local 0（v128）へ保存し、全 2 lane を
+/// `f64x2.extract_lane`（0xFD 0x21）で取り出して NaN 正規化付きで畳み込む。
+fn e2e_e57_fold_f64x2(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0 (v128)
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x21, lane]) // local.get 0; f64x2.extract_lane
+    e2e_e57_fold_f64_value(b, start_index + lane)
+  }
+}
+
+///|
+/// E57-splat-lane-f32x4 の body: f32x4.splat（1.5 / -0.0 / 最小 subnormal / +inf /
+/// NaN payload）、f32x4.extract_lane 全 lane（1.5 / -2.25 / NaN / 最小 subnormal
+/// の混在ベクタ）、extract → splat の往復、f32x4.replace_lane 全 lane
+/// （base [1.5, -2.25, 3.0, -4.0] の各 lane を 10.25 / -0.5 / -0.0 / NaN で置換し、
+/// 他 lane 不変を全 lane のチェックサムで確認する）。
+fn e2e_e57_splat_lane_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  let mut idx = 0
+  for bits in [0x3FC00000, 0x80000000, 0x00000001, 0x7F800000, 0x7FC00001] {
+    e2e_f32_const(b, bits)
+    e2e_e57_op(b, 0x13) // f32x4.splat
+    e2e_e57_fold_f32x4(b, idx)
+    idx += 4
+  }
+  let v_mixed = e2e_e57_f32x4_bytes([
+    0x3FC00000, 0xC0100000, 0x7FC00003, 0x00000001,
+  ])
+  for lane = 0; lane < 4; lane = lane + 1 {
+    e2e_e51_vconst(b, v_mixed)
+    b.append([0xFD, 0x1F, lane]) // f32x4.extract_lane lane
+    e2e_e57_fold_f32_value(b, idx)
+    idx += 1
+  }
+  // extract_lane 1 → splat の往復（スカラー F32 が splat の入力型）。
+  e2e_e51_vconst(b, v_mixed)
+  b.append([0xFD, 0x1F, 0x01])
+  e2e_e57_op(b, 0x13)
+  e2e_e57_fold_f32x4(b, idx)
+  idx += 4
+  let base = e2e_e57_f32x4_bytes([
+    0x3FC00000, 0xC0100000, 0x40400000, 0xC0800000,
+  ]) // [1.5, -2.25, 3.0, -4.0]
+  let repl = [0x41240000, 0xBF000000, 0x80000000, 0x7FC00005]
+  for lane = 0; lane < 4; lane = lane + 1 {
+    e2e_e51_vconst(b, base)
+    e2e_f32_const(b, repl[lane])
+    b.append([0xFD, 0x20, lane]) // f32x4.replace_lane lane
+    e2e_e57_fold_f32x4(b, idx)
+    idx += 4
+  }
+  b
+}
+
+///|
+/// E57-splat-lane-f64x2 の body: f64x2.splat（1.5 / -0.0 / 最小 subnormal /
+/// +inf / NaN payload）、f64x2.extract_lane 全 lane（混在ベクタ [1.5, NaN] と
+/// [-2.25, 最小 subnormal]）、extract → splat の往復、f64x2.replace_lane
+/// （base [1.5, -2.25] の lane 0/1 を 10.25 / NaN / -0.0 / 最小 subnormal で
+/// 交互に置換し、他 lane 不変を確認する）。
+fn e2e_e57_splat_lane_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  for
+    bits in [
+      0x3FF8000000000000L, 0x8000000000000000L, 0x0000000000000001L, 0x7FF0000000000000L,
+      0x7FF8000000000001L,
+    ] {
+    e2e_f64_const(b, bits)
+    e2e_e57_op(b, 0x14) // f64x2.splat
+    e2e_e57_fold_f64x2(b, idx)
+    idx += 2
+  }
+  let v_mixed = e2e_e57_f64x2_bytes([0x3FF8000000000000L, 0x7FF8000000000003L]) // [1.5, NaN]
+  let v_normal = e2e_e57_f64x2_bytes([0xC002000000000000L, 0x0000000000000001L]) // [-2.25, 最小 subnormal]
+  for v in [v_mixed, v_normal] {
+    for lane = 0; lane < 2; lane = lane + 1 {
+      e2e_e51_vconst(b, v)
+      b.append([0xFD, 0x21, lane]) // f64x2.extract_lane lane
+      e2e_e57_fold_f64_value(b, idx)
+      idx += 1
+    }
+  }
+  e2e_e51_vconst(b, v_mixed)
+  b.append([0xFD, 0x21, 0x01])
+  e2e_e57_op(b, 0x14)
+  e2e_e57_fold_f64x2(b, idx)
+  idx += 2
+  let base = e2e_e57_f64x2_bytes([0x3FF8000000000000L, 0xC002000000000000L]) // [1.5, -2.25]
+  let repls = [
+    0x4024800000000000L, 0x7FF8000000000005L, 0x8000000000000000L, 0x0000000000000002L,
+  ] // [10.25, NaN, -0.0, 最小 subnormal の 2 倍]
+  for i, bits in repls {
+    let lane = i % 2
+    e2e_e51_vconst(b, base)
+    e2e_f64_const(b, bits)
+    b.append([0xFD, 0x22, lane]) // f64x2.replace_lane lane
+    e2e_e57_fold_f64x2(b, idx)
+    idx += 2
+  }
+  b
+}
+
+///|
+/// E57-arith-f32x4 の body: f32x4.abs / neg（±0・-1・+inf・-inf・最小 subnormal・
+/// NaN を含む 2 ベクタ）、f32x4.sqrt（0, -0, 4, 2 / -1, +inf, -inf, 最小 subnormal）、
+/// f32x4.add / sub / mul / div（通常値・±0・±inf・subnormal・NaN・0 除算・
+/// overflow/underflow を含む 3 入力対）を全て NaN 正規化付きチェックサムへ畳む。
+fn e2e_e57_arith_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let unary_vecs = [
+    e2e_e57_f32x4_bytes([0x00000000, 0x80000000, 0xBF800000, 0x7F800000]), // +0, -0, -1, +inf
+    e2e_e57_f32x4_bytes([0x80000001, 0x3FC00000, 0xFF800000, 0x7FC00001]), // -minSub, 1.5, -inf, NaN
+  ]
+  for v in unary_vecs {
+    for sub in [0xE0, 0xE1] {
+      // f32x4.abs / f32x4.neg
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  let sqrt_vecs = [
+    e2e_e57_f32x4_bytes([0x00000000, 0x80000000, 0x40800000, 0x40000000]), // 0, -0, 4, 2
+    e2e_e57_f32x4_bytes([0xBF800000, 0x7F800000, 0xFF800000, 0x00000001]), // -1, +inf, -inf, minSub
+  ]
+  for v in sqrt_vecs {
+    e2e_e51_vconst(b, v)
+    e2e_e57_op(b, 0xE3) // f32x4.sqrt
+    e2e_e57_fold_f32x4(b, idx)
+    idx += 4
+  }
+  let pairs = [
+    (
+      e2e_e57_f32x4_bytes([0x3FC00000, 0x80000000, 0x7F800000, 0x00000001]),
+      e2e_e57_f32x4_bytes([0x40100000, 0x00000000, 0x3F800000, 0x40000000]),
+    ), // [1.5, -0, +inf, minSub] と [2.25, +0, 1.0, 2.0]
+    (
+      e2e_e57_f32x4_bytes([0x7F7FFFFF, 0x3F800000, 0x00000000, 0x00000001]),
+      e2e_e57_f32x4_bytes([0x7F7FFFFF, 0x00000000, 0x00000000, 0x00000001]),
+    ), // [max, 1.0, 0, minSub] と [max, 0, 0, minSub]（overflow・0 除算・underflow）
+    (
+      e2e_e57_f32x4_bytes([0x7FC00001, 0x41200000, 0x7F800000, 0xFF800000]),
+      e2e_e57_f32x4_bytes([0x3FC00000, 0x7FC00002, 0xFF800000, 0x7F800000]),
+    ), // [NaN, 10.0, +inf, -inf] と [1.5, NaN, -inf, +inf]
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xE4, 0xE5, 0xE6, 0xE7] {
+      // f32x4.add / sub / mul / div
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E57-arith-f64x2 の body: f64x2.abs / neg（±0・-inf・+inf・-inf・最小 subnormal・
+/// NaN を含む 4 ベクタ）、f64x2.sqrt（0, -0, 4, 2, -1, +inf, -inf, 最小 subnormal）、
+/// f64x2.add / sub / mul / div（通常値・±0・±inf・subnormal・NaN・0 除算・
+/// overflow/underflow を含む 6 入力対）を NaN 正規化付きチェックサムへ畳む。
+fn e2e_e57_arith_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let unary_vecs = [
+    e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]), // +0, -0
+    e2e_e57_f64x2_bytes([0xBFF8000000000000L, 0x7FF0000000000000L]), // -1.5, +inf
+    e2e_e57_f64x2_bytes([0xFFF0000000000000L, 0x8000000000000001L]), // -inf, -minSub
+    e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x3FF8000000000000L]), // NaN, 1.5
+  ]
+  for v in unary_vecs {
+    for sub in [0xEC, 0xED] {
+      // f64x2.abs / f64x2.neg
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  let sqrt_vecs = [
+    e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]),
+    e2e_e57_f64x2_bytes([0x4010000000000000L, 0x4000000000000000L]), // 4, 2
+    e2e_e57_f64x2_bytes([0xBFF0000000000000L, 0x7FF0000000000000L]), // -1, +inf
+    e2e_e57_f64x2_bytes([0xFFF0000000000000L, 0x0000000000000001L]), // -inf, minSub
+  ]
+  for v in sqrt_vecs {
+    e2e_e51_vconst(b, v)
+    e2e_e57_op(b, 0xEF) // f64x2.sqrt
+    e2e_e57_fold_f64x2(b, idx)
+    idx += 2
+  }
+  let pairs = [
+    (
+      e2e_e57_f64x2_bytes([0x3FF8000000000000L, 0x8000000000000000L]),
+      e2e_e57_f64x2_bytes([0x4002000000000000L, 0x0000000000000000L]),
+    ), // [1.5, -0] と [2.25, +0]
+    (
+      e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0x0000000000000001L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x4000000000000000L]),
+    ), // [+inf, minSub] と [1.0, 2.0]
+    (
+      e2e_e57_f64x2_bytes([0x7FEFFFFFFFFFFFFFL, 0x0000000000000000L]),
+      e2e_e57_f64x2_bytes([0x7FEFFFFFFFFFFFFFL, 0x0000000000000000L]),
+    ), // [max, 0] と [max, 0]（overflow・0 除算）
+    (
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0xBFF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x7FF0000000000000L]),
+    ), // [1.0, -1.0] と [0, +inf]
+    (
+      e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x4024000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF8000000000000L, 0x7FF8000000000002L]),
+    ), // [NaN, 10.0] と [1.5, NaN]
+    (
+      e2e_e57_f64x2_bytes([0x0000000000000001L, 0xFFF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000001L, 0xFFF0000000000000L]),
+    ), // [minSub, -inf] と [minSub, -inf]（subnormal 演算・-inf 同士）
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xF0, 0xF1, 0xF2, 0xF3] {
+      // f64x2.add / sub / mul / div
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b
+}
+
+///|
+/// E57-minmax-f32x4 の body: f32x4.min / max / pmin / pmax を 3 入力対へ適用する。
+/// (1) [NaN, 1.0, -0, +0] と [1.0, NaN, +0, -0]（NaN 伝播の差・pmin/pmax の
+/// 引数順依存・±0 の規則差）、(2) 通常値（2/-2/0.5/-0.5 と 1/1/0.25/-0.25）、
+/// (3) ±inf と NaN 同士・等値。
+fn e2e_e57_minmax_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let pairs = [
+    (
+      e2e_e57_f32x4_bytes([0x7FC00001, 0x3F800000, 0x80000000, 0x00000000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x7FC00002, 0x00000000, 0x80000000]),
+    ),
+    (
+      e2e_e57_f32x4_bytes([0x40000000, 0xC0000000, 0x3F000000, 0xBF000000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x3F800000, 0x3E800000, 0xBE800000]),
+    ),
+    (
+      e2e_e57_f32x4_bytes([0x7F800000, 0xFF800000, 0x7FC00003, 0x40400000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x3F800000, 0x7FC00004, 0x40400000]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xE8, 0xE9, 0xEA, 0xEB] {
+      // f32x4.min / max / pmin / pmax
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E57-minmax-f64x2 の body: f64x2.min / max / pmin / pmax を 4 入力対へ適用する。
+/// (1) [NaN, 1.0] と [1.0, NaN]（pmin(NaN,1) と pmin(1,NaN) の差）、
+/// (2) [-0, +0] と [+0, -0]（pmin/pmax と min/max の ±0 差）、
+/// (3) 通常値、(4) ±inf。すべて全 lane をチェックサムへ畳む。
+fn e2e_e57_minmax_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let pairs = [
+    (
+      e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x3FF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x7FF8000000000002L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x8000000000000000L, 0x0000000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x4000000000000000L, 0xC000000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x3FF0000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0xFFF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x3FF0000000000000L]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xF4, 0xF5, 0xF6, 0xF7] {
+      // f64x2.min / max / pmin / pmax
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b
+}
+
+///|
+/// E57-rounding-f32x4 の body: f32x4.ceil / floor / trunc / nearest を 5 ベクタへ
+/// 適用する。0.5/1.5/2.5/-0.5（nearest の ties-to-even）、-1.5/-2.5/±0、
+/// 1.9999999/-1.9999999/0.49999997/-0.49999997、±inf/NaN/16777215.0（整数境界）、
+/// ±16777216.0/±1.0（2^24 境界と整数値）を含む。
+fn e2e_e57_rounding_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f32x4_bytes([0x3F000000, 0x3FC00000, 0x40200000, 0xBF000000]), // 0.5, 1.5, 2.5, -0.5
+    e2e_e57_f32x4_bytes([0xBFC00000, 0xC0200000, 0x00000000, 0x80000000]), // -1.5, -2.5, +0, -0
+    e2e_e57_f32x4_bytes([0x3FFFFFFF, 0xBFFFFFFF, 0x3EFFFFFF, 0xBEFFFFFF]), // 1.9999999, -1.9999999, 0.49999997, -0.49999997
+    e2e_e57_f32x4_bytes([0x7F800000, 0xFF800000, 0x7FC00001, 0x4B7FFFFF]), // +inf, -inf, NaN, 16777215.0
+    e2e_e57_f32x4_bytes([0x4B800000, 0xCB800000, 0x3F800000, 0xBF800000]), // 16777216.0, -16777216.0, 1.0, -1.0
+  ]
+  for v in vecs {
+    for sub in [0x67, 0x68, 0x69, 0x6A] {
+      // f32x4.ceil / floor / trunc / nearest
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E57-rounding-f64x2 の body: f64x2.ceil / floor / trunc / nearest を 9 ベクタへ
+/// 適用する。0.5/1.5、2.5/-0.5、-1.5/-2.5、±0、1.9999999999999998 /
+/// -1.9999999999999998、0.49999999999999994 / -0.49999999999999994、
+/// ±inf、NaN / 2^52、±1.0 を含む。
+fn e2e_e57_rounding_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f64x2_bytes([0x3FE0000000000000L, 0x3FF8000000000000L]), // 0.5, 1.5
+    e2e_e57_f64x2_bytes([0x4004000000000000L, 0xBFE0000000000000L]), // 2.5, -0.5
+    e2e_e57_f64x2_bytes([0xBFF8000000000000L, 0xC004000000000000L]), // -1.5, -2.5
+    e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]), // +0, -0
+    e2e_e57_f64x2_bytes([0x3FFFFFFFFFFFFFFFL, 0xBFFFFFFFFFFFFFFFL]), // 1.999... , -1.999...
+    e2e_e57_f64x2_bytes([0x3FDFFFFFFFFFFFFFL, 0xBFDFFFFFFFFFFFFFL]), // 0.4999..., -0.4999...
+    e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0xFFF0000000000000L]), // +inf, -inf
+    e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x4330000000000000L]), // NaN, 2^52
+    e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0xBFF0000000000000L]), // 1.0, -1.0
+  ]
+  for v in vecs {
+    for sub in [0x74, 0x75, 0x7A, 0x94] {
+      // f64x2.ceil / floor / trunc / nearest
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -7008,6 +7460,174 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x09c8942f400e615f",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-splat-lane-f32x4: f32x4.splat（5 値）・extract_lane 全 4 lane・
+    // replace_lane 全 4 lane（他 lane 不変）。NaN は canonical へ正規化。
+    {
+      id: "E57-splat-lane-f32x4",
+      fixture: "E57",
+      title: "strict f32x4 splat, extract_lane all lanes and replace_lane (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e57_splat_lane_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xd17f4d30ce018759",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-splat-lane-f64x2: f64x2.splat（5 値）・extract_lane 全 2 lane・
+    // replace_lane lane 0/1（他 lane 不変）。NaN は canonical へ正規化。
+    {
+      id: "E57-splat-lane-f64x2",
+      fixture: "E57",
+      title: "strict f64x2 splat, extract_lane all lanes and replace_lane (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e57_splat_lane_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x7c944e61386fe187",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-arith-f32x4: f32x4.abs/neg（±0 の符号・±inf・subnormal・NaN）、
+    // sqrt（0, -0, 4, 2, -1, ±inf, subnormal）、add/sub/mul/div（通常値・±0・
+    // ±inf・subnormal・NaN・0 除算・overflow/underflow）。
+    {
+      id: "E57-arith-f32x4",
+      fixture: "E57",
+      title: "strict f32x4 abs/neg/sqrt/add/sub/mul/div with ±0, ±inf, subnormal and NaN",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e57_arith_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x7df2837dadfd76c1",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-arith-f64x2: f64x2.abs/neg/sqrt/add/sub/mul/div（±0・±inf・subnormal・
+    // NaN・0 除算・overflow/underflow・-inf 同士を含む）。
+    {
+      id: "E57-arith-f64x2",
+      fixture: "E57",
+      title: "strict f64x2 abs/neg/sqrt/add/sub/mul/div with ±0, ±inf, subnormal and NaN",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e57_arith_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x73be96c231ace436",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-minmax-f32x4: f32x4.min/max/pmin/pmax。NaN 伝播と pmin/pmax の
+    // 引数順依存（pmin(NaN,1) と pmin(1,NaN)）、±0 の規則差、通常値、±inf。
+    {
+      id: "E57-minmax-f32x4",
+      fixture: "E57",
+      title: "strict f32x4 min/max/pmin/pmax with NaN order and ±0 rules (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e57_minmax_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xc3bc7e5631800000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-minmax-f64x2: f64x2.min/max/pmin/pmax。NaN 順序差と ±0 差を含む。
+    {
+      id: "E57-minmax-f64x2",
+      fixture: "E57",
+      title: "strict f64x2 min/max/pmin/pmax with NaN order and ±0 rules (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e57_minmax_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xcb30000000000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-rounding-f32x4: f32x4.ceil/floor/trunc/nearest。nearest の ties-to-even
+    // （0.5/1.5/2.5/-0.5）、負値、±0、整数境界（2^24±1）、±inf、NaN。
+    {
+      id: "E57-rounding-f32x4",
+      fixture: "E57",
+      title: "strict f32x4 ceil/floor/trunc/nearest with ties-to-even and boundaries",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e57_rounding_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xf63facc7898de7dc",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E57-rounding-f64x2: f64x2.ceil/floor/trunc/nearest。0.5 ties の even 丸め、
+    // 負値、±0、2^52 整数境界、±inf、NaN。
+    {
+      id: "E57-rounding-f64x2",
+      fixture: "E57",
+      title: "strict f64x2 ceil/floor/trunc/nearest with ties-to-even and boundaries",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e57_rounding_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x1f00000000000000",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

@@ -576,6 +576,27 @@ fn collect_defs(
         record_def(ctx, out, path, op_index, "v128.extadd_pairwise output")
       V128Dot(_, _, out) =>
         record_def(ctx, out, path, op_index, "i32x4.dot_i16x8_s output")
+      // SIMD S5a: f32x4 / f64x2 浮動小数点命令はすべて出力 1。
+      F32x4Splat(_, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.splat output")
+      F64x2Splat(_, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.splat output")
+      F32x4ExtractLane(_, _, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.extract_lane output")
+      F64x2ExtractLane(_, _, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.extract_lane output")
+      F32x4ReplaceLane(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.replace_lane output")
+      F64x2ReplaceLane(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.replace_lane output")
+      F32x4Un(_, _, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.un output")
+      F64x2Un(_, _, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.un output")
+      F32x4Bin(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.bin output")
+      F64x2Bin(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.bin output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1828,6 +1849,125 @@ fn verify_v128_dot(
 }
 
 ///|
+/// SIMD S5a の浮動小数点 splat: scalar（f32 / f64）を消費して v128 を定義する。
+/// エラー文言は wasm mnemonic（`f32x4.splat` / `f64x2.splat`）。
+fn verify_float_splat(
+  ctx : VerifyCtx,
+  what : String,
+  scalar_ty : SType,
+  scalar : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(
+    ctx,
+    scalar,
+    Some(scalar_ty),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " scalar",
+  )
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// SIMD S5a の浮動小数点 extract_lane: lane は 0..lane_count-1、v は v128、
+/// out は scalar_ty（f32 / f64）。lane 範囲外は TypeMismatch
+/// （decode・Builder でも拒否する二重防御）。
+fn verify_float_extract_lane(
+  ctx : VerifyCtx,
+  what : String,
+  lane_count : Int32,
+  result_ty : SType,
+  lane : Int32,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  define_value(ctx, out, Some(result_ty), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// SIMD S5a の浮動小数点 replace_lane: lane は 0..lane_count-1、v は v128、
+/// scalar は scalar_ty（f32 / f64）、out は v128。
+fn verify_float_replace_lane(
+  ctx : VerifyCtx,
+  what : String,
+  lane_count : Int32,
+  scalar_ty : SType,
+  lane : Int32,
+  v : ValueId,
+  scalar : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if lane < 0 || lane >= lane_count {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} lane \{lane} out of range 0..\{lane_count - 1}",
+    )
+  }
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  use_value(
+    ctx,
+    scalar,
+    Some(scalar_ty),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " scalar",
+  )
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// SIMD S5a の f32x4 / f64x2 単項演算: v128 -> v128。what は wasm mnemonic
+/// （`f32x4.abs` / `f64x2.nearest` 等）。
+fn verify_v128_float_un(
+  ctx : VerifyCtx,
+  what : String,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// SIMD S5a の f32x4 / f64x2 二項演算: a, b（v128, v128）-> v128。
+/// what は wasm mnemonic（`f32x4.add` / `f64x2.pmax` 等）。
+fn verify_v128_float_bin(
+  ctx : VerifyCtx,
+  what : String,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -2063,6 +2203,69 @@ fn verify_op(
     V128ExtAddPairwise(kind, v, out) =>
       verify_v128_extadd_pairwise(ctx, kind, v, out, path, op_index)
     V128Dot(a, b, out) => verify_v128_dot(ctx, a, b, out, path, op_index)
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令。
+    F32x4Splat(scalar, out) =>
+      verify_float_splat(ctx, "f32x4.splat", F32, scalar, out, path, op_index)
+    F64x2Splat(scalar, out) =>
+      verify_float_splat(ctx, "f64x2.splat", F64, scalar, out, path, op_index)
+    F32x4ExtractLane(lane, v, out) =>
+      verify_float_extract_lane(
+        ctx,
+        "f32x4.extract_lane",
+        4,
+        F32,
+        lane,
+        v,
+        out,
+        path,
+        op_index,
+      )
+    F64x2ExtractLane(lane, v, out) =>
+      verify_float_extract_lane(
+        ctx,
+        "f64x2.extract_lane",
+        2,
+        F64,
+        lane,
+        v,
+        out,
+        path,
+        op_index,
+      )
+    F32x4ReplaceLane(lane, v, scalar, out) =>
+      verify_float_replace_lane(
+        ctx,
+        "f32x4.replace_lane",
+        4,
+        F32,
+        lane,
+        v,
+        scalar,
+        out,
+        path,
+        op_index,
+      )
+    F64x2ReplaceLane(lane, v, scalar, out) =>
+      verify_float_replace_lane(
+        ctx,
+        "f64x2.replace_lane",
+        2,
+        F64,
+        lane,
+        v,
+        scalar,
+        out,
+        path,
+        op_index,
+      )
+    F32x4Un(op, v, out) =>
+      verify_v128_float_un(ctx, op.mnemonic(), v, out, path, op_index)
+    F64x2Un(op, v, out) =>
+      verify_v128_float_un(ctx, op.mnemonic(), v, out, path, op_index)
+    F32x4Bin(op, a, b, out) =>
+      verify_v128_float_bin(ctx, op.mnemonic(), a, b, out, path, op_index)
+    F64x2Bin(op, a, b, out) =>
+      verify_v128_float_bin(ctx, op.mnemonic(), a, b, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>

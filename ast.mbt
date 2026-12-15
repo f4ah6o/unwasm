@@ -392,6 +392,48 @@ pub(all) enum V128ExtAddKind {
 }
 
 ///|
+/// SIMD S5a: 浮動小数点ベクタ命令の shape（`f32x4` / `f64x2`）。
+///
+/// lane 数は f32x4 = 4、f64x2 = 2。splat / extract_lane / replace_lane /
+/// 単項演算 / 二項演算のすべてで共有する。
+#derive(Eq, Debug)
+pub(all) enum V128FloatShape {
+  F32x4
+  F64x2
+}
+
+///|
+/// SIMD S5a: f32x4 / f64x2 単項演算の種別（7 演算）。
+/// abs / neg / sqrt と丸め（ceil / floor / trunc / nearest）。shape は
+/// `V128FloatUn(V128FloatShape, FloatUnOp)` が持つ。
+#derive(Eq, Debug)
+pub(all) enum FloatUnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+
+///|
+/// SIMD S5a: f32x4 / f64x2 二項演算の種別（8 演算）。
+/// add / sub / mul / div / min / max / pmin / pmax。shape は
+/// `V128FloatBin(V128FloatShape, FloatBinOp)` が持つ。
+#derive(Eq, Debug)
+pub(all) enum FloatBinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -794,6 +836,19 @@ pub(all) enum Instr {
   V128ExtMul(V128ExtMulKind)
   V128ExtAddPairwise(V128ExtAddKind)
   V128DotI16x8S
+
+  // SIMD (0xFD) S5a: f32x4 / f64x2 浮動小数点命令 36 命令（splat 2、lane 4、
+  // 単項 14、二項 16）。既存の整数 SIMD variant は不変。lane 即値の範囲は
+  // f32x4 0..3 / f64x2 0..1（decode で検査済み）。
+  // splat: scalar（f32/f64）-> v128。
+  V128SplatF(V128FloatShape)
+  // extract: v128 -> scalar（f32/f64）。replace: (v128, scalar) -> v128。
+  V128ExtractLaneF(V128FloatShape, Int32)
+  V128ReplaceLaneF(V128FloatShape, Int32)
+  // 単項（abs/neg/sqrt/ceil/floor/trunc/nearest）: v128 -> v128。
+  V128FloatUn(V128FloatShape, FloatUnOp)
+  // 二項（add/sub/mul/div/min/max/pmin/pmax）: v128, v128 -> v128。
+  V128FloatBin(V128FloatShape, FloatBinOp)
 }
 
 ///|

@@ -155,6 +155,44 @@ S4E_EXPECTED_MNEMONICS = {
     "i64x2.sub",
     "i64x2.mul",
 }
+S5A_EXPECTED_MNEMONICS = {
+    "f32x4.splat",
+    "f64x2.splat",
+    "f32x4.extract_lane",
+    "f32x4.replace_lane",
+    "f64x2.extract_lane",
+    "f64x2.replace_lane",
+    "f32x4.ceil",
+    "f32x4.floor",
+    "f32x4.trunc",
+    "f32x4.nearest",
+    "f64x2.ceil",
+    "f64x2.floor",
+    "f64x2.trunc",
+    "f64x2.nearest",
+    "f32x4.abs",
+    "f32x4.neg",
+    "f32x4.sqrt",
+    "f32x4.add",
+    "f32x4.sub",
+    "f32x4.mul",
+    "f32x4.div",
+    "f32x4.min",
+    "f32x4.max",
+    "f32x4.pmin",
+    "f32x4.pmax",
+    "f64x2.abs",
+    "f64x2.neg",
+    "f64x2.sqrt",
+    "f64x2.add",
+    "f64x2.sub",
+    "f64x2.mul",
+    "f64x2.div",
+    "f64x2.min",
+    "f64x2.max",
+    "f64x2.pmin",
+    "f64x2.pmax",
+}
 S4F_EXPECTED_MNEMONICS = {
     "i8x16.narrow_i16x8_s",
     "i8x16.narrow_i16x8_u",
@@ -191,6 +229,7 @@ S4F_EXPECTED_MNEMONICS = {
     "i64x2.extmul_high_i32x4_u",
 }
 S4_EXPECTED_MNEMONICS = S3_EXPECTED_MNEMONICS | S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS
+S5_EXPECTED = {m: {"decode": ("S5" if m in S5A_EXPECTED_MNEMONICS else ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))), "verify": ("S5" if m in S5A_EXPECTED_MNEMONICS else ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))), "ssa": ("S5" if m in S5A_EXPECTED_MNEMONICS else ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))), "scalar": "未実装", "native": ("S5" if m in S5A_EXPECTED_MNEMONICS else ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))))} for m in (S5A_EXPECTED_MNEMONICS | S4_EXPECTED_MNEMONICS)}
 S4_EXPECTED = {m: {"decode": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "verify": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "ssa": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "scalar": "未実装", "native": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))} for m in S4_EXPECTED_MNEMONICS}
 S3_EXPECTED = {m: {"decode": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "verify": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "ssa": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "scalar": "未実装", "native": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))} for m in S3_EXPECTED_MNEMONICS}
 S2_EXPECTED = {m: {"decode": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "verify": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "ssa": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "scalar": "未実装", "native": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")} for m in S2_EXPECTED_MNEMONICS}
@@ -267,8 +306,8 @@ def main() -> int:
             two_byte += 1
 
         for col in STATUS_COLUMNS:
-            s4 = S4_EXPECTED.get(r['mnemonic'])
-            expected = s4[col] if s4 else "未実装"
+            s5 = S5_EXPECTED.get(r['mnemonic'])
+            expected = s5[col] if s5 else "未実装"
             if r[col] != expected:
                 fail(f"{r['mnemonic']}: {col} must be {expected}, got {r[col]}")
         if r["mnemonic"] in S1_EXPECTED_MNEMONICS:
@@ -301,6 +340,9 @@ def main() -> int:
         elif r["mnemonic"] in S4F_EXPECTED_MNEMONICS:
             if "E56" not in r["test_id"]:
                 fail(f"{r['mnemonic']}: S4f test_id must reference E56, got {r['test_id']}")
+        elif r["mnemonic"] in S5A_EXPECTED_MNEMONICS:
+            if "E57" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S5a test_id must reference E57, got {r['test_id']}")
         elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:
@@ -412,8 +454,8 @@ def main() -> int:
     print(f"  unused subopcode holes  : {len(HOLES)}")
     print(f"  LEB128 1-byte / 2-byte  : {one_byte} / {two_byte}")
     print(f"  memory-effect commands  : {memory_ops}")
-    impl = sum(1 for r in rows if r["mnemonic"] in S4_EXPECTED_MNEMONICS)
-    print(f"  status columns          : {impl} implemented (S1-S4) / {len(rows) - impl} 未実装")
+    impl = sum(1 for r in rows if r["mnemonic"] in S5_EXPECTED)
+    print(f"  status columns          : {impl} implemented (S1-S5) / {len(rows) - impl} 未実装")
     print(f"  spec tests              : {len(manifest)} files, "
           f"{sum(int(m['assert_return']) for m in manifest)} assert_return / "
           f"{sum(int(m['assert_trap']) for m in manifest)} assert_trap")

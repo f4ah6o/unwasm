@@ -3922,3 +3922,855 @@ test "ssa simd S4f: verifier treats all 33 ops as pure movable across regions" {
   )
   expect_verify_ok(f, "simd-s4f-pure-movable")
 }
+
+// ---------------------------------------------------------------------------
+// S5a: f32x4 / f64x2 浮動小数点命令 36 命令。
+// ---------------------------------------------------------------------------
+
+///|
+/// S5a の f32x4 単項演算 7 kind（abs/neg/sqrt/ceil/floor/trunc/nearest）。
+fn simd_s5a_f32_un_ops() -> Array[F32UnOp] {
+  [Abs, Neg, Sqrt, Ceil, Floor, Trunc, Nearest]
+}
+
+///|
+/// S5a の f64x2 単項演算 7 kind（f32x4 と同じ順）。
+fn simd_s5a_f64_un_ops() -> Array[F64UnOp] {
+  [Abs, Neg, Sqrt, Ceil, Floor, Trunc, Nearest]
+}
+
+///|
+/// S5a の f32x4 二項演算 8 kind（add/sub/mul/div/min/max/pmin/pmax）。
+fn simd_s5a_f32_bin_ops() -> Array[F32BinOp] {
+  [Add, Sub, Mul, Div, Min, Max, Pmin, Pmax]
+}
+
+///|
+/// S5a の f64x2 二項演算 8 kind（f32x4 と同じ順）。
+fn simd_s5a_f64_bin_ops() -> Array[F64BinOp] {
+  [Add, Sub, Mul, Div, Min, Max, Pmin, Pmax]
+}
+
+///|
+/// S5a の単項 mnemonic（f32x4 7 → f64x2 7 の順）。
+fn simd_s5a_un_names() -> Array[String] {
+  [
+    "f32x4.abs", "f32x4.neg", "f32x4.sqrt", "f32x4.ceil", "f32x4.floor", "f32x4.trunc",
+    "f32x4.nearest", "f64x2.abs", "f64x2.neg", "f64x2.sqrt", "f64x2.ceil", "f64x2.floor",
+    "f64x2.trunc", "f64x2.nearest",
+  ]
+}
+
+///|
+/// S5a の二項 mnemonic（f32x4 8 → f64x2 8 の順）。
+fn simd_s5a_bin_names() -> Array[String] {
+  [
+    "f32x4.add", "f32x4.sub", "f32x4.mul", "f32x4.div", "f32x4.min", "f32x4.max",
+    "f32x4.pmin", "f32x4.pmax", "f64x2.add", "f64x2.sub", "f64x2.mul", "f64x2.div",
+    "f64x2.min", "f64x2.max", "f64x2.pmin", "f64x2.pmax",
+  ]
+}
+
+///|
+test "ssa simd S5a: F32/F64 un/bin enums have 30 distinct wasm mnemonics" {
+  let actual : Array[String] = []
+  for op in simd_s5a_f32_un_ops() {
+    actual.push(op.mnemonic())
+  }
+  for op in simd_s5a_f64_un_ops() {
+    actual.push(op.mnemonic())
+  }
+  for op in simd_s5a_f32_bin_ops() {
+    actual.push(op.mnemonic())
+  }
+  for op in simd_s5a_f64_bin_ops() {
+    actual.push(op.mnemonic())
+  }
+  let names : Array[String] = []
+  for name in simd_s5a_un_names() {
+    names.push(name)
+  }
+  for name in simd_s5a_bin_names() {
+    names.push(name)
+  }
+  assert_eq(actual.length(), 30)
+  assert_eq(names.length(), 30)
+  assert_eq(actual, names)
+  // 30 個が互いに異なる。
+  for i = 0; i < 30; i = i + 1 {
+    for j = i + 1; j < 30; j = j + 1 {
+      assert_true(names[i] != names[j])
+    }
+  }
+  // shape と演算の対応を個別に確認する。
+  assert_eq(simd_s5a_f32_un_ops()[0].mnemonic(), "f32x4.abs")
+  assert_eq(simd_s5a_f32_un_ops()[6].mnemonic(), "f32x4.nearest")
+  assert_eq(simd_s5a_f64_un_ops()[2].mnemonic(), "f64x2.sqrt")
+  assert_eq(simd_s5a_f64_un_ops()[3].mnemonic(), "f64x2.ceil")
+  assert_eq(simd_s5a_f32_bin_ops()[6].mnemonic(), "f32x4.pmin")
+  assert_eq(simd_s5a_f32_bin_ops()[7].mnemonic(), "f32x4.pmax")
+  assert_eq(simd_s5a_f64_bin_ops()[3].mnemonic(), "f64x2.div")
+  assert_eq(simd_s5a_f64_bin_ops()[7].mnemonic(), "f64x2.pmax")
+}
+
+///|
+test "ssa simd S5a: builder splat/extract_lane/replace_lane dump golden" {
+  // splat: f32x4.splat / f64x2.splat。
+  let splat = Builder::new([F32, F64], [V128, V128], [])
+  splat.local_get(0)
+  splat.v128_f32x4_splat()
+  splat.local_get(1)
+  splat.v128_f64x2_splat()
+  splat.fallthrough()
+  let sf = splat.finish()
+  expect_verify_ok(sf, "simd-s5a-splat-golden")
+  let splat_expected = "func params=[f32, f64] results=[v128, v128] locals=[]\n" +
+    "  v0: param : f32\n" +
+    "  v1: param : f64\n" +
+    "  v2 = f32x4.splat v0 : v128\n" +
+    "  v3 = f64x2.splat v1 : v128\n" +
+    "  yield v2, v3\n"
+  assert_eq(dump(sf), splat_expected)
+
+  // extract_lane: 出力型が f32 / f64 になる。
+  let extract = Builder::new([V128], [F32, F64], [])
+  extract.local_get(0)
+  extract.v128_f32x4_extract_lane(2)
+  extract.local_get(0)
+  extract.v128_f64x2_extract_lane(1)
+  extract.fallthrough()
+  let ef = extract.finish()
+  expect_verify_ok(ef, "simd-s5a-extract-golden")
+  let extract_expected = "func params=[v128] results=[f32, f64] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1 = f32x4.extract_lane 2 v0 : f32\n" +
+    "  v2 = f64x2.extract_lane 1 v0 : f64\n" +
+    "  yield v1, v2\n"
+  assert_eq(dump(ef), extract_expected)
+
+  // replace_lane: (value, replacement, lane) の順で描画する。
+  let replace = Builder::new([V128, F32, F64], [V128, V128], [])
+  replace.local_get(0)
+  replace.local_get(1)
+  replace.v128_f32x4_replace_lane(1)
+  replace.local_get(0)
+  replace.local_get(2)
+  replace.v128_f64x2_replace_lane(0)
+  replace.fallthrough()
+  let rf = replace.finish()
+  expect_verify_ok(rf, "simd-s5a-replace-golden")
+  let replace_expected = "func params=[v128, f32, f64] results=[v128, v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : f32\n" +
+    "  v2: param : f64\n" +
+    "  v3 = f32x4.replace_lane 1 v0, v1 : v128\n" +
+    "  v4 = f64x2.replace_lane 0 v0, v2 : v128\n" +
+    "  yield v3, v4\n"
+  assert_eq(dump(rf), replace_expected)
+}
+
+///|
+test "ssa simd S5a: builder un/bin dump golden" {
+  // 単項 14（f32x4 7 → f64x2 7）。
+  let un = Builder::new([V128], [V128], [])
+  for op in simd_s5a_f32_un_ops() {
+    un.local_get(0)
+    un.v128_f32x4_un(op)
+  }
+  for op in simd_s5a_f64_un_ops() {
+    un.local_get(0)
+    un.v128_f64x2_un(op)
+  }
+  un.fallthrough()
+  let uf = un.finish()
+  expect_verify_ok(uf, "simd-s5a-un-golden")
+  let names = simd_s5a_un_names()
+  let sb = StringBuilder()
+  sb.write_string("func params=[v128] results=[v128] locals=[]\n")
+  sb.write_string("  v0: param : v128\n")
+  for i, name in names {
+    sb.write_string("  v\{i + 1} = \{name} v0 : v128\n")
+  }
+  sb.write_string("  yield v14\n")
+  assert_eq(dump(uf), sb.to_string())
+
+  // 二項 16（f32x4 8 → f64x2 8）。
+  let bin = Builder::new([V128, V128], [V128], [])
+  for op in simd_s5a_f32_bin_ops() {
+    bin.local_get(0)
+    bin.local_get(1)
+    bin.v128_f32x4_bin(op)
+  }
+  for op in simd_s5a_f64_bin_ops() {
+    bin.local_get(0)
+    bin.local_get(1)
+    bin.v128_f64x2_bin(op)
+  }
+  bin.fallthrough()
+  let bf = bin.finish()
+  expect_verify_ok(bf, "simd-s5a-bin-golden")
+  let bnames = simd_s5a_bin_names()
+  let bsb = StringBuilder()
+  bsb.write_string("func params=[v128, v128] results=[v128] locals=[]\n")
+  bsb.write_string("  v0: param : v128\n")
+  bsb.write_string("  v1: param : v128\n")
+  for i, name in bnames {
+    bsb.write_string("  v\{i + 2} = \{name} v0, v1 : v128\n")
+  }
+  bsb.write_string("  yield v17\n")
+  assert_eq(dump(bf), bsb.to_string())
+}
+
+///|
+test "ssa simd S5a: dump rows match the contract examples" {
+  let b = Builder::new([V128, V128, F32, F64], [V128], [])
+  // v0/v1 = v128, v2 = f32, v3 = f64。
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_f32x4_bin(Add)
+  b.local_get(0)
+  b.v128_f32x4_extract_lane(2)
+  b.local_get(2)
+  b.v128_f32x4_splat()
+  b.local_get(0)
+  b.local_get(2)
+  b.v128_f32x4_replace_lane(1)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s5a-contract-rows")
+  let d = dump(f)
+  assert_true(d.contains("v4 = f32x4.add v0, v1 : v128\n"))
+  assert_true(d.contains("v5 = f32x4.extract_lane 2 v0 : f32\n"))
+  assert_true(d.contains("v6 = f32x4.splat v2 : v128\n"))
+  assert_true(d.contains("v7 = f32x4.replace_lane 1 v0, v2 : v128\n"))
+}
+
+///|
+test "ssa simd S5a: verifier accepts hand-built valid IR for all 10 op kinds" {
+  // params: v0 v128, v1 v128, v2 f32, v3 f64。
+  // values: v4 v128, v5 v128, v6 f32, v7 f64, v8 v128, v9 v128,
+  //         v10 v128, v11 v128, v12 v128, v13 v128。
+  let f = t_func(
+    [V128, V128, F32, F64],
+    [V128],
+    [
+      V128,
+      V128,
+      F32,
+      F64,
+      V128,
+      V128,
+      F32,
+      F64,
+      V128,
+      V128,
+      V128,
+      V128,
+      V128,
+      V128,
+    ],
+    t_body(
+      [V128],
+      [
+        t_op(0, F32x4Splat(t_v(2), t_v(4))),
+        t_op(1, F64x2Splat(t_v(3), t_v(5))),
+        t_op(2, F32x4ExtractLane(3, t_v(0), t_v(6))),
+        t_op(3, F64x2ExtractLane(1, t_v(0), t_v(7))),
+        t_op(4, F32x4ReplaceLane(3, t_v(0), t_v(2), t_v(8))),
+        t_op(5, F64x2ReplaceLane(1, t_v(0), t_v(3), t_v(9))),
+        t_op(6, F32x4Un(Abs, t_v(0), t_v(10))),
+        t_op(7, F64x2Un(Nearest, t_v(0), t_v(11))),
+        t_op(8, F32x4Bin(Pmin, t_v(0), t_v(1), t_v(12))),
+        t_op(9, F64x2Bin(Pmax, t_v(0), t_v(1), t_v(13))),
+      ],
+      Yield([t_v(13)]),
+    ),
+  )
+  expect_verify_ok(f, "simd-s5a-hand-built")
+}
+
+///|
+test "ssa simd S5a: builder rejects out-of-range lanes" {
+  // f32x4.extract_lane: 0..3。
+  let e32 = Builder::new([V128], [F32], [])
+  e32.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f32-lane4", fn() raise BuildError {
+    e32.v128_f32x4_extract_lane(4)
+  })
+  let e32n = Builder::new([V128], [F32], [])
+  e32n.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f32-lane-neg", fn() raise BuildError {
+    e32n.v128_f32x4_extract_lane(-1)
+  })
+  let mut msg = ""
+  let e32m = Builder::new([V128], [F32], [])
+  e32m.local_get(0)
+  try {
+    e32m.v128_f32x4_extract_lane(4)
+    abort("expected BuildError")
+  } catch {
+    BuildError(kind, m) => {
+      assert_eq(kind, TypeMismatch)
+      msg = m
+    }
+  }
+  assert_true(msg.contains("f32x4.extract_lane lane 4 out of range 0..3"))
+
+  // f64x2.extract_lane: 0..1。
+  let e64 = Builder::new([V128], [F64], [])
+  e64.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f64-lane2", fn() raise BuildError {
+    e64.v128_f64x2_extract_lane(2)
+  })
+  let e64n = Builder::new([V128], [F64], [])
+  e64n.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f64-lane-neg", fn() raise BuildError {
+    e64n.v128_f64x2_extract_lane(-1)
+  })
+
+  // f32x4.replace_lane: 0..3。
+  let r32 = Builder::new([V128, F32], [V128], [])
+  r32.local_get(0)
+  r32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f32-lane4", fn() raise BuildError {
+    r32.v128_f32x4_replace_lane(4)
+  })
+  let r32n = Builder::new([V128, F32], [V128], [])
+  r32n.local_get(0)
+  r32n.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f32-lane-neg", fn() raise BuildError {
+    r32n.v128_f32x4_replace_lane(-1)
+  })
+
+  // f64x2.replace_lane: 0..1。
+  let r64 = Builder::new([V128, F64], [V128], [])
+  r64.local_get(0)
+  r64.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f64-lane2", fn() raise BuildError {
+    r64.v128_f64x2_replace_lane(2)
+  })
+  let r64n = Builder::new([V128, F64], [V128], [])
+  r64n.local_get(0)
+  r64n.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f64-lane-neg", fn() raise BuildError {
+    r64n.v128_f64x2_replace_lane(-1)
+  })
+}
+
+///|
+test "ssa simd S5a: builder rejects operand type mismatches and underflow" {
+  // splat: f32x4 は f32、f64x2 は f64 を要求する。
+  let s32_bad = Builder::new([F64], [V128], [])
+  s32_bad.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-splat-f32-from-f64", fn() raise BuildError {
+    s32_bad.v128_f32x4_splat()
+  })
+  let s64_bad = Builder::new([F32], [V128], [])
+  s64_bad.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-splat-f64-from-f32", fn() raise BuildError {
+    s64_bad.v128_f64x2_splat()
+  })
+  let s32_bad2 = Builder::new([V128], [V128], [])
+  s32_bad2.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-splat-f32-from-v128", fn() raise BuildError {
+    s32_bad2.v128_f32x4_splat()
+  })
+  let s64_bad2 = Builder::new([V128], [V128], [])
+  s64_bad2.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-splat-f64-from-v128", fn() raise BuildError {
+    s64_bad2.v128_f64x2_splat()
+  })
+
+  // extract_lane: v が f32 / f64 / i32 では型不一致。
+  let ex32 = Builder::new([F32], [F32], [])
+  ex32.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f32-from-f32", fn() raise BuildError {
+    ex32.v128_f32x4_extract_lane(0)
+  })
+  let ex64 = Builder::new([F64], [F64], [])
+  ex64.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s5a-extract-f64-from-f64", fn() raise BuildError {
+    ex64.v128_f64x2_extract_lane(0)
+  })
+
+  // replace_lane: vec / scalar の型不一致。
+  let rp_vec = Builder::new([F32, F32], [V128], [])
+  rp_vec.local_get(0)
+  rp_vec.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f32-vec", fn() raise BuildError {
+    rp_vec.v128_f32x4_replace_lane(0)
+  })
+  let rp_scalar = Builder::new([V128, F64], [V128], [])
+  rp_scalar.local_get(0)
+  rp_scalar.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f32-scalar-f64", fn() raise BuildError {
+    rp_scalar.v128_f32x4_replace_lane(0)
+  })
+  let rp64_scalar = Builder::new([V128, F32], [V128], [])
+  rp64_scalar.local_get(0)
+  rp64_scalar.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s5a-replace-f64-scalar-f32", fn() raise BuildError {
+    rp64_scalar.v128_f64x2_replace_lane(0)
+  })
+
+  // 単項: v が i32 では型不一致（14 演算すべて）。
+  for op in simd_s5a_f32_un_ops() {
+    let bad = Builder::new([I32], [V128], [])
+    bad.local_get(0)
+    expect_build_error(TypeMismatch, "simd-s5a-un-f32-from-i32", fn() raise BuildError {
+      bad.v128_f32x4_un(op)
+    })
+  }
+  for op in simd_s5a_f64_un_ops() {
+    let bad = Builder::new([F32], [V128], [])
+    bad.local_get(0)
+    expect_build_error(TypeMismatch, "simd-s5a-un-f64-from-f32", fn() raise BuildError {
+      bad.v128_f64x2_un(op)
+    })
+  }
+
+  // 二項: a / b が i32 では型不一致（16 演算すべて、両側）。
+  for op in simd_s5a_f32_bin_ops() {
+    let bad_a = Builder::new([I32, V128], [V128], [])
+    bad_a.local_get(0)
+    bad_a.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5a-bin-f32-bad-a", fn() raise BuildError {
+      bad_a.v128_f32x4_bin(op)
+    })
+    let bad_b = Builder::new([V128, I32], [V128], [])
+    bad_b.local_get(0)
+    bad_b.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5a-bin-f32-bad-b", fn() raise BuildError {
+      bad_b.v128_f32x4_bin(op)
+    })
+  }
+  for op in simd_s5a_f64_bin_ops() {
+    let bad_a = Builder::new([I32, V128], [V128], [])
+    bad_a.local_get(0)
+    bad_a.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5a-bin-f64-bad-a", fn() raise BuildError {
+      bad_a.v128_f64x2_bin(op)
+    })
+    let bad_b = Builder::new([V128, I32], [V128], [])
+    bad_b.local_get(0)
+    bad_b.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5a-bin-f64-bad-b", fn() raise BuildError {
+      bad_b.v128_f64x2_bin(op)
+    })
+  }
+
+  // オペランド不足は StackUnderflow。
+  let empty_splat = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s5a-splat-empty", fn() raise BuildError {
+    empty_splat.v128_f32x4_splat()
+  })
+  let empty_extract = Builder::new([], [F32], [])
+  expect_build_error(StackUnderflow, "simd-s5a-extract-empty", fn() raise BuildError {
+    empty_extract.v128_f64x2_extract_lane(0)
+  })
+  let one_replace = Builder::new([F32], [V128], [])
+  one_replace.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s5a-replace-one", fn() raise BuildError {
+    one_replace.v128_f32x4_replace_lane(0)
+  })
+  let empty_un = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s5a-un-empty", fn() raise BuildError {
+    empty_un.v128_f64x2_un(Abs)
+  })
+  let one_bin = Builder::new([V128], [V128], [])
+  one_bin.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s5a-bin-one", fn() raise BuildError {
+    one_bin.v128_f32x4_bin(Add)
+  })
+}
+
+///|
+test "ssa simd S5a: verifier rejects type and lane violations with mnemonic messages" {
+  // splat: scalar が v128 / f32（f64x2 は f64 期待）。
+  let splat_bad = verify(
+    t_func(
+      [V128],
+      [V128],
+      [V128, V128],
+      t_body([V128], [t_op(0, F32x4Splat(t_v(0), t_v(1)))], Yield([t_v(1)])),
+    ),
+  )
+  assert_true(splat_bad.length() > 0)
+  assert_eq(splat_bad[0].code, TypeMismatch)
+  assert_true(
+    splat_bad[0].message.contains(
+      "f32x4.splat scalar: value 0 has type v128, expected f32",
+    ),
+  )
+  let splat64_bad = verify(
+    t_func(
+      [F32],
+      [V128],
+      [F32, V128],
+      t_body([V128], [t_op(0, F64x2Splat(t_v(0), t_v(1)))], Yield([t_v(1)])),
+    ),
+  )
+  assert_true(splat64_bad.length() > 0)
+  assert_eq(splat64_bad[0].code, TypeMismatch)
+  assert_true(
+    splat64_bad[0].message.contains(
+      "f64x2.splat scalar: value 0 has type f32, expected f64",
+    ),
+  )
+
+  // extract_lane: lane 範囲外（f32x4 4 / f64x2 2）と負値。
+  let extract_lane_bad = verify(
+    t_func(
+      [V128],
+      [F32],
+      [V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, F32x4ExtractLane(4, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extract_lane_bad.length() > 0)
+  assert_eq(extract_lane_bad[0].code, TypeMismatch)
+  assert_true(
+    extract_lane_bad[0].message.contains(
+      "f32x4.extract_lane lane 4 out of range 0..3",
+    ),
+  )
+  let extract64_lane_bad = verify(
+    t_func(
+      [V128],
+      [F64],
+      [V128, F64],
+      t_body(
+        [F64],
+        [t_op(0, F64x2ExtractLane(2, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extract64_lane_bad.length() > 0)
+  assert_eq(extract64_lane_bad[0].code, TypeMismatch)
+  assert_true(
+    extract64_lane_bad[0].message.contains(
+      "f64x2.extract_lane lane 2 out of range 0..1",
+    ),
+  )
+  let extract_neg_bad = verify(
+    t_func(
+      [V128],
+      [F32],
+      [V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, F32x4ExtractLane(-1, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extract_neg_bad.length() > 0)
+  assert_eq(extract_neg_bad[0].code, TypeMismatch)
+  assert_true(
+    extract_neg_bad[0].message.contains(
+      "f32x4.extract_lane lane -1 out of range 0..3",
+    ),
+  )
+
+  // replace_lane: lane 範囲外（f32x4 4 / f64x2 2）。
+  let replace_lane_bad = verify(
+    t_func(
+      [V128, F32],
+      [V128],
+      [V128, F32, V128],
+      t_body(
+        [V128],
+        [t_op(0, F32x4ReplaceLane(4, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(replace_lane_bad.length() > 0)
+  assert_eq(replace_lane_bad[0].code, TypeMismatch)
+  assert_true(
+    replace_lane_bad[0].message.contains(
+      "f32x4.replace_lane lane 4 out of range 0..3",
+    ),
+  )
+  let replace64_lane_bad = verify(
+    t_func(
+      [V128, F64],
+      [V128],
+      [V128, F64, V128],
+      t_body(
+        [V128],
+        [t_op(0, F64x2ReplaceLane(2, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(replace64_lane_bad.length() > 0)
+  assert_eq(replace64_lane_bad[0].code, TypeMismatch)
+  assert_true(
+    replace64_lane_bad[0].message.contains(
+      "f64x2.replace_lane lane 2 out of range 0..1",
+    ),
+  )
+
+  // extract_lane: 入力型・出力型の不正。
+  let extract_in_bad = verify(
+    t_func(
+      [F32],
+      [F32],
+      [F32, F32],
+      t_body(
+        [F32],
+        [t_op(0, F32x4ExtractLane(0, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extract_in_bad.length() > 0)
+  assert_eq(extract_in_bad[0].code, TypeMismatch)
+  assert_true(
+    extract_in_bad[0].message.contains(
+      "f32x4.extract_lane v: value 0 has type f32, expected v128",
+    ),
+  )
+  let extract_out_bad = verify(
+    t_func(
+      [V128],
+      [V128],
+      [V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, F32x4ExtractLane(0, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extract_out_bad.length() > 0)
+  assert_eq(extract_out_bad[0].code, TypeMismatch)
+  assert_true(
+    extract_out_bad[0].message.contains(
+      "f32x4.extract_lane: output value 1 has type v128, expected f32",
+    ),
+  )
+
+  // replace_lane: scalar 型・vec 型の不正。
+  let replace_scalar_bad = verify(
+    t_func(
+      [V128, F64],
+      [V128],
+      [V128, F64, V128],
+      t_body(
+        [V128],
+        [t_op(0, F32x4ReplaceLane(0, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(replace_scalar_bad.length() > 0)
+  assert_eq(replace_scalar_bad[0].code, TypeMismatch)
+  assert_true(
+    replace_scalar_bad[0].message.contains(
+      "f32x4.replace_lane scalar: value 1 has type f64, expected f32",
+    ),
+  )
+  let replace_vec_bad = verify(
+    t_func(
+      [F32, F32],
+      [V128],
+      [F32, F32, V128],
+      t_body(
+        [V128],
+        [t_op(0, F64x2ReplaceLane(0, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(replace_vec_bad.length() > 0)
+  assert_eq(replace_vec_bad[0].code, TypeMismatch)
+  assert_true(
+    replace_vec_bad[0].message.contains(
+      "f64x2.replace_lane v: value 0 has type f32, expected v128",
+    ),
+  )
+
+  // 単項: v 型・out 型の不正。
+  let un_bad = verify(
+    t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body([V128], [t_op(0, F32x4Un(Abs, t_v(0), t_v(1)))], Yield([t_v(1)])),
+    ),
+  )
+  assert_true(un_bad.length() > 0)
+  assert_eq(un_bad[0].code, TypeMismatch)
+  assert_true(
+    un_bad[0].message.contains(
+      "f32x4.abs v: value 0 has type i32, expected v128",
+    ),
+  )
+  let un64_out_bad = verify(
+    t_func(
+      [V128],
+      [F32],
+      [V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, F64x2Un(Nearest, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(un64_out_bad.length() > 0)
+  assert_eq(un64_out_bad[0].code, TypeMismatch)
+  assert_true(
+    un64_out_bad[0].message.contains(
+      "f64x2.nearest: output value 1 has type f32, expected v128",
+    ),
+  )
+
+  // 二項: a / b / out 型の不正。
+  let bin_a_bad = verify(
+    t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, F32x4Bin(Add, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bin_a_bad.length() > 0)
+  assert_eq(bin_a_bad[0].code, TypeMismatch)
+  assert_true(
+    bin_a_bad[0].message.contains(
+      "f32x4.add a: value 0 has type i32, expected v128",
+    ),
+  )
+  let bin_b_bad = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, F64x2Bin(Pmax, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bin_b_bad.length() > 0)
+  assert_eq(bin_b_bad[0].code, TypeMismatch)
+  assert_true(
+    bin_b_bad[0].message.contains(
+      "f64x2.pmax b: value 1 has type i32, expected v128",
+    ),
+  )
+  let bin_out_bad = verify(
+    t_func(
+      [V128, V128],
+      [F32],
+      [V128, V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, F32x4Bin(Div, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bin_out_bad.length() > 0)
+  assert_eq(bin_out_bad[0].code, TypeMismatch)
+  assert_true(
+    bin_out_bad[0].message.contains(
+      "f32x4.div: output value 2 has type f32, expected v128",
+    ),
+  )
+}
+
+///|
+/// S5a の float SIMD 10 op は pure（may_trap=false、副作用なし、nan=true）で
+/// movable（orders_ops=false）。
+fn simd_s5a_expect_float_pure(e : Effect) -> Unit raise {
+  assert_true(!e.may_trap)
+  assert_true(!e.reads_memory)
+  assert_true(!e.writes_memory)
+  assert_true(!e.writes_local)
+  assert_true(!e.reads_global)
+  assert_true(!e.writes_global)
+  assert_true(!e.reads_table)
+  assert_true(!e.writes_table)
+  assert_true(!e.calls)
+  assert_true(!e.host_reentry)
+  assert_true(!e.sync)
+  assert_true(!e.control)
+  assert_true(e.nan)
+  assert_true(!e.orders_ops())
+}
+
+///|
+test "ssa simd S5a: op_effect is pure (nan=true) and movable for all 10 op kinds" {
+  let ops : Array[OpKind] = [
+    F32x4Splat(t_v(0), t_v(1)),
+    F64x2Splat(t_v(0), t_v(1)),
+    F32x4ExtractLane(0, t_v(0), t_v(1)),
+    F64x2ExtractLane(1, t_v(0), t_v(1)),
+    F32x4ReplaceLane(0, t_v(0), t_v(1), t_v(2)),
+    F64x2ReplaceLane(1, t_v(0), t_v(1), t_v(2)),
+    F32x4Un(Abs, t_v(0), t_v(1)),
+    F64x2Un(Nearest, t_v(0), t_v(1)),
+    F32x4Bin(Pmin, t_v(0), t_v(1), t_v(2)),
+    F64x2Bin(Pmax, t_v(0), t_v(1), t_v(2)),
+  ]
+  assert_eq(ops.length(), 10)
+  for kind in ops {
+    simd_s5a_expect_float_pure(op_effect(kind))
+  }
+}
+
+///|
+/// 純粋 op は movable。子領域内の S5a 10 op（pos=1..10）は親の制御 op
+/// （Block, pos=11）の後でも効果順序違反にならない。
+test "ssa simd S5a: verifier treats all 10 ops as pure movable across regions" {
+  let child_ops : Array[Op] = [
+    t_op(1, F32x4Splat(t_v(0), t_v(4))),
+    t_op(2, F64x2Splat(t_v(1), t_v(5))),
+    t_op(3, F32x4ExtractLane(2, t_v(2), t_v(6))),
+    t_op(4, F64x2ExtractLane(1, t_v(3), t_v(7))),
+    t_op(5, F32x4ReplaceLane(1, t_v(2), t_v(0), t_v(8))),
+    t_op(6, F64x2ReplaceLane(0, t_v(3), t_v(1), t_v(9))),
+    t_op(7, F32x4Un(Abs, t_v(4), t_v(10))),
+    t_op(8, F64x2Un(Sqrt, t_v(5), t_v(11))),
+    t_op(9, F32x4Bin(Add, t_v(4), t_v(8), t_v(12))),
+    t_op(10, F64x2Bin(Div, t_v(5), t_v(9), t_v(13))),
+  ]
+  let child = t_region(Some(t_l(0)), [], [], [], 0, 0, child_ops, Yield([]))
+  let values : Array[SType] = [
+    F32,
+    F64,
+    V128,
+    V128,
+    V128,
+    V128,
+    F32,
+    F64,
+    V128,
+    V128,
+    V128,
+    V128,
+    V128,
+    V128,
+  ]
+  let f = t_func(
+    [F32, F64, V128, V128],
+    [],
+    values,
+    t_body([], [t_op(11, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s5a-pure-movable")
+}

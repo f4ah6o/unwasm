@@ -193,6 +193,16 @@ pub fn Builder::v128_dot(Self) -> Unit raise BuildError
 pub fn Builder::v128_extadd_pairwise(Self, V128ExtAddKind) -> Unit raise BuildError
 pub fn Builder::v128_extend(Self, V128ExtendKind) -> Unit raise BuildError
 pub fn Builder::v128_extmul(Self, V128ExtMulKind) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_bin(Self, F32BinOp) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_extract_lane(Self, Int32) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_replace_lane(Self, Int32) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_splat(Self) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_un(Self, F32UnOp) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_bin(Self, F64BinOp) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_extract_lane(Self, Int32) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_replace_lane(Self, Int32) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_splat(Self) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_un(Self, F64UnOp) -> Unit raise BuildError
 pub fn Builder::v128_narrow(Self, V128NarrowKind) -> Unit raise BuildError
 pub fn Builder::v128_shift(Self, ShiftKind) -> Unit raise BuildError
 pub fn Builder::v128_shift_w(Self, ShiftShape, ShiftKind) -> Unit raise BuildError
@@ -285,6 +295,56 @@ pub(all) struct Effect {
   control : Bool
   nan : Bool
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum F32BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+pub fn F32BinOp::mnemonic(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum F32UnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+pub fn F32UnOp::mnemonic(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum F64BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+pub fn F64BinOp::mnemonic(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum F64UnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+pub fn F64UnOp::mnemonic(Self) -> String
 
 pub(all) struct Func {
   params : Array[SType]
@@ -386,6 +446,16 @@ pub(all) enum OpKind {
   V128ExtMul(V128ExtMulKind, ValueId, ValueId, ValueId)
   V128ExtAddPairwise(V128ExtAddKind, ValueId, ValueId)
   V128Dot(ValueId, ValueId, ValueId)
+  F32x4Splat(ValueId, ValueId)
+  F64x2Splat(ValueId, ValueId)
+  F32x4ExtractLane(Int32, ValueId, ValueId)
+  F64x2ExtractLane(Int32, ValueId, ValueId)
+  F32x4ReplaceLane(Int32, ValueId, ValueId, ValueId)
+  F64x2ReplaceLane(Int32, ValueId, ValueId, ValueId)
+  F32x4Un(F32UnOp, ValueId, ValueId)
+  F64x2Un(F64UnOp, ValueId, ValueId)
+  F32x4Bin(F32BinOp, ValueId, ValueId, ValueId)
+  F64x2Bin(F64BinOp, ValueId, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)

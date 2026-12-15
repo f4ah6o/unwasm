@@ -673,6 +673,127 @@ pub fn V128ExtAddKind::name(self : V128ExtAddKind) -> String {
 }
 
 ///|
+/// SIMD S5a: f32x4 単項演算の種別（7 演算）。
+/// abs / neg / sqrt と丸め（ceil / floor / trunc / nearest）。
+/// 入出力はとも v128（4 lane の f32）。
+#derive(Eq, Debug)
+pub(all) enum F32UnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+
+///|
+/// f32x4 単項演算の wasm mnemonic（dump・検証エラー文言・lower の表記）。
+pub fn F32UnOp::mnemonic(self : F32UnOp) -> String {
+  match self {
+    Abs => "f32x4.abs"
+    Neg => "f32x4.neg"
+    Sqrt => "f32x4.sqrt"
+    Ceil => "f32x4.ceil"
+    Floor => "f32x4.floor"
+    Trunc => "f32x4.trunc"
+    Nearest => "f32x4.nearest"
+  }
+}
+
+///|
+/// SIMD S5a: f64x2 単項演算の種別（7 演算）。
+/// abs / neg / sqrt と丸め（ceil / floor / trunc / nearest）。
+/// 入出力はとも v128（2 lane の f64）。
+#derive(Eq, Debug)
+pub(all) enum F64UnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+
+///|
+/// f64x2 単項演算の wasm mnemonic（dump・検証エラー文言・lower の表記）。
+pub fn F64UnOp::mnemonic(self : F64UnOp) -> String {
+  match self {
+    Abs => "f64x2.abs"
+    Neg => "f64x2.neg"
+    Sqrt => "f64x2.sqrt"
+    Ceil => "f64x2.ceil"
+    Floor => "f64x2.floor"
+    Trunc => "f64x2.trunc"
+    Nearest => "f64x2.nearest"
+  }
+}
+
+///|
+/// SIMD S5a: f32x4 二項演算の種別（8 演算）。
+/// add / sub / mul / div / min / max / pmin / pmax。
+/// 入出力はとも v128（4 lane の f32）。NaN / ±0 / 丸めのため定数畳み込み・
+/// 代数簡約の対象にはしない（純粋・movable だが R01-R05 はこの op を見ない）。
+#derive(Eq, Debug)
+pub(all) enum F32BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+
+///|
+/// f32x4 二項演算の wasm mnemonic（dump・検証エラー文言・lower の表記）。
+pub fn F32BinOp::mnemonic(self : F32BinOp) -> String {
+  match self {
+    Add => "f32x4.add"
+    Sub => "f32x4.sub"
+    Mul => "f32x4.mul"
+    Div => "f32x4.div"
+    Min => "f32x4.min"
+    Max => "f32x4.max"
+    Pmin => "f32x4.pmin"
+    Pmax => "f32x4.pmax"
+  }
+}
+
+///|
+/// SIMD S5a: f64x2 二項演算の種別（8 演算）。
+/// add / sub / mul / div / min / max / pmin / pmax。
+/// 入出力はとも v128（2 lane の f64）。
+#derive(Eq, Debug)
+pub(all) enum F64BinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+
+///|
+/// f64x2 二項演算の wasm mnemonic（dump・検証エラー文言・lower の表記）。
+pub fn F64BinOp::mnemonic(self : F64BinOp) -> String {
+  match self {
+    Add => "f64x2.add"
+    Sub => "f64x2.sub"
+    Mul => "f64x2.mul"
+    Div => "f64x2.div"
+    Min => "f64x2.min"
+    Max => "f64x2.max"
+    Pmin => "f64x2.pmin"
+    Pmax => "f64x2.pmax"
+  }
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -1278,6 +1399,25 @@ pub(all) enum OpKind {
   V128ExtMul(V128ExtMulKind, ValueId, ValueId, ValueId) // a, b -> out
   V128ExtAddPairwise(V128ExtAddKind, ValueId, ValueId) // v -> out
   V128Dot(ValueId, ValueId, ValueId) // a, b -> out
+  // SIMD S5a: f32x4 / f64x2 浮動小数点命令 36 命令（既存の整数 SIMD op は不変）。
+  // すべて pure（may_trap=false、副作用なし、movable）。NaN / 丸めのため
+  // 定数畳み込み・代数簡約はしない（R01-R05 はこの op を書き換えない）。
+  // - splat: scalar（F32 / F64）-> 出力 1（V128）。
+  F32x4Splat(ValueId, ValueId) // scalar -> out
+  F64x2Splat(ValueId, ValueId) // scalar -> out
+  // - extract_lane: lane, v（V128）-> 出力 1（F32 / F64）。lane は
+  //   f32x4 0..3 / f64x2 0..1（decode・Builder・Verifier で検査）。
+  F32x4ExtractLane(Int32, ValueId, ValueId) // lane, v -> out
+  F64x2ExtractLane(Int32, ValueId, ValueId) // lane, v -> out
+  // - replace_lane: lane, v（V128）, scalar（F32 / F64）-> 出力 1（V128）。
+  F32x4ReplaceLane(Int32, ValueId, ValueId, ValueId) // lane, v, scalar -> out
+  F64x2ReplaceLane(Int32, ValueId, ValueId, ValueId) // lane, v, scalar -> out
+  // - 単項（abs/neg/sqrt/ceil/floor/trunc/nearest）: op, v（V128）-> 出力 1（V128）。
+  F32x4Un(F32UnOp, ValueId, ValueId) // op, v -> out
+  F64x2Un(F64UnOp, ValueId, ValueId) // op, v -> out
+  // - 二項（add/sub/mul/div/min/max/pmin/pmax）: op, a, b（V128）-> 出力 1（V128）。
+  F32x4Bin(F32BinOp, ValueId, ValueId, ValueId) // op, a, b -> out
+  F64x2Bin(F64BinOp, ValueId, ValueId, ValueId) // op, a, b -> out
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1461,6 +1601,19 @@ fn op_effect(kind : OpKind) -> Effect {
     | V128ExtMul(_, _, _, _)
     | V128ExtAddPairwise(_, _, _)
     | V128Dot(_, _, _) => pure
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令は may_trap=false・副作用なし・
+    // movable。float 値を生成/消費するため scalar float と同じく nan=true を
+    // 付ける（順序制約はない: orders_ops は nan を見ない）。
+    F32x4Splat(_, _)
+    | F64x2Splat(_, _)
+    | F32x4ExtractLane(_, _, _)
+    | F64x2ExtractLane(_, _, _)
+    | F32x4ReplaceLane(_, _, _, _)
+    | F64x2ReplaceLane(_, _, _, _)
+    | F32x4Un(_, _, _)
+    | F64x2Un(_, _, _)
+    | F32x4Bin(_, _, _, _)
+    | F64x2Bin(_, _, _, _) => { ..pure, nan: true, }
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

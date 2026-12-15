@@ -91,6 +91,29 @@ pub(all) enum ExtendKind {
   I32x2U
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatBinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Min
+  Max
+  Pmin
+  Pmax
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatUnOp {
+  Abs
+  Neg
+  Sqrt
+  Ceil
+  Floor
+  Trunc
+  Nearest
+}
+
 #derive(@debug.Debug)
 pub(all) struct FuncBody {
   locals : Array[ValType]
@@ -512,6 +535,11 @@ pub(all) enum Instr {
   V128ExtMul(V128ExtMulKind)
   V128ExtAddPairwise(V128ExtAddKind)
   V128DotI16x8S
+  V128SplatF(V128FloatShape)
+  V128ExtractLaneF(V128FloatShape, Int32)
+  V128ReplaceLaneF(V128FloatShape, Int32)
+  V128FloatUn(V128FloatShape, FloatUnOp)
+  V128FloatBin(V128FloatShape, FloatBinOp)
 }
 
 #derive(Eq, @debug.Debug)
@@ -702,6 +730,12 @@ pub(all) enum V128ExtendKind {
   I64x2HighI32x4S
   I64x2LowI32x4U
   I64x2HighI32x4U
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128FloatShape {
+  F32x4
+  F64x2
 }
 
 #derive(Eq, @debug.Debug)

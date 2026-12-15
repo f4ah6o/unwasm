@@ -977,6 +977,116 @@ fn lower_op(
       }
       true
     }
+    // SIMD S5a: 浮動小数点 SIMD 36 命令。すべて pure（may_trap=false、
+    // memory 効果なし、movable）なので、未使用なら式ごと（入力の計算ごと）
+    // 落とす。splat は scalar（F32/F64）、extract_lane は v（V128）を
+    // そのまま AST へ写し、結果は Float / Double の let 束縛になる。
+    // replace_lane は子を (v, scalar, lane) の順に保持する（実 API は
+    // `(value, replacement, lane)` 順）。単項は v、二項は a → b の順。
+    @ssa.F32x4Splat(scalar, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f32x4_splat_expr(
+          use_expr(ctx, scalar, "f32x4.splat scalar"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2Splat(scalar, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f64x2_splat_expr(
+          use_expr(ctx, scalar, "f64x2.splat scalar"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F32x4ExtractLane(lane, v, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f32x4_extract_expr(
+          use_expr(ctx, v, "f32x4.extract_lane input"),
+          lane,
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2ExtractLane(lane, v, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f64x2_extract_expr(
+          use_expr(ctx, v, "f64x2.extract_lane input"),
+          lane,
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F32x4ReplaceLane(lane, v, scalar, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f32x4_replace_expr(
+          use_expr(ctx, v, "f32x4.replace_lane vector"),
+          use_expr(ctx, scalar, "f32x4.replace_lane scalar"),
+          lane,
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2ReplaceLane(lane, v, scalar, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f64x2_replace_expr(
+          use_expr(ctx, v, "f64x2.replace_lane vector"),
+          use_expr(ctx, scalar, "f64x2.replace_lane scalar"),
+          lane,
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F32x4Un(op, v, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f32x4_un_expr(
+          op,
+          use_expr(ctx, v, "\{op.mnemonic()} input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2Un(op, v, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_f64x2_un_expr(
+          op,
+          use_expr(ctx, v, "\{op.mnemonic()} input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F32x4Bin(op, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = op.mnemonic()
+        let expr : @moon_ast.MExpr = lower_f32x4_bin_expr(
+          op,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2Bin(op, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = op.mnemonic()
+        let expr : @moon_ast.MExpr = lower_f64x2_bin_expr(
+          op,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。

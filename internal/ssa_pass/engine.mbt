@@ -88,6 +88,16 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.V128ExtMul(_, _, _, out) => Some(out)
     @ssa.V128ExtAddPairwise(_, _, out) => Some(out)
     @ssa.V128Dot(_, _, out) => Some(out)
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令は単一出力。
+    @ssa.F32x4Splat(_, out) | @ssa.F64x2Splat(_, out) => Some(out)
+    @ssa.F32x4ExtractLane(_, _, out) | @ssa.F64x2ExtractLane(_, _, out) =>
+      Some(out)
+    @ssa.F32x4ReplaceLane(_, _, _, out)
+    | @ssa.F64x2ReplaceLane(_, _, _, out)
+    | @ssa.F32x4Un(_, _, out)
+    | @ssa.F64x2Un(_, _, out)
+    | @ssa.F32x4Bin(_, _, _, out)
+    | @ssa.F64x2Bin(_, _, _, out) => Some(out)
     _ => None
   }
 }
@@ -119,6 +129,13 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.V128ExtMul(_, a, b, _) => [a, b]
     @ssa.V128ExtAddPairwise(_, v, _) => [v]
     @ssa.V128Dot(a, b, _) => [a, b]
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令の入力（DCE の依存方向）。
+    @ssa.F32x4Splat(scalar, _) | @ssa.F64x2Splat(scalar, _) => [scalar]
+    @ssa.F32x4ExtractLane(_, v, _) | @ssa.F64x2ExtractLane(_, v, _) => [v]
+    @ssa.F32x4ReplaceLane(_, v, scalar, _)
+    | @ssa.F64x2ReplaceLane(_, v, scalar, _) => [v, scalar]
+    @ssa.F32x4Un(_, v, _) | @ssa.F64x2Un(_, v, _) => [v]
+    @ssa.F32x4Bin(_, a, b, _) | @ssa.F64x2Bin(_, a, b, _) => [a, b]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -177,6 +194,18 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     | @ssa.V128ExtMul(_, _, _, _)
     | @ssa.V128ExtAddPairwise(_, _, _)
     | @ssa.V128Dot(_, _, _) => true
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令も pure（may_trap=false、副作用
+    // なし）なので movable として DCE で削除できる。
+    @ssa.F32x4Splat(_, _)
+    | @ssa.F64x2Splat(_, _)
+    | @ssa.F32x4ExtractLane(_, _, _)
+    | @ssa.F64x2ExtractLane(_, _, _)
+    | @ssa.F32x4ReplaceLane(_, _, _, _)
+    | @ssa.F64x2ReplaceLane(_, _, _, _)
+    | @ssa.F32x4Un(_, _, _)
+    | @ssa.F64x2Un(_, _, _)
+    | @ssa.F32x4Bin(_, _, _, _)
+    | @ssa.F64x2Bin(_, _, _, _) => true
     _ => false
   }
 }
@@ -469,6 +498,24 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       @ssa.V128ExtAddPairwise(kind, self.resolve(v), out)
     @ssa.V128Dot(a, b, out) =>
       @ssa.V128Dot(self.resolve(a), self.resolve(b), out)
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令も入力だけを置換写像で解決する
+    // （op・lane と入出力の形は変えない）。
+    @ssa.F32x4Splat(scalar, out) => @ssa.F32x4Splat(self.resolve(scalar), out)
+    @ssa.F64x2Splat(scalar, out) => @ssa.F64x2Splat(self.resolve(scalar), out)
+    @ssa.F32x4ExtractLane(lane, v, out) =>
+      @ssa.F32x4ExtractLane(lane, self.resolve(v), out)
+    @ssa.F64x2ExtractLane(lane, v, out) =>
+      @ssa.F64x2ExtractLane(lane, self.resolve(v), out)
+    @ssa.F32x4ReplaceLane(lane, v, scalar, out) =>
+      @ssa.F32x4ReplaceLane(lane, self.resolve(v), self.resolve(scalar), out)
+    @ssa.F64x2ReplaceLane(lane, v, scalar, out) =>
+      @ssa.F64x2ReplaceLane(lane, self.resolve(v), self.resolve(scalar), out)
+    @ssa.F32x4Un(op, v, out) => @ssa.F32x4Un(op, self.resolve(v), out)
+    @ssa.F64x2Un(op, v, out) => @ssa.F64x2Un(op, self.resolve(v), out)
+    @ssa.F32x4Bin(op, a, b, out) =>
+      @ssa.F32x4Bin(op, self.resolve(a), self.resolve(b), out)
+    @ssa.F64x2Bin(op, a, b, out) =>
+      @ssa.F64x2Bin(op, self.resolve(a), self.resolve(b), out)
     // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
     // （memarg・入出力の形は変えない）。
     @ssa.Load(kind, memarg, addr, out) =>
