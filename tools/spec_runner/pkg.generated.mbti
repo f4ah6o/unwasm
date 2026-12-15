@@ -12,6 +12,10 @@ type ModuleResult
 
 type ModuleTask
 
+type NegativeCase
+
+type NegativeCheckResult
+
 type PreparedModule
 
 type RunnerArgs

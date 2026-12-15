@@ -14111,6 +14111,565 @@ test "ssa: A96 v128 global init/get/set/SIMD dump, stats and generated golden" {
   assert_true(ssa_test_files_equal(off.files, out.files))
 }
 
+// ---------------------------------------------------------------------------
+// Phase 7-validation: DCE 前の全関数検証（型・スタック・alignment）。
+//
+// A104: 未使用・export されない関数の中の型不正・スタック不正を、DCE で
+//       落ちる前に拒否する（strict / 非 strict / SsaOff。Legacy は不変）。
+// A105: 関数末（implicit end）の余分スタックを拒否する。`return` の余剰値は
+//       Wasm 規則どおり有効のまま（B05 と同じ）。
+// A106: alignment が自然 alignment を超える load/store/lane/v128 を拒否し、
+//       全 LoadKind / StoreKind / LoadLaneKind / StoreLaneKind について
+//       自然 alignment 以下を受理する。不適格関数の alignment も検査する。
+// A107: unknown local（適格関数は Builder、不適格関数は非 strict の静的検査）。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-validation: memory 付き複数関数モジュール。
+/// `types` の添字が type index、`func_type_indices[i]` が定義関数 i の型、
+/// `bodies[i]` は `(locals_decl, body)`（末尾 end は自動付与）、`exports` は
+/// `(export 名, func index)`。`memory_payload` は memory セクションの完全な
+/// ペイロード（None なら memory 節なし）。セクション順は 1, 3, 5, 7, 10。
+fn ssa_test_wasm_mem_funcs(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  memory_payload : Array[Int32]?,
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (params, results) = entry
+    type_sec.append(ssa_test_type_entry(params, results))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(ssa_test_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec), (3, func_sec)]
+  match memory_payload {
+    Some(payload) => sections.push((5, payload))
+    None => ()
+  }
+  sections.push((7, exp_sec))
+  sections.push((10, code_sec))
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// SsaOff（`SsaMode::SsaOff`）経路の変換エラー文字列を返す。成功なら "no error"。
+fn ssa_test_ssa_off_error(bytes : Bytes, strict : Bool) -> String {
+  try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: SsaOff,
+      strict,
+      simplify: [],
+    })
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+}
+
+///|
+/// A104: 未使用・export されない関数の中の型不正・スタック不正は、関数が
+/// DCE で落ちる前に検証され拒否される。旧来は DCE が先に走って受理されていた
+/// （S6 の assert_invalid 621 件と同じ構造）。strict / 非 strict / SsaOff の
+/// すべてで同じ `invalid wasm:` エラーになり、Legacy の既存挙動（DCE 後の
+/// 関数だけを生成）は変えない。有効な未使用関数は従来どおり DCE される。
+test "ssa: A104 unused function type and stack errors are rejected before DCE" {
+  // 関数 0（export "f"）は有効、関数 1（未使用・未 export）が型不正。
+  let bad_type_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [
+      ([0], [0x41, 42]),
+      // f32.const 0; i32.const 1; i32.add → i32.add の第 2 オペランドが f32。
+      ([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A]),
+    ],
+    None,
+  )
+  let type_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #1)"
+  assert_eq(ssa_test_ssa_error(bad_type_bytes, true), type_msg)
+  assert_eq(ssa_test_ssa_error(bad_type_bytes, false), type_msg)
+  assert_eq(ssa_test_ssa_off_error(bad_type_bytes, true), type_msg)
+  assert_eq(ssa_test_ssa_off_error(bad_type_bytes, false), type_msg)
+  // DCE 無効でも同じ検証エラー（検証は DCE 設定に依存しない）。
+  let no_dce_msg = try {
+    let _ = transpile_with_ssa(
+      ssa_test_decode(bad_type_bytes),
+      ssa_test_cfg_no_dce(),
+      { mode: SsaOn, strict: true, simplify: [], },
+    )
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_eq(no_dce_msg, type_msg)
+  // 関数 1（未使用・未 export）がスタック不足。
+  let bad_stack_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x41, 42]), ([0], [0x6A])],
+    None,
+  )
+  let stack_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_STACK_UNDERFLOW: operand stack underflow (function #1)"
+  assert_eq(ssa_test_ssa_error(bad_stack_bytes, true), stack_msg)
+  assert_eq(ssa_test_ssa_error(bad_stack_bytes, false), stack_msg)
+  assert_eq(ssa_test_ssa_off_error(bad_stack_bytes, true), stack_msg)
+  // export が 1 つも無いモジュール（全関数が DCE 対象）でも検証される。
+  let no_export_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F])],
+    [0],
+    [],
+    [([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A])],
+    None,
+  )
+  let no_export_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #0)"
+  assert_eq(ssa_test_ssa_error(no_export_bytes, true), no_export_msg)
+  assert_eq(ssa_test_ssa_error(no_export_bytes, false), no_export_msg)
+  // Legacy は従来どおり（DCE で関数 1 を落とし、関数 0 だけを生成）。
+  let legacy = transpile(ssa_test_decode(bad_type_bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
+  assert_true(legacy_funcs.contains("pub fn f_0"))
+  assert_true(!legacy_funcs.contains("pub fn f_1"))
+  // 対照: 未使用関数が有効なら従来どおり DCE され、生成は到達関数だけ。
+  let valid_unused_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x41, 42]), ([0], [])],
+    None,
+  )
+  let out = ssa_test_ssa(valid_unused_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n  v0 = const 42 : i32\n  yield v0\n\n",
+  )
+}
+
+///|
+/// A105: 関数末の余分スタックは implicit end（fallthrough）で拒否される。
+/// (a) S6 `simd_load.19` と同型: `() -> ()` に `(local v128) (v128.load (i32.const 0))`
+///     の v128 を残す。(b) `() -> i32` に i32 を 2 個残す（期待 1、実 2）。
+/// (c) `() -> ()` に i32 を残す。(d) 未使用関数内の余分スタックも DCE 前に拒否。
+/// 対照として (e) 結果と厳密一致する関数、および (f) `return` の余剰値
+/// （Wasm 規則で有効）は受理される。
+test "ssa: A105 extra stack at function end is rejected and exact stack is accepted" {
+  // (a) simd_load.19: (module (memory 1) (func (local v128) (v128.load (i32.const 0))))
+  let simd_load19 = ssa_test_wasm_mem(
+    [],
+    [],
+    [1, 1, 0x7B],
+    [0x41, 0x00, 0xFD, 0x00, 0x00, 0x00],
+    1,
+    [],
+  )
+  let simd_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 0 result(s), found 1) (function #0)"
+  assert_eq(ssa_test_ssa_error(simd_load19, true), simd_msg)
+  assert_eq(ssa_test_ssa_error(simd_load19, false), simd_msg)
+  assert_eq(ssa_test_ssa_off_error(simd_load19, true), simd_msg)
+  // (b) () -> i32: i32.const 1; i32.const 2（結果 1 に対して 2 値）。
+  let extra_result = ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x41, 2])
+  let extra_result_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 1 result(s), found 2) (function #0)"
+  assert_eq(ssa_test_ssa_error(extra_result, true), extra_result_msg)
+  assert_eq(ssa_test_ssa_error(extra_result, false), extra_result_msg)
+  // (c) () -> (): i32.const 1 を残す。
+  let extra_unit = ssa_test_wasm([], [], [0], [0x41, 1])
+  let extra_unit_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 0 result(s), found 1) (function #0)"
+  assert_eq(ssa_test_ssa_error(extra_unit, true), extra_unit_msg)
+  assert_eq(ssa_test_ssa_error(extra_unit, false), extra_unit_msg)
+  // (d) 未使用・未 export の関数 1 が余分スタックを持つ場合も DCE 前に拒否。
+  let unused_extra = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x41, 42]), ([0], [0x41, 1])],
+    None,
+  )
+  let unused_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 0 result(s), found 1) (function #1)"
+  assert_eq(ssa_test_ssa_error(unused_extra, true), unused_msg)
+  assert_eq(ssa_test_ssa_error(unused_extra, false), unused_msg)
+  // (e) 結果と厳密一致する関数は受理。
+  let exact_unit = ssa_test_ssa(ssa_test_wasm([], [], [0], []), true)
+  assert_eq(exact_unit.stats.ssa_functions, 1)
+  let exact_i32 = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], [0x41, 7]), true)
+  assert_eq(exact_i32.stats.ssa_functions, 1)
+  // (f) `return` の余剰スタック値は Wasm 規則どおり破棄され、受理される。
+  let ret_extra = ssa_test_ssa(
+    ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x41, 2, 0x0F]),
+    true,
+  )
+  assert_eq(ret_extra.stats.ssa_functions, 1)
+  assert_true(ret_extra.ssa_dump.contains("return v1"))
+}
+
+///|
+/// A106 用: アクセス幅（バイト数）から自然 alignment の指数（log2）。
+fn ssa_test_natural_align_exp(width : Int32) -> Int32 {
+  match width {
+    1 => 0
+    2 => 1
+    4 => 2
+    8 => 3
+    16 => 4
+    _ => abort("unexpected memory access width in test: \{width}")
+  }
+}
+
+///|
+/// A106 用: ゼロの `v128.const`（`0xFD 0x0C` + 16 バイト）を返す。
+fn ssa_test_v128_zero_const() -> Array[Int32] {
+  let out : Array[Int32] = [0xFD, 0x0C]
+  for _ in 0..<16 {
+    out.push(0)
+  }
+  out
+}
+
+///|
+/// A106 用: load 1 命令のモジュール（memory 1 ページ、export "f"、型 () -> result）。
+/// body は addr=`i32.const 0` → load（`prefix` + memarg align/offset）。
+fn ssa_test_mem_load_module(
+  result_type : Int32,
+  prefix : Array[Int32],
+  align : Int32,
+  offset : Int32,
+) -> Bytes {
+  let body : Array[Int32] = [0x41, 0]
+  body.append(prefix)
+  body.append(ssa_test_uleb(align))
+  body.append(ssa_test_uleb(offset))
+  ssa_test_wasm_mem([], [result_type], [0], body, 1, [])
+}
+
+///|
+/// A106 用: store 1 命令のモジュール（memory 1 ページ、export "f"、型 () -> ()）。
+/// body は addr=`i32.const 0` → `value`（値の const 列）→ store。
+fn ssa_test_mem_store_module(
+  value : Array[Int32],
+  prefix : Array[Int32],
+  align : Int32,
+  offset : Int32,
+) -> Bytes {
+  let body : Array[Int32] = [0x41, 0]
+  body.append(value)
+  body.append(prefix)
+  body.append(ssa_test_uleb(align))
+  body.append(ssa_test_uleb(offset))
+  ssa_test_wasm_mem([], [], [0], body, 1, [])
+}
+
+///|
+/// A106 用: lane load/store 1 命令のモジュール（memory 1 ページ、export "f"）。
+/// 型は (v128) -> `results`（load lane は [v128]、store lane は []）。
+/// body は addr=`i32.const 0` → vec=`local.get 0` → lane 命令。
+fn ssa_test_mem_lane_module(
+  results : Array[Int32],
+  prefix : Array[Int32],
+  lane : Int32,
+  align : Int32,
+  offset : Int32,
+) -> Bytes {
+  let body : Array[Int32] = [0x41, 0, 0x20, 0]
+  body.append(prefix)
+  body.append(ssa_test_uleb(align))
+  body.append(ssa_test_uleb(offset))
+  body.push(lane)
+  ssa_test_wasm_mem([0x7B], results, [0], body, 1, [])
+}
+
+///|
+/// A106: alignment が自然 alignment（アクセス幅 1/2/4/8/16 → 指数 0/1/2/3/4）を
+/// 超える load/store/lane/v128 を拒否し、自然 alignment 以下は全 kind で受理する。
+/// 対象は LoadKind 27・StoreKind 10・LoadLaneKind 4・StoreLaneKind 4 の全 variant。
+/// エラーは `invalid wasm: alignment must not be larger than natural alignment:
+/// <mnemonic> align=<生の指数> (natural max <指数>) (function #N)` で固定する。
+/// 併せて入れ子ブロック・到達不能コードの走査も固定する。
+test "ssa: A106 alignment above natural is rejected and all memory kinds accept valid alignment" {
+  // (mnemonic, アクセス幅, 結果型, memarg 前までの opcode 列)。
+  let load_ops : Array[(String, Int32, Int32, Array[Int32])] = [
+    ("i32.load", 4, 0x7F, [0x28]),
+    ("i64.load", 8, 0x7E, [0x29]),
+    ("f32.load", 4, 0x7D, [0x2A]),
+    ("f64.load", 8, 0x7C, [0x2B]),
+    ("i32.load8_s", 1, 0x7F, [0x2C]),
+    ("i32.load8_u", 1, 0x7F, [0x2D]),
+    ("i32.load16_s", 2, 0x7F, [0x2E]),
+    ("i32.load16_u", 2, 0x7F, [0x2F]),
+    ("i64.load8_s", 1, 0x7E, [0x30]),
+    ("i64.load8_u", 1, 0x7E, [0x31]),
+    ("i64.load16_s", 2, 0x7E, [0x32]),
+    ("i64.load16_u", 2, 0x7E, [0x33]),
+    ("i64.load32_s", 4, 0x7E, [0x34]),
+    ("i64.load32_u", 4, 0x7E, [0x35]),
+    ("v128.load", 16, 0x7B, [0xFD, 0x00]),
+    ("v128.load8x8_s", 8, 0x7B, [0xFD, 0x01]),
+    ("v128.load8x8_u", 8, 0x7B, [0xFD, 0x02]),
+    ("v128.load16x4_s", 8, 0x7B, [0xFD, 0x03]),
+    ("v128.load16x4_u", 8, 0x7B, [0xFD, 0x04]),
+    ("v128.load32x2_s", 8, 0x7B, [0xFD, 0x05]),
+    ("v128.load32x2_u", 8, 0x7B, [0xFD, 0x06]),
+    ("v128.load8_splat", 1, 0x7B, [0xFD, 0x07]),
+    ("v128.load16_splat", 2, 0x7B, [0xFD, 0x08]),
+    ("v128.load32_splat", 4, 0x7B, [0xFD, 0x09]),
+    ("v128.load64_splat", 8, 0x7B, [0xFD, 0x0A]),
+    ("v128.load32_zero", 4, 0x7B, [0xFD, 0x5C]),
+    ("v128.load64_zero", 8, 0x7B, [0xFD, 0x5D]),
+  ]
+  // (mnemonic, アクセス幅, memarg 前までの opcode 列, 値の const 列)。
+  let i32_val : Array[Int32] = [0x41, 7]
+  let i64_val : Array[Int32] = [0x42, 7]
+  let f32_val : Array[Int32] = [0x43, 0, 0, 0, 0]
+  let f64_val : Array[Int32] = [0x44, 0, 0, 0, 0, 0, 0, 0, 0]
+  let v128_val = ssa_test_v128_zero_const()
+  let store_ops : Array[(String, Int32, Array[Int32], Array[Int32])] = [
+    ("i32.store", 4, [0x36], i32_val),
+    ("i64.store", 8, [0x37], i64_val),
+    ("f32.store", 4, [0x38], f32_val),
+    ("f64.store", 8, [0x39], f64_val),
+    ("i32.store8", 1, [0x3A], i32_val),
+    ("i32.store16", 2, [0x3B], i32_val),
+    ("i64.store8", 1, [0x3C], i64_val),
+    ("i64.store16", 2, [0x3D], i64_val),
+    ("i64.store32", 4, [0x3E], i64_val),
+    ("v128.store", 16, [0xFD, 0x0B], v128_val),
+  ]
+  // lane load/store: (mnemonic, アクセス幅, memarg 前までの opcode 列, 結果型列)。
+  let lane_load_ops : Array[(String, Int32, Array[Int32], Array[Int32])] = [
+    ("v128.load8_lane", 1, [0xFD, 0x54], [0x7B]),
+    ("v128.load16_lane", 2, [0xFD, 0x55], [0x7B]),
+    ("v128.load32_lane", 4, [0xFD, 0x56], [0x7B]),
+    ("v128.load64_lane", 8, [0xFD, 0x57], [0x7B]),
+  ]
+  let lane_store_ops : Array[(String, Int32, Array[Int32], Array[Int32])] = [
+    ("v128.store8_lane", 1, [0xFD, 0x58], []),
+    ("v128.store16_lane", 2, [0xFD, 0x59], []),
+    ("v128.store32_lane", 4, [0xFD, 0x5A], []),
+    ("v128.store64_lane", 8, [0xFD, 0x5B], []),
+  ]
+  // 列挙の網羅（LoadKind 27 / StoreKind 10 / LoadLaneKind 4 / StoreLaneKind 4）。
+  assert_eq(load_ops.length(), 27)
+  assert_eq(store_ops.length(), 10)
+  assert_eq(lane_load_ops.length(), 4)
+  assert_eq(lane_store_ops.length(), 4)
+
+  // load: 自然 alignment（offset=3）と 1 段小さい alignment（offset=0）を受理、
+  // 自然 alignment + 1 を strict / 非 strict の両方で拒否。
+  for entry in load_ops {
+    let (mnemonic, width, result_type, prefix) = entry
+    let natural = ssa_test_natural_align_exp(width)
+    let ok_nat = ssa_test_ssa(
+      ssa_test_mem_load_module(result_type, prefix, natural, 3),
+      true,
+    )
+    assert_eq(ok_nat.stats.ssa_functions, 1)
+    assert_eq(ok_nat.stats.ssa_fallback_functions, 0)
+    let low = if natural > 0 { natural - 1 } else { 0 }
+    let ok_low = ssa_test_ssa(
+      ssa_test_mem_load_module(result_type, prefix, low, 0),
+      true,
+    )
+    assert_eq(ok_low.stats.ssa_functions, 1)
+    let bad = ssa_test_mem_load_module(result_type, prefix, natural + 1, 0)
+    let expected = "invalid wasm: alignment must not be larger than natural alignment: \{mnemonic} align=\{natural + 1} (natural max \{natural}) (function #0)"
+    assert_eq(ssa_test_ssa_error(bad, true), expected)
+    assert_eq(ssa_test_ssa_error(bad, false), expected)
+  }
+  // store: 同様に自然 / 1 段小を受理、自然 + 1 を拒否。
+  for entry in store_ops {
+    let (mnemonic, width, prefix, value) = entry
+    let natural = ssa_test_natural_align_exp(width)
+    let ok_nat = ssa_test_ssa(
+      ssa_test_mem_store_module(value, prefix, natural, 3),
+      true,
+    )
+    assert_eq(ok_nat.stats.ssa_functions, 1)
+    let low = if natural > 0 { natural - 1 } else { 0 }
+    let ok_low = ssa_test_ssa(
+      ssa_test_mem_store_module(value, prefix, low, 0),
+      true,
+    )
+    assert_eq(ok_low.stats.ssa_functions, 1)
+    let bad = ssa_test_mem_store_module(value, prefix, natural + 1, 0)
+    let expected = "invalid wasm: alignment must not be larger than natural alignment: \{mnemonic} align=\{natural + 1} (natural max \{natural}) (function #0)"
+    assert_eq(ssa_test_ssa_error(bad, true), expected)
+    assert_eq(ssa_test_ssa_error(bad, false), expected)
+  }
+  // lane load/store: 自然 alignment と最大 lane 即値を受理、自然 + 1 を拒否。
+  // 最大 lane は幅 1→15 / 2→7 / 4→3 / 8→1。
+  for ops in [lane_load_ops, lane_store_ops] {
+    for entry in ops {
+      let (mnemonic, width, prefix, results) = entry
+      let natural = ssa_test_natural_align_exp(width)
+      let lane_count = 16 / width
+      let ok_nat = ssa_test_ssa(
+        ssa_test_mem_lane_module(results, prefix, lane_count - 1, natural, 3),
+        true,
+      )
+      assert_eq(ok_nat.stats.ssa_functions, 1)
+      let low = if natural > 0 { natural - 1 } else { 0 }
+      let ok_low = ssa_test_ssa(
+        ssa_test_mem_lane_module(results, prefix, 0, low, 0),
+        true,
+      )
+      assert_eq(ok_low.stats.ssa_functions, 1)
+      let bad = ssa_test_mem_lane_module(results, prefix, 0, natural + 1, 0)
+      let expected = "invalid wasm: alignment must not be larger than natural alignment: \{mnemonic} align=\{natural + 1} (natural max \{natural}) (function #0)"
+      assert_eq(ssa_test_ssa_error(bad, true), expected)
+      assert_eq(ssa_test_ssa_error(bad, false), expected)
+    }
+  }
+  // 大きな exponent（u32 LEB）も自然 alignment 超過として拒否する。
+  assert_eq(
+    ssa_test_ssa_error(ssa_test_mem_load_module(0x7F, [0x28], 31, 0), true),
+    "invalid wasm: alignment must not be larger than natural alignment: i32.load align=31 (natural max 2) (function #0)",
+  )
+  assert_eq(
+    ssa_test_ssa_error(
+      ssa_test_mem_load_module(0x7B, [0xFD, 0x00], 32, 0),
+      true,
+    ),
+    "invalid wasm: alignment must not be larger than natural alignment: v128.load align=32 (natural max 4) (function #0)",
+  )
+  // block / loop / if の入れ子と unreachable 後の到達不能コードも走査する。
+  let nested_expected = "invalid wasm: alignment must not be larger than natural alignment: i32.load align=3 (natural max 2) (function #0)"
+  let block_body : Array[Int32] = [0x02, 0x40, 0x41, 0, 0x28, 3, 0, 0x1A, 0x0B]
+  assert_eq(
+    ssa_test_ssa_error(ssa_test_wasm_mem([], [], [0], block_body, 1, []), true),
+    nested_expected,
+  )
+  let loop_body : Array[Int32] = [0x03, 0x40, 0x41, 0, 0x28, 3, 0, 0x1A, 0x0B]
+  assert_eq(
+    ssa_test_ssa_error(ssa_test_wasm_mem([], [], [0], loop_body, 1, []), true),
+    nested_expected,
+  )
+  let if_body : Array[Int32] = [
+    0x41, 0, 0x04, 0x40, 0x41, 0, 0x28, 3, 0, 0x1A, 0x0B,
+  ]
+  assert_eq(
+    ssa_test_ssa_error(ssa_test_wasm_mem([], [], [0], if_body, 1, []), true),
+    nested_expected,
+  )
+  let dead_body : Array[Int32] = [0x00, 0x41, 0, 0x28, 3, 0, 0x1A]
+  assert_eq(
+    ssa_test_ssa_error(ssa_test_wasm_mem([], [], [0], dead_body, 1, []), true),
+    nested_expected,
+  )
+}
+
+///|
+/// A106: SSA 不適格な関数（`i32.trunc_sat_f32_s` を含む）でも alignment は
+/// 検査される。非 strict / SsaOff では従来 Legacy へフォールバックして受理されて
+/// いた不正が `invalid wasm:` alignment で拒否される。正常 alignment なら従来
+/// どおり strict は `strict SSA:`、非 strict は fallback になる（誤拒否なし）。
+test "ssa: A106 alignment is checked in SSA-ineligible functions" {
+  // f32.const 0; i32.trunc_sat_f32_s; drop; i32.const 0; i32.load align=3; end
+  let bad_body : Array[Int32] = [
+    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x28, 3, 0,
+  ]
+  let bad_bytes = ssa_test_wasm_mem([], [0x7F], [0], bad_body, 1, [])
+  let expected = "invalid wasm: alignment must not be larger than natural alignment: i32.load align=3 (natural max 2) (function #0)"
+  // 非 strict（SsaOn）は i32.trunc_sat_f32_s@1 で不適格だが、alignment 検査が
+  // 先に走り拒否する。
+  assert_eq(ssa_test_ssa_error(bad_bytes, false), expected)
+  assert_eq(ssa_test_ssa_off_error(bad_bytes, false), expected)
+  // 正常 alignment（align=2）なら従来どおり。
+  let ok_body : Array[Int32] = [
+    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x28, 2, 0,
+  ]
+  let ok_bytes = ssa_test_wasm_mem([], [0x7F], [0], ok_body, 1, [])
+  let strict_msg = ssa_test_ssa_error(ok_bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("not eligible"))
+  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@1"))
+  let fb = ssa_test_ssa(ok_bytes, false)
+  assert_eq(fb.stats.ssa_functions, 0)
+  assert_eq(fb.stats.ssa_fallback_functions, 1)
+  assert_eq(fb.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
+}
+
+///|
+/// A107: unknown local の検証。範囲外 local 参照を含む関数は SSA 不適格
+/// （`local.get@<instr_index>` 等）なので、非 strict / SsaOff は静的 local 索引
+/// スキャンが `invalid wasm: unknown local <idx>` で拒否し、strict は従来どおり
+/// `strict SSA:` が先（B04 と同じ契約）。`local.set` と入れ子ブロックも走査する。
+test "ssa: A107 unknown local is rejected in strict and non-strict SSA paths" {
+  // (memory 1) (func (drop (v128.load (local.get 2))))（simd_load.20 と同型）。
+  let unknown_get = ssa_test_wasm_mem(
+    [],
+    [],
+    [0],
+    [0x20, 2, 0xFD, 0x00, 0x00, 0x00, 0x1A],
+    1,
+    [],
+  )
+  let unknown_get_msg = "invalid wasm: unknown local 2 (locals = 0) (function #0)"
+  assert_eq(ssa_test_ssa_error(unknown_get, false), unknown_get_msg)
+  assert_eq(ssa_test_ssa_off_error(unknown_get, false), unknown_get_msg)
+  let get_strict = "strict SSA: function #0 is not eligible: local.get@0"
+  assert_eq(ssa_test_ssa_error(unknown_get, true), get_strict)
+  assert_eq(ssa_test_ssa_off_error(unknown_get, true), get_strict)
+  // 不適格関数（i32.trunc_sat_f32_s@1）の非 strict: 静的 local スキャン。
+  let bad_local_get : Array[Int32] = [
+    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x02, 0x40, 0x20, 5, 0x1A, 0x0B,
+  ]
+  let inel_bytes = ssa_test_wasm_mem([], [], [0], bad_local_get, 1, [])
+  let unknown_msg = "invalid wasm: unknown local 5 (locals = 0) (function #0)"
+  assert_eq(ssa_test_ssa_error(inel_bytes, false), unknown_msg)
+  assert_eq(ssa_test_ssa_off_error(inel_bytes, false), unknown_msg)
+  // strict は従来どおり不適格理由が先（既存 B04 と同じ契約）。
+  let strict_msg = ssa_test_ssa_error(inel_bytes, true)
+  assert_eq(
+    strict_msg, "strict SSA: function #0 is not eligible: i32.trunc_sat_f32_s@1",
+  )
+  // local.set の範囲外も検出する（不適格関数・非 strict）。
+  let bad_local_set : Array[Int32] = [
+    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x21, 3,
+  ]
+  let set_bytes = ssa_test_wasm_mem([], [], [0], bad_local_set, 1, [])
+  assert_eq(
+    ssa_test_ssa_error(set_bytes, false),
+    "invalid wasm: unknown local 3 (locals = 0) (function #0)",
+  )
+}
+
 ///|
 /// A96: v128 global の未使用 get は lower の DCE で消え、set は保持される。
 /// 生成コードに削除された `rt.g_2` は現れず、`rt.g_0` の read → add → write →

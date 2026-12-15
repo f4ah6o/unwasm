@@ -40,6 +40,7 @@ moon run --target native tools/spec_runner -- \
 |---|---|
 | `--ssa off\|on\|strict` | 変換経路。既定 `off` は従来の Legacy（既存 CI 不変）。`on` / `strict` は `transpile_with_ssa` と `SsaOptions{mode: SsaOn, strict: mode == "strict", simplify: []}` を使う。`prepare_module`・`materialize_batch`・`--check-negative` のすべてで同じ設定を使う。 |
 | `--check-negative` | `assert_invalid`（binary）と `assert_malformed`（binary）のモジュールを `decode` → `transpile_with_ssa` で検査し、`decode` 拒否 / `transpile` 拒否 / 受理（fail）を集計する。 |
+| `--negative-details` | `--check-negative` の各対象について、区分（decode-reject / transpile-reject / accepted）・wast の行番号・`text` の期待文言・拒否時のエラー文言を 1 行ずつ出力する。既定出力は変更しない。 |
 | `--target js\|native\|both` | 生成テストの実行バックエンド。 |
 | `--filter a,b` | `.wast` 名（拡張子なし）で絞り込む。 |
 | `--batch-size N` | 1 つの `moon test` 実行にまとめる module 数。 |
@@ -96,15 +97,30 @@ signaling NaN を quiet 化するのを避けるため）。
   `decode` 拒否と `transpile` 拒否を分けて集計する（Legacy の SIMD 拒否による
   誤った pass を避けるため、`--ssa` と同じ設定を使う）。ただし未実装機能による
   TranspileError も「拒否」に数えられるため、`--ssa on` での実測では
-  `transpile-reject=0` であることを確認してから数字を読む（将来 Phase 7 機能が
-  欠けていると invalid モジュールが誤って pass 扱いになり得る）。
-  `--ssa on` の初回実測は decode-reject=48 / transpile-reject=0 / 受理=621。
+  拒否理由が `invalid wasm:`（検証層）であることを `--negative-details` で
+  確認してから数字を読む。Phase 7-validation 以降、SIMD spec 58 ファイルの
+  `--ssa on` 実測は 669/669 拒否:
+  `decode-reject=48, transpile-reject=621, fail=0`
+  （48 = invalid lane index の decode 拒否。621 = 600 type mismatch + 20 alignment +
+  1 unknown local。extra stack の `simd_load.19` は type mismatch 600 に含まれる）。
+  `--ssa on` は `SsaOptions{mode: SsaOn, strict: false}`、`--ssa strict` は
+  `strict: true` で、どちらも同じ検証層（全定義関数の alignment スキャン →
+  適格関数の SSA 構築検証、DCE 前）を通る。不適格関数は `strict` なら
+  `strict SSA:`、非 strict なら local 索引スキャン（unknown local）を行う。
+  alignment 超過は適格性に関係なく `invalid wasm: alignment ...` で拒否される
+  （strict でも alignment エラーが先に出る）。`--ssa strict` の負例実測も
+  `669/669 [decode-reject=48, transpile-reject=621, fail=0]`。
+- `--ssa off`（Legacy）は検証層の対象外（Phase 13 予定）。`transpile_with_ssa` を
+  `mode: Legacy` で呼ぶ既存挙動のままなので、decode で落ちない invalid モジュールは
+  `decode-reject=48 / transpile-reject=0 / fail=621` として受理される。Legacy の
+  検証が必要な場合は `--ssa on` または `--ssa strict` で実行する。
 - `assert_malformed` の `module_type: "text"` は `wast2json` が `.wat` を残すだけで
   バイナリを生成しないため対象外。件数を `assert_malformed (text): N case(s) ignored`
   として表示する（SIMD spec の malformed 510 件はすべて text）。
-- `assert_invalid` は現状 validation 層を通らないため、型不正なだけのモジュールは
-  `decode` も `transpile` も成功して「受理（fail）」に数えられる。`fail` の内訳は
-  decode / transpile / 受理の 3 区分で出力する。
+- `--negative-details` は負例ごとに
+  `[transpile-reject] simd_align/simd_align.44.wasm (L54, expected "..."): invalid wasm: ...`
+  の形式で出力し、`accepted` の場合はエラー文言を付けない。残件の分類（wabt の
+  `text` と wasm-objdump による確認）に使う。
 
 ## 制限
 
