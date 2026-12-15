@@ -917,6 +917,66 @@ fn lower_op(
       }
       true
     }
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot。
+    // すべて V128 -> V128 の pure 演算（may_trap=false、memory 効果なし）で、
+    // 入力は Wasm のスタック順（2 入力は a → b、1 入力は v）のまま AST へ
+    // 写す。未使用なら式ごと（入力の計算ごと）落とす。
+    @ssa.V128Narrow(kind, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        let expr : @moon_ast.MExpr = lower_v128_narrow_expr(
+          kind,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.V128Extend(kind, v, out) => {
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        let expr : @moon_ast.MExpr = lower_v128_extend_expr(
+          kind,
+          use_expr(ctx, v, "\{name} input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.V128ExtMul(kind, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        let expr : @moon_ast.MExpr = lower_v128_extmul_expr(
+          kind,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.V128ExtAddPairwise(kind, v, out) => {
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        let expr : @moon_ast.MExpr = lower_v128_extadd_expr(
+          kind,
+          use_expr(ctx, v, "\{name} input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.V128Dot(a, b, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_v128_dot_expr(
+          use_expr(ctx, a, "i32x4.dot_i16x8_s a"),
+          use_expr(ctx, b, "i32x4.dot_i16x8_s b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。

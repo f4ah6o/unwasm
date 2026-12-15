@@ -2565,3 +2565,241 @@ test "printer: simd-s4e function golden" {
     "// wasm func #0: simdi32arith\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  let v_3 = @simd.i32x4_abs(p_0)\n  let v_4 = @simd.i32x4_neg(v_3)\n  let v_5 = @simd.i32x4_shl(v_4, p_2)\n  let v_6 = @simd.i32x4_shr_s(v_5, p_2)\n  let v_7 = @simd.i32x4_shr_u(v_6, p_2)\n  let v_8 = @simd.i32x4_add(v_7, p_1)\n  let v_9 = @simd.i32x4_sub(v_8, p_1)\n  let v_10 = @simd.i32x4_mul(v_9, p_1)\n  let v_11 = @simd.i32x4_min_s(v_10, p_1)\n  let v_12 = @simd.i32x4_min_u(v_11, p_1)\n  let v_13 = @simd.i32x4_max_s(v_12, p_1)\n  let v_14 = @simd.i32x4_max_u(v_13, p_1)\n  let v_15 = @simd.i64x2_abs(v_14)\n  let v_16 = @simd.i64x2_neg(v_15)\n  let v_17 = @simd.i64x2_shl(v_16, p_2)\n  let v_18 = @simd.i64x2_shr_s(v_17, p_2)\n  let v_19 = @simd.i64x2_shr_u(v_18, p_2)\n  let v_20 = @simd.i64x2_add(v_19, p_1)\n  let v_21 = @simd.i64x2_sub(v_20, p_1)\n  let v_22 = @simd.i64x2_mul(v_21, p_1)\n  return v_22\n}\n",
   )
 }
+
+///|
+/// SIMD S4f: narrow 4 命令の実 API 名（`tools/simd_spec/moonbit_api.tsv` の
+/// moonbit_api 列と一致）。形状（入力幅 → 出力幅）と飽和の符号解釈が
+/// variant 名で区別される。
+fn s4f_narrow_table() -> Array[(MV128NarrowKind, String)] {
+  [
+    (I8x16I16x8S, "i8x16_narrow_i16x8_s"),
+    (I8x16I16x8U, "i8x16_narrow_i16x8_u"),
+    (I16x8I32x4S, "i16x8_narrow_i32x4_s"),
+    (I16x8I32x4U, "i16x8_narrow_i32x4_u"),
+  ]
+}
+
+///|
+/// SIMD S4f: extend 12 命令の実 API 名（TSV の moonbit_api 列と一致）。
+fn s4f_extend_table() -> Array[(MV128ExtendKind, String)] {
+  [
+    (I16x8LowI8x16S, "i16x8_extend_low_i8x16_s"),
+    (I16x8HighI8x16S, "i16x8_extend_high_i8x16_s"),
+    (I16x8LowI8x16U, "i16x8_extend_low_i8x16_u"),
+    (I16x8HighI8x16U, "i16x8_extend_high_i8x16_u"),
+    (I32x4LowI16x8S, "i32x4_extend_low_i16x8_s"),
+    (I32x4HighI16x8S, "i32x4_extend_high_i16x8_s"),
+    (I32x4LowI16x8U, "i32x4_extend_low_i16x8_u"),
+    (I32x4HighI16x8U, "i32x4_extend_high_i16x8_u"),
+    (I64x2LowI32x4S, "i64x2_extend_low_i32x4_s"),
+    (I64x2HighI32x4S, "i64x2_extend_high_i32x4_s"),
+    (I64x2LowI32x4U, "i64x2_extend_low_i32x4_u"),
+    (I64x2HighI32x4U, "i64x2_extend_high_i32x4_u"),
+  ]
+}
+
+///|
+/// SIMD S4f: extmul 12 命令の実 API 名（TSV の moonbit_api 列と一致）。
+fn s4f_extmul_table() -> Array[(MV128ExtMulKind, String)] {
+  [
+    (I16x8LowI8x16S, "i16x8_extmul_low_i8x16_s"),
+    (I16x8HighI8x16S, "i16x8_extmul_high_i8x16_s"),
+    (I16x8LowI8x16U, "i16x8_extmul_low_i8x16_u"),
+    (I16x8HighI8x16U, "i16x8_extmul_high_i8x16_u"),
+    (I32x4LowI16x8S, "i32x4_extmul_low_i16x8_s"),
+    (I32x4HighI16x8S, "i32x4_extmul_high_i16x8_s"),
+    (I32x4LowI16x8U, "i32x4_extmul_low_i16x8_u"),
+    (I32x4HighI16x8U, "i32x4_extmul_high_i16x8_u"),
+    (I64x2LowI32x4S, "i64x2_extmul_low_i32x4_s"),
+    (I64x2HighI32x4S, "i64x2_extmul_high_i32x4_s"),
+    (I64x2LowI32x4U, "i64x2_extmul_low_i32x4_u"),
+    (I64x2HighI32x4U, "i64x2_extmul_high_i32x4_u"),
+  ]
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令の実 API 名（TSV の moonbit_api 列と一致）。
+fn s4f_extadd_table() -> Array[(MV128ExtAddKind, String)] {
+  [
+    (I16x8I8x16S, "i16x8_extadd_pairwise_i8x16_s"),
+    (I16x8I8x16U, "i16x8_extadd_pairwise_i8x16_u"),
+    (I32x4I16x8S, "i32x4_extadd_pairwise_i16x8_s"),
+    (I32x4I16x8U, "i32x4_extadd_pairwise_i16x8_u"),
+  ]
+}
+
+///|
+/// SIMD S4f: 33 命令（narrow 4・extend 12・extmul 12・extadd_pairwise 4・
+/// dot 1）はすべて `@simd.<api>` の呼び出しとして描画する。2 入力系
+/// （narrow / extmul / dot）は `(a, b)` の 2 引数、1 入力系
+/// （extend / extadd_pairwise）は `(v)` の 1 引数。33 件すべての API 名・
+/// 引数数・引数順を固定する（`tools/simd_spec/moonbit_api.tsv` が正）。
+test "printer: simd-s4f all 33 narrow/extend/extmul/extadd/dot forms" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  let seen : Map[String, Bool] = Map([])
+  let mut count = 0
+  let narrow_entries = s4f_narrow_table()
+  assert_eq(narrow_entries.length(), 4)
+  for entry in narrow_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdNarrow(kind, a, b))
+    assert_eq(text, "  @simd." + api + "(v_0, v_1)")
+    // 2 入力系は引数がちょうど 2 個（a → b）。
+    assert_true(text.contains("(v_0, v_1)"))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  let extend_entries = s4f_extend_table()
+  assert_eq(extend_entries.length(), 12)
+  for entry in extend_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdExtend(kind, a))
+    assert_eq(text, "  @simd." + api + "(v_0)")
+    // 1 入力系は引数がちょうど 1 個（v）。カンマ無し。
+    assert_false(text.contains(", "))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  let extmul_entries = s4f_extmul_table()
+  assert_eq(extmul_entries.length(), 12)
+  for entry in extmul_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdExtMul(kind, a, b))
+    assert_eq(text, "  @simd." + api + "(v_0, v_1)")
+    assert_true(text.contains("(v_0, v_1)"))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  let extadd_entries = s4f_extadd_table()
+  assert_eq(extadd_entries.length(), 4)
+  for entry in extadd_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdExtAddPairwise(kind, a))
+    assert_eq(text, "  @simd." + api + "(v_0)")
+    assert_false(text.contains(", "))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // dot は固定 1 命令（2 引数、a → b）。
+  assert_eq(render_expr(SimdDot(a, b)), "  @simd.i32x4_dot_i16x8_s(v_0, v_1)")
+  assert_false(seen.contains("i32x4_dot_i16x8_s"))
+  seen["i32x4_dot_i16x8_s"] = true
+  count = count + 1
+  // 合計 33 命令、API 名は重複しない。
+  assert_eq(count, 33)
+  assert_eq(seen.length(), 33)
+  // どれも実 API 呼び出し 1 個で、int 化・再解釈・ラッパを持たない。
+  for
+    api in [
+      "i8x16_narrow_i16x8_s", "i16x8_extend_low_i8x16_s", "i16x8_extmul_high_i8x16_u",
+      "i32x4_extadd_pairwise_i16x8_u", "i32x4_dot_i16x8_s",
+    ] {
+    assert_true(seen.contains(api))
+  }
+}
+
+///|
+/// SIMD S4f: 呼び出しは原子式（入れ子でも外側括弧を付けない）。2 入力系は
+/// a → b の順、1 入力系は v の順に出現する。v128.const は引数位置で
+/// `@simd.i32x4_const(...)` へ描画される。
+test "printer: simd-s4f nesting, argument order and v128 const operands" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  // 入れ子でも括弧は付かない（呼び出しは原子式）。
+  assert_eq(
+    render_expr(
+      SimdDot(SimdExtend(I16x8LowI8x16S, a), SimdNarrow(I8x16I16x8S, a, b)),
+    ),
+    "  @simd.i32x4_dot_i16x8_s(@simd.i16x8_extend_low_i8x16_s(v_0), @simd.i8x16_narrow_i16x8_s(v_0, v_1))",
+  )
+  assert_eq(
+    render_expr(
+      SimdExtAddPairwise(I32x4I16x8U, SimdExtMul(I64x2HighI32x4U, a, b)),
+    ),
+    "  @simd.i32x4_extadd_pairwise_i16x8_u(@simd.i64x2_extmul_high_i32x4_u(v_0, v_1))",
+  )
+  // 2 入力系の引数順 a → b を文字列上の出現順で固定する。
+  let text = render_expr(
+    SimdExtMul(I16x8LowI8x16S, Bin(I8x16Add, a, b), Un(I8x16Abs, Var("v_2"))),
+  )
+  assert_eq(
+    text, "  @simd.i16x8_extmul_low_i8x16_s(@simd.i8x16_add(v_0, v_1), @simd.i8x16_abs(v_2))",
+  )
+  let a_pos = text.find("@simd.i8x16_add(v_0, v_1)").unwrap()
+  let b_pos = text.find("@simd.i8x16_abs(v_2)").unwrap()
+  assert_true(a_pos < b_pos)
+  // v128.const は引数位置に i32x4_const として描画される。
+  assert_eq(
+    render_expr(SimdNarrow(I8x16I16x8S, Lit(V128Bits(0L, 0L)), a)),
+    "  @simd.i8x16_narrow_i16x8_s(@simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000), v_0)",
+  )
+  assert_eq(
+    render_expr(SimdExtend(I64x2HighI32x4S, Lit(V128Bits(0L, 0L)))),
+    "  @simd.i64x2_extend_high_i32x4_s(@simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000))",
+  )
+  // 決定性。
+  let e : MExpr = SimdDot(
+    SimdExtend(I32x4HighI16x8U, a),
+    SimdNarrow(I16x8I32x4S, a, b),
+  )
+  assert_eq(render_expr(e), render_expr(e))
+}
+
+///|
+/// SIMD S4f: 33 命令を含む関数全体の golden。1 命令 1 行の `let` 束縛で、
+/// extend 12 → extmul 12 → extadd_pairwise 4 → narrow 4 → dot 1 の順に並べる。
+/// 入力 1 本の extend / extadd_pairwise は直前の結果、2 入力の extmul /
+/// narrow / dot は直前の結果を a、固定引数 p_1 を b に渡す。
+test "printer: simd-s4f function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simds4f"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128)],
+    result: V128,
+    body: [
+      Let("v_2", SimdExtend(I16x8LowI8x16S, Var("p_0"))),
+      Let("v_3", SimdExtend(I16x8HighI8x16S, Var("v_2"))),
+      Let("v_4", SimdExtend(I16x8LowI8x16U, Var("v_3"))),
+      Let("v_5", SimdExtend(I16x8HighI8x16U, Var("v_4"))),
+      Let("v_6", SimdExtend(I32x4LowI16x8S, Var("v_5"))),
+      Let("v_7", SimdExtend(I32x4HighI16x8S, Var("v_6"))),
+      Let("v_8", SimdExtend(I32x4LowI16x8U, Var("v_7"))),
+      Let("v_9", SimdExtend(I32x4HighI16x8U, Var("v_8"))),
+      Let("v_10", SimdExtend(I64x2LowI32x4S, Var("v_9"))),
+      Let("v_11", SimdExtend(I64x2HighI32x4S, Var("v_10"))),
+      Let("v_12", SimdExtend(I64x2LowI32x4U, Var("v_11"))),
+      Let("v_13", SimdExtend(I64x2HighI32x4U, Var("v_12"))),
+      Let("v_14", SimdExtMul(I16x8LowI8x16S, Var("v_13"), Var("p_1"))),
+      Let("v_15", SimdExtMul(I16x8HighI8x16S, Var("v_14"), Var("p_1"))),
+      Let("v_16", SimdExtMul(I16x8LowI8x16U, Var("v_15"), Var("p_1"))),
+      Let("v_17", SimdExtMul(I16x8HighI8x16U, Var("v_16"), Var("p_1"))),
+      Let("v_18", SimdExtMul(I32x4LowI16x8S, Var("v_17"), Var("p_1"))),
+      Let("v_19", SimdExtMul(I32x4HighI16x8S, Var("v_18"), Var("p_1"))),
+      Let("v_20", SimdExtMul(I32x4LowI16x8U, Var("v_19"), Var("p_1"))),
+      Let("v_21", SimdExtMul(I32x4HighI16x8U, Var("v_20"), Var("p_1"))),
+      Let("v_22", SimdExtMul(I64x2LowI32x4S, Var("v_21"), Var("p_1"))),
+      Let("v_23", SimdExtMul(I64x2HighI32x4S, Var("v_22"), Var("p_1"))),
+      Let("v_24", SimdExtMul(I64x2LowI32x4U, Var("v_23"), Var("p_1"))),
+      Let("v_25", SimdExtMul(I64x2HighI32x4U, Var("v_24"), Var("p_1"))),
+      Let("v_26", SimdExtAddPairwise(I16x8I8x16S, Var("v_25"))),
+      Let("v_27", SimdExtAddPairwise(I16x8I8x16U, Var("v_26"))),
+      Let("v_28", SimdExtAddPairwise(I32x4I16x8S, Var("v_27"))),
+      Let("v_29", SimdExtAddPairwise(I32x4I16x8U, Var("v_28"))),
+      Let("v_30", SimdNarrow(I8x16I16x8S, Var("v_29"), Var("p_1"))),
+      Let("v_31", SimdNarrow(I8x16I16x8U, Var("v_30"), Var("p_1"))),
+      Let("v_32", SimdNarrow(I16x8I32x4S, Var("v_31"), Var("p_1"))),
+      Let("v_33", SimdNarrow(I16x8I32x4U, Var("v_32"), Var("p_1"))),
+      Let("v_34", SimdDot(Var("v_33"), Var("p_1"))),
+      Return(Some(Var("v_34"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simds4f\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i16x8_extend_low_i8x16_s(p_0)\n  let v_3 = @simd.i16x8_extend_high_i8x16_s(v_2)\n  let v_4 = @simd.i16x8_extend_low_i8x16_u(v_3)\n  let v_5 = @simd.i16x8_extend_high_i8x16_u(v_4)\n  let v_6 = @simd.i32x4_extend_low_i16x8_s(v_5)\n  let v_7 = @simd.i32x4_extend_high_i16x8_s(v_6)\n  let v_8 = @simd.i32x4_extend_low_i16x8_u(v_7)\n  let v_9 = @simd.i32x4_extend_high_i16x8_u(v_8)\n  let v_10 = @simd.i64x2_extend_low_i32x4_s(v_9)\n  let v_11 = @simd.i64x2_extend_high_i32x4_s(v_10)\n  let v_12 = @simd.i64x2_extend_low_i32x4_u(v_11)\n  let v_13 = @simd.i64x2_extend_high_i32x4_u(v_12)\n  let v_14 = @simd.i16x8_extmul_low_i8x16_s(v_13, p_1)\n  let v_15 = @simd.i16x8_extmul_high_i8x16_s(v_14, p_1)\n  let v_16 = @simd.i16x8_extmul_low_i8x16_u(v_15, p_1)\n  let v_17 = @simd.i16x8_extmul_high_i8x16_u(v_16, p_1)\n  let v_18 = @simd.i32x4_extmul_low_i16x8_s(v_17, p_1)\n  let v_19 = @simd.i32x4_extmul_high_i16x8_s(v_18, p_1)\n  let v_20 = @simd.i32x4_extmul_low_i16x8_u(v_19, p_1)\n  let v_21 = @simd.i32x4_extmul_high_i16x8_u(v_20, p_1)\n  let v_22 = @simd.i64x2_extmul_low_i32x4_s(v_21, p_1)\n  let v_23 = @simd.i64x2_extmul_high_i32x4_s(v_22, p_1)\n  let v_24 = @simd.i64x2_extmul_low_i32x4_u(v_23, p_1)\n  let v_25 = @simd.i64x2_extmul_high_i32x4_u(v_24, p_1)\n  let v_26 = @simd.i16x8_extadd_pairwise_i8x16_s(v_25)\n  let v_27 = @simd.i16x8_extadd_pairwise_i8x16_u(v_26)\n  let v_28 = @simd.i32x4_extadd_pairwise_i16x8_s(v_27)\n  let v_29 = @simd.i32x4_extadd_pairwise_i16x8_u(v_28)\n  let v_30 = @simd.i8x16_narrow_i16x8_s(v_29, p_1)\n  let v_31 = @simd.i8x16_narrow_i16x8_u(v_30, p_1)\n  let v_32 = @simd.i16x8_narrow_i32x4_s(v_31, p_1)\n  let v_33 = @simd.i16x8_narrow_i32x4_u(v_32, p_1)\n  let v_34 = @simd.i32x4_dot_i16x8_s(v_33, p_1)\n  return v_34\n}\n",
+  )
+}

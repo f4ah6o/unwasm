@@ -659,6 +659,55 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
       let _ = lower_type(ctx.fname, "\{name} output", V128)
     }
+    // SIMD S4f: narrow / extmul / dot は 2 入力（a, b）と出力が V128、
+    // extend / extadd_pairwise は 1 入力（input）と出力が V128。kind ごとの
+    // 型差は無い。診断には wasm mnemonic（`i8x16.narrow_i16x8_s` 等）を使う。
+    @ssa.V128Narrow(kind, a, b, out) => {
+      let name = kind.name()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.V128Extend(kind, v, out) => {
+      let name = kind.name()
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.V128ExtMul(kind, a, b, out) => {
+      let name = kind.name()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.V128ExtAddPairwise(kind, v, out) => {
+      let name = kind.name()
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.V128Dot(a, b, out) => {
+      let name = "i32x4.dot_i16x8_s"
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1157,6 +1206,34 @@ fn analyze_op(
         let name = kind.name()
         ctx.mark_needed(a, "\{name} a")
         ctx.mark_needed(b, "\{name} b")
+      }
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot は pure。
+    // 結果が使われる場合だけ入力を実体化する（未使用なら入力の計算ごと式を
+    // 落とす）。2 入力は a → b、1 入力は input。
+    @ssa.V128Narrow(kind, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
+      }
+    @ssa.V128Extend(kind, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "\{kind.name()} input")
+      }
+    @ssa.V128ExtMul(kind, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
+      }
+    @ssa.V128ExtAddPairwise(kind, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "\{kind.name()} input")
+      }
+    @ssa.V128Dot(a, b, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(a, "i32x4.dot_i16x8_s a")
+        ctx.mark_needed(b, "i32x4.dot_i16x8_s b")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で

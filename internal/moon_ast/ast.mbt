@@ -391,6 +391,100 @@ pub(all) enum MV128CmpKind {
 }
 
 ///|
+/// SIMD S4f: narrow 4 命令（i8x16.narrow_i16x8_s/u、i16x8.narrow_i32x4_s/u）の
+/// 種別。2 入力（a, b: V128）の lane を 1 本へ詰める飽和変換で、a の lane が
+/// 出力の下位半分、b の lane が上位半分に配置される（Wasm のスタック順
+/// a → b の連結順）。
+///
+/// 飽和の符号解釈は Wasm 仕様どおり:
+/// - `_s`: 入力 lane を **符号付き** と解釈し、出力幅の符号付き範囲
+///   （i16→i8 は [-128, 127]、i32→i16 は [-32768, 32767]）へ飽和する。
+/// - `_u`: 入力 lane を **符号付き** と解釈し、出力幅の符号なし範囲
+///   （[0, 255] / [0, 65535]）へ飽和する。負の入力は 0、上限超過は最大値。
+///   core simd の `narrow_i16_to_i8_u` / `narrow_i32_to_i16_u` は
+///   `i16_signed` / `reinterpret_as_int` で入力を符号付きに解釈してから
+///   `if signed < 0 { 0 } else if signed > 255 { 0xff } ...` としており、
+///   Wasm 仕様の `i8x16.narrow_i16x8_u`（符号付き入力を 0..255 に飽和）と
+///   一致する。core の 2 入力版 `i8x16_narrow_i16x8_s(value, other)` は
+///   `i < 8` で `value` の lane i、`i >= 8` で `other` の lane i-8 を読むため、
+///   生成形 `@simd.i8x16_narrow_i16x8_s(a, b)` の引数順 a → b は Wasm の
+///   オペランド順と一致する。
+///
+/// Printer は variant を実 API 名（`@simd.i8x16_narrow_i16x8_s` 等、
+/// `tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に写す
+/// （`v128_narrow_api` が唯一の対応表）。
+pub(all) enum MV128NarrowKind {
+  I8x16I16x8S
+  I8x16I16x8U
+  I16x8I32x4S
+  I16x8I32x4U
+}
+
+///|
+/// SIMD S4f: extend 12 命令（i16x8/i32x4/i64x2 の extend_low/high_i*_s/u）の
+/// 種別。入力 1 本（v: V128）の下位半分（low）または上位半分（high）の lane を
+/// 1 段広い lane へ符号拡張（`_s`）またはゼロ拡張（`_u`）する。
+/// 出力 lane 数は入力の半分（i16x8 は 8、i32x4 は 4、i64x2 は 2）。
+/// 例: `I16x8LowI8x16S` は i8x16 の lane 0..7 を符号拡張して i16x8。
+/// Printer は実 API 名（`@simd.i16x8_extend_low_i8x16_s` 等）へ 1 対 1 に写す
+/// （`v128_extend_api` が唯一の対応表）。
+pub(all) enum MV128ExtendKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// SIMD S4f: extmul 12 命令（i16x8/i32x4/i64x2 の extmul_low/high_i*_s/u）の
+/// 種別。2 入力（a, b: V128）の下位半分（low）または上位半分（high）の lane を
+/// 広い幅へ拡張して乗算する。`_s` は符号拡張、`_u` はゼロ拡張で、結果 lane は
+/// 入力 lane の 2 倍幅（i8→i16 / i16→i32 / i32→i64）。結果は 2 倍幅に収まる
+/// ため Wasm 仕様どおり wrap しない（例: `-128 * -128 = 16384`、`255 * 255 =
+/// 65025`、`-32768 * -32768 = 1073741824`、`0xFFFFFFFF * 0xFFFFFFFF =
+/// 0xFFFFFFFE00000001`）。
+/// Printer は実 API 名（`@simd.i16x8_extmul_low_i8x16_s` 等）へ 1 対 1 に写す
+/// （`v128_extmul_api` が唯一の対応表）。
+pub(all) enum MV128ExtMulKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令（i16x8.extadd_pairwise_i8x16_s/u、
+/// i32x4.extadd_pairwise_i16x8_s/u）の種別。入力 1 本（v: V128）の隣接 2 lane
+/// `(2i, 2i+1)` を 1 段広い幅へ拡張して加算し、出力 lane i を作る。
+/// `_s` は符号拡張、`_u` はゼロ拡張。`_u` の和は 0..510（i8→i16）/
+/// 0..131070（i16→i32）で、結果幅に収まる（wrap しない）。
+/// `_s` の和は -256..254（i8→i16）/ -65536..65534（i16→i32）。
+/// Printer は実 API 名（`@simd.i16x8_extadd_pairwise_i8x16_s` 等）へ 1 対 1 に
+/// 写す（`v128_extadd_api` が唯一の対応表）。
+pub(all) enum MV128ExtAddKind {
+  I16x8I8x16S
+  I16x8I8x16U
+  I32x4I16x8S
+  I32x4I16x8U
+}
+
+///|
 /// SIMD の整数 lane 幅（S2）。`replace_lane` / `splat` / `bitmask` /
 /// `all_true` は signed/unsigned の区別が無いため、この幅だけで形状を持つ。
 /// extract の signed/unsigned は `MLaneExtractKind` で区別する。
@@ -619,6 +713,27 @@ pub(all) enum MExpr {
   // i32 への変換（`@rt.b2i` 等）は付けない。比較は非結合の呼び出し形なので
   // 引数は `expr_str(a, 0, false)` / `expr_str(b, 0, false)` で描画する。
   SimdCmp(MV128CmpKind, MExpr, MExpr)
+  // SIMD S4f: narrow 4 命令（a, b: V128 -> V128）。a の lane が出力の下位
+  // 半分、b の lane が上位半分。飽和の符号解釈は `MV128NarrowKind` を参照。
+  // 描画は `@simd.i8x16_narrow_i16x8_s(a, b)` 等の 2 引数呼び出しで、
+  // 引数は Wasm のスタック順 a → b のまま評価する。
+  SimdNarrow(MV128NarrowKind, MExpr, MExpr)
+  // SIMD S4f: extend 12 命令（v: V128 -> V128）。入力 1 本の下位/上位半分の
+  // lane を符号/ゼロ拡張する。描画は
+  // `@simd.i16x8_extend_low_i8x16_s(v)` 等の 1 引数呼び出し。
+  SimdExtend(MV128ExtendKind, MExpr)
+  // SIMD S4f: extmul 12 命令（a, b: V128 -> V128）。2 入力の下位/上位半分
+  // どうしを拡張して乗算する。描画は
+  // `@simd.i16x8_extmul_low_i8x16_s(a, b)` 等の 2 引数呼び出し。
+  SimdExtMul(MV128ExtMulKind, MExpr, MExpr)
+  // SIMD S4f: extadd_pairwise 4 命令（v: V128 -> V128）。隣接 2 lane を拡張
+  // して加算する。描画は
+  // `@simd.i16x8_extadd_pairwise_i8x16_s(v)` 等の 1 引数呼び出し。
+  SimdExtAddPairwise(MV128ExtAddKind, MExpr)
+  // SIMD S4f: i32x4.dot_i16x8_s(a, b)（1 命令、a, b: V128 -> V128）。
+  // i16 lane の隣接ペア積和を i32 lane へ入れる（飽和なし、2 の補数 wrap）。
+  // 描画は `@simd.i32x4_dot_i16x8_s(a, b)` の 2 引数呼び出し。
+  SimdDot(MExpr, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -1814,6 +1929,158 @@ fn simd_cmp_str(kind : MV128CmpKind, a : MExpr, b : MExpr) -> String {
 }
 
 ///|
+/// SIMD S4f: narrow 4 命令の実 API 名（`@simd.<api>(a, b)` の `<api>`）。
+/// `tools/simd_spec/moonbit_api.tsv` の moonbit_api 列が正で、wasm mnemonic の
+/// `.` を `_` にした名前と一致する。形状（入力幅 → 出力幅）と飽和の符号解釈は
+/// variant 名で区別し、API 名は文字列結合で組み立てずこの表から引く。
+fn v128_narrow_api(kind : MV128NarrowKind) -> String {
+  match kind {
+    I8x16I16x8S => "i8x16_narrow_i16x8_s"
+    I8x16I16x8U => "i8x16_narrow_i16x8_u"
+    I16x8I32x4S => "i16x8_narrow_i32x4_s"
+    I16x8I32x4U => "i16x8_narrow_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: narrow 4 命令の生成形。
+///
+/// `@simd.i8x16_narrow_i16x8_s(a, b)` / `i8x16_narrow_i16x8_u(a, b)` /
+/// `i16x8_narrow_i32x4_s(a, b)` / `i16x8_narrow_i32x4_u(a, b)` の 2 引数
+/// 呼び出し。実 API はすべて `(value : V128, other : V128) -> V128` で、
+/// a の lane が出力の下位半分、b の lane が上位半分に配置される（core の
+/// `i8x16_narrow_i16x8_s` は `i < 8` で `value` の lane i、`i >= 8` で
+/// `other` の lane i-8 を読む）。引数は Wasm のスタック順 a → b のまま評価し、
+/// 括弧の追加・再解釈・ラッパは付けない（呼び出しは原子式）。
+/// 飽和の符号解釈は `MV128NarrowKind` の doc を参照（`_u` も入力を符号付きと
+/// 解釈して 0..max に飽和する）。
+fn simd_narrow_str(kind : MV128NarrowKind, a : MExpr, b : MExpr) -> String {
+  "@simd." +
+  v128_narrow_api(kind) +
+  "(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S4f: extend 12 命令の実 API 名（`@simd.<api>(v)` の `<api>`）。
+/// `tools/simd_spec/moonbit_api.tsv` の moonbit_api 列が正で、wasm mnemonic の
+/// `.` を `_` にした名前と一致する。形状（入力幅 → 出力幅）・low/high・
+/// 符号/ゼロ拡張は variant 名で区別し、API 名はこの表から引く。
+fn v128_extend_api(kind : MV128ExtendKind) -> String {
+  match kind {
+    I16x8LowI8x16S => "i16x8_extend_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8_extend_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8_extend_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8_extend_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4_extend_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4_extend_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4_extend_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4_extend_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2_extend_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2_extend_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2_extend_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2_extend_high_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: extend 12 命令の生成形。
+///
+/// `@simd.i16x8_extend_low_i8x16_s(v)` 等の 1 引数呼び出し。実 API はすべて
+/// `(value : V128) -> V128`。low は入力の下位半分の lane（i16x8 は lane 0..7、
+/// i32x4 は 0..3、i64x2 は 0..1）、high は上位半分を読み、`_s` は符号拡張、
+/// `_u` はゼロ拡張する（core `simd_int_extend.mbt` の実装で確認）。
+/// 引数は入力 1 本をそのまま渡す（再解釈・括弧の追加はしない）。
+fn simd_extend_str(kind : MV128ExtendKind, value : MExpr) -> String {
+  "@simd." + v128_extend_api(kind) + "(" + expr_str(value, 0, false) + ")"
+}
+
+///|
+/// SIMD S4f: extmul 12 命令の実 API 名（`@simd.<api>(a, b)` の `<api>`）。
+/// `tools/simd_spec/moonbit_api.tsv` の moonbit_api 列が正で、wasm mnemonic の
+/// `.` を `_` にした名前と一致する。形状（入力幅 → 出力幅）・low/high・
+/// 符号/ゼロ拡張は variant 名で区別し、API 名はこの表から引く。
+fn v128_extmul_api(kind : MV128ExtMulKind) -> String {
+  match kind {
+    I16x8LowI8x16S => "i16x8_extmul_low_i8x16_s"
+    I16x8HighI8x16S => "i16x8_extmul_high_i8x16_s"
+    I16x8LowI8x16U => "i16x8_extmul_low_i8x16_u"
+    I16x8HighI8x16U => "i16x8_extmul_high_i8x16_u"
+    I32x4LowI16x8S => "i32x4_extmul_low_i16x8_s"
+    I32x4HighI16x8S => "i32x4_extmul_high_i16x8_s"
+    I32x4LowI16x8U => "i32x4_extmul_low_i16x8_u"
+    I32x4HighI16x8U => "i32x4_extmul_high_i16x8_u"
+    I64x2LowI32x4S => "i64x2_extmul_low_i32x4_s"
+    I64x2HighI32x4S => "i64x2_extmul_high_i32x4_s"
+    I64x2LowI32x4U => "i64x2_extmul_low_i32x4_u"
+    I64x2HighI32x4U => "i64x2_extmul_high_i32x4_u"
+  }
+}
+
+///|
+/// SIMD S4f: extmul 12 命令の生成形。
+///
+/// `@simd.i16x8_extmul_low_i8x16_s(a, b)` 等の 2 引数呼び出し。実 API はすべて
+/// `(value : V128, other : V128) -> V128` で、2 入力の下位半分（low）または
+/// 上位半分（high）の lane を拡張して乗算する。`_s` は符号拡張、`_u` は
+/// ゼロ拡張（core 実装は `extend` + `mul` で、結果は 2 倍幅に収まるため
+/// wrap しない）。引数は Wasm のスタック順 a → b のまま評価する。
+fn simd_extmul_str(kind : MV128ExtMulKind, a : MExpr, b : MExpr) -> String {
+  "@simd." +
+  v128_extmul_api(kind) +
+  "(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令の実 API 名（`@simd.<api>(v)` の `<api>`）。
+/// `tools/simd_spec/moonbit_api.tsv` の moonbit_api 列が正で、wasm mnemonic の
+/// `.` を `_` にした名前と一致する。形状（入力幅 → 出力幅）と符号/ゼロ拡張は
+/// variant 名で区別し、API 名はこの表から引く。
+fn v128_extadd_api(kind : MV128ExtAddKind) -> String {
+  match kind {
+    I16x8I8x16S => "i16x8_extadd_pairwise_i8x16_s"
+    I16x8I8x16U => "i16x8_extadd_pairwise_i8x16_u"
+    I32x4I16x8S => "i32x4_extadd_pairwise_i16x8_s"
+    I32x4I16x8U => "i32x4_extadd_pairwise_i16x8_u"
+  }
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令の生成形。
+///
+/// `@simd.i16x8_extadd_pairwise_i8x16_s(v)` 等の 1 引数呼び出し。実 API は
+/// すべて `(value : V128) -> V128` で、入力の隣接 2 lane `(2i, 2i+1)` を
+/// 1 段広い幅へ拡張して加算し、出力 lane i を作る。`_s` は符号拡張、
+/// `_u` はゼロ拡張（core 実装で確認。`_u` の和は結果幅に収まる）。
+/// 引数は入力 1 本をそのまま渡す。
+fn simd_extadd_pairwise_str(kind : MV128ExtAddKind, value : MExpr) -> String {
+  "@simd." + v128_extadd_api(kind) + "(" + expr_str(value, 0, false) + ")"
+}
+
+///|
+/// SIMD S4f: i32x4.dot_i16x8_s の生成形（固定 1 命令）。
+///
+/// `@simd.i32x4_dot_i16x8_s(a, b)` の 2 引数呼び出し。実 API は
+/// `i32x4_dot_i16x8_s(value : V128, other : V128) -> V128`（core の
+/// `i16_pair_dot` が隣接 2 lane の signed i16 積和を `reinterpret_as_uint()`
+/// で u32 ビットへ入れる。飽和なしで 2 の補数 wrap）。引数は Wasm の
+/// スタック順 a → b のまま評価する。
+fn simd_dot_str(a : MExpr, b : MExpr) -> String {
+  "@simd.i32x4_dot_i16x8_s(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
 /// 基本 load の Runtime メソッド名（Phase 7-memory-1）。Legacy
 /// `emitter_func.mbt` の `emit_mem_load` に渡す checked method 名と一致させる
 /// （`*_unchecked` は Phase 9/10 まで使わない）。
@@ -2257,6 +2524,14 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // SIMD S4c: v128 整数比較。a → b の順で `@simd.<api>(a, b)` を描画する
     // （結果は V128 のマスクで、int 化しない）。
     SimdCmp(kind, a, b) => simd_cmp_str(kind, a, b)
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot。
+    // すべて `@simd.*` の原子的な呼び出しとして描画する。2 入力は a → b、
+    // 1 入力は v の順で、int 化・再解釈・ラッパは付けない。
+    SimdNarrow(kind, a, b) => simd_narrow_str(kind, a, b)
+    SimdExtend(kind, value) => simd_extend_str(kind, value)
+    SimdExtMul(kind, a, b) => simd_extmul_str(kind, a, b)
+    SimdExtAddPairwise(kind, value) => simd_extadd_pairwise_str(kind, value)
+    SimdDot(a, b) => simd_dot_str(a, b)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

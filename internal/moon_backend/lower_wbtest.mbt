@@ -6143,3 +6143,437 @@ test "lower simd-s4e: i32x4/i64x2 shift type errors are LowerError" {
     ),
   )
 }
+
+///|
+/// SIMD S4f: 33 命令（extend 12・extmul 12・extadd_pairwise 4・narrow 4・
+/// dot 1）を含む関数。各結果を次の入力へ連ねて全 33 命令が実際に使われる
+/// 形にする（2 入力は直前の結果を a、固定引数 p_1 を b に渡す）。
+/// p_0 = v128, p_1 = v128。
+fn simd_s4f_func() -> @ssa.Func {
+  test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.V128Extend(@ssa.I16x8LowI8x16S, test_v(0), test_v(2))),
+      test_op(1, @ssa.V128Extend(@ssa.I16x8HighI8x16S, test_v(2), test_v(3))),
+      test_op(2, @ssa.V128Extend(@ssa.I16x8LowI8x16U, test_v(3), test_v(4))),
+      test_op(3, @ssa.V128Extend(@ssa.I16x8HighI8x16U, test_v(4), test_v(5))),
+      test_op(4, @ssa.V128Extend(@ssa.I32x4LowI16x8S, test_v(5), test_v(6))),
+      test_op(5, @ssa.V128Extend(@ssa.I32x4HighI16x8S, test_v(6), test_v(7))),
+      test_op(6, @ssa.V128Extend(@ssa.I32x4LowI16x8U, test_v(7), test_v(8))),
+      test_op(7, @ssa.V128Extend(@ssa.I32x4HighI16x8U, test_v(8), test_v(9))),
+      test_op(8, @ssa.V128Extend(@ssa.I64x2LowI32x4S, test_v(9), test_v(10))),
+      test_op(9, @ssa.V128Extend(@ssa.I64x2HighI32x4S, test_v(10), test_v(11))),
+      test_op(10, @ssa.V128Extend(@ssa.I64x2LowI32x4U, test_v(11), test_v(12))),
+      test_op(11, @ssa.V128Extend(@ssa.I64x2HighI32x4U, test_v(12), test_v(13))),
+      test_op(
+        12,
+        @ssa.V128ExtMul(@ssa.I16x8LowI8x16S, test_v(13), test_v(1), test_v(14)),
+      ),
+      test_op(
+        13,
+        @ssa.V128ExtMul(@ssa.I16x8HighI8x16S, test_v(14), test_v(1), test_v(15)),
+      ),
+      test_op(
+        14,
+        @ssa.V128ExtMul(@ssa.I16x8LowI8x16U, test_v(15), test_v(1), test_v(16)),
+      ),
+      test_op(
+        15,
+        @ssa.V128ExtMul(@ssa.I16x8HighI8x16U, test_v(16), test_v(1), test_v(17)),
+      ),
+      test_op(
+        16,
+        @ssa.V128ExtMul(@ssa.I32x4LowI16x8S, test_v(17), test_v(1), test_v(18)),
+      ),
+      test_op(
+        17,
+        @ssa.V128ExtMul(@ssa.I32x4HighI16x8S, test_v(18), test_v(1), test_v(19)),
+      ),
+      test_op(
+        18,
+        @ssa.V128ExtMul(@ssa.I32x4LowI16x8U, test_v(19), test_v(1), test_v(20)),
+      ),
+      test_op(
+        19,
+        @ssa.V128ExtMul(@ssa.I32x4HighI16x8U, test_v(20), test_v(1), test_v(21)),
+      ),
+      test_op(
+        20,
+        @ssa.V128ExtMul(@ssa.I64x2LowI32x4S, test_v(21), test_v(1), test_v(22)),
+      ),
+      test_op(
+        21,
+        @ssa.V128ExtMul(@ssa.I64x2HighI32x4S, test_v(22), test_v(1), test_v(23)),
+      ),
+      test_op(
+        22,
+        @ssa.V128ExtMul(@ssa.I64x2LowI32x4U, test_v(23), test_v(1), test_v(24)),
+      ),
+      test_op(
+        23,
+        @ssa.V128ExtMul(@ssa.I64x2HighI32x4U, test_v(24), test_v(1), test_v(25)),
+      ),
+      test_op(
+        24,
+        @ssa.V128ExtAddPairwise(@ssa.I16x8I8x16S, test_v(25), test_v(26)),
+      ),
+      test_op(
+        25,
+        @ssa.V128ExtAddPairwise(@ssa.I16x8I8x16U, test_v(26), test_v(27)),
+      ),
+      test_op(
+        26,
+        @ssa.V128ExtAddPairwise(@ssa.I32x4I16x8S, test_v(27), test_v(28)),
+      ),
+      test_op(
+        27,
+        @ssa.V128ExtAddPairwise(@ssa.I32x4I16x8U, test_v(28), test_v(29)),
+      ),
+      test_op(
+        28,
+        @ssa.V128Narrow(@ssa.I8x16I16x8S, test_v(29), test_v(1), test_v(30)),
+      ),
+      test_op(
+        29,
+        @ssa.V128Narrow(@ssa.I8x16I16x8U, test_v(30), test_v(1), test_v(31)),
+      ),
+      test_op(
+        30,
+        @ssa.V128Narrow(@ssa.I16x8I32x4S, test_v(31), test_v(1), test_v(32)),
+      ),
+      test_op(
+        31,
+        @ssa.V128Narrow(@ssa.I16x8I32x4U, test_v(32), test_v(1), test_v(33)),
+      ),
+      test_op(32, @ssa.V128Dot(test_v(33), test_v(1), test_v(34))),
+    ],
+    @ssa.Return([test_v(34)]),
+  )
+}
+
+///|
+/// SIMD S4f: 33 命令の lower golden。すべて `@simd.<api>(a, b)`（2 入力:
+/// narrow / extmul / dot）または `@simd.<api>(v)`（1 入力: extend /
+/// extadd_pairwise）の実 API 呼び出しで、結果は V128 のまま（`@rt.b2i`・
+/// reinterpret・ラッパを付けない）。extend 12 → extmul 12 → extadd_pairwise 4
+/// → narrow 4 → dot 1 の順に全 33 命令を固定する。
+test "lower simd-s4f: 33 narrow/extend/extmul/extadd/dot golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i16x8_extend_low_i8x16_s(p_0)\n  let v_3 = @simd.i16x8_extend_high_i8x16_s(v_2)\n  let v_4 = @simd.i16x8_extend_low_i8x16_u(v_3)\n  let v_5 = @simd.i16x8_extend_high_i8x16_u(v_4)\n  let v_6 = @simd.i32x4_extend_low_i16x8_s(v_5)\n  let v_7 = @simd.i32x4_extend_high_i16x8_s(v_6)\n  let v_8 = @simd.i32x4_extend_low_i16x8_u(v_7)\n  let v_9 = @simd.i32x4_extend_high_i16x8_u(v_8)\n  let v_10 = @simd.i64x2_extend_low_i32x4_s(v_9)\n  let v_11 = @simd.i64x2_extend_high_i32x4_s(v_10)\n  let v_12 = @simd.i64x2_extend_low_i32x4_u(v_11)\n  let v_13 = @simd.i64x2_extend_high_i32x4_u(v_12)\n  let v_14 = @simd.i16x8_extmul_low_i8x16_s(v_13, p_1)\n  let v_15 = @simd.i16x8_extmul_high_i8x16_s(v_14, p_1)\n  let v_16 = @simd.i16x8_extmul_low_i8x16_u(v_15, p_1)\n  let v_17 = @simd.i16x8_extmul_high_i8x16_u(v_16, p_1)\n  let v_18 = @simd.i32x4_extmul_low_i16x8_s(v_17, p_1)\n  let v_19 = @simd.i32x4_extmul_high_i16x8_s(v_18, p_1)\n  let v_20 = @simd.i32x4_extmul_low_i16x8_u(v_19, p_1)\n  let v_21 = @simd.i32x4_extmul_high_i16x8_u(v_20, p_1)\n  let v_22 = @simd.i64x2_extmul_low_i32x4_s(v_21, p_1)\n  let v_23 = @simd.i64x2_extmul_high_i32x4_s(v_22, p_1)\n  let v_24 = @simd.i64x2_extmul_low_i32x4_u(v_23, p_1)\n  let v_25 = @simd.i64x2_extmul_high_i32x4_u(v_24, p_1)\n  let v_26 = @simd.i16x8_extadd_pairwise_i8x16_s(v_25)\n  let v_27 = @simd.i16x8_extadd_pairwise_i8x16_u(v_26)\n  let v_28 = @simd.i32x4_extadd_pairwise_i16x8_s(v_27)\n  let v_29 = @simd.i32x4_extadd_pairwise_i16x8_u(v_28)\n  let v_30 = @simd.i8x16_narrow_i16x8_s(v_29, p_1)\n  let v_31 = @simd.i8x16_narrow_i16x8_u(v_30, p_1)\n  let v_32 = @simd.i16x8_narrow_i32x4_s(v_31, p_1)\n  let v_33 = @simd.i16x8_narrow_i32x4_u(v_32, p_1)\n  let v_34 = @simd.i32x4_dot_i16x8_s(v_33, p_1)\n  return v_34\n}\n"
+  assert_eq(lower_printed(simd_s4f_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s4f_func()), lower_printed(simd_s4f_func()))
+  // 結果は V128 のまま。int 化・再解釈の経路を通らない。
+  assert_false(expected.contains("@rt.b2i"))
+  assert_false(expected.contains("reinterpret"))
+}
+
+///|
+/// SIMD S4f: 2 入力系（narrow / extmul / dot）は Wasm のスタック順 a → b を
+/// そのまま引数に並べ、1 入力系（extend / extadd_pairwise）は v を 1 引数で
+/// 渡す。左オペランドが先に評価され、両方の式がそのまま引数位置に描画される。
+test "lower simd-s4f: operands keep a then b order" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Un(@ssa.I8x16Abs, test_v(2), test_v(3))),
+      test_op(
+        2,
+        @ssa.V128Narrow(@ssa.I8x16I16x8S, test_v(2), test_v(3), test_v(4)),
+      ),
+      test_op(3, @ssa.V128Extend(@ssa.I16x8LowI8x16S, test_v(4), test_v(5))),
+      test_op(
+        4,
+        @ssa.V128ExtMul(@ssa.I16x8LowI8x16S, test_v(4), test_v(5), test_v(6)),
+      ),
+      test_op(
+        5,
+        @ssa.V128ExtAddPairwise(@ssa.I16x8I8x16S, test_v(6), test_v(7)),
+      ),
+      test_op(6, @ssa.V128Dot(test_v(7), test_v(6), test_v(8))),
+    ],
+    @ssa.Return([test_v(8)]),
+  )
+  let s = lower_printed(f)
+  assert_eq(
+    s, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_3 = @simd.i8x16_abs(v_2)\n  let v_4 = @simd.i8x16_narrow_i16x8_s(v_2, v_3)\n  let v_5 = @simd.i16x8_extend_low_i8x16_s(v_4)\n  let v_6 = @simd.i16x8_extmul_low_i8x16_s(v_4, v_5)\n  let v_7 = @simd.i16x8_extadd_pairwise_i8x16_s(v_6)\n  let v_8 = @simd.i32x4_dot_i16x8_s(v_7, v_6)\n  return v_8\n}\n",
+  )
+  // 呼び出し内で a → b の順に並ぶ。
+  let line = "  let v_4 = @simd.i8x16_narrow_i16x8_s(v_2, v_3)"
+  assert_true(s.contains(line))
+  let a_pos = s.find("i8x16_narrow_i16x8_s(v_2").unwrap()
+  let b_pos = s.find("v_3)").unwrap()
+  assert_true(a_pos < b_pos)
+}
+
+///|
+/// SIMD S4f: 型エラー（narrow / extmul / dot は a・b・out の 3 箇所、extend /
+/// extadd_pairwise は input・out の 2 箇所）が LowerError になり、診断には
+/// wasm mnemonic が入る。正常形は lower できる。
+test "lower simd-s4f: type errors are LowerError" {
+  // 2 入力 narrow: a / b / out が V128。
+  let narrow = fn(
+    kind : @ssa.V128NarrowKind,
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [a_ty, b_ty],
+        [],
+        [a_ty, b_ty, out_ty],
+        [test_op(0, @ssa.V128Narrow(kind, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    narrow(@ssa.I8x16I16x8S, @ssa.I32, @ssa.V128, @ssa.V128),
+    "i8x16.narrow_i16x8_s a v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    narrow(@ssa.I16x8I32x4U, @ssa.V128, @ssa.I64, @ssa.V128),
+    "i16x8.narrow_i32x4_u b v_1 has type i64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    narrow(@ssa.I8x16I16x8U, @ssa.V128, @ssa.V128, @ssa.I32),
+    "i8x16.narrow_i16x8_u output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // 1 入力 extend: input / out が V128。
+  let extend_op = fn(
+    kind : @ssa.V128ExtendKind,
+    in_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.V128Extend(kind, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    extend_op(@ssa.I32x4LowI16x8S, @ssa.I32, @ssa.V128),
+    "i32x4.extend_low_i16x8_s input v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    extend_op(@ssa.I64x2HighI32x4U, @ssa.V128, @ssa.F64),
+    "i64x2.extend_high_i32x4_u output v_1 has type f64, expected v128 (in f_0)",
+  )
+  // 2 入力 extmul: a / b / out が V128。
+  let extmul = fn(
+    kind : @ssa.V128ExtMulKind,
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [a_ty, b_ty],
+        [],
+        [a_ty, b_ty, out_ty],
+        [test_op(0, @ssa.V128ExtMul(kind, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    extmul(@ssa.I16x8HighI8x16U, @ssa.F32, @ssa.V128, @ssa.V128),
+    "i16x8.extmul_high_i8x16_u a v_0 has type f32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    extmul(@ssa.I64x2LowI32x4S, @ssa.V128, @ssa.F64, @ssa.V128),
+    "i64x2.extmul_low_i32x4_s b v_1 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    extmul(@ssa.I32x4HighI16x8U, @ssa.V128, @ssa.V128, @ssa.I32),
+    "i32x4.extmul_high_i16x8_u output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // 1 入力 extadd_pairwise: input / out が V128。
+  let extadd = fn(
+    kind : @ssa.V128ExtAddKind,
+    in_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.V128ExtAddPairwise(kind, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    extadd(@ssa.I32x4I16x8U, @ssa.I64, @ssa.V128),
+    "i32x4.extadd_pairwise_i16x8_u input v_0 has type i64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    extadd(@ssa.I16x8I8x16S, @ssa.V128, @ssa.I32),
+    "i16x8.extadd_pairwise_i8x16_s output v_1 has type i32, expected v128 (in f_0)",
+  )
+  // dot: a / b / out が V128。
+  let dot = fn(
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [a_ty, b_ty],
+        [],
+        [a_ty, b_ty, out_ty],
+        [test_op(0, @ssa.V128Dot(test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    dot(@ssa.I32, @ssa.V128, @ssa.V128),
+    "i32x4.dot_i16x8_s a v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    dot(@ssa.V128, @ssa.F64, @ssa.V128),
+    "i32x4.dot_i16x8_s b v_1 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    dot(@ssa.V128, @ssa.V128, @ssa.I32),
+    "i32x4.dot_i16x8_s output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // 正常形は lower できる（全入出力 V128）。
+  let ok = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.V128Narrow(@ssa.I16x8I32x4S, test_v(0), test_v(1), test_v(2)),
+      ),
+      test_op(1, @ssa.V128Extend(@ssa.I16x8HighI8x16U, test_v(2), test_v(3))),
+      test_op(2, @ssa.V128Dot(test_v(3), test_v(0), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_true(
+    lower_printed(ok).contains(
+      "  let v_2 = @simd.i16x8_narrow_i32x4_s(p_0, p_1)\n  let v_3 = @simd.i16x8_extend_high_i8x16_u(v_2)\n  let v_4 = @simd.i32x4_dot_i16x8_s(v_3, p_0)\n  return v_4",
+    ),
+  )
+}
+
+///|
+/// SIMD S4f: 33 命令は pure。未使用の narrow / extend / extmul /
+/// extadd_pairwise / dot は入力（純粋な計算）ごと DCE され、使われている
+/// 演算とその入力だけが残る。
+test "lower simd-s4f: unused pure ops are dropped" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(3))),
+      test_op(
+        1,
+        @ssa.V128Narrow(@ssa.I8x16I16x8S, test_v(3), test_v(0), test_v(4)),
+      ),
+      test_op(2, @ssa.V128Extend(@ssa.I64x2LowI32x4S, test_v(0), test_v(5))),
+      test_op(
+        3,
+        @ssa.V128ExtMul(@ssa.I16x8LowI8x16S, test_v(0), test_v(1), test_v(6)),
+      ),
+      test_op(
+        4,
+        @ssa.V128ExtAddPairwise(@ssa.I16x8I8x16U, test_v(0), test_v(7)),
+      ),
+      test_op(5, @ssa.V128Dot(test_v(0), test_v(1), test_v(8))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている演算は残り、未使用の入力計算だけが落ちる。
+  let used = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Bin(@ssa.I8x16Sub, test_v(0), test_v(1), test_v(3))),
+      test_op(2, @ssa.V128Extend(@ssa.I16x8LowI8x16S, test_v(2), test_v(4))),
+      test_op(3, @ssa.V128Dot(test_v(4), test_v(0), test_v(5))),
+    ],
+    @ssa.Return([test_v(5)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_4 = @simd.i16x8_extend_low_i8x16_s(v_2)\n  let v_5 = @simd.i32x4_dot_i16x8_s(v_4, p_0)\n  return v_5\n}\n",
+  )
+}

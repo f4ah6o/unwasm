@@ -174,6 +174,41 @@
 /// - Verifier: 単項・二項は V128→V128 / V128,V128→V128、shift は
 ///   vec=V128・shift=I32・out=V128。不正は LowerError。
 ///
+/// SIMD S4f の範囲（narrow / extend / extmul / extadd_pairwise / dot 33 命令）:
+/// - IR の `OpKind::V128Narrow(V128NarrowKind, a, b, out)` を
+///   `MExpr::SimdNarrow(MV128NarrowKind, a, b)` へ、`V128Extend` を
+///   `MExpr::SimdExtend(MV128ExtendKind, v)` へ、`V128ExtMul` を
+///   `MExpr::SimdExtMul(MV128ExtMulKind, a, b)` へ、`V128ExtAddPairwise` を
+///   `MExpr::SimdExtAddPairwise(MV128ExtAddKind, v)` へ、`V128Dot(a, b, out)`
+///   を `MExpr::SimdDot(a, b)` へ 1 対 1 で写す。`@ssa.V128*Kind` →
+///   `@moon_ast.MV128*Kind` の写像は `lower_v128_narrow_kind` /
+///   `lower_v128_extend_kind` / `lower_v128_extmul_kind` /
+///   `lower_v128_extadd_kind` が唯一の表（variant 名は core と同一で、
+///   形状・low/high・符号/ゼロ拡張を variant 名のまま写す。文字列は合成
+///   しない。実 API 名は Printer の api 表が唯一の対応表）。
+/// - 生成形は実 API 名の 2 引数呼び出し（narrow / extmul / dot:
+///   `@simd.i8x16_narrow_i16x8_s(a, b)` /
+///   `@simd.i16x8_extmul_high_i8x16_u(a, b)` / `@simd.i32x4_dot_i16x8_s(a, b)`）
+///   と 1 引数呼び出し（extend / extadd_pairwise:
+///   `@simd.i16x8_extend_low_i8x16_s(v)` /
+///   `@simd.i32x4_extadd_pairwise_i16x8_u(v)`）。`tools/simd_spec/moonbit_api.tsv`
+///   が正。2 入力は Wasm のスタック順 a → b のまま AST へ写し、評価順も
+///   a → b（narrow は a が出力の下位半分・b が上位半分、extmul は同じ
+///   半分どうしの積、dot は隣接ペア積和）。
+/// - narrow の飽和は core simd library が担う。core 実装
+///   （`~/.moon/lib/core/simd/simd_int_extend.mbt` の `narrow_i16_to_i8_s/u` /
+///   `narrow_i32_to_i16_s/u`）は `_s` では入力を符号付きと解釈して符号付き
+///   範囲（[-128, 127] / [-32768, 32767]）へ、`_u` でも入力を**符号付き**と
+///   解釈して [0, 255] / [0, 65535] へ飽和する（負の入力は 0）。Wasm 仕様の
+///   narrow_s/u と一致し、lower は追加のマスク・飽和・再解釈を付けず実 API を
+///   そのまま呼ぶ。extend / extadd_pairwise の符号/ゼロ拡張、extmul の拡張
+///   乗算、dot の 2 の補数 wrap も core 実装どおりで、lower は変換を付けない。
+/// - 33 命令はすべて pure（may_trap=false、memory 効果なし、movable）なので、
+///   結果が未使用なら入力の計算ごと式を落とす（DCE 対象）。
+/// - Verifier: narrow / extmul / dot は a・b・out が V128、extend /
+///   extadd_pairwise は input・out が V128。不正は LowerError（診断には wasm
+///   mnemonic `i8x16.narrow_i16x8_s` 等を使う）。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -1203,6 +1238,136 @@ fn lower_v128_cmp_expr(
   b : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
   @moon_ast.SimdCmp(lower_v128_cmp_kind(kind), a, b)
+}
+
+///|
+/// SIMD S4f: `@ssa.V128NarrowKind` → `@moon_ast.MV128NarrowKind` の 1 対 1
+/// 写像。4 値すべて形状（入力幅 → 出力幅）と飽和の符号解釈を variant 名の
+/// まま写す（実 API 名は Printer の `v128_narrow_api` が唯一の対応表）。
+fn lower_v128_narrow_kind(
+  kind : @ssa.V128NarrowKind,
+) -> @moon_ast.MV128NarrowKind {
+  match kind {
+    I8x16I16x8S => @moon_ast.I8x16I16x8S
+    I8x16I16x8U => @moon_ast.I8x16I16x8U
+    I16x8I32x4S => @moon_ast.I16x8I32x4S
+    I16x8I32x4U => @moon_ast.I16x8I32x4U
+  }
+}
+
+///|
+/// SIMD S4f: `@ssa.V128ExtendKind` → `@moon_ast.MV128ExtendKind` の 1 対 1
+/// 写像。12 値すべて形状・low/high・符号/ゼロ拡張を variant 名のまま写す。
+fn lower_v128_extend_kind(
+  kind : @ssa.V128ExtendKind,
+) -> @moon_ast.MV128ExtendKind {
+  match kind {
+    I16x8LowI8x16S => @moon_ast.I16x8LowI8x16S
+    I16x8HighI8x16S => @moon_ast.I16x8HighI8x16S
+    I16x8LowI8x16U => @moon_ast.I16x8LowI8x16U
+    I16x8HighI8x16U => @moon_ast.I16x8HighI8x16U
+    I32x4LowI16x8S => @moon_ast.I32x4LowI16x8S
+    I32x4HighI16x8S => @moon_ast.I32x4HighI16x8S
+    I32x4LowI16x8U => @moon_ast.I32x4LowI16x8U
+    I32x4HighI16x8U => @moon_ast.I32x4HighI16x8U
+    I64x2LowI32x4S => @moon_ast.I64x2LowI32x4S
+    I64x2HighI32x4S => @moon_ast.I64x2HighI32x4S
+    I64x2LowI32x4U => @moon_ast.I64x2LowI32x4U
+    I64x2HighI32x4U => @moon_ast.I64x2HighI32x4U
+  }
+}
+
+///|
+/// SIMD S4f: `@ssa.V128ExtMulKind` → `@moon_ast.MV128ExtMulKind` の 1 対 1
+/// 写像。12 値すべて形状・low/high・符号/ゼロ拡張を variant 名のまま写す
+/// （`MV128ExtendKind` と variant 名が同じだが、戻り型の型注釈で
+/// `MV128ExtMulKind` 側に解決される）。
+fn lower_v128_extmul_kind(
+  kind : @ssa.V128ExtMulKind,
+) -> @moon_ast.MV128ExtMulKind {
+  match kind {
+    I16x8LowI8x16S => @moon_ast.I16x8LowI8x16S
+    I16x8HighI8x16S => @moon_ast.I16x8HighI8x16S
+    I16x8LowI8x16U => @moon_ast.I16x8LowI8x16U
+    I16x8HighI8x16U => @moon_ast.I16x8HighI8x16U
+    I32x4LowI16x8S => @moon_ast.I32x4LowI16x8S
+    I32x4HighI16x8S => @moon_ast.I32x4HighI16x8S
+    I32x4LowI16x8U => @moon_ast.I32x4LowI16x8U
+    I32x4HighI16x8U => @moon_ast.I32x4HighI16x8U
+    I64x2LowI32x4S => @moon_ast.I64x2LowI32x4S
+    I64x2HighI32x4S => @moon_ast.I64x2HighI32x4S
+    I64x2LowI32x4U => @moon_ast.I64x2LowI32x4U
+    I64x2HighI32x4U => @moon_ast.I64x2HighI32x4U
+  }
+}
+
+///|
+/// SIMD S4f: `@ssa.V128ExtAddKind` → `@moon_ast.MV128ExtAddKind` の 1 対 1
+/// 写像。4 値すべて形状（入力幅 → 出力幅）と符号/ゼロ拡張を variant 名の
+/// まま写す。
+fn lower_v128_extadd_kind(
+  kind : @ssa.V128ExtAddKind,
+) -> @moon_ast.MV128ExtAddKind {
+  match kind {
+    I16x8I8x16S => @moon_ast.I16x8I8x16S
+    I16x8I8x16U => @moon_ast.I16x8I8x16U
+    I32x4I16x8S => @moon_ast.I32x4I16x8S
+    I32x4I16x8U => @moon_ast.I32x4I16x8U
+  }
+}
+
+///|
+/// SIMD S4f: narrow を AST の `SimdNarrow` ノードへ lower する。
+/// 2 入力は Wasm のスタック順 a → b（a が出力の下位半分、b が上位半分）を
+/// そのまま保持し、飽和は core simd library に任せる。
+fn lower_v128_narrow_expr(
+  kind : @ssa.V128NarrowKind,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdNarrow(lower_v128_narrow_kind(kind), a, b)
+}
+
+///|
+/// SIMD S4f: extend を AST の `SimdExtend` ノードへ lower する。
+/// 1 入力 v の下位/上位半分を符号/ゼロ拡張する（core simd library）。
+fn lower_v128_extend_expr(
+  kind : @ssa.V128ExtendKind,
+  v : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdExtend(lower_v128_extend_kind(kind), v)
+}
+
+///|
+/// SIMD S4f: extmul を AST の `SimdExtMul` ノードへ lower する。
+/// 2 入力 a → b の下位/上位半分どうしを拡張して乗算する（core simd library）。
+fn lower_v128_extmul_expr(
+  kind : @ssa.V128ExtMulKind,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdExtMul(lower_v128_extmul_kind(kind), a, b)
+}
+
+///|
+/// SIMD S4f: extadd_pairwise を AST の `SimdExtAddPairwise` ノードへ lower
+/// する。1 入力 v の隣接 2 lane を拡張して加算する（core simd library）。
+fn lower_v128_extadd_expr(
+  kind : @ssa.V128ExtAddKind,
+  v : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdExtAddPairwise(lower_v128_extadd_kind(kind), v)
+}
+
+///|
+/// SIMD S4f: `i32x4.dot_i16x8_s` を AST の `SimdDot` ノードへ lower する。
+/// 2 入力 a → b の i16 lane 隣接ペア積和を i32 lane へ入れる（飽和なし、
+/// core simd library の `i16_pair_dot` が 2 の補数 wrap を担う）。
+fn lower_v128_dot_expr(
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdDot(a, b)
 }
 
 ///|

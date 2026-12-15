@@ -926,3 +926,376 @@ test "simd api: i64x2 integer ops match wasm boundary semantics" {
   assert_eq(s4e_lane_u64(mul, 0), 0x8000000000000000UL) // INT64_MIN * -1
   assert_eq(s4e_lane_u64(mul, 1), 0xfffffffffffffffeUL) // INT64_MAX * 2
 }
+
+///|
+/// SIMD S4f: i8x16 lane を符号なし 0..255 で取り出す（独立モデル用）。
+fn s4f_lane_u8(v : V128, i : Int32) -> Int32 {
+  @simd.i8x16_extract_lane_u(v, i).reinterpret_as_int()
+}
+
+///|
+/// SIMD S4f: i16x8 lane を符号なし 0..65535 で取り出す。
+fn s4f_lane_u16(v : V128, i : Int32) -> Int32 {
+  @simd.i16x8_extract_lane_u(v, i).reinterpret_as_int()
+}
+
+///|
+/// SIMD S4f: i32x4 lane を 32bit ビット列（0..2^32-1）の UInt64 で取り出す。
+fn s4f_lane_u32(v : V128, i : Int32) -> UInt64 {
+  @simd.i32x4_extract_lane(v, i).to_uint64()
+}
+
+///|
+/// SIMD S4f: i64x2 lane を 64bit ビット列（UInt64）で取り出す。
+fn s4f_lane_u64(v : V128, i : Int32) -> UInt64 {
+  @simd.i64x2_extract_lane(v, i)
+}
+
+///|
+/// SIMD S4f: narrow 4 命令の生成形が実 API として存在し、wasm 仕様の飽和境界
+/// （i16→i8: 127/128/-128/-129/65535/負値、i32→i16: 32767/32768/-32768/-32769/
+/// 65535/65536/-1）と 2 入力の連結順（a が下位半分、b が上位半分）を全 4
+/// target で固定する。
+///
+/// `_u` も入力を **符号付き** と解釈して [0, 255] / [0, 65535] に飽和する:
+/// 負の入力（0xffff = -1 や 0x8000 = -32768 等）は 0、上限超過は最大値。
+test "simd api: s4f narrow saturates signed input and concatenates a then b" {
+  // i16 -> i8: a = 127, 128, -128, -129, -1(65535), 0, 255, 256
+  //            b = 32767, -32768, -1, 126, 129, -127, 257, 65534
+  let a16 = @simd.i16x8_const(
+    0x007f, 0x0080, 0xff80, 0xff7f, 0xffff, 0x0000, 0x00ff, 0x0100,
+  )
+  let b16 = @simd.i16x8_const(
+    0x7fff, 0x8000, 0xffff, 0x007e, 0x0081, 0xff81, 0x0101, 0xfffe,
+  )
+  let s = @simd.i8x16_narrow_i16x8_s(a16, b16)
+  let u = @simd.i8x16_narrow_i16x8_u(a16, b16)
+  let s_exp : Array[Int32] = [
+    0x7f, 0x7f, 0x80, 0x80, 0xff, 0x00, 0x7f, 0x7f, 0x7f, 0x80, 0xff, 0x7e, 0x7f,
+    0x81, 0x7f, 0xfe,
+  ]
+  let u_exp : Array[Int32] = [
+    0x7f, 0x80, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x00, 0x00, 0x7e, 0x81,
+    0x00, 0xff, 0x00,
+  ]
+  for i in 0..<16 {
+    assert_eq(s4f_lane_u8(s, i), s_exp[i])
+    assert_eq(s4f_lane_u8(u, i), u_exp[i])
+  }
+  // 飽和の符号解釈: 127 はそのまま、128 は _s で 127・_u で 128。
+  assert_eq(s4f_lane_u8(s, 0), 0x7f)
+  assert_eq(s4f_lane_u8(s, 1), 0x7f)
+  assert_eq(s4f_lane_u8(u, 0), 0x7f)
+  assert_eq(s4f_lane_u8(u, 1), 0x80)
+  // -128 は _s で -128(0x80)、_u で 0。-129/-1(65535)/-32768 も _u は 0。
+  assert_eq(s4f_lane_u8(s, 2), 0x80)
+  assert_eq(s4f_lane_u8(s, 3), 0x80)
+  assert_eq(s4f_lane_u8(s, 4), 0xff)
+  assert_eq(s4f_lane_u8(u, 2), 0x00)
+  assert_eq(s4f_lane_u8(u, 3), 0x00)
+  assert_eq(s4f_lane_u8(u, 4), 0x00)
+  assert_eq(s4f_lane_u8(u, 9), 0x00)
+  // 256(0x0100)/32767/65534 は _u で 255。a の lane が下位半分、b が上位半分。
+  assert_eq(s4f_lane_u8(u, 7), 0xff)
+  assert_eq(s4f_lane_u8(u, 8), 0xff)
+  assert_eq(s4f_lane_u8(u, 15), 0x00)
+  assert_eq(s4f_lane_u8(s, 8), 0x7f)
+  assert_eq(s4f_lane_u8(s, 13), 0x81)
+  assert_eq(s4f_lane_u8(s, 15), 0xfe)
+
+  // i32 -> i16: a = 32767, 32768, -32768, -32769
+  //            b = 65535, 65536, 0, -1
+  let a32 = @simd.i32x4_const(0x00007fff, 0x00008000, 0xffff8000, 0xffff7fff)
+  let b32 = @simd.i32x4_const(0x0000ffff, 0x00010000, 0x00000000, 0xffffffff)
+  let s32 = @simd.i16x8_narrow_i32x4_s(a32, b32)
+  let u32 = @simd.i16x8_narrow_i32x4_u(a32, b32)
+  let s32_exp : Array[Int32] = [
+    0x7fff, 0x7fff, 0x8000, 0x8000, 0x7fff, 0x7fff, 0x0000, 0xffff,
+  ]
+  let u32_exp : Array[Int32] = [
+    0x7fff, 0x8000, 0x0000, 0x0000, 0xffff, 0xffff, 0x0000, 0x0000,
+  ]
+  for i in 0..<8 {
+    assert_eq(s4f_lane_u16(s32, i), s32_exp[i])
+    assert_eq(s4f_lane_u16(u32, i), u32_exp[i])
+  }
+  // 32768 → _s は 32767、_u は 32768。65535 → _s は 32767、_u は 65535。
+  assert_eq(s4f_lane_u16(s32, 1), 0x7fff)
+  assert_eq(s4f_lane_u16(u32, 1), 0x8000)
+  assert_eq(s4f_lane_u16(s32, 4), 0x7fff)
+  assert_eq(s4f_lane_u16(u32, 4), 0xffff)
+  // -32768/-32769/-1 は _s で -32768(0x8000)/-32768/-1(0xffff)、_u で 0。
+  assert_eq(s4f_lane_u16(s32, 2), 0x8000)
+  assert_eq(s4f_lane_u16(s32, 3), 0x8000)
+  assert_eq(s4f_lane_u16(s32, 7), 0xffff)
+  assert_eq(s4f_lane_u16(u32, 2), 0x0000)
+  assert_eq(s4f_lane_u16(u32, 3), 0x0000)
+  assert_eq(s4f_lane_u16(u32, 7), 0x0000)
+}
+
+///|
+/// SIMD S4f: extend 12 命令の生成形が実 API として存在し、下位（low）/上位
+/// （high）半分の lane を符号拡張（s）/ゼロ拡張（u）することを全 4 target で
+/// 固定する（負値の 0x80/0x8000/0x80000000 と 0xff/0xffff/0xffffffff を含む）。
+test "simd api: s4f extend low and high sign and zero extension" {
+  // i8x16 -> i16x8: low は lane 0..7、high は lane 8..15。
+  let v8 = @simd.i8x16_const(
+    0x80, 0x7f, 0xff, 0x00, 0x01, 0xfe, 0x81, 0x02, 0x7f, 0x80, 0x00, 0xff, 0xfe,
+    0x01, 0x02, 0x81,
+  )
+  let low_s = @simd.i16x8_extend_low_i8x16_s(v8)
+  let high_s = @simd.i16x8_extend_high_i8x16_s(v8)
+  let low_u = @simd.i16x8_extend_low_i8x16_u(v8)
+  let high_u = @simd.i16x8_extend_high_i8x16_u(v8)
+  let low_s_exp : Array[Int32] = [
+    0xff80, 0x007f, 0xffff, 0x0000, 0x0001, 0xfffe, 0xff81, 0x0002,
+  ]
+  let high_s_exp : Array[Int32] = [
+    0x007f, 0xff80, 0x0000, 0xffff, 0xfffe, 0x0001, 0x0002, 0xff81,
+  ]
+  let low_u_exp : Array[Int32] = [
+    0x0080, 0x007f, 0x00ff, 0x0000, 0x0001, 0x00fe, 0x0081, 0x0002,
+  ]
+  let high_u_exp : Array[Int32] = [
+    0x007f, 0x0080, 0x0000, 0x00ff, 0x00fe, 0x0001, 0x0002, 0x0081,
+  ]
+  for i in 0..<8 {
+    assert_eq(s4f_lane_u16(low_s, i), low_s_exp[i])
+    assert_eq(s4f_lane_u16(high_s, i), high_s_exp[i])
+    assert_eq(s4f_lane_u16(low_u, i), low_u_exp[i])
+    assert_eq(s4f_lane_u16(high_u, i), high_u_exp[i])
+  }
+  // 0x80(-128) の符号拡張は 0xff80、ゼロ拡張は 0x0080。
+  assert_eq(s4f_lane_u16(low_s, 0), 0xff80)
+  assert_eq(s4f_lane_u16(low_u, 0), 0x0080)
+  assert_eq(s4f_lane_u16(high_s, 1), 0xff80)
+  assert_eq(s4f_lane_u16(high_u, 1), 0x0080)
+
+  // i16x8 -> i32x4: low は lane 0..3、high は lane 4..7。
+  let v16 = @simd.i16x8_const(
+    0x8000, 0x7fff, 0xffff, 0x0000, 0x7fff, 0x8000, 0xfffe, 0x0001,
+  )
+  let low_s32 = @simd.i32x4_extend_low_i16x8_s(v16)
+  let high_s32 = @simd.i32x4_extend_high_i16x8_s(v16)
+  let low_u32 = @simd.i32x4_extend_low_i16x8_u(v16)
+  let high_u32 = @simd.i32x4_extend_high_i16x8_u(v16)
+  let low_s32_exp : Array[UInt64] = [
+    0xffff8000UL, 0x00007fffUL, 0xffffffffUL, 0x00000000UL,
+  ]
+  let high_s32_exp : Array[UInt64] = [
+    0x00007fffUL, 0xffff8000UL, 0xfffffffeUL, 0x00000001UL,
+  ]
+  let low_u32_exp : Array[UInt64] = [
+    0x00008000UL, 0x00007fffUL, 0x0000ffffUL, 0x00000000UL,
+  ]
+  let high_u32_exp : Array[UInt64] = [
+    0x00007fffUL, 0x00008000UL, 0x0000fffeUL, 0x00000001UL,
+  ]
+  for i in 0..<4 {
+    assert_eq(s4f_lane_u32(low_s32, i), low_s32_exp[i])
+    assert_eq(s4f_lane_u32(high_s32, i), high_s32_exp[i])
+    assert_eq(s4f_lane_u32(low_u32, i), low_u32_exp[i])
+    assert_eq(s4f_lane_u32(high_u32, i), high_u32_exp[i])
+  }
+  // 0x8000(-32768) の符号拡張は 0xffff8000、ゼロ拡張は 0x00008000。
+  assert_eq(s4f_lane_u32(low_s32, 0), 0xffff8000UL)
+  assert_eq(s4f_lane_u32(low_u32, 0), 0x00008000UL)
+  assert_eq(s4f_lane_u32(high_s32, 1), 0xffff8000UL)
+  assert_eq(s4f_lane_u32(high_u32, 1), 0x00008000UL)
+
+  // i32x4 -> i64x2: low は lane 0..1、high は lane 2..3。
+  let v32 = @simd.i32x4_const(0x80000000, 0x7fffffff, 0xffffffff, 0x00000001)
+  let low_s64 = @simd.i64x2_extend_low_i32x4_s(v32)
+  let high_s64 = @simd.i64x2_extend_high_i32x4_s(v32)
+  let low_u64 = @simd.i64x2_extend_low_i32x4_u(v32)
+  let high_u64 = @simd.i64x2_extend_high_i32x4_u(v32)
+  assert_eq(s4f_lane_u64(low_s64, 0), 0xffffffff80000000UL)
+  assert_eq(s4f_lane_u64(low_s64, 1), 0x000000007fffffffUL)
+  assert_eq(s4f_lane_u64(high_s64, 0), 0xffffffffffffffffUL)
+  assert_eq(s4f_lane_u64(high_s64, 1), 0x0000000000000001UL)
+  assert_eq(s4f_lane_u64(low_u64, 0), 0x0000000080000000UL)
+  assert_eq(s4f_lane_u64(low_u64, 1), 0x000000007fffffffUL)
+  assert_eq(s4f_lane_u64(high_u64, 0), 0x00000000ffffffffUL)
+  assert_eq(s4f_lane_u64(high_u64, 1), 0x0000000000000001UL)
+}
+
+///|
+/// SIMD S4f: extmul 12 命令の生成形が実 API として存在し、2 入力の下位/上位
+/// 半分どうしを符号拡張（s）/ゼロ拡張（u）して乗算した結果が 2 倍幅に収まる
+/// ことを全 4 target で固定する（-128*-128、255*255、-32768*-32768、
+/// 65535*65535、0xFFFFFFFF*0xFFFFFFFF、0x80000000*0x80000000 を含む）。
+test "simd api: s4f extmul widening products are exact across boundaries" {
+  // i8x16 -> i16x8
+  let a8 = @simd.i8x16_const(
+    0x80, 0x7f, 0xff, 0x00, 0x01, 0x81, 0xfe, 0x02, 0x80, 0xff, 0x7f, 0x01, 0x00,
+    0x80, 0x7e, 0x81,
+  )
+  let b8 = @simd.i8x16_const(
+    0x80, 0x7f, 0xff, 0x00, 0x02, 0x80, 0xfe, 0x01, 0x7f, 0xff, 0x7f, 0x02, 0x80,
+    0x80, 0x81, 0x7f,
+  )
+  let low_s = @simd.i16x8_extmul_low_i8x16_s(a8, b8)
+  let high_s = @simd.i16x8_extmul_high_i8x16_s(a8, b8)
+  let low_u = @simd.i16x8_extmul_low_i8x16_u(a8, b8)
+  let high_u = @simd.i16x8_extmul_high_i8x16_u(a8, b8)
+  let low_s_exp : Array[Int32] = [
+    0x4000, 0x3f01, 0x0001, 0x0000, 0x0002, 0x3f80, 0x0004, 0x0002,
+  ]
+  let high_s_exp : Array[Int32] = [
+    0xc080, 0x0001, 0x3f01, 0x0002, 0x0000, 0x4000, 0xc17e, 0xc0ff,
+  ]
+  let low_u_exp : Array[Int32] = [
+    0x4000, 0x3f01, 0xfe01, 0x0000, 0x0002, 0x4080, 0xfc04, 0x0002,
+  ]
+  let high_u_exp : Array[Int32] = [
+    0x3f80, 0xfe01, 0x3f01, 0x0002, 0x0000, 0x4000, 0x3f7e, 0x3fff,
+  ]
+  for i in 0..<8 {
+    assert_eq(s4f_lane_u16(low_s, i), low_s_exp[i])
+    assert_eq(s4f_lane_u16(high_s, i), high_s_exp[i])
+    assert_eq(s4f_lane_u16(low_u, i), low_u_exp[i])
+    assert_eq(s4f_lane_u16(high_u, i), high_u_exp[i])
+  }
+  // -128 * -128 = 16384、255 * 255 = 65025。
+  assert_eq(s4f_lane_u16(low_s, 0), 0x4000)
+  assert_eq(s4f_lane_u16(low_u, 2), 0xfe01)
+  // 符号付きの負積（-128 * 127 = -16256）は 2 の補数 0xc080。
+  assert_eq(s4f_lane_u16(high_s, 0), 0xc080)
+
+  // i16x8 -> i32x4
+  let a16 = @simd.i16x8_const(
+    0x8000, 0x7fff, 0xffff, 0x0000, 0x0001, 0x8000, 0xfffe, 0x0002,
+  )
+  let b16 = @simd.i16x8_const(
+    0x8000, 0x7fff, 0xffff, 0x0000, 0x8000, 0x8000, 0xfffe, 0x0001,
+  )
+  let low_s32 = @simd.i32x4_extmul_low_i16x8_s(a16, b16)
+  let high_s32 = @simd.i32x4_extmul_high_i16x8_s(a16, b16)
+  let low_u32 = @simd.i32x4_extmul_low_i16x8_u(a16, b16)
+  let high_u32 = @simd.i32x4_extmul_high_i16x8_u(a16, b16)
+  let low_s32_exp : Array[UInt64] = [
+    0x40000000UL, 0x3fff0001UL, 0x00000001UL, 0x00000000UL,
+  ]
+  let high_s32_exp : Array[UInt64] = [
+    0xffff8000UL, 0x40000000UL, 0x00000004UL, 0x00000002UL,
+  ]
+  let low_u32_exp : Array[UInt64] = [
+    0x40000000UL, 0x3fff0001UL, 0xfffe0001UL, 0x00000000UL,
+  ]
+  let high_u32_exp : Array[UInt64] = [
+    0x00008000UL, 0x40000000UL, 0xfffc0004UL, 0x00000002UL,
+  ]
+  for i in 0..<4 {
+    assert_eq(s4f_lane_u32(low_s32, i), low_s32_exp[i])
+    assert_eq(s4f_lane_u32(high_s32, i), high_s32_exp[i])
+    assert_eq(s4f_lane_u32(low_u32, i), low_u32_exp[i])
+    assert_eq(s4f_lane_u32(high_u32, i), high_u32_exp[i])
+  }
+  // -32768 * -32768 = 1073741824 (0x40000000)、65535 * 65535 = 0xfffe0001。
+  assert_eq(s4f_lane_u32(low_s32, 0), 0x40000000UL)
+  assert_eq(s4f_lane_u32(low_u32, 2), 0xfffe0001UL)
+  // 1 * -32768 = -32768（符号付きは 0xffff8000、ゼロ拡張は 0x00008000）。
+  assert_eq(s4f_lane_u32(high_s32, 0), 0xffff8000UL)
+  assert_eq(s4f_lane_u32(high_u32, 0), 0x00008000UL)
+
+  // i32x4 -> i64x2
+  let a32 = @simd.i32x4_const(0xffffffff, 0x80000000, 0x7fffffff, 0xffffffff)
+  let b32 = @simd.i32x4_const(0xffffffff, 0x80000000, 0xffffffff, 0x00000001)
+  let low_s64 = @simd.i64x2_extmul_low_i32x4_s(a32, b32)
+  let high_s64 = @simd.i64x2_extmul_high_i32x4_s(a32, b32)
+  let low_u64 = @simd.i64x2_extmul_low_i32x4_u(a32, b32)
+  let high_u64 = @simd.i64x2_extmul_high_i32x4_u(a32, b32)
+  // 0xFFFFFFFF*0xFFFFFFFF: 符号付き (-1)*(-1)=1、ゼロ拡張 0xFFFFFFFE00000001。
+  assert_eq(s4f_lane_u64(low_s64, 0), 0x0000000000000001UL)
+  assert_eq(s4f_lane_u64(low_u64, 0), 0xfffffffe00000001UL)
+  // 0x80000000*0x80000000 = 0x4000000000000000（s/u 同じ絶対値）。
+  assert_eq(s4f_lane_u64(low_s64, 1), 0x4000000000000000UL)
+  assert_eq(s4f_lane_u64(low_u64, 1), 0x4000000000000000UL)
+  // 0x7FFFFFFF * -1: 符号付き -2147483647、ゼロ拡張 0x7FFFFFFE80000001。
+  assert_eq(s4f_lane_u64(high_s64, 0), 0xffffffff80000001UL)
+  assert_eq(s4f_lane_u64(high_u64, 0), 0x7ffffffe80000001UL)
+  // -1 * 1: 符号付き -1、ゼロ拡張 0x00000000FFFFFFFF。
+  assert_eq(s4f_lane_u64(high_s64, 1), 0xffffffffffffffffUL)
+  assert_eq(s4f_lane_u64(high_u64, 1), 0x00000000ffffffffUL)
+}
+
+///|
+/// SIMD S4f: extadd_pairwise 4 命令の生成形が実 API として存在し、隣接 2 lane
+/// を符号拡張（s）/ゼロ拡張（u）して加算することを全 4 target で固定する
+/// （負値の和と 255+255 / 65535+65535 の上限を含む）。
+test "simd api: s4f extadd_pairwise sign and zero extension" {
+  // i8x16 -> i16x8
+  let a8 = @simd.i8x16_const(
+    0xff, 0xff, 0x80, 0x80, 0x7f, 0x01, 0x00, 0x80, 0xff, 0x01, 0xfe, 0xff, 0x7f,
+    0x7f, 0x80, 0x7f,
+  )
+  let s = @simd.i16x8_extadd_pairwise_i8x16_s(a8)
+  let u = @simd.i16x8_extadd_pairwise_i8x16_u(a8)
+  let s_exp : Array[Int32] = [
+    0xfffe, 0xff00, 0x0080, 0xff80, 0x0000, 0xfffd, 0x00fe, 0xffff,
+  ]
+  let u_exp : Array[Int32] = [
+    0x01fe, 0x0100, 0x0080, 0x0080, 0x0100, 0x01fd, 0x00fe, 0x00ff,
+  ]
+  for i in 0..<8 {
+    assert_eq(s4f_lane_u16(s, i), s_exp[i])
+    assert_eq(s4f_lane_u16(u, i), u_exp[i])
+  }
+  // -1 + -1 = -2、-128 + -128 = -256、255 + 255 = 510、-1 + 1 = 0。
+  assert_eq(s4f_lane_u16(s, 0), 0xfffe)
+  assert_eq(s4f_lane_u16(s, 1), 0xff00)
+  assert_eq(s4f_lane_u16(u, 0), 0x01fe)
+  assert_eq(s4f_lane_u16(s, 4), 0x0000)
+
+  // i16x8 -> i32x4
+  let a16 = @simd.i16x8_const(
+    0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 0x0001, 0x0000, 0x8000,
+  )
+  let s32 = @simd.i32x4_extadd_pairwise_i16x8_s(a16)
+  let u32 = @simd.i32x4_extadd_pairwise_i16x8_u(a16)
+  let s32_exp : Array[UInt64] = [
+    0xfffffffeUL, 0xffff0000UL, 0x00008000UL, 0xffff8000UL,
+  ]
+  let u32_exp : Array[UInt64] = [
+    0x0001fffeUL, 0x00010000UL, 0x00008000UL, 0x00008000UL,
+  ]
+  for i in 0..<4 {
+    assert_eq(s4f_lane_u32(s32, i), s32_exp[i])
+    assert_eq(s4f_lane_u32(u32, i), u32_exp[i])
+  }
+  // -1 + -1 = -2、-32768 + -32768 = -65536、-32768 + 32767 = -1。
+  assert_eq(s4f_lane_u32(s32, 0), 0xfffffffeUL)
+  assert_eq(s4f_lane_u32(s32, 1), 0xffff0000UL)
+  assert_eq(s4f_lane_u32(s32, 3), 0xffff8000UL)
+  // 65535 + 65535 = 131070 (0x0001fffe)、32768 + 32768 = 65536 (0x00010000)。
+  assert_eq(s4f_lane_u32(u32, 0), 0x0001fffeUL)
+  assert_eq(s4f_lane_u32(u32, 1), 0x00010000UL)
+}
+
+///|
+/// SIMD S4f: i32x4.dot_i16x8_s の生成形が実 API として存在し、i16 の隣接
+/// 2 lane 積和を i32 lane へ入れる（飽和なし、2 の補数 wrap）ことを全 4 target
+/// で固定する。-32768 * -32768 * 2 = 2^31 の wrap（0x80000000）と負値を含む。
+test "simd api: s4f dot_i16x8_s wraps and handles negatives" {
+  let a = @simd.i16x8_const(
+    0x8000, 0x8000, 0x8000, 0x7fff, 0xffff, 0x0001, 0x7fff, 0x8000,
+  )
+  let b = @simd.i16x8_const(
+    0x8000, 0x8000, 0x7fff, 0x7fff, 0x0001, 0xffff, 0x7fff, 0x0001,
+  )
+  let r = @simd.i32x4_dot_i16x8_s(a, b)
+  let exp : Array[UInt64] = [
+    0x80000000UL, 0xffff8001UL, 0xfffffffeUL, 0x3ffe8001UL,
+  ]
+  for i in 0..<4 {
+    assert_eq(s4f_lane_u32(r, i), exp[i])
+  }
+  // lane0: (-32768 * -32768) * 2 = 2^31 → 0x80000000 に wrap（飽和しない）。
+  assert_eq(s4f_lane_u32(r, 0), 0x80000000UL)
+  // lane1: (-32768 * 32767) + (32767 * 32767) = -32767 → 0xffff8001。
+  assert_eq(s4f_lane_u32(r, 1), 0xffff8001UL)
+  // lane2: (-1 * 1) + (1 * -1) = -2 → 0xfffffffe。
+  assert_eq(s4f_lane_u32(r, 2), 0xfffffffeUL)
+  // lane3: (32767 * 32767) + (-32768 * 1) = 1073643521 → 0x3ffe8001。
+  assert_eq(s4f_lane_u32(r, 3), 0x3ffe8001UL)
+}
