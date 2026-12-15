@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v26 総数 **239**（A92 / B21 / C24 / P5 / D8 / E62 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）。決定は §9。
+- v27 総数 **241**（A93 / B21 / C24 / P5 / D8 / E63 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）、S7b = 2（A108 / E63）。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -125,14 +125,14 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 | 分類 | 件数 | 内訳 |
 |---|---|---|
-| A Wasm 入力の正常系 | 92 | A01-A40 / A50-A53 / A60-A107 |
+| A Wasm 入力の正常系 | 93 | A01-A40 / A50-A53 / A60-A108 |
 | B Builder 負例・モード判定 | 21 | B01-B21（B05 は (a) 成功/(b) underflow、B06-B21 はモード・適格性） |
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 62 | E01-E62（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認、E51-S4a、E52-S4b、E53-S4c、E54-S4d、E55-S4e、E56-S4f、E57-S5a、E58-S5b、E59-Phase7 global、E60-S6b、E61-Phase7 call、E62-Phase7 indirect） |
+| E e2e（実行） | 63 | E01-E63（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認、E51-S4a、E52-S4b、E53-S4c、E54-S4d、E55-S4e、E56-S4f、E57-S5a、E58-S5b、E59-Phase7 global、E60-S6b、E61-Phase7 call、E62-Phase7 indirect、E63-S7b） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **239** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4 / S4e 4 / S4f 4 / S5a 4 / S5b 4 / Phase 7-global 4 / S6b 1 / Phase 7-call 4 / Phase 7-indirect 4 / Phase 7-validation 4（§8） |
+| **合計** | **241** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4 / S4e 4 / S4f 4 / S5a 4 / S5b 4 / Phase 7-global 4 / S6b 1 / Phase 7-call 4 / Phase 7-indirect 4 / Phase 7-validation 4 / S7b 2（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -236,6 +236,7 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A105 | Phase 7-validation 関数末 extra stack | 特殊 | 特殊 | 関数末の余分スタック拒否、return 余剰は許容 | A105 | 15 |
 | A106 | Phase 7-validation alignment | 特殊 | 特殊 | 全 45 memory kind の natural/超過 alignment、入れ子・到達不能 | A106 | 15 |
 | A107 | Phase 7-validation unknown local | 特殊 | 特殊 | 非 strict/SsaOff の unknown local 拒否、strict の既存契約 | A107 | 15 |
+| A108 | S7b `rt.mem.data` ローカル束縛 | 特殊 | 特殊 | v128 メモリの immutable 束縛、call/call_indirect 後の再読込、非含有関数不変 | A108 | 15 |
 
 A10 の特殊形:
 
@@ -504,6 +505,7 @@ func params=[] results=[i32] locals=[]
 | E60 | S6b sNaN quieting・pmin/pmax・neg（±0/NaN ビット保持、4 cases） | strict SSA | `i64:0xe64df822cc58c644` 等（engine 一致） |
 | E61 | Phase 7-call（直接 call 9 cases: 5 型・void 順序・global/mem・再帰・引数順・未使用結果・trap 2 種・v128） | strict SSA | `i64:0x41134567ca3bce06` 等（engine 一致） |
 | E62 | Phase 7-indirect（call_indirect 9 cases: 正常 5・trap 4） | strict SSA | `i64:0x410b4567ca3bcca0` 等（engine 一致） |
+| E63 | S7b メモリ data 束縛と call 後再読込（4 cases: call-free ループ / grow-call / grow-callee / indirect-grow） | strict/fallback SSA | `i32:0x000008ce` / `i64:0xde20d6ad7480ccdd` 等（engine 一致、4 target 一致） |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -532,7 +534,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 = **239**（A92 / B21 / C24 / P5 / D8 / E62 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 + 2 = **241**（A93 / B21 / C24 / P5 / D8 / E63 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

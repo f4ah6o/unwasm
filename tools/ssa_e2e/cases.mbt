@@ -5308,6 +5308,292 @@ fn e2e_e62_mismatch_bytes() -> Bytes {
   )
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S7b: v128 メモリの `_w2m_mem_data` 束縛と memory.grow 後の再読込（E63）。
+//
+// SSA IR に MemGrow op は無く、`memory.grow` を含む関数は SSA 不適格になる
+// （strict は TranspileError、非 strict は Legacy フォールバック）。そこで grow は
+// Legacy フォールバックする callee 側に置き、SSA の caller が call/call_indirect
+// 直後の `_w2m_mem_data = rt.mem.data` 再読込で新しいデータ配列を読むこと、
+// grow 前後で v128.load/v128.store が同じ意味を保つことを Node engine オラクルと
+// native runner の値比較で検証する。
+//
+// E63-callfree-loop-v128: call を含まない v128 メモリループ（k1 相当の簡易版）。
+//   v128.load と v128.store をループ内で行い、immutable な
+//   `let _w2m_mem_data = rt.mem.data`（再読込なし）の生成コード契約も固定する。
+// E63-grow-call-v128: 直接 call した callee が memory.grow し、caller が grow 後に
+//   新しいページへ v128.store し、新ページと旧ページの v128.load をチェックサムへ
+//   畳む（旧 data を掴んだままだと新ページの読み書きが不一致になる）。
+// E63-grow-callee-v128: callee が memory.grow した後に新メモリ[0..3] へ scalar
+//   store し、caller が call 直後の v128.load(0) でその値を読む（再読込検証。
+//   旧 data のままだと grow 前の P1 が見えるため決定的に不一致）。
+// E63-indirect-grow-v128: 同じ grow callee を call_indirect 経由で呼ぶ（間接呼び出し
+//   後の再読込検証）。
+// ---------------------------------------------------------------------------
+
+///|
+/// E63: v128 定数（i32x4 lanes を little-endian 16B で積む: `0xFD 0x0C` + 16B）。
+fn e2e_e63_v128_const(b : Array[Int32], lanes : Array[Int32]) -> Unit {
+  b.append([0xFD, 0x0C])
+  for lane in lanes {
+    b.append(e2e_le32(lane))
+  }
+}
+
+///|
+/// E63: call-free ループの初期データ（64B）。i 番目の 16B ブロックの
+/// i32x4 lanes は [10+i, 100+i, 1000+i, 10000+i]（LE）。
+fn e2e_e63_loop_data() -> Array[Int32] {
+  let d : Array[Int32] = []
+  for i = 0; i < 4; i = i + 1 {
+    d.append(e2e_le32(10 + i))
+    d.append(e2e_le32(100 + i))
+    d.append(e2e_le32(1000 + i))
+    d.append(e2e_le32(10000 + i))
+  }
+  d
+}
+
+///|
+/// E63: call-free v128 メモリループ（k1 相当の簡易版）。
+/// f(n, src, dst) -> i32。i = 0..n-1 で
+///   v128.store(dst + i*16, v128.load(src + i*16))
+///   acc = acc*3 + i64.extend_i32_u(extract_lane 0 (v128.load(src + i*16)))
+/// を行い、ループ後に acc = acc*3 + lane2(v128.load(dst)) を畳んで i32 で返す。
+/// params 0..2 = n/src/dst、locals 3 = i (i32)、4 = acc (i64)。
+fn e2e_e63_callfree_loop_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  b.append([0x21, 0x04])
+  e2e_i32_const(b, 0)
+  b.append([0x21, 0x03])
+  // block { loop { if i >= n { br 1 } ... } }
+  b.append([0x02, 0x40, 0x03, 0x40])
+  b.append([0x20, 0x03, 0x20, 0x00, 0x4E, 0x0D, 0x01])
+  // v128.store(dst + i*16, v128.load(src + i*16))
+  b.append([0x20, 0x02, 0x20, 0x03])
+  e2e_i32_const(b, 4)
+  b.append([0x74, 0x6A]) // i32.shl; i32.add
+  b.append([0x20, 0x01, 0x20, 0x03])
+  e2e_i32_const(b, 4)
+  b.append([0x74, 0x6A])
+  b.append([0xFD, 0x00, 0x00, 0x00]) // v128.load align=0 offset=0
+  b.append([0xFD, 0x0B, 0x00, 0x00]) // v128.store align=0 offset=0
+  // acc = acc*3 + extend_i32_u(extract_lane 0 (v128.load(src + i*16)))
+  b.append([0x20, 0x04])
+  e2e_i64_const(b, 3L)
+  b.push(0x7E) // i64.mul
+  b.append([0x20, 0x01, 0x20, 0x03])
+  e2e_i32_const(b, 4)
+  b.append([
+    0x74, 0x6A, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0xAD, 0x7C, 0x21, 0x04,
+  ])
+  // i += 1; br 0
+  b.append([0x20, 0x03])
+  e2e_i32_const(b, 1)
+  b.append([0x6A, 0x21, 0x03, 0x0C, 0x00])
+  b.append([0x0B, 0x0B]) // end loop; end block
+  // acc = acc*3 + extend_i32_u(extract_lane 2 (v128.load(dst)))
+  b.append([0x20, 0x04])
+  e2e_i64_const(b, 3L)
+  b.push(0x7E)
+  b.append([
+    0x20, 0x02, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x02, 0xAD, 0x7C, 0x21, 0x04,
+  ])
+  b.append([0x20, 0x04, 0xA7]) // local.get 4; i32.wrap_i64
+  b
+}
+
+///|
+/// E63: v128 パターン P1 = i32x4 [0x11111111, 0x22222222, 0x33333333, 0x44444444]。
+fn e2e_e63_p1() -> Array[Int32] {
+  [0x11111111, 0x22222222, 0x33333333, 0x44444444]
+}
+
+///|
+/// E63: v128 パターン P2 = i32x4 [0xDEADBEEF, 0xCAFEBABE, 0x01020304, 0x05060708]。
+fn e2e_e63_p2() -> Array[Int32] {
+  [0xDEADBEEF, 0xCAFEBABE, 0x01020304, 0x05060708]
+}
+
+///|
+/// E63: `acc = acc*131 + i64.extend_i32_u(extract_lane lane (v128.load(addr + offset)))`
+/// を `lanes` の各 lane について積む。
+fn e2e_e63_fold_load_lanes(
+  b : Array[Int32],
+  acc_local : Int32,
+  addr : Int32,
+  offset : Int32,
+  lanes : Array[Int32],
+) -> Unit {
+  for lane in lanes {
+    b.append([0x20, acc_local])
+    e2e_i64_const(b, 131L)
+    b.push(0x7E) // i64.mul
+    e2e_e48_load(b, addr, 0, offset)
+    e2e_e48_extract(b, lane)
+    b.push(0xAD) // i64.extend_i32_u
+    b.push(0x7C) // i64.add
+    b.append([0x21, acc_local])
+  }
+}
+
+///|
+/// E63: grow callee（delta: i32 -> i32、`memory.grow(delta)` の旧ページ数を返す）。
+fn e2e_e63_grow_body() -> Array[Int32] {
+  [0x20, 0x00, 0x40, 0x00] // local.get 0; memory.grow 0
+}
+
+///|
+/// E63: grow + scalar store callee（delta: i32, val: i32 -> ()）。
+/// `memory.grow(delta); drop; i32.store(addr=0, val)`。
+fn e2e_e63_grow_write_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x20, 0x00, 0x40, 0x00, 0x1A] // local.get 0; memory.grow 0; drop
+  e2e_i32_const(b, 0)
+  b.append([0x20, 0x01, 0x36, 0x02, 0x00]) // local.get 1; i32.store align=2 offset=0
+  b
+}
+
+///|
+/// E63: 直接 call 版 caller（() -> i64、local 0 = i64 acc）。
+/// - grow 前に v128.store(0, P1)
+/// - acc = i64.extend_i32_u(grow(1))（旧ページ数 = 1）
+/// - call 直後の再読込後、新ページ（offset 65536）へ P2 を v128.store し、
+///   その 4 lane を畳む（新メモリを読む/書く）
+/// - 旧ページの lane 0/1 を畳む（grow でコピーされた P1 が残ることを確認）
+fn e2e_e63_grow_call_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p1())
+  e2e_e48_store(b, 0, 0)
+  e2e_i32_const(b, 1)
+  b.append([0x10, 0x00, 0xAD, 0x21, 0x00]) // call grow(1); i64.extend_i32_u; local.set 0
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p2())
+  e2e_e48_store(b, 0, 65536)
+  e2e_e63_fold_load_lanes(b, 0, 0, 65536, [0, 1, 2, 3])
+  e2e_e63_fold_load_lanes(b, 0, 0, 0, [0, 1])
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
+/// E63: grow + scalar store callee を直接呼ぶ caller（() -> i64、local 0 = acc）。
+/// - grow 前に v128.store(0, P1)
+/// - grow_write(1, 0x55667788) を呼ぶ（0 結果 call）
+/// - call 直後の再読込後、v128.load(0) の 4 lane を畳む（callee が新しいデータの
+///   バイト 0..3 を 0x55667788 にした値 + grow でコピーされた P1 の残り lane）
+/// - 新ページ（offset 65536）へ P2 を v128.store し、その 4 lane を畳む
+fn e2e_e63_grow_callee_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  b.append([0x21, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p1())
+  e2e_e48_store(b, 0, 0)
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0x55667788)
+  b.append([0x10, 0x00]) // call grow_write(1, 0x55667788)
+  e2e_e63_fold_load_lanes(b, 0, 0, 0, [0, 1, 2, 3])
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p2())
+  e2e_e48_store(b, 0, 65536)
+  e2e_e63_fold_load_lanes(b, 0, 0, 65536, [0, 1, 2, 3])
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
+/// E63: 同じ grow_write callee を call_indirect（type 0 table 0、index 0）で呼ぶ
+/// caller（() -> i64、local 0 = acc）。値と命令列は E63-grow-callee-v128 と同じで、
+/// 間接呼び出し後の再読込を検証する。
+fn e2e_e63_indirect_grow_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i64_const(b, 0L)
+  b.append([0x21, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p1())
+  e2e_e48_store(b, 0, 0)
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0x55667788)
+  e2e_i32_const(b, 0)
+  b.append([0x11, 0x00, 0x00]) // call_indirect type=0 table=0
+  e2e_e63_fold_load_lanes(b, 0, 0, 0, [0, 1, 2, 3])
+  e2e_i32_const(b, 0)
+  e2e_e63_v128_const(b, e2e_e63_p2())
+  e2e_e48_store(b, 0, 65536)
+  e2e_e63_fold_load_lanes(b, 0, 0, 65536, [0, 1, 2, 3])
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
+/// E63-callfree-loop-v128: memory 1 page、data=64B（4 ブロック）、f(n, src, dst) -> i32。
+fn e2e_e63_callfree_loop_bytes() -> Bytes {
+  e2e_module_mem(
+    [0x7F, 0x7F, 0x7F],
+    [0x7F],
+    [2, 1, 0x7F, 1, 0x7E],
+    e2e_e63_callfree_loop_body(),
+    1,
+    None,
+    [(0, e2e_e63_loop_data())],
+  )
+}
+
+///|
+/// E63-grow-call-v128: func 0 = grow(delta)->i32（Legacy フォールバック）、
+/// func 1 = f()->i64（SSA caller）。
+fn e2e_e63_grow_call_bytes() -> Bytes {
+  e2e_module_calls(
+    [([0x7F], [0x7F]), ([], [0x7E])],
+    [0, 1],
+    [("f", 1)],
+    [([0], e2e_e63_grow_body()), ([1, 1, 0x7E], e2e_e63_grow_call_body())],
+    None,
+    Some(1),
+    [],
+  )
+}
+
+///|
+/// E63-grow-callee-v128: func 0 = grow_write(delta,val)->()（Legacy フォールバック）、
+/// func 1 = f()->i64（SSA caller）。
+fn e2e_e63_grow_callee_bytes() -> Bytes {
+  e2e_module_calls(
+    [([0x7F, 0x7F], []), ([], [0x7E])],
+    [0, 1],
+    [("f", 1)],
+    [
+      ([0], e2e_e63_grow_write_body()),
+      ([1, 1, 0x7E], e2e_e63_grow_callee_body()),
+    ],
+    None,
+    Some(1),
+    [],
+  )
+}
+
+///|
+/// E63-indirect-grow-v128: table 0 の index 0 に func 0（grow_write）、caller f は
+/// call_indirect type=0 table=0。memory 1 page。
+fn e2e_e63_indirect_grow_bytes() -> Bytes {
+  e2e_module_indirect(
+    [([0x7F, 0x7F], []), ([], [0x7E])],
+    [0, 1],
+    [("f", 1)],
+    [
+      ([0], e2e_e63_grow_write_body()),
+      ([1, 1, 0x7E], e2e_e63_indirect_grow_body()),
+    ],
+    Some(e2e_tables_funcref([1])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    Some(1),
+    [],
+  )
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -9842,6 +10128,75 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_ssa_functions: 2,
       expected_fallback: 0,
       expected_reason: None,
+      expected_error: None,
+    },
+    // E63-callfree-loop-v128: call を含まない v128 メモリループ（k1 相当の簡易版）。
+    // v128.load + v128.store をループ内で行い、n=4・src=0・dst=128 の結果
+    // （acc=418 → 418*3+1000=2254=0x8ce）を engine オラクルと比較する。
+    // 生成コードは immutable な `let _w2m_mem_data = rt.mem.data`（再読込なし）。
+    {
+      id: "E63-callfree-loop-v128",
+      fixture: "E63",
+      title: "call-free v128 memory loop with immutable data binding (i32 checksum)",
+      bytes: e2e_e63_callfree_loop_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000004", "i32:0x00000000", "i32:0x00000080"],
+      expected_status: "ok",
+      expected_value: "i32:0x000008ce",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E63-grow-call-v128: 直接 call した callee が memory.grow し、caller が
+    // 新ページへ v128.store と v128.load、旧ページの v128.load を畳む。
+    // callee は memory.grow@1 で Legacy フォールバック、caller は SSA で
+    // call 直後に `_w2m_mem_data = rt.mem.data` を再読込する。
+    {
+      id: "E63-grow-call-v128",
+      fixture: "E63",
+      title: "memory.grow callee followed by v128 store/load on new memory (i64 checksum)",
+      bytes: e2e_e63_grow_call_bytes(),
+      mode: Fallback,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xde20d6ad7480ccdd",
+      expected_ssa_functions: 1,
+      expected_fallback: 1,
+      expected_reason: Some("memory.grow@1"),
+      expected_error: None,
+    },
+    // E63-grow-callee-v128: callee が memory.grow 後に新メモリ[0..3] を scalar store
+    // し、caller が call 直後の v128.load(0) で新データを読む。旧 data を掴んだ
+    // ままだと grow 前の P1 が見えて不一致になる（決定的な再読込検証）。
+    {
+      id: "E63-grow-callee-v128",
+      fixture: "E63",
+      title: "grow-and-store callee followed by caller v128.load reads new memory",
+      bytes: e2e_e63_grow_callee_bytes(),
+      mode: Fallback,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xd4eb6fa69214e48e",
+      expected_ssa_functions: 1,
+      expected_fallback: 1,
+      expected_reason: Some("memory.grow@1"),
+      expected_error: None,
+    },
+    // E63-indirect-grow-v128: 同じ grow callee を call_indirect 経由で呼ぶ。
+    // call_indirect 直後の再読込も同じチェックサムで固定する。
+    {
+      id: "E63-indirect-grow-v128",
+      fixture: "E63",
+      title: "call_indirect grow-and-store callee followed by caller v128.load reads new memory",
+      bytes: e2e_e63_indirect_grow_bytes(),
+      mode: Fallback,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xd4eb6fa69214e48e",
+      expected_ssa_functions: 1,
+      expected_fallback: 1,
+      expected_reason: Some("memory.grow@1"),
       expected_error: None,
     },
   ]

@@ -1221,7 +1221,7 @@ fn lower_op(
     }
     // SIMD S3b: lane store。may_trap なので常に式文で残す。評価順は
     // addr → vec（Wasm のスタック順）。Printer は
-    // `@simd.v128_store<幅>_lane(rt.mem.data, rt.mem.check_bytes(...), vec, lane)`
+    // `@simd.v128_store<幅>_lane(_w2m_mem_data, rt.mem.check_bytes(...), vec, lane)`
     // を出す。
     @ssa.StoreLane(kind, memarg, lane, addr, vec) => {
       let name = kind.mnemonic()
@@ -1400,11 +1400,106 @@ fn lower_ops(
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
   for op in region.ops {
+    let kind = op.kind
     if !lower_op(ctx, op, dests, out_stmts) {
       return false
     }
+    // SIMD S7b: call/call_indirect は callee が memory.grow しうるため、
+    // データ配列を再読込する（mutable 束縛のときだけ）。
+    if ctx.mem_data_mode == 2 {
+      match kind {
+        @ssa.Call(_, _, _, _, _, _, _)
+        | @ssa.CallIndirect(_, _, _, _, _, _, _, _) =>
+          out_stmts.push(
+            @moon_ast.Assign(
+              @moon_ast.Var("_w2m_mem_data"),
+              @moon_ast.Field(
+                @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+                "data",
+              ),
+            ),
+          )
+        _ => ()
+      }
+    }
   }
   true
+}
+
+///|
+/// SIMD S7b: 領域から v128 メモリ式（SIMD kind の Load/Store/Lane）の有無と、
+/// 呼び出し（Call/CallIndirect）の有無を再帰的に集計する。
+fn region_mem_data_needs(region : @ssa.Region) -> (Bool, Bool) {
+  let mut has_v128_mem = false
+  let mut has_call = false
+  for op in region.ops {
+    match op.kind {
+      @ssa.Load(kind, _, _, _) =>
+        if load_kind_is_v128(kind) {
+          has_v128_mem = true
+        }
+      @ssa.Store(kind, _, _, _) =>
+        if store_kind_is_v128(kind) {
+          has_v128_mem = true
+        }
+      @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
+        has_v128_mem = true
+      @ssa.Call(_, _, _, _, _, _, _)
+      | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => has_call = true
+      @ssa.Block(_, r, _) | @ssa.Loop(_, r, _) => {
+        let (m, c) = region_mem_data_needs(r)
+        if m {
+          has_v128_mem = true
+        }
+        if c {
+          has_call = true
+        }
+      }
+      @ssa.If(_, _, r1, r2, _) => {
+        let (m1, c1) = region_mem_data_needs(r1)
+        let (m2, c2) = region_mem_data_needs(r2)
+        if m1 || m2 {
+          has_v128_mem = true
+        }
+        if c1 || c2 {
+          has_call = true
+        }
+      }
+      _ => ()
+    }
+  }
+  (has_v128_mem, has_call)
+}
+
+///|
+/// SIMD S7b: SIMD メモリ kind（`@simd.v128_load*` 系）か。スカラー load は false。
+fn load_kind_is_v128(kind : @ssa.LoadKind) -> Bool {
+  match kind {
+    @ssa.I32Load
+    | @ssa.I64Load
+    | @ssa.F32Load
+    | @ssa.F64Load
+    | @ssa.I32Load8S
+    | @ssa.I32Load8U
+    | @ssa.I32Load16S
+    | @ssa.I32Load16U
+    | @ssa.I64Load8S
+    | @ssa.I64Load8U
+    | @ssa.I64Load16S
+    | @ssa.I64Load16U
+    | @ssa.I64Load32S
+    | @ssa.I64Load32U => false
+    _ => true
+  }
+}
+
+///|
+/// SIMD S7b: SIMD store kind（`@simd.v128_store`）か。
+fn store_kind_is_v128(kind : @ssa.StoreKind) -> Bool {
+  match kind {
+    @ssa.V128Store => true
+    _ => false
+  }
 }
 
 ///|
@@ -1493,6 +1588,17 @@ pub fn lower_func(
   validate_func(ctx)
   scan_labels_func(ctx)
   analyze(ctx)
+  let (has_v128_mem, has_call) = region_mem_data_needs(f.body)
+  let mem_data_mode = if has_v128_mem {
+    if has_call {
+      2
+    } else {
+      1
+    }
+  } else {
+    0
+  }
+  ctx.mem_data_mode = mem_data_mode
   let params : Array[(String, @moon_ast.MType)] = []
   for i, ty in f.params {
     params.push(
@@ -1537,6 +1643,27 @@ pub fn lower_func(
   let body : Array[@moon_ast.MStmt] = []
   if mut_binds.length() > 0 {
     body.push(@moon_ast.LetMut(mut_binds))
+  }
+  // SIMD S7b: v128 メモリ式を含む関数はメモリのデータ配列を関数先頭で
+  // `_w2m_mem_data` に束縛する。呼び出しを含む場合は call 後に再読込するため
+  // mutable にする（memory.grow は現在 SSA 未対応だが、callee 経由の grow を
+  // 含めて call 後に `rt.mem.data` を読み直す）。
+  let mem_data_expr : @moon_ast.MExpr = @moon_ast.Field(
+    @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+    "data",
+  )
+  if mem_data_mode == 1 {
+    body.push(@moon_ast.Let("_w2m_mem_data", mem_data_expr))
+  } else if mem_data_mode == 2 {
+    body.push(
+      @moon_ast.LetMut([
+        {
+          name: "_w2m_mem_data",
+          ty: @moon_ast.FixedArrayByte,
+          expr: mem_data_expr,
+        },
+      ]),
+    )
   }
   let completes = lower_body_region(ctx, body)
   if !completes {

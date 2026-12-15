@@ -120,8 +120,8 @@
 ///   `@moon_ast.MemLoad(V128, ...)` / `@moon_ast.MemStore(V128, ...)` へ写す。
 ///   幅 16・結果/値型 `V128` は `internal/ssa` の `width()` /
 ///   `result_type()` / `value_type()` を情報源とし、lower では再実装しない。
-/// - 生成形は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(...))` /
-///   `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)`（16B 幅の
+/// - 生成形は `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(...))` /
+///   `@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(...), value)`（16B 幅の
 ///   境界検査は rt の `Memory::check_v128`）。トップレベルの `1 op = 1 文`
 ///   経路・評価順・未使用 trap 保持は i32/i64/f32/f64 と同じ。
 ///
@@ -130,12 +130,12 @@
 ///   `@moon_ast.MMemLoadKind` の 12 variant へ写す。結果型 `V128`・幅
 ///   （拡張 load は 6 命令すべて 8B、splat は 1/2/4/8B、zero は 4/8B）は
 ///   `@ssa.LoadKind` 側を情報源とし、生成形は
-///   `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
+///   `@simd.<api>(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
 /// - lane load / lane store は IR の `LoadLane` / `StoreLane` を 1 対 1 で
 ///   `@moon_ast.MemLoadLane` / `@moon_ast.MemStoreLane` へ写す。lane 幅は
 ///   `@ssa.LoadLaneKind` / `@ssa.StoreLaneKind` を `MMemLaneKind` へ写し、
 ///   lane 即値は `Int32` のまま保持する。生成形は
-///   `@simd.v128_load<幅>_lane(rt.mem.data, rt.mem.check_bytes(..., <幅>), vec, lane)`
+///   `@simd.v128_load<幅>_lane(_w2m_mem_data, rt.mem.check_bytes(..., <幅>), vec, lane)`
 ///   / `@simd.v128_store<幅>_lane(...)` で、実 API の引数順は
 ///   bytes → offset → value → lane。生成式は addr → vec → lane の順に評価する。
 /// - 20 命令はすべて `may_trap`（実効アドレス計算と幅込み境界検査）なので、
@@ -446,6 +446,9 @@ priv struct LowerCtx {
   seen_labels : Map[Int32, Bool]
   struct_pos : Map[Int32, Bool]
   mut changed : Bool
+  // SIMD S7b: v128 メモリ式用の `_w2m_mem_data` 束縛のモード。
+  // 0 = 束縛なし、1 = immutable `let`、2 = mutable `let mut`（call 後に再読込）。
+  mut mem_data_mode : Int32
 }
 
 ///|
@@ -613,6 +616,7 @@ fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
     seen_labels: Map([]),
     struct_pos: Map([]),
     changed: false,
+    mem_data_mode: 0,
   }
 }
 
