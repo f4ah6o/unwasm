@@ -8186,9 +8186,10 @@ test "ssa: A78 S4c i64x2 comparison result is a V128 mask" {
 }
 
 ///|
-/// A79: S4c で 0x23-0x40 / 0xD6-0xDB が実装済みになっても、その周囲の未実装
-/// subopcode（f32x4/f64x2 比較・i64x2.mul/extmul・f32x4.abs・relaxed SIMD 域）と
-/// 複数バイト LEB128 は panic せず明示 DecodeError になる。0xFD の途切れも同様。
+/// A79: S4c で 0x23-0x40 / 0xD6-0xDB が、S4e で 0xD5（i64x2.mul）が実装済みに
+/// なっても、その周囲の未実装 subopcode（f32x4/f64x2 比較・i32x4.dot/extmul・
+/// f32x4.abs・relaxed SIMD 域）と複数バイト LEB128 は panic せず明示
+/// DecodeError になる。0xFD の途切れも同様。
 test "ssa: A79 unknown 0xFD subopcode around S4c is an explicit decode error" {
   // (subopcode 値, LEB128 バイト列)
   let unknowns : Array[(Int32, Array[Int32])] = [
@@ -8196,7 +8197,7 @@ test "ssa: A79 unknown 0xFD subopcode around S4c is an explicit decode error" {
     (0x46, [0x46]), // f32x4.ge
     (0x47, [0x47]), // f64x2.eq
     (0x4C, [0x4C]), // f64x2.ge
-    (0xD5, [0xD5, 0x01]), // i64x2.mul（2 バイト LEB128）
+    (0xBA, [0xBA, 0x01]), // i32x4.dot_i16x8_s（S4f 未実装、2 バイト LEB128）
     (0xDC, [0xDC, 0x01]), // i64x2.extmul_low_i32x4_s
     (0xE0, [0xE0, 0x01]), // f32x4.abs
     (0x100, [0x80, 0x02]), // relaxed SIMD 域の複数バイト LEB
@@ -8932,10 +8933,10 @@ test "ssa: A81 i16x8 shift enforces [v128, i32] operand types" {
 }
 
 ///|
-/// A82: S4d で 0x80-0x82 / 0x8B-0x99 / 0x9B が実装済みになっても、その
-/// 周囲の未実装 subopcode（narrow / extend / extmul / f32x4/f64x2 の単項・
-/// i32x4 整数演算・relaxed SIMD 域）と複数バイト LEB128 は panic せず明示
-/// DecodeError になる。0xFD の途切れも同様。
+/// A82: S4d で 0x80-0x82 / 0x8B-0x99 / 0x9B が、S4e で 0xA0-0xA1 等の
+/// i32x4/i64x2 整数演算が実装済みになっても、その周囲の未実装 subopcode
+/// （narrow / extend / extmul / dot / f32x4/f64x2 の単項・relaxed SIMD 域）と
+/// 複数バイト LEB128 は panic せず明示 DecodeError になる。0xFD の途切れも同様。
 test "ssa: A82 unknown 0xFD subopcode around S4d is an explicit decode error" {
   // (subopcode 値, LEB128 バイト列)
   let unknowns : Array[(Int32, Array[Int32])] = [
@@ -8947,8 +8948,8 @@ test "ssa: A82 unknown 0xFD subopcode around S4d is an explicit decode error" {
     (0x9A, [0x9A, 0x01]), // 未割当（S4d の実装範囲外）
     (0x9C, [0x9C, 0x01]), // i16x8.extmul_low_i8x16_s
     (0x9F, [0x9F, 0x01]), // i16x8.extmul_high_i8x16_u
-    (0xA0, [0xA0, 0x01]), // i32x4.abs
-    (0xA1, [0xA1, 0x01]), // i32x4.neg
+    (0xBA, [0xBA, 0x01]), // i32x4.dot_i16x8_s（S4f 未実装）
+    (0xC7, [0xC7, 0x01]), // i64x2.extend_low_i32x4_s（S4f 未実装）
     (256, [0x80, 0x02]), // relaxed SIMD 域の複数バイト LEB
   ]
   for entry in unknowns {
@@ -9246,4 +9247,961 @@ test "ssa: A82 unused S4d ops are DCE'd by lower" {
   )
   assert_true(mixed_funcs.contains("@simd.i16x8_add(v_0, v_1)"))
   assert_true(!mixed_funcs.contains("i16x8_abs"))
+}
+
+// SIMD S4e: i32x4 / i64x2 整数演算 20 命令（A83-A85）。
+//
+// i32x4 12 命令（abs/neg・shift 3・add/sub/mul・min/max の s/u）を A83、
+// i64x2 8 命令（abs/neg・shift 3・add/sub/mul、i64 定数の描画を含む）を A84 で
+// dump・統計・生成コード（実 API 名・引数個数・呼び出し側マスクなし）の
+// golden として固定し、decode 負例・Legacy 20 mnemonic の明示エラー・
+// ゲーティング・未使用 DCE（A85）まで固定する。実行意味論（wrap・min/max の
+// s/u・シフトマスク `& 31` / `& 63` と符号/ゼロ拡張）は tools/ssa_e2e の E55 が
+// native 実行 + Node engine オラクルで比較する。
+// ---------------------------------------------------------------------------
+
+///|
+/// S4e の 0xFD subopcode（すべて 0x80 以上 = ULEB128 2 バイト）を積む。
+fn ssa_test_s4e_op(b : Array[Int32], sub : Int32) -> Unit {
+  b.push(0xFD)
+  b.append(ssa_test_uleb(sub))
+}
+
+///|
+/// A83 の body: params [v128, v128] の値を単項 2（abs/neg）と二項 7
+/// （add/sub/mul/min_s/min_u/max_s/max_u）に適用し、各結果から lane
+/// （0..3 の巡回）を 1 個ずつ `i32x4.extract_lane` で取り出して i32.add で
+/// 足し合わせる。
+fn ssa_test_a83_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let unary : Array[Int32] = [0xA0, 0xA1] // abs / neg
+  let binary : Array[Int32] = [0xAE, 0xB1, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9] // add / sub / mul / min_s / min_u / max_s / max_u
+  let mut lane = 0
+  for i, sub in unary {
+    b.append([0x20, 0x00])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1B, lane % 4]) // i32x4.extract_lane lane
+    if i > 0 {
+      b.push(0x6A) // i32.add
+    }
+    lane += 1
+  }
+  for sub in binary {
+    b.append([0x20, 0x00, 0x20, 0x01])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1B, lane % 4])
+    b.push(0x6A)
+    lane += 1
+  }
+  b
+}
+
+///|
+/// A83 の shift body: params [v128, i32] に i32x4.shl/shr_s/shr_u を適用し、
+/// 各結果の lane 0/1/2 を `i32x4.extract_lane` で取り出して i32.add する。
+fn ssa_test_a83_shift_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let shifts : Array[Int32] = [0xAB, 0xAC, 0xAD] // shl / shr_s / shr_u
+  let mut lane = 0
+  for sub in shifts {
+    b.append([0x20, 0x00, 0x20, 0x01])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1B, lane])
+    if lane > 0 {
+      b.push(0x6A)
+    }
+    lane += 1
+  }
+  b
+}
+
+///|
+/// A84 の body: params [v128, v128] の値を単項 2（abs/neg）と二項 3
+/// （add/sub/mul）に適用し、各結果から lane（0/1 の巡回）を
+/// `i64x2.extract_lane` で取り出して i64.add で足し合わせる。i64 定数の
+/// 描画を固定するため、先頭に `i64.const -1`（-1L）、末尾に
+/// `i64.const 9223372036854775807`（最大値）を i64.add で混ぜる。
+fn ssa_test_a84_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0x42, 0x7F]) // i64.const -1（seed）
+  let unary : Array[Int32] = [0xC0, 0xC1] // abs / neg
+  let binary : Array[Int32] = [0xCE, 0xD1, 0xD5] // add / sub / mul
+  let mut lane = 0
+  for sub in unary {
+    b.append([0x20, 0x00])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1D, lane % 2]) // i64x2.extract_lane lane
+    b.push(0x7C) // i64.add
+    lane += 1
+  }
+  for sub in binary {
+    b.append([0x20, 0x00, 0x20, 0x01])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1D, lane % 2])
+    b.push(0x7C)
+    lane += 1
+  }
+  b.push(0x42) // i64.const max
+  b.append(ssa_test_sleb64(9223372036854775807L))
+  b.push(0x7C) // i64.add
+  b
+}
+
+///|
+/// A84 の shift body: params [v128, i32] に i64x2.shl/shr_s/shr_u を適用し、
+/// 各結果の lane 0/1/0 を `i64x2.extract_lane` で取り出して i64.add する。
+fn ssa_test_a84_shift_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let shifts : Array[Int32] = [0xCB, 0xCC, 0xCD] // shl / shr_s / shr_u
+  let lanes : Array[Int32] = [0, 1, 0]
+  for i, sub in shifts {
+    b.append([0x20, 0x00, 0x20, 0x01])
+    ssa_test_s4e_op(b, sub)
+    b.append([0xFD, 0x1D, lanes[i]])
+    if i > 0 {
+      b.push(0x7C)
+    }
+  }
+  b
+}
+
+///|
+/// A85 の DCE body（未使用のみ）: v128.const ×2 → i32x4.mul → drop、続いて
+/// v128.const ×2 → i64x2.add → drop の後に i32.const 7 を返す。pure な 2 演算は
+/// 入力ごと lower の DCE で落ちる。
+fn ssa_test_a85_dce_unused_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  for fill in [0x00, 0x01] {
+    b.append([0xFD, 0x0C])
+    for _j = 0; _j < 16; _j = _j + 1 {
+      b.push(fill)
+    }
+  }
+  ssa_test_s4e_op(b, 0xB5) // i32x4.mul
+  b.push(0x1A) // drop
+  for fill in [0x02, 0x03] {
+    b.append([0xFD, 0x0C])
+    for _j = 0; _j < 16; _j = _j + 1 {
+      b.push(fill)
+    }
+  }
+  ssa_test_s4e_op(b, 0xCE) // i64x2.add
+  b.push(0x1A) // drop
+  b.append([0x41, 0x07]) // i32.const 7
+  b
+}
+
+///|
+/// A85 の DCE body（使用 + 未使用混在）: i32x4.add の結果は lane 0 を抽出して
+/// 返し、続く i64x2.abs の結果は drop する。使用された add だけが生成され、
+/// 未使用の abs は落ちる（入力の v128.const は共有しない）。
+fn ssa_test_a85_dce_mixed_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  for fill in [0x00, 0x01] {
+    b.append([0xFD, 0x0C])
+    for _j = 0; _j < 16; _j = _j + 1 {
+      b.push(fill)
+    }
+  }
+  ssa_test_s4e_op(b, 0xAE) // i32x4.add
+  b.append([0xFD, 0x1B, 0x00]) // i32x4.extract_lane 0
+  b.append([0xFD, 0x0C])
+  for _j = 0; _j < 16; _j = _j + 1 {
+    b.push(0x02)
+  }
+  ssa_test_s4e_op(b, 0xC0) // i64x2.abs
+  b.push(0x1A) // drop
+  b
+}
+
+///|
+/// A85: S4e 20 命令の (wasm mnemonic, subopcode, kind) 表。
+/// kind は 0=単項 / 1=二項 / 2=shift。
+fn ssa_test_a85_table() -> Array[(String, Int32, Int32)] {
+  [
+    ("i32x4.abs", 0xA0, 0),
+    ("i32x4.neg", 0xA1, 0),
+    ("i32x4.shl", 0xAB, 2),
+    ("i32x4.shr_s", 0xAC, 2),
+    ("i32x4.shr_u", 0xAD, 2),
+    ("i32x4.add", 0xAE, 1),
+    ("i32x4.sub", 0xB1, 1),
+    ("i32x4.mul", 0xB5, 1),
+    ("i32x4.min_s", 0xB6, 1),
+    ("i32x4.min_u", 0xB7, 1),
+    ("i32x4.max_s", 0xB8, 1),
+    ("i32x4.max_u", 0xB9, 1),
+    ("i64x2.abs", 0xC0, 0),
+    ("i64x2.neg", 0xC1, 0),
+    ("i64x2.shl", 0xCB, 2),
+    ("i64x2.shr_s", 0xCC, 2),
+    ("i64x2.shr_u", 0xCD, 2),
+    ("i64x2.add", 0xCE, 1),
+    ("i64x2.sub", 0xD1, 1),
+    ("i64x2.mul", 0xD5, 1),
+  ]
+}
+
+///|
+/// A85: S4e 20 命令の (wasm mnemonic, body) 表（Legacy 明示エラーと
+/// mnemonic 写像の検査用）。body は対象命令 1 個だけを積む（decode は
+/// スタック型を検査しない）。
+fn ssa_test_a85_legacy_cases() -> Array[(String, Array[Int32])] {
+  let cases : Array[(String, Array[Int32])] = []
+  for entry in ssa_test_a85_table() {
+    let (mnemonic, sub, _) = entry
+    let body : Array[Int32] = []
+    ssa_test_s4e_op(body, sub)
+    cases.push((mnemonic, body))
+  }
+  cases
+}
+
+///|
+/// S4e の shift 型検査テスト用: 例外メッセージを返す（成功なら "no error"）。
+fn ssa_test_a85_ssa_error(bytes : Bytes, strict : Bool) -> String {
+  try {
+    let _ = ssa_test_ssa(bytes, strict)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+}
+
+///|
+/// A83: i32x4 の単項 2（abs/neg）と二項 7（add/sub/mul/min_s/min_u/max_s/
+/// max_u）の dump・統計・生成コード golden。生成コードは実 API 名
+/// （`@simd.i32x4_abs` 等）と 1 引数（abs/neg）/2 引数の形を固定する。
+test "ssa: A83 i32x4 unary 2 and binary 7 dump, stats and generated golden" {
+  let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a83_body())
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  // 9 命令（単項 2 + 二項 7）がそれぞれ 1 回、extract 9・i32.add 8・local.get 18。
+  let ops : Array[String] = [
+    "i32x4.abs", "i32x4.neg", "i32x4.add", "i32x4.sub", "i32x4.mul", "i32x4.min_s",
+    "i32x4.min_u", "i32x4.max_s", "i32x4.max_u",
+  ]
+  for mnemonic in ops {
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
+  }
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 9)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 8)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 16)
+  assert_eq(out.stats.ssa_op_counts.length(), 12)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128, v128] results=[i32] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : v128\n" +
+    "  v2 = i32x4.abs v0 : v128\n" +
+    "  v3 = i32x4.extract_lane 0 v2 : i32\n" +
+    "  v4 = i32x4.neg v0 : v128\n" +
+    "  v5 = i32x4.extract_lane 1 v4 : i32\n" +
+    "  v6 = i32.add v3, v5 : i32\n" +
+    "  v7 = i32x4.add v0, v1 : v128\n" +
+    "  v8 = i32x4.extract_lane 2 v7 : i32\n" +
+    "  v9 = i32.add v6, v8 : i32\n" +
+    "  v10 = i32x4.sub v0, v1 : v128\n" +
+    "  v11 = i32x4.extract_lane 3 v10 : i32\n" +
+    "  v12 = i32.add v9, v11 : i32\n" +
+    "  v13 = i32x4.mul v0, v1 : v128\n" +
+    "  v14 = i32x4.extract_lane 0 v13 : i32\n" +
+    "  v15 = i32.add v12, v14 : i32\n" +
+    "  v16 = i32x4.min_s v0, v1 : v128\n" +
+    "  v17 = i32x4.extract_lane 1 v16 : i32\n" +
+    "  v18 = i32.add v15, v17 : i32\n" +
+    "  v19 = i32x4.min_u v0, v1 : v128\n" +
+    "  v20 = i32x4.extract_lane 2 v19 : i32\n" +
+    "  v21 = i32.add v18, v20 : i32\n" +
+    "  v22 = i32x4.max_s v0, v1 : v128\n" +
+    "  v23 = i32x4.extract_lane 3 v22 : i32\n" +
+    "  v24 = i32.add v21, v23 : i32\n" +
+    "  v25 = i32x4.max_u v0, v1 : v128\n" +
+    "  v26 = i32x4.extract_lane 0 v25 : i32\n" +
+    "  v27 = i32.add v24, v26 : i32\n" +
+    "  yield v27\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> Int {\n" +
+    "  let v_2 = @simd.i32x4_abs(p_0)\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 0).reinterpret_as_int()\n" +
+    "  let v_4 = @simd.i32x4_neg(p_0)\n" +
+    "  let v_5 = @simd.i32x4_extract_lane(v_4, 1).reinterpret_as_int()\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  let v_7 = @simd.i32x4_add(p_0, p_1)\n" +
+    "  let v_8 = @simd.i32x4_extract_lane(v_7, 2).reinterpret_as_int()\n" +
+    "  let v_9 = v_6 + v_8\n" +
+    "  let v_10 = @simd.i32x4_sub(p_0, p_1)\n" +
+    "  let v_11 = @simd.i32x4_extract_lane(v_10, 3).reinterpret_as_int()\n" +
+    "  let v_12 = v_9 + v_11\n" +
+    "  let v_13 = @simd.i32x4_mul(p_0, p_1)\n" +
+    "  let v_14 = @simd.i32x4_extract_lane(v_13, 0).reinterpret_as_int()\n" +
+    "  let v_15 = v_12 + v_14\n" +
+    "  let v_16 = @simd.i32x4_min_s(p_0, p_1)\n" +
+    "  let v_17 = @simd.i32x4_extract_lane(v_16, 1).reinterpret_as_int()\n" +
+    "  let v_18 = v_15 + v_17\n" +
+    "  let v_19 = @simd.i32x4_min_u(p_0, p_1)\n" +
+    "  let v_20 = @simd.i32x4_extract_lane(v_19, 2).reinterpret_as_int()\n" +
+    "  let v_21 = v_18 + v_20\n" +
+    "  let v_22 = @simd.i32x4_max_s(p_0, p_1)\n" +
+    "  let v_23 = @simd.i32x4_extract_lane(v_22, 3).reinterpret_as_int()\n" +
+    "  let v_24 = v_21 + v_23\n" +
+    "  let v_25 = @simd.i32x4_max_u(p_0, p_1)\n" +
+    "  let v_26 = @simd.i32x4_extract_lane(v_25, 0).reinterpret_as_int()\n" +
+    "  let v_27 = v_24 + v_26\n" +
+    "  return v_27\n" +
+    "}\n",
+  )
+  // 実 API 名と引数個数（単項 1・二項 2）を全 9 命令で確認する。
+  for mnemonic in ops {
+    let api = mnemonic.replace(old=".", new="_")
+    let expected = if mnemonic == "i32x4.abs" || mnemonic == "i32x4.neg" {
+      "@simd." + api + "(p_0)"
+    } else {
+      "@simd." + api + "(p_0, p_1)"
+    }
+    assert_true(funcs.contains(expected))
+  }
+  // 決定性: 同じ入力から同じ出力・dump。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A83: i32x4.shl/shr_s/shr_u の dump・統計・生成コード golden。
+/// - 型は [v128, i32] -> v128（生成コードの第 2 引数は Int の shift）。
+/// - dump は vec が先・shift が後（`i32x4.shl v0, v1 : v128`）。
+/// - 生成形は `@simd.i32x4_shl(p_0, p_1)` 等で、呼び出し側の `& 31` は
+///   付けない（`shift & 31` は MoonBit simd ライブラリ実装内の契約。
+///   count 32/33/255 のマスクは E55-i32x4-shift-* で実行検証）。
+test "ssa: A83 i32x4.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
+  let bytes = ssa_test_wasm(
+    [0x7B, 0x7F],
+    [0x7F],
+    [0],
+    ssa_test_a83_shift_body(),
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shl"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shr_s"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shr_u"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 3)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 6)
+  assert_eq(out.stats.ssa_op_counts.length(), 6)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128, i32] results=[i32] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : i32\n" +
+    "  v2 = i32x4.shl v0, v1 : v128\n" +
+    "  v3 = i32x4.extract_lane 0 v2 : i32\n" +
+    "  v4 = i32x4.shr_s v0, v1 : v128\n" +
+    "  v5 = i32x4.extract_lane 1 v4 : i32\n" +
+    "  v6 = i32.add v3, v5 : i32\n" +
+    "  v7 = i32x4.shr_u v0, v1 : v128\n" +
+    "  v8 = i32x4.extract_lane 2 v7 : i32\n" +
+    "  v9 = i32.add v6, v8 : i32\n" +
+    "  yield v9\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> Int {\n" +
+    "  let v_2 = @simd.i32x4_shl(p_0, p_1)\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 0).reinterpret_as_int()\n" +
+    "  let v_4 = @simd.i32x4_shr_s(p_0, p_1)\n" +
+    "  let v_5 = @simd.i32x4_extract_lane(v_4, 1).reinterpret_as_int()\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  let v_7 = @simd.i32x4_shr_u(p_0, p_1)\n" +
+    "  let v_8 = @simd.i32x4_extract_lane(v_7, 2).reinterpret_as_int()\n" +
+    "  let v_9 = v_6 + v_8\n" +
+    "  return v_9\n" +
+    "}\n",
+  )
+  // 生成形は shift 量をマスクせずそのまま渡す（ライブラリ側で `& 31`）。
+  assert_true(funcs.contains("@simd.i32x4_shl(p_0, p_1)"))
+  assert_true(funcs.contains("@simd.i32x4_shr_s(p_0, p_1)"))
+  assert_true(funcs.contains("@simd.i32x4_shr_u(p_0, p_1)"))
+  assert_true(!funcs.contains("& 31"))
+  assert_true(!funcs.contains("p_1 &"))
+  // 決定性: 同じ入力から同じ出力・dump。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A83: i32x4 shift のオペランド型は [v128, i32] 固定。順序を逆にした
+/// [i32, v128]、shift が i64 の [v128, i64]、shift が欠落した [v128] は
+/// panic せず Builder の型検査/スタック検査で TranspileError になる。
+test "ssa: A83 i32x4 shift enforces [v128, i32] operand types" {
+  let extract_body : Array[Int32] = [0xFD, 0x1B, 0x00]
+  // [i32, v128]: i32x4.shl の上に v128 が来る（i32 期待）。
+  let swapped_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(swapped_body, 0xAB)
+  swapped_body.append(extract_body)
+  let swapped_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([0x7F, 0x7B], [0x7F], [0], swapped_body),
+    true,
+  )
+  assert_true(swapped_msg.contains("SSA build failed"))
+  assert_true(swapped_msg.contains("E_SSA_BUILD_TYPE_MISMATCH"))
+  // [v128, i64]: shift の上に i64 が来る（i32 期待）。
+  let i64_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(i64_body, 0xAB)
+  i64_body.append(extract_body)
+  let i64_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([0x7B, 0x7E], [0x7F], [0], i64_body),
+    true,
+  )
+  assert_true(i64_msg.contains("SSA build failed"))
+  assert_true(i64_msg.contains("E_SSA_BUILD_TYPE_MISMATCH"))
+  // オペランドなし: shift がスタックアンダーフロー。
+  let underflow_body : Array[Int32] = []
+  ssa_test_s4e_op(underflow_body, 0xAB)
+  let underflow_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([], [0x7F], [0], underflow_body),
+    true,
+  )
+  assert_true(underflow_msg.contains("SSA build failed"))
+  assert_true(underflow_msg.contains("E_SSA_BUILD_STACK_UNDERFLOW"))
+  // 正しい [v128, i32] は成功する（比較対照）。
+  let ok_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(ok_body, 0xAB)
+  ok_body.append(extract_body)
+  let out = ssa_test_ssa(
+    ssa_test_wasm([0x7B, 0x7F], [0x7F], [0], ok_body),
+    true,
+  )
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shl"), 1)
+}
+
+///|
+/// A84: i64x2 の単項 2（abs/neg）と二項 3（add/sub/mul）の dump・統計・
+/// 生成コード golden。i64 定数の描画（先頭の `-1L` と末尾の最大値
+/// `9223372036854775807L`）を含む。i64x2 の lane 取り出しは
+/// `@simd.i64x2_extract_lane(...).reinterpret_as_int64()` で i64 のまま畳む。
+test "ssa: A84 i64x2 unary 2 and binary 3 with i64 constants dump and generated golden" {
+  let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7E], [0], ssa_test_a84_body())
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  // 5 命令（単項 2 + 二項 3）がそれぞれ 1 回、i64 定数 2・extract 5・
+  // i64.add 5・local.get 8。op_counts は 9 種。
+  let ops : Array[String] = [
+    "i64x2.abs", "i64x2.neg", "i64x2.add", "i64x2.sub", "i64x2.mul",
+  ]
+  for mnemonic in ops {
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
+  }
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.const"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.extract_lane"), 5)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.add"), 6)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 8)
+  assert_eq(out.stats.ssa_op_counts.length(), 9)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128, v128] results=[i64] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : v128\n" +
+    "  v2 = const -1L : i64\n" +
+    "  v3 = i64x2.abs v0 : v128\n" +
+    "  v4 = i64x2.extract_lane 0 v3 : i64\n" +
+    "  v5 = i64.add v2, v4 : i64\n" +
+    "  v6 = i64x2.neg v0 : v128\n" +
+    "  v7 = i64x2.extract_lane 1 v6 : i64\n" +
+    "  v8 = i64.add v5, v7 : i64\n" +
+    "  v9 = i64x2.add v0, v1 : v128\n" +
+    "  v10 = i64x2.extract_lane 0 v9 : i64\n" +
+    "  v11 = i64.add v8, v10 : i64\n" +
+    "  v12 = i64x2.sub v0, v1 : v128\n" +
+    "  v13 = i64x2.extract_lane 1 v12 : i64\n" +
+    "  v14 = i64.add v11, v13 : i64\n" +
+    "  v15 = i64x2.mul v0, v1 : v128\n" +
+    "  v16 = i64x2.extract_lane 0 v15 : i64\n" +
+    "  v17 = i64.add v14, v16 : i64\n" +
+    "  v18 = const 9223372036854775807L : i64\n" +
+    "  v19 = i64.add v17, v18 : i64\n" +
+    "  yield v19\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> Int64 {\n" +
+    "  let v_2 = -1L\n" +
+    "  let v_3 = @simd.i64x2_abs(p_0)\n" +
+    "  let v_4 = @simd.i64x2_extract_lane(v_3, 0).reinterpret_as_int64()\n" +
+    "  let v_5 = v_2 + v_4\n" +
+    "  let v_6 = @simd.i64x2_neg(p_0)\n" +
+    "  let v_7 = @simd.i64x2_extract_lane(v_6, 1).reinterpret_as_int64()\n" +
+    "  let v_8 = v_5 + v_7\n" +
+    "  let v_9 = @simd.i64x2_add(p_0, p_1)\n" +
+    "  let v_10 = @simd.i64x2_extract_lane(v_9, 0).reinterpret_as_int64()\n" +
+    "  let v_11 = v_8 + v_10\n" +
+    "  let v_12 = @simd.i64x2_sub(p_0, p_1)\n" +
+    "  let v_13 = @simd.i64x2_extract_lane(v_12, 1).reinterpret_as_int64()\n" +
+    "  let v_14 = v_11 + v_13\n" +
+    "  let v_15 = @simd.i64x2_mul(p_0, p_1)\n" +
+    "  let v_16 = @simd.i64x2_extract_lane(v_15, 0).reinterpret_as_int64()\n" +
+    "  let v_17 = v_14 + v_16\n" +
+    "  let v_18 = 9223372036854775807L\n" +
+    "  let v_19 = v_17 + v_18\n" +
+    "  return v_19\n" +
+    "}\n",
+  )
+  // 実 API 名と引数個数（単項 1・二項 2）、i64 リテラル 2 種の描画を確認する。
+  for mnemonic in ops {
+    let api = mnemonic.replace(old=".", new="_")
+    let expected = if mnemonic == "i64x2.abs" || mnemonic == "i64x2.neg" {
+      "@simd." + api + "(p_0)"
+    } else {
+      "@simd." + api + "(p_0, p_1)"
+    }
+    assert_true(funcs.contains(expected))
+  }
+  assert_true(funcs.contains("let v_2 = -1L"))
+  assert_true(funcs.contains("let v_18 = 9223372036854775807L"))
+  // 決定性: 同じ入力から同じ出力・dump。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A84: i64x2.shl/shr_s/shr_u の dump・統計・生成コード golden。
+/// - 型は [v128, i32] -> v128（生成コードの第 2 引数は Int の shift）。
+/// - dump は vec が先・shift が後（`i64x2.shl v0, v1 : v128`）。
+/// - 生成形は `@simd.i64x2_shl(p_0, p_1)` 等で、呼び出し側の `& 63` は
+///   付けない（`shift & 63` は MoonBit simd ライブラリ実装内の契約。
+///   count 64/65/255 のマスクは E55-i64x2-shift-* で実行検証）。
+test "ssa: A84 i64x2.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
+  let bytes = ssa_test_wasm(
+    [0x7B, 0x7F],
+    [0x7E],
+    [0],
+    ssa_test_a84_shift_body(),
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shl"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shr_s"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shr_u"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.extract_lane"), 3)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.add"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 6)
+  assert_eq(out.stats.ssa_op_counts.length(), 6)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[v128, i32] results=[i64] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : i32\n" +
+    "  v2 = i64x2.shl v0, v1 : v128\n" +
+    "  v3 = i64x2.extract_lane 0 v2 : i64\n" +
+    "  v4 = i64x2.shr_s v0, v1 : v128\n" +
+    "  v5 = i64x2.extract_lane 1 v4 : i64\n" +
+    "  v6 = i64.add v3, v5 : i64\n" +
+    "  v7 = i64x2.shr_u v0, v1 : v128\n" +
+    "  v8 = i64x2.extract_lane 0 v7 : i64\n" +
+    "  v9 = i64.add v6, v8 : i64\n" +
+    "  yield v9\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> Int64 {\n" +
+    "  let v_2 = @simd.i64x2_shl(p_0, p_1)\n" +
+    "  let v_3 = @simd.i64x2_extract_lane(v_2, 0).reinterpret_as_int64()\n" +
+    "  let v_4 = @simd.i64x2_shr_s(p_0, p_1)\n" +
+    "  let v_5 = @simd.i64x2_extract_lane(v_4, 1).reinterpret_as_int64()\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  let v_7 = @simd.i64x2_shr_u(p_0, p_1)\n" +
+    "  let v_8 = @simd.i64x2_extract_lane(v_7, 0).reinterpret_as_int64()\n" +
+    "  let v_9 = v_6 + v_8\n" +
+    "  return v_9\n" +
+    "}\n",
+  )
+  // 生成形は shift 量をマスクせずそのまま渡す（ライブラリ側で `& 63`）。
+  assert_true(funcs.contains("@simd.i64x2_shl(p_0, p_1)"))
+  assert_true(funcs.contains("@simd.i64x2_shr_s(p_0, p_1)"))
+  assert_true(funcs.contains("@simd.i64x2_shr_u(p_0, p_1)"))
+  assert_true(!funcs.contains("& 63"))
+  assert_true(!funcs.contains("p_1 &"))
+  // 決定性: 同じ入力から同じ出力・dump。
+  let out2 = ssa_test_ssa(bytes, true)
+  assert_eq(out2.ssa_dump, out.ssa_dump)
+  assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
+}
+
+///|
+/// A84: i64x2 shift のオペランド型は [v128, i32] 固定。順序を逆にした
+/// [i32, v128]、shift が i64 の [v128, i64]、shift が欠落した [v128] は
+/// panic せず Builder の型検査/スタック検査で TranspileError になる。
+test "ssa: A84 i64x2 shift enforces [v128, i32] operand types" {
+  let extract_body : Array[Int32] = [0xFD, 0x1D, 0x00]
+  // [i32, v128]: i64x2.shl の上に v128 が来る（i32 期待）。
+  let swapped_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(swapped_body, 0xCB)
+  swapped_body.append(extract_body)
+  let swapped_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([0x7F, 0x7B], [0x7E], [0], swapped_body),
+    true,
+  )
+  assert_true(swapped_msg.contains("SSA build failed"))
+  assert_true(swapped_msg.contains("E_SSA_BUILD_TYPE_MISMATCH"))
+  // [v128, i64]: shift の上に i64 が来る（i32 期待）。
+  let i64_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(i64_body, 0xCB)
+  i64_body.append(extract_body)
+  let i64_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([0x7B, 0x7E], [0x7E], [0], i64_body),
+    true,
+  )
+  assert_true(i64_msg.contains("SSA build failed"))
+  assert_true(i64_msg.contains("E_SSA_BUILD_TYPE_MISMATCH"))
+  // オペランドなし: shift がスタックアンダーフロー。
+  let underflow_body : Array[Int32] = []
+  ssa_test_s4e_op(underflow_body, 0xCB)
+  let underflow_msg = ssa_test_a85_ssa_error(
+    ssa_test_wasm([], [0x7E], [0], underflow_body),
+    true,
+  )
+  assert_true(underflow_msg.contains("SSA build failed"))
+  assert_true(underflow_msg.contains("E_SSA_BUILD_STACK_UNDERFLOW"))
+  // 正しい [v128, i32] は成功する（比較対照）。
+  let ok_body : Array[Int32] = [0x20, 0x00, 0x20, 0x01]
+  ssa_test_s4e_op(ok_body, 0xCB)
+  ok_body.append(extract_body)
+  let out = ssa_test_ssa(
+    ssa_test_wasm([0x7B, 0x7F], [0x7E], [0], ok_body),
+    true,
+  )
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shl"), 1)
+}
+
+///|
+/// A85: S4e の 20 subopcode が実装済みになっても、その周囲の未実装 subopcode
+/// （i32x4/i64x2 の extend / dot / extmul・未割当の gap・f32x4.abs・relaxed
+/// SIMD 域）と複数バイト LEB128 は panic せず明示 DecodeError になる。0xFD の
+/// 途切れも同様。
+test "ssa: A85 unknown 0xFD subopcode around S4e is an explicit decode error" {
+  // (subopcode 値, LEB128 バイト列)
+  let unknowns : Array[(Int32, Array[Int32])] = [
+    (0xA2, [0xA2, 0x01]), // 未割当（S4e の実装範囲外）
+    (0xA7, [0xA7, 0x01]), // i32x4.extend_low_i16x8_s（S4f 未実装）
+    (0xAA, [0xAA, 0x01]), // i32x4.extend_high_i16x8_u
+    (0xBA, [0xBA, 0x01]), // i32x4.dot_i16x8_s
+    (0xBB, [0xBB, 0x01]), // 未割当
+    (0xBC, [0xBC, 0x01]), // i32x4.extmul_low_i16x8_s
+    (0xBF, [0xBF, 0x01]), // i32x4.extmul_high_i16x8_u
+    (0xC2, [0xC2, 0x01]), // 未割当
+    (0xC7, [0xC7, 0x01]), // i64x2.extend_low_i32x4_s
+    (0xCF, [0xCF, 0x01]), // 未割当
+    (0xDC, [0xDC, 0x01]), // i64x2.extmul_low_i32x4_s
+    (0xDF, [0xDF, 0x01]), // i64x2.extmul_high_i32x4_u
+    (0xE0, [0xE0, 0x01]), // f32x4.abs（S5 未実装）
+    (256, [0x80, 0x02]), // relaxed SIMD 域の複数バイト LEB
+  ]
+  for entry in unknowns {
+    let (sub, enc) = entry
+    let body : Array[Int32] = [0xFD]
+    body.append(enc)
+    try {
+      let _ = decode(ssa_test_wasm([], [0x7F], [0], body))
+      abort("expected DecodeError for unknown subopcode \{sub}")
+    } catch {
+      DecodeError(msg) =>
+        assert_true(msg.contains("unsupported 0xFD sub-opcode \{sub}"))
+    }
+  }
+  // 0xFD のみ（subopcode 欠落）と途切れた LEB128。
+  try {
+    let _ = decode(ssa_test_a73_raw_wasm([0xFD]))
+    abort("expected DecodeError for missing 0xFD subopcode")
+  } catch {
+    DecodeError(msg) => assert_true(msg.contains("unexpected EOF"))
+  }
+  try {
+    let _ = decode(ssa_test_a73_raw_wasm([0xFD, 0x80]))
+    abort("expected DecodeError for truncated 0xFD subopcode")
+  } catch {
+    DecodeError(msg) => assert_true(msg.contains("unexpected EOF"))
+  }
+}
+
+///|
+/// A85: S4e 20 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
+/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
+/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
+/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
+/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
+/// を全 20 mnemonic で返す（黙って Int に写像しない）。
+test "ssa: A85 legacy rejects all 20 S4e SIMD mnemonics explicitly" {
+  let cases = ssa_test_a85_legacy_cases()
+  assert_eq(cases.length(), 20)
+  let mut checked = 0
+  for entry in cases {
+    let (mnemonic, body) = entry
+    let bytes = ssa_test_wasm([], [0x7F], [0], body)
+    // ssa_simd_mnemonic と instr_mnemonic が 20 命令すべてを wasm の
+    // mnemonic へ写す。
+    let m0 = ssa_test_decode(bytes)
+    let mut mapped = false
+    for instr in m0.codes[0].body {
+      assert_eq(instr_mnemonic(instr), mnemonic)
+      match ssa_simd_mnemonic(instr) {
+        Some(op) => if op == mnemonic { mapped = true }
+        None => ()
+      }
+    }
+    assert_true(mapped)
+    // モジュール入口の Legacy ゲート（--ssa なし）。
+    let legacy_msg = try {
+      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
+    assert_true(legacy_msg.contains("function #0"))
+    assert_true(legacy_msg.contains(mnemonic))
+    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
+    let m = ssa_test_decode(bytes)
+    let plan = build_module_plan(m, ssa_test_cfg())
+    let emitter_msg = try {
+      let _ = emit_defined_function(m, plan, 0, OptStats::new())
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_eq(
+      emitter_msg,
+      "SIMD requires --ssa=on: " +
+      mnemonic +
+      " is not supported by the legacy emitter",
+    )
+    checked += 1
+  }
+  assert_eq(checked, 20)
+  // 20 命令の一覧が重複しないことも固定する（20 ユニーク）。
+  let names : Map[String, Bool] = Map([])
+  for entry in cases {
+    names[entry.0] = true
+  }
+  assert_eq(names.length(), 20)
+}
+
+///|
+/// A85: S4e 20 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
+/// あること。単項は [v128]→v128、二項は [v128, v128]→v128、shift は
+/// [v128, i32]→v128 の最小関数で 1 命令ずつ確認し、dump が
+/// `v2 = <mnemonic> ...`、生成コードが実 API 名で現れることを固定する。
+test "ssa: A85 all 20 S4e mnemonics are SSA-eligible with no fallback" {
+  let table = ssa_test_a85_table()
+  assert_eq(table.length(), 20)
+  let mut checked = 0
+  for entry in table {
+    let (mnemonic, sub, kind) = entry
+    let (params, args) = match kind {
+      0 => ([0x7B], [0x20, 0x00])
+      1 => ([0x7B, 0x7B], [0x20, 0x00, 0x20, 0x01])
+      _ => ([0x7B, 0x7F], [0x20, 0x00, 0x20, 0x01])
+    }
+    let body : Array[Int32] = []
+    body.append(args)
+    ssa_test_s4e_op(body, sub)
+    let bytes = ssa_test_wasm(params, [0x7B], [0], body)
+    for strict in [true, false] {
+      let out = ssa_test_ssa(bytes, strict)
+      assert_eq(out.stats.ssa_functions, 1)
+      assert_eq(out.stats.ssa_fallback_functions, 0)
+      assert_eq(out.stats.ssa_fallback_reasons, [])
+      assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
+      // 単項は param 1 個（v0）の次が v1、二項/shift は param 2 個の次が v2。
+      let dump_line = if kind == 0 {
+        "v1 = " + mnemonic + " v0 : v128"
+      } else {
+        "v2 = " + mnemonic + " v0, v1 : v128"
+      }
+      assert_true(out.ssa_dump.contains(dump_line))
+      let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+      let api = mnemonic.replace(old=".", new="_")
+      let call = if kind == 0 {
+        "@simd." + api + "(p_0)"
+      } else {
+        "@simd." + api + "(p_0, p_1)"
+      }
+      assert_true(funcs.contains(call))
+    }
+    checked += 1
+  }
+  assert_eq(checked, 20)
+}
+
+///|
+/// A85: S4e 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
+/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
+/// も Legacy へフォールバックせず明示エラーにする（S1-S4d の SIMD 方針を維持）。
+/// あわせて Legacy モードのモジュール入口ゲートが S4e mnemonic で発火する。
+/// 代表は i32x4.abs と i64x2.mul の 2 命令。
+test "ssa: A85 S4e function with another unsupported op refuses legacy fallback" {
+  for entry in [("i32x4.abs", 0xA0), ("i64x2.mul", 0xD5)] {
+    let (mnemonic, sub) = entry
+    let body : Array[Int32] = []
+    ssa_test_s4e_op(body, sub) // instr 0
+    body.append([
+      0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
+       0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
+       0x1A, // drop（instr 3）
+       0x41, 0x00, // i32.const 0（instr 4）
+    ])
+    let bytes = ssa_test_wasm([], [0x7F], [0], body)
+    let strict_msg = try {
+      let _ = ssa_test_ssa(bytes, true)
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_true(strict_msg.contains("strict SSA"))
+    assert_true(strict_msg.contains("not eligible"))
+    assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
+    let fallback_msg = try {
+      let _ = ssa_test_ssa(bytes, false)
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_true(
+      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+    )
+    assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
+    // Legacy モードの入口ゲートも S4e mnemonic で明示エラーになる。
+    let legacy_msg = try {
+      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      "no error"
+    } catch {
+      e => "\{e}"
+    }
+    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
+    assert_true(legacy_msg.contains(mnemonic))
+  }
+}
+
+///|
+/// A85: S4e の演算は pure（may_trap=false）なので、未使用の結果は lower の
+/// DCE で入力（v128.const 等）ごと落ちる。統計には root が実行した演算が載るが、
+/// 生成コードには残らない（chunk の @simd import も付かない）。使用された
+/// 演算は残り、同じ関数内の未使用演算だけが落ちることも固定する。
+test "ssa: A85 unused S4e ops are DCE'd by lower" {
+  // (1) 未使用のみ: v128.const ×2 → i32x4.mul → drop、v128.const ×2 →
+  // i64x2.add → drop、i32.const 7。
+  let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a85_dce_unused_body())
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.mul"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.add"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 4)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = v128.const 0x00000000000000000000000000000000 : v128\n" +
+    "  v1 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "  v2 = i32x4.mul v0, v1 : v128\n" +
+    "  op pos=3 drop v2\n" +
+    "  v3 = v128.const 0x02020202020202020202020202020202 : v128\n" +
+    "  v4 = v128.const 0x03030303030303030303030303030303 : v128\n" +
+    "  v5 = i64x2.add v3, v4 : v128\n" +
+    "  op pos=7 drop v5\n" +
+    "  v6 = const 7 : i32\n" +
+    "  yield v6\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_6 = 7\n" +
+    "  return v_6\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("@simd."))
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n" +
+    "  \"ssa/gen/rt\" @rt,\n" +
+    "}\n" +
+    "\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+  // (2) 使用 + 未使用混在: i32x4.add の結果は lane 0 を抽出して返し、
+  // 続く i64x2.abs の結果は drop する。使用された add だけが生成される。
+  let mixed_bytes = ssa_test_wasm(
+    [],
+    [0x7F],
+    [0],
+    ssa_test_a85_dce_mixed_body(),
+  )
+  let mixed = ssa_test_ssa(mixed_bytes, true)
+  assert_eq(mixed.stats.ssa_functions, 1)
+  assert_eq(mixed.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i32x4.add"), 1)
+  assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i64x2.abs"), 1)
+  assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 3)
+  assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "drop"), 1)
+  assert_eq(
+    ssa_test_op_count(mixed.stats.ssa_op_counts, "i32x4.extract_lane"),
+    1,
+  )
+  assert_eq(
+    mixed.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = v128.const 0x00000000000000000000000000000000 : v128\n" +
+    "  v1 = v128.const 0x01010101010101010101010101010101 : v128\n" +
+    "  v2 = i32x4.add v0, v1 : v128\n" +
+    "  v3 = i32x4.extract_lane 0 v2 : i32\n" +
+    "  v4 = v128.const 0x02020202020202020202020202020202 : v128\n" +
+    "  v5 = i64x2.abs v4 : v128\n" +
+    "  op pos=6 drop v5\n" +
+    "  yield v3\n\n",
+  )
+  let mixed_funcs = ssa_test_find(mixed.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    mixed_funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+    "  let v_1 = @simd.i32x4_const(0x01010101, 0x01010101, 0x01010101, 0x01010101)\n" +
+    "  let v_2 = @simd.i32x4_add(v_0, v_1)\n" +
+    "  let v_3 = @simd.i32x4_extract_lane(v_2, 0).reinterpret_as_int()\n" +
+    "  return v_3\n" +
+    "}\n",
+  )
+  assert_true(mixed_funcs.contains("@simd.i32x4_add(v_0, v_1)"))
+  assert_true(!mixed_funcs.contains("i64x2_abs"))
 }

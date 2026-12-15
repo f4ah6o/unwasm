@@ -665,3 +665,264 @@ test "simd api: i16x8 integer ops match wasm boundary semantics" {
     assert_eq(s4d_lane_u(avg_ff, i), 0xffff)
   }
 }
+
+///|
+/// SIMD S4e: i32x4 lane を 32bit ビット列（0..2^32-1）の UInt64 で取り出す
+/// （独立モデル用）。
+fn s4e_lane_u32(v : V128, i : Int32) -> UInt64 {
+  @simd.i32x4_extract_lane(v, i).to_uint64()
+}
+
+///|
+/// SIMD S4e: i64x2 lane を 64bit ビット列（UInt64）で取り出す。
+fn s4e_lane_u64(v : V128, i : Int32) -> UInt64 {
+  @simd.i64x2_extract_lane(v, i)
+}
+
+///|
+/// 32bit の 2 の補数 wrap（UInt64 の下位 32bit）。
+fn s4e_mask32(x : UInt64) -> UInt64 {
+  x & 0xffffffffUL
+}
+
+///|
+/// 32bit の符号付き解釈（Int64 へ符号拡張）。
+fn s4e_s32(x : UInt64) -> Int64 {
+  let y = s4e_mask32(x)
+  if y >= 0x80000000UL {
+    y.reinterpret_as_int64() - 0x100000000L
+  } else {
+    y.reinterpret_as_int64()
+  }
+}
+
+///|
+/// SIMD S4e: core simd の i32x4_shl / shr_s / shr_u が shift 量を自前で
+/// `& 31`（mod 32）することを固定する。lower はこの前提で呼び出し側マスクを
+/// 付けず `@simd.i32x4_shl(v, s)` を生成する。count 0/1/16/31/32/33/255 と
+/// 各 lane の期待値をスカラー独立計算（wrap / 算術右シフト / 論理右シフト）で
+/// 全 4 target にわたり照合する。
+test "simd api: i32x4 shift counts are masked modulo 32 by the library" {
+  let v = @simd.i32x4_const(0x80000001, 0x7fffffff, 0xffffffff, 0x00000001)
+  for c in [0, 1, 16, 31, 32, 33, 255, -1] {
+    let k : Int32 = c & 31
+    // ライブラリ側のマスク（mod 32）を固定する。
+    assert_true(@simd.i32x4_shl(v, c) == @simd.i32x4_shl(v, k))
+    assert_true(@simd.i32x4_shr_s(v, c) == @simd.i32x4_shr_s(v, k))
+    assert_true(@simd.i32x4_shr_u(v, c) == @simd.i32x4_shr_u(v, k))
+    let shl = @simd.i32x4_shl(v, c)
+    let shr_s = @simd.i32x4_shr_s(v, c)
+    let shr_u = @simd.i32x4_shr_u(v, c)
+    // 独立なスカラー計算と全 lane で比較する。
+    for i in 0..<4 {
+      let u = s4e_lane_u32(v, i)
+      assert_eq(s4e_lane_u32(shl, i), s4e_mask32(u << k))
+      assert_eq(s4e_lane_u32(shr_u, i), u >> k)
+      let s = s4e_s32(u)
+      assert_eq(
+        s4e_lane_u32(shr_s, i),
+        s4e_mask32((s >> k).reinterpret_as_uint64()),
+      )
+    }
+  }
+  // 具体値: lane0=0x80000001 は shl 31 で 0x80000000、shl 32 は恒等
+  // （count&31=0）、shl 33 は count&31=1 で 0x00000002、shl 255 は
+  // count&31=31 で 0x80000000。
+  assert_eq(s4e_lane_u32(@simd.i32x4_shl(v, 31), 0), 0x80000000UL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shl(v, 32), 0), 0x80000001UL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shl(v, 33), 0), 0x00000002UL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shl(v, 255), 0), 0x80000000UL)
+  // lane0=0x80000001 (-2147483647): shr_s 31 は 0xffffffff、shr_s 32 は恒等、
+  // shr_u 31 は 0x00000001、shr_u 1 は 0x40000000。
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_s(v, 31), 0), 0xffffffffUL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_s(v, 32), 0), 0x80000001UL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_u(v, 31), 0), 0x00000001UL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_u(v, 1), 0), 0x40000000UL)
+  // lane2=0xffffffff (-1): shr_s 1 は 0xffffffff、shr_u 1 は 0x7fffffff。
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_s(v, 1), 2), 0xffffffffUL)
+  assert_eq(s4e_lane_u32(@simd.i32x4_shr_u(v, 1), 2), 0x7fffffffUL)
+  // lane3=0x00000001: shl 31 は 0x80000000。
+  assert_eq(s4e_lane_u32(@simd.i32x4_shl(v, 31), 3), 0x80000000UL)
+  // shift 0 は恒等。
+  assert_true(@simd.i32x4_shl(v, 0) == v)
+  assert_true(@simd.i32x4_shr_s(v, 0) == v)
+  assert_true(@simd.i32x4_shr_u(v, 0) == v)
+}
+
+///|
+/// SIMD S4e: core simd の i64x2_shl / shr_s / shr_u が shift 量を自前で
+/// `& 63`（mod 64）することを固定する。lower はこの前提で呼び出し側マスクを
+/// 付けず `@simd.i64x2_shl(v, s)` を生成する。count 0/1/32/63/64/65/255 と
+/// 各 lane の期待値をスカラー独立計算で全 4 target にわたり照合する。
+test "simd api: i64x2 shift counts are masked modulo 64 by the library" {
+  let v = @simd.i64x2_const(0x8000000000000001UL, 0x7fffffffffffffffUL)
+  for c in [0, 1, 32, 63, 64, 65, 255, -1] {
+    let k : Int32 = c & 63
+    // ライブラリ側のマスク（mod 64）を固定する。
+    assert_true(@simd.i64x2_shl(v, c) == @simd.i64x2_shl(v, k))
+    assert_true(@simd.i64x2_shr_s(v, c) == @simd.i64x2_shr_s(v, k))
+    assert_true(@simd.i64x2_shr_u(v, c) == @simd.i64x2_shr_u(v, k))
+    let shl = @simd.i64x2_shl(v, c)
+    let shr_s = @simd.i64x2_shr_s(v, c)
+    let shr_u = @simd.i64x2_shr_u(v, c)
+    // 独立なスカラー計算と全 lane で比較する。
+    for i in 0..<2 {
+      let u = s4e_lane_u64(v, i)
+      assert_eq(s4e_lane_u64(shl, i), u << k)
+      assert_eq(s4e_lane_u64(shr_u, i), u >> k)
+      let s = u.reinterpret_as_int64()
+      assert_eq(s4e_lane_u64(shr_s, i), (s >> k).reinterpret_as_uint64())
+    }
+  }
+  // 具体値: lane0=0x8000000000000001 は shl 63 で 0x8000000000000000、
+  // shl 64 は恒等（count&63=0）、shl 65 は count&63=1 で 0x0000000000000002、
+  // shl 255 は count&63=63 で 0x8000000000000000。
+  assert_eq(s4e_lane_u64(@simd.i64x2_shl(v, 63), 0), 0x8000000000000000UL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shl(v, 64), 0), 0x8000000000000001UL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shl(v, 65), 0), 0x0000000000000002UL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shl(v, 255), 0), 0x8000000000000000UL)
+  // lane0 (-2^63+1): shr_s 63 は 0xffffffffffffffff、shr_s 64 は恒等、
+  // shr_u 63 は 0x0000000000000001、shr_u 1 は 0x4000000000000000。
+  assert_eq(s4e_lane_u64(@simd.i64x2_shr_s(v, 63), 0), 0xffffffffffffffffUL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shr_s(v, 64), 0), 0x8000000000000001UL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shr_u(v, 63), 0), 0x0000000000000001UL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shr_u(v, 1), 0), 0x4000000000000000UL)
+  // lane1=0x7fffffffffffffff: shl 1 は 0xfffffffffffffffe、
+  // shr_s 1 は 0x3fffffffffffffff。
+  assert_eq(s4e_lane_u64(@simd.i64x2_shl(v, 1), 1), 0xfffffffffffffffeUL)
+  assert_eq(s4e_lane_u64(@simd.i64x2_shr_s(v, 1), 1), 0x3fffffffffffffffUL)
+  // shift 0 は恒等。
+  assert_true(@simd.i64x2_shl(v, 0) == v)
+  assert_true(@simd.i64x2_shr_s(v, 0) == v)
+  assert_true(@simd.i64x2_shr_u(v, 0) == v)
+}
+
+///|
+/// SIMD S4e: i32x4 の単項 2・二項 7 命令の生成形が実 API として存在し、
+/// wasm 仕様の境界（abs/neg の INT_MIN、add/sub の wrap、mul の下位 32bit
+/// wrap、min/max の s/u 境界）で独立なスカラーモデルと一致することを
+/// 全 4 target で固定する。
+test "simd api: i32x4 integer ops match wasm boundary semantics" {
+  let a = @simd.i32x4_const(0x80000000, 0x7fffffff, 0xffffffff, 0x00000001)
+  let b = @simd.i32x4_const(0xffffffff, 0x00000001, 0x00000000, 0x80000000)
+  let abs = @simd.i32x4_abs(a)
+  let neg = @simd.i32x4_neg(a)
+  let add = @simd.i32x4_add(a, b)
+  let sub = @simd.i32x4_sub(a, b)
+  let mul = @simd.i32x4_mul(a, b)
+  let min_s = @simd.i32x4_min_s(a, b)
+  let min_u = @simd.i32x4_min_u(a, b)
+  let max_s = @simd.i32x4_max_s(a, b)
+  let max_u = @simd.i32x4_max_u(a, b)
+  for i in 0..<4 {
+    let ua = s4e_lane_u32(a, i)
+    let ub = s4e_lane_u32(b, i)
+    let sa = s4e_s32(ua)
+    let sb = s4e_s32(ub)
+    // abs/neg は 32bit の 2 の補数 wrap（INT_MIN は 0x80000000 のまま）。
+    assert_eq(
+      s4e_lane_u32(abs, i),
+      s4e_mask32((if sa < 0L { -sa } else { sa }).reinterpret_as_uint64()),
+    )
+    assert_eq(s4e_lane_u32(neg, i), s4e_mask32((-sa).reinterpret_as_uint64()))
+    // add/sub は 2 の補数 wrap、mul は下位 32bit の wrap。
+    assert_eq(
+      s4e_lane_u32(add, i),
+      s4e_mask32((sa + sb).reinterpret_as_uint64()),
+    )
+    assert_eq(
+      s4e_lane_u32(sub, i),
+      s4e_mask32((sa - sb).reinterpret_as_uint64()),
+    )
+    assert_eq(
+      s4e_lane_u32(mul, i),
+      s4e_mask32((sa * sb).reinterpret_as_uint64()),
+    )
+    // min/max は符号付き/符号なしで別命令。
+    assert_eq(
+      s4e_lane_u32(min_s, i),
+      s4e_mask32((if sa < sb { sa } else { sb }).reinterpret_as_uint64()),
+    )
+    assert_eq(
+      s4e_lane_u32(max_s, i),
+      s4e_mask32((if sa > sb { sa } else { sb }).reinterpret_as_uint64()),
+    )
+    assert_eq(s4e_lane_u32(min_u, i), s4e_mask32(if ua < ub { ua } else { ub }))
+    assert_eq(s4e_lane_u32(max_u, i), s4e_mask32(if ua > ub { ua } else { ub }))
+  }
+  // 単項: INT_MIN の abs/neg は 0x80000000 のまま wrap する。
+  assert_eq(s4e_lane_u32(abs, 0), 0x80000000UL)
+  assert_eq(s4e_lane_u32(neg, 0), 0x80000000UL)
+  assert_eq(s4e_lane_u32(abs, 1), 0x7fffffffUL)
+  assert_eq(s4e_lane_u32(neg, 1), 0x80000001UL)
+  assert_eq(s4e_lane_u32(abs, 2), 0x00000001UL)
+  assert_eq(s4e_lane_u32(neg, 2), 0x00000001UL)
+  assert_eq(s4e_lane_u32(abs, 3), 0x00000001UL)
+  assert_eq(s4e_lane_u32(neg, 3), 0xffffffffUL)
+  // add/sub/mul の wrap。
+  assert_eq(s4e_lane_u32(add, 0), 0x7fffffffUL) // INT_MIN + -1
+  assert_eq(s4e_lane_u32(add, 1), 0x80000000UL) // INT_MAX + 1
+  assert_eq(s4e_lane_u32(sub, 0), 0x80000001UL) // INT_MIN - -1
+  assert_eq(s4e_lane_u32(sub, 1), 0x7ffffffeUL) // INT_MAX - 1
+  assert_eq(s4e_lane_u32(sub, 3), 0x80000001UL) // 1 - INT_MIN
+  assert_eq(s4e_lane_u32(mul, 0), 0x80000000UL) // INT_MIN * -1
+  assert_eq(s4e_lane_u32(mul, 1), 0x7fffffffUL) // INT_MAX * 1
+  assert_eq(s4e_lane_u32(mul, 3), 0x80000000UL) // 1 * INT_MIN
+  // min/max の s/u 境界（0x7fffffff/0x80000000、0xffffffff/0）。
+  assert_eq(s4e_lane_u32(min_s, 0), 0x80000000UL) // min_s(INT_MIN, -1)
+  assert_eq(s4e_lane_u32(min_u, 0), 0x80000000UL) // min_u(0x80000000, 0xffffffff)
+  assert_eq(s4e_lane_u32(max_s, 0), 0xffffffffUL) // max_s(INT_MIN, -1)
+  assert_eq(s4e_lane_u32(max_u, 0), 0xffffffffUL) // max_u(0x80000000, 0xffffffff)
+  assert_eq(s4e_lane_u32(min_s, 1), 0x00000001UL) // min_s(INT_MAX, 1)
+  assert_eq(s4e_lane_u32(max_s, 1), 0x7fffffffUL) // max_s(INT_MAX, 1)
+  assert_eq(s4e_lane_u32(min_u, 1), 0x00000001UL) // min_u(0x7fffffff, 1)
+  assert_eq(s4e_lane_u32(max_u, 1), 0x7fffffffUL) // max_u(0x7fffffff, 1)
+  assert_eq(s4e_lane_u32(min_s, 2), 0xffffffffUL) // min_s(-1, 0)
+  assert_eq(s4e_lane_u32(max_s, 2), 0x00000000UL) // max_s(-1, 0)
+  assert_eq(s4e_lane_u32(min_s, 3), 0x80000000UL) // min_s(1, INT_MIN)
+  assert_eq(s4e_lane_u32(min_u, 3), 0x00000001UL) // min_u(1, 0x80000000)
+  assert_eq(s4e_lane_u32(max_s, 3), 0x00000001UL) // max_s(1, INT_MIN)
+  assert_eq(s4e_lane_u32(max_u, 3), 0x80000000UL) // max_u(1, 0x80000000)
+}
+
+///|
+/// SIMD S4e: i64x2 の単項 2・二項 3 命令の生成形が実 API として存在し、
+/// wasm 仕様の境界（abs/neg の INT64_MIN、add/sub の wrap、mul の下位 64bit
+/// wrap）で独立なスカラーモデルと一致することを全 4 target で固定する。
+test "simd api: i64x2 integer ops match wasm boundary semantics" {
+  let a = @simd.i64x2_const(0x8000000000000000UL, 0x7fffffffffffffffUL)
+  let b = @simd.i64x2_const(0xffffffffffffffffUL, 0x0000000000000002UL)
+  let abs = @simd.i64x2_abs(a)
+  let neg = @simd.i64x2_neg(a)
+  let add = @simd.i64x2_add(a, b)
+  let sub = @simd.i64x2_sub(a, b)
+  let mul = @simd.i64x2_mul(a, b)
+  for i in 0..<2 {
+    let ua = s4e_lane_u64(a, i)
+    let ub = s4e_lane_u64(b, i)
+    let sa = ua.reinterpret_as_int64()
+    let sb = ub.reinterpret_as_int64()
+    // abs/neg は 64bit の 2 の補数 wrap（INT64_MIN は 0x8000... のまま）。
+    assert_eq(
+      s4e_lane_u64(abs, i),
+      (if sa < 0L { -sa } else { sa }).reinterpret_as_uint64(),
+    )
+    assert_eq(s4e_lane_u64(neg, i), (-sa).reinterpret_as_uint64())
+    // add/sub は 2 の補数 wrap、mul は下位 64bit の wrap。
+    assert_eq(s4e_lane_u64(add, i), (sa + sb).reinterpret_as_uint64())
+    assert_eq(s4e_lane_u64(sub, i), (sa - sb).reinterpret_as_uint64())
+    assert_eq(s4e_lane_u64(mul, i), (sa * sb).reinterpret_as_uint64())
+  }
+  // 単項: INT64_MIN の abs/neg は 0x8000000000000000 のまま wrap する。
+  assert_eq(s4e_lane_u64(abs, 0), 0x8000000000000000UL)
+  assert_eq(s4e_lane_u64(neg, 0), 0x8000000000000000UL)
+  assert_eq(s4e_lane_u64(abs, 1), 0x7fffffffffffffffUL)
+  assert_eq(s4e_lane_u64(neg, 1), 0x8000000000000001UL)
+  // add/sub/mul の wrap。
+  assert_eq(s4e_lane_u64(add, 0), 0x7fffffffffffffffUL) // INT64_MIN + -1
+  assert_eq(s4e_lane_u64(add, 1), 0x8000000000000001UL) // INT64_MAX + 2
+  assert_eq(s4e_lane_u64(sub, 0), 0x8000000000000001UL) // INT64_MIN - -1
+  assert_eq(s4e_lane_u64(sub, 1), 0x7ffffffffffffffdUL) // INT64_MAX - 2
+  assert_eq(s4e_lane_u64(mul, 0), 0x8000000000000000UL) // INT64_MIN * -1
+  assert_eq(s4e_lane_u64(mul, 1), 0xfffffffffffffffeUL) // INT64_MAX * 2
+}

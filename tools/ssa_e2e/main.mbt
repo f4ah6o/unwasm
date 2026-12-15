@@ -79,6 +79,21 @@
 /// shift に呼び出し側の `& 15` を付けないことも静的に検査する（mod 16 は
 /// MoonBit simd ライブラリ側の契約）。
 ///
+/// SIMD S4e の E55 は i32x4 整数演算 12 命令（abs/neg・shift 3・add/sub/mul・
+/// min/max の s/u）と i64x2 整数演算 8 命令（abs/neg・shift 3・add/sub/mul）を
+/// data 無しの 1 関数で検証する。i32x4 は abs/neg(0x80000000) の wrap、
+/// add/sub/mul の 32-bit wrap（0x80000000*2、0xFFFFFFFF*0xFFFFFFFF、0x7FFFFFFF^2）、
+/// min/max の s/u 境界（0x7FFFFFFF/0x80000000、0xFFFFFFFF/0）、shift count
+/// 0/1/16/31/32/33/255 の `count & 31` マスクと符号/ゼロ拡張、i64x2 は
+/// abs/neg(0x8000000000000000) の wrap、add/sub/mul の 64-bit wrap
+/// （0x8000...*2、(-1)*(-1)）、shift count 0/1/32/63/64/65/255 の `count & 63`
+/// マスクと符号/ゼロ拡張を、演算番号と lane の通し番号を重みに使う i64
+/// チェックサムで engine オラクルと比較する。生成コードが実 API 名
+/// （`@simd.i32x4_abs` / `i32x4_min_s` / `i32x4_shl(v, s)` / `i64x2_mul` /
+/// `i64x2_shl(v, s)` など）と正しい引数個数で、shift に呼び出し側の
+/// `& 31` / `& 63` を付けないことも静的に検査する（mod 32 / mod 64 は MoonBit
+/// simd ライブラリ側の契約）。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -544,6 +559,75 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       [
         "i16x8.shr_u", "v128.const", "i32.const", "i16x8.extract_lane_u", "local.set",
         "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    // E55: SIMD S4e の i32x4 12 命令と i64x2 8 命令。各ケースで実行される
+    // 命令とチェックサム畳み込み（extract_lane / i64.extend_i32_s / i64.add）を
+    // 固定する。
+    "E55-i32x4-unary" =>
+      [
+        "i32x4.abs", "i32x4.neg", "v128.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-addsub" =>
+      [
+        "i32x4.add", "i32x4.sub", "v128.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-mul" =>
+      [
+        "i32x4.mul", "v128.const", "i32x4.extract_lane", "local.set", "local.get",
+        "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-minmax" =>
+      [
+        "i32x4.min_s", "i32x4.min_u", "i32x4.max_s", "i32x4.max_u", "v128.const",
+        "i32x4.extract_lane", "local.set", "local.get", "i64.extend_i32_s", "i64.const",
+        "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-shift-shl" =>
+      [
+        "i32x4.shl", "v128.const", "i32.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-shift-shr-s" =>
+      [
+        "i32x4.shr_s", "v128.const", "i32.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i32x4-shift-shr-u" =>
+      [
+        "i32x4.shr_u", "v128.const", "i32.const", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-unary" =>
+      [
+        "i64x2.abs", "i64x2.neg", "v128.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-addsub" =>
+      [
+        "i64x2.add", "i64x2.sub", "v128.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-mul" =>
+      [
+        "i64x2.mul", "v128.const", "i64x2.extract_lane", "local.set", "local.get",
+        "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-shift-shl" =>
+      [
+        "i64x2.shl", "v128.const", "i32.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-shift-shr-s" =>
+      [
+        "i64x2.shr_s", "v128.const", "i32.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E55-i64x2-shift-shr-u" =>
+      [
+        "i64x2.shr_u", "v128.const", "i32.const", "i64x2.extract_lane", "local.set",
+        "local.get", "i64.const", "i64.mul", "i64.add",
       ]
     _ => []
   }
@@ -1286,6 +1370,116 @@ fn e2e_e54_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// E55: S4e 各ケースで生成コードに現れるべき `@simd.<api>` 呼び出しと
+/// 引数個数。shift は 1 関数内で count 7 個分の呼び出しが 7 回出る。
+fn e2e_e55_api_calls(id : String) -> Array[(String, Int32)] {
+  match id {
+    "E55-i32x4-unary" => [("i32x4_abs", 1), ("i32x4_neg", 1)]
+    "E55-i32x4-addsub" => [("i32x4_add", 2), ("i32x4_sub", 2)]
+    "E55-i32x4-mul" => [("i32x4_mul", 2)]
+    "E55-i32x4-minmax" =>
+      [
+        ("i32x4_min_s", 2),
+        ("i32x4_min_u", 2),
+        ("i32x4_max_s", 2),
+        ("i32x4_max_u", 2),
+      ]
+    "E55-i32x4-shift-shl" => [("i32x4_shl", 2)]
+    "E55-i32x4-shift-shr-s" => [("i32x4_shr_s", 2)]
+    "E55-i32x4-shift-shr-u" => [("i32x4_shr_u", 2)]
+    "E55-i64x2-unary" => [("i64x2_abs", 1), ("i64x2_neg", 1)]
+    "E55-i64x2-addsub" => [("i64x2_add", 2), ("i64x2_sub", 2)]
+    "E55-i64x2-mul" => [("i64x2_mul", 2)]
+    "E55-i64x2-shift-shl" => [("i64x2_shl", 2)]
+    "E55-i64x2-shift-shr-s" => [("i64x2_shr_s", 2)]
+    "E55-i64x2-shift-shr-u" => [("i64x2_shr_u", 2)]
+    _ => []
+  }
+}
+
+///|
+/// E55: 生成コード中の `@simd.<name>(...)` を全出現検査する。
+/// - 各呼び出しの引数個数が `nargs` に一致する
+/// - 出現回数が `expect_count` に一致する（shift は 7 count 分の 7 回）
+/// - shift 呼び出しは呼び出し側の `&` マスクを付けず、i32 の shift 値を
+///   そのまま第 2 引数へ渡す（mod 32 / mod 64 は MoonBit simd ライブラリ側の契約）
+/// - 結果を `.reinterpret_as_int()` 等で int 化していない（V128 のまま）
+fn e2e_e55_calls_ok(
+  src : String,
+  name : String,
+  nargs : Int32,
+  expect_count : Int32,
+) -> Bool {
+  let key = "@simd." + name + "("
+  let is_shift = name == "i32x4_shl" ||
+    name == "i32x4_shr_s" ||
+    name == "i32x4_shr_u" ||
+    name == "i64x2_shl" ||
+    name == "i64x2_shr_s" ||
+    name == "i64x2_shr_u"
+  let mut rest = src
+  let mut count = 0
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        count += 1
+        let after_key = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+        match after_key.find(")") {
+          Some(close) => {
+            let args = after_key.unsafe_substring(start=0, end=close)
+            if e2e_split_args(args).length() != nargs {
+              return false
+            }
+            if is_shift && args.contains("&") {
+              return false
+            }
+            if close + 1 < after_key.length() {
+              let next = after_key.get_char(close + 1).unwrap()
+              if next == '.' {
+                return false
+              }
+            }
+            rest = after_key.unsafe_substring(
+              start=close + 1,
+              end=after_key.length(),
+            )
+          }
+          None => return false
+        }
+      }
+      None => break
+    }
+  }
+  count == expect_count
+}
+
+///|
+/// E55: S4e 20 命令の生成コード契約の静的検査。
+/// - unary/addsub/minmax/mul: 入力対を 2 組使い各演算を 2 回適用するため、
+///   各 API 呼び出しが 2 回ずつ・引数個数どおり（1 引数は abs/neg、他は 2 引数）
+/// - shift: `@simd.i32x4_shl/shr_s/shr_u` と `@simd.i64x2_shl/shr_s/shr_u` が
+///   7 count 分の 7 回現れ、いずれも `&` を含まない（ライブラリ側の
+///   `shift & 31` / `shift & 63` に委ねる生成形）
+fn e2e_e55_generated_ok(id : String, src : String) -> Bool {
+  let calls = e2e_e55_api_calls(id)
+  if calls.length() == 0 {
+    return true
+  }
+  let shift_case = id.contains("shift-")
+  for entry in calls {
+    let (name, nargs) = entry
+    let expect_count = if shift_case { 7 } else { 2 }
+    if !e2e_e55_calls_ok(src, name, nargs, expect_count) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -1562,6 +1756,18 @@ fn e2e_run_exec(
         o.check(
           e2e_e54_generated_ok(c.id, src),
           "generated @simd calls for " + c.id + " match the S4d contract",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
+  // E55: S4e 20 命令の生成コード契約（実 API 名・引数数・shift の 7 回と
+  // 呼び出し側マスクなし）の静的検査。
+  if c.id.has_prefix("E55-") {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_e55_generated_ok(c.id, src),
+          "generated @simd calls for " + c.id + " match the S4e contract",
         )
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
@@ -1998,6 +2204,173 @@ fn e2e_self_check(
           total += 1
           if !e2e_e54_generated_ok(
               "E54-shift-shl", "@simd.i16x8_shl(v_0, v_1)\n@simd.i16x8_shl(v_0, v_1)\n@simd.i16x8_shl(v_0, v_1)\n@simd.i16x8_shl(v_0, v_1)\n@simd.i16x8_shl(v_0, v_1)\n@simd.i16x8_shl(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        // (m) SIMD S4e: E55 の生成コード検査（実 API 名・引数数・shift の
+        // 呼び出し回数と呼び出し側マスク禁止・s/u 取り違え・V128 のまま）が
+        // 改ざんを検出できること。
+        if c.id == "E55-i32x4-unary" {
+          // neg の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok("E55-i32x4-unary", "@simd.i32x4_abs(v_0)\n") {
+            detected += 1
+          }
+          // 実 API（1 引数）と違う 2 引数の abs も不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-unary", "@simd.i32x4_abs(v_0, v_1)\n@simd.i32x4_neg(v_1)\n",
+            ) {
+            detected += 1
+          }
+          // abs の結果を `.reinterpret_as_int()` で i32 化した生成コードは不合格
+          // （i32x4 演算の結果は V128 のまま）。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-unary", "@simd.i32x4_abs(v_0).reinterpret_as_int()\n@simd.i32x4_neg(v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-addsub" {
+          // sub が欠落した（add が 2 回）生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-addsub", "@simd.i32x4_add(v_0, v_1)\n@simd.i32x4_add(v_1, v_2)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-mul" {
+          // mul が add に化けた生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-mul", "@simd.i32x4_add(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-minmax" {
+          // max_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-minmax", "@simd.i32x4_min_s(v_0, v_1)\n@simd.i32x4_min_u(v_1, v_2)\n@simd.i32x4_max_s(v_2, v_3)\n",
+            ) {
+            detected += 1
+          }
+          // min_u が min_s に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-minmax", "@simd.i32x4_min_s(v_0, v_1)\n@simd.i32x4_min_s(v_1, v_2)\n@simd.i32x4_max_s(v_2, v_3)\n@simd.i32x4_max_u(v_3, v_4)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-shift-shl" {
+          // 呼び出し側の `& 31` を付けた 1 回を含む 7 回は不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-shift-shl", "@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1 & 31)\n",
+            ) {
+            detected += 1
+          }
+          // 6 回（1 count 欠落）も不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-shift-shl", "@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n@simd.i32x4_shl(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-shift-shr-s" {
+          // 1 回が shr_u に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-shift-shr-s", "@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_s(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i32x4-shift-shr-u" {
+          // 呼び出し側の `& 31` を付けた 1 回を含む 7 回は不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i32x4-shift-shr-u", "@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1)\n@simd.i32x4_shr_u(v_0, v_1 & 31)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-unary" {
+          // neg の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok("E55-i64x2-unary", "@simd.i64x2_abs(v_0)\n") {
+            detected += 1
+          }
+          // 実 API（1 引数）と違う 2 引数の abs も不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-unary", "@simd.i64x2_abs(v_0, v_1)\n@simd.i64x2_neg(v_1)\n",
+            ) {
+            detected += 1
+          }
+          // abs の結果を `.reinterpret_as_int64()` で i64 化した生成コードは不合格
+          // （i64x2 演算の結果は V128 のまま）。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-unary", "@simd.i64x2_abs(v_0).reinterpret_as_int64()\n@simd.i64x2_neg(v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-addsub" {
+          // sub が欠落した（add が 2 回）生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-addsub", "@simd.i64x2_add(v_0, v_1)\n@simd.i64x2_add(v_1, v_2)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-mul" {
+          // mul が add に化けた生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-mul", "@simd.i64x2_add(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-shift-shl" {
+          // 呼び出し側の `& 63` を付けた 1 回を含む 7 回は不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-shift-shl", "@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1 & 63)\n",
+            ) {
+            detected += 1
+          }
+          // 6 回（1 count 欠落）も不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-shift-shl", "@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n@simd.i64x2_shl(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-shift-shr-s" {
+          // 呼び出し側の `& 63` を付けた 1 回を含む 7 回は不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-shift-shr-s", "@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1 & 63)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E55-i64x2-shift-shr-u" {
+          // 1 回が shr_s に化けた（s/u 取り違え）生成コードは不合格。
+          total += 1
+          if !e2e_e55_generated_ok(
+              "E55-i64x2-shift-shr-u", "@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_u(v_0, v_1)\n@simd.i64x2_shr_s(v_0, v_1)\n",
             ) {
             detected += 1
           }

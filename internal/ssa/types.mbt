@@ -370,8 +370,9 @@ pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
 /// SIMD S4b: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
 /// ShiftKind は lane 幅を持たない（幅は隣の `ShiftShape` が表す）。シフト量は
 /// i32 で、Wasm 仕様どおり lane 幅でマスクされる（i8x16 は `count & 7`、
-/// i16x8 は `count & 15`。lower が呼ぶ core simd library の
-/// `i8x16_shl`/`i16x8_shl` 等が実装内で行う）。
+/// i16x8 は `count & 15`、i32x4 は `count & 31`、i64x2 は `count & 63`。
+/// lower が呼ぶ core simd library の `i8x16_shl`/`i16x8_shl`/`i32x4_shl`/
+/// `i64x2_shl` 等が実装内で行う）。
 #derive(Eq, Debug)
 pub(all) enum ShiftKind {
   Shl
@@ -390,29 +391,35 @@ pub fn ShiftKind::name(self : ShiftKind) -> String {
 }
 
 ///|
-/// SIMD S4d: ベクタ shift の lane 幅（shape）。
+/// SIMD S4d/S4e: ベクタ shift の lane 幅（shape）。
 ///
 /// S4b の `V128Shift` は i8x16 を暗黙に前提していたが、i16x8 の shift は
 /// 同じ `ShiftKind` で lane 幅だけが異なる（マスク幅も `& 7` と `& 15` で
-/// 違う）ため、IR は shape を明示的に持つ。S4d では i8x16（S4b）と
-/// i16x8（S4d）の 2 形状を扱い、i32x4/i64x2 は未実装。
+/// 違う）ため、IR は shape を明示的に持つ。S4d で i16x8 を加え、S4e で
+/// i32x4 / i64x2（マスク幅は `& 31` / `& 63`）を加えた。
 #derive(Eq, Debug)
 pub(all) enum ShiftShape {
   I8x16
   I16x8
+  I32x4
+  I64x2
 }
 
 ///|
-/// shift の shape 名（wasm mnemonic の接頭辞 "i8x16"/"i16x8"）。
+/// shift の shape 名（wasm mnemonic の接頭辞 "i8x16"/"i16x8"/"i32x4"/
+/// "i64x2"）。
 pub fn ShiftShape::name(self : ShiftShape) -> String {
   match self {
     I8x16 => "i8x16"
     I16x8 => "i16x8"
+    I32x4 => "i32x4"
+    I64x2 => "i64x2"
   }
 }
 
 ///|
-/// shift の wasm mnemonic 全体（`"i8x16.shl"` / `"i16x8.shr_s"` 等）。
+/// shift の wasm mnemonic 全体（`"i8x16.shl"` / `"i16x8.shr_s"` /
+/// `"i32x4.shl"` / `"i64x2.shr_u"` 等）。
 /// dump・Verifier のエラー文言・lower の診断に使う。
 pub fn ShiftShape::mnemonic(self : ShiftShape, kind : ShiftKind) -> String {
   self.name() + "." + kind.name()
@@ -625,6 +632,18 @@ pub(all) enum BinOp {
   I16x8MaxS
   I16x8MaxU
   I16x8AvgrU
+  // SIMD（S4e）: i32x4 整数演算（v128, v128 -> v128）。
+  I32x4Add
+  I32x4Sub
+  I32x4Mul
+  I32x4MinS
+  I32x4MinU
+  I32x4MaxS
+  I32x4MaxU
+  // SIMD（S4e）: i64x2 整数演算（v128, v128 -> v128）。
+  I64x2Add
+  I64x2Sub
+  I64x2Mul
 }
 
 ///|
@@ -696,6 +715,17 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     | I16x8MaxS
     | I16x8MaxU
     | I16x8AvgrU => false
+    // SIMD（S4e）: 純粋（trap なし）。
+    I32x4Add
+    | I32x4Sub
+    | I32x4Mul
+    | I32x4MinS
+    | I32x4MinU
+    | I32x4MaxS
+    | I32x4MaxU
+    | I64x2Add
+    | I64x2Sub
+    | I64x2Mul => false
   }
 }
 
@@ -878,6 +908,11 @@ pub(all) enum UnOp {
   // SIMD（S4d）: v128 -> v128 の i16x8 単項演算。
   I16x8Abs
   I16x8Neg
+  // SIMD（S4e）: v128 -> v128 の i32x4 / i64x2 単項演算。
+  I32x4Abs
+  I32x4Neg
+  I64x2Abs
+  I64x2Neg
 }
 
 ///|
@@ -944,7 +979,11 @@ pub fn UnOp::may_trap(self : UnOp) -> Bool {
     | I8x16Neg
     | I8x16Popcnt
     | I16x8Abs
-    | I16x8Neg => false
+    | I16x8Neg
+    | I32x4Abs
+    | I32x4Neg
+    | I64x2Abs
+    | I64x2Neg => false
   }
 }
 
@@ -1085,11 +1124,11 @@ pub(all) enum OpKind {
   // 効果は pure（may_trap=false、副作用なし、movable）。
   V128Bitselect(ValueId, ValueId, ValueId, ValueId)
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
-  // SIMD S4b/S4d: ベクタ shift。`shift`（i32）と `vec`（v128）を入力に出力 1
-  // （v128）。Wasm のスタック順は [vec, i32] で shift が上。`shape` は
-  // i8x16（S4b）/i16x8（S4d）で、`kind` は Shl/ShrS/ShrU。shape は dump の
-  // wasm mnemonic（`i16x8.shl`）と lower の core simd API
-  // （`@simd.i16x8_shl`）の選択に使う（i8x16 の dump は従来どおり）。
+  // SIMD S4b/S4d/S4e: ベクタ shift。`shift`（i32）と `vec`（v128）を入力に
+  // 出力 1（v128）。Wasm のスタック順は [vec, i32] で shift が上。`shape` は
+  // i8x16（S4b）/i16x8（S4d）/i32x4・i64x2（S4e）で、`kind` は
+  // Shl/ShrS/ShrU。shape は dump の wasm mnemonic（`i16x8.shl`）と lower の
+  // core simd API（`@simd.i16x8_shl`）の選択に使う（i8x16 の dump は従来どおり）。
   // 効果は pure（may_trap=false、副作用なし、movable）。
   V128Shift(ShiftShape, ShiftKind, ValueId, ValueId, ValueId)
   // SIMD S4c: 整数比較。a, b（v128, v128）-> 出力 1（v128 のマスク）。

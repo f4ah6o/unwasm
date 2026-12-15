@@ -2525,6 +2525,458 @@ fn e2e_e54_shift_body(sub : Int32) -> Array[Int32] {
   b
 }
 
+// SIMD S4e: i32x4 / i64x2 整数演算 20 命令（E55）。
+//
+// i32x4 12 命令（abs/neg・shift 3・add/sub/mul・min/max の s/u）と i64x2 8 命令
+// （abs/neg・shift 3・add/sub/mul）を data 不要・trap なしの 1 関数ずつで実行し、
+// 結果の全 lane を `i32x4.extract_lane` / `i64x2.extract_lane` で取り出して
+// 順序依存の i64 チェックサム（重み 131^(演算番号*lane数+lane+1)、mod 2^64）へ
+// 畳む。i32x4 の境界は INT_MIN (0x80000000) の abs/neg wrap、add/sub/mul の
+// 32-bit wrap（0x80000000*2、0xFFFFFFFF*0xFFFFFFFF）、min/max の s/u 境界
+// （0x7FFFFFFF/0x80000000、0xFFFFFFFF/0）、shift count 0/1/16/31/32/33/255 の
+// `& 31` と符号/ゼロ拡張。i64x2 は INT64_MIN (0x8000000000000000) の
+// abs/neg wrap、add/sub/mul の 64-bit wrap（0x8000...*2、(-1)*(-1)）、
+// shift count 0/1/32/63/64/65/255 の `& 63` と符号/ゼロ拡張。
+// シフトのマスクは core simd ライブラリ（`i32x4_shl` 等は `shift & 31`、
+// `i64x2_shl` 等は `shift & 63`）が行う。i32x4/i64x2 の subopcode はすべて
+// 0x80 以上なので ULEB128 の 2 バイト表記で積む。
+// ---------------------------------------------------------------------------
+
+///|
+/// E55: i32x4 / i64x2 の 0xFD subopcode（すべて 0x80 以上 = ULEB128 2 バイト）を
+/// 積む。
+fn e2e_e55_op(b : Array[Int32], sub : Int32) -> Unit {
+  b.push(0xFD)
+  b.append(e2e_uleb(sub))
+}
+
+///|
+/// E55-i32x4-unary の入力 1（LE 16B, 4 lane）:
+/// 0x80000000 / 0x7FFFFFFF / 0xFFFFFFFF / 0x80000001。abs/neg が INT_MIN を
+/// 0x80000000 のまま返す wrap 境界と -1 / -INT_MAX を含む。
+fn e2e_e55_i32x4_unary_v1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E55-i32x4-unary の入力 2（LE 16B, 4 lane）:
+/// 0 / 1 / 0x7FFFFFFE / 0x40000000。0 と正の境界（sign なし）を含む。
+fn e2e_e55_i32x4_unary_v2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0x7F, 0x00,
+    0x00, 0x00, 0x40,
+  ]
+}
+
+///|
+/// E55-i32x4-addsub の入力 A1（LE 16B）:
+/// 0x7FFFFFFF / 0x80000000 / 0xFFFFFFFF / 0。B1 と組で 0x7FFFFFFF+1、
+/// 0x80000000+0x80000000、0xFFFFFFFF+0xFFFFFFFF の 32-bit wrap を作る。
+fn e2e_e55_i32x4_addsub_a1() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E55-i32x4-addsub の入力 B1（LE 16B）:
+/// 1 / 0x80000000 / 0xFFFFFFFF / 0xFFFFFFFF。
+fn e2e_e55_i32x4_addsub_b1() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-addsub の入力 A2（LE 16B）:
+/// 0x80000000 / 0xFFFFFFFE / 0x00000001 / 0x7FFFFFFF。B2 と組で
+/// 0x80000000+0x7FFFFFFF=0xFFFFFFFF、0xFFFFFFFE+2=0、1+(-1)=0、
+/// 0x7FFFFFFF+(-1)=0x7FFFFFFE と、sub の負側/正側 wrap を作る。
+fn e2e_e55_i32x4_addsub_a2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0xFF,
+    0xFF, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E55-i32x4-addsub の入力 B2（LE 16B）:
+/// 0x7FFFFFFF / 2 / 0xFFFFFFFF / 0xFFFFFFFF。
+fn e2e_e55_i32x4_addsub_b2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0x7F, 0x02, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-mul の入力 A1（LE 16B）:
+/// 0x80000000 / 0xFFFFFFFF / 0x7FFFFFFF / 0x12345678。B1 と組で
+/// 0x80000000*2=0、0xFFFFFFFF*0xFFFFFFFF=1、0x7FFFFFFF*0x7FFFFFFF=1、
+/// 0x12345678*0x9ABCDEF0=0x242D2080 の 32-bit wrap を作る。
+fn e2e_e55_i32x4_mul_a1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x78,
+    0x56, 0x34, 0x12,
+  ]
+}
+
+///|
+/// E55-i32x4-mul の入力 B1（LE 16B）:
+/// 2 / 0xFFFFFFFF / 0x7FFFFFFF / 0x9ABCDEF0。
+fn e2e_e55_i32x4_mul_b1() -> Array[Int32] {
+  [
+    0x02, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xF0,
+    0xDE, 0xBC, 0x9A,
+  ]
+}
+
+///|
+/// E55-i32x4-mul の入力 A2（LE 16B）:
+/// 0x00010000 / 0 / 1 / 0xFFFFFFFF。B2 と組で 0x10000*0x10000=0（2^32）、
+/// 0*x=0、1*(-1)=0xFFFFFFFF、(-1)*3=0xFFFFFFFD を作る。
+fn e2e_e55_i32x4_mul_a2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-mul の入力 B2（LE 16B）:
+/// 0x00010000 / 0xFFFFFFFF / 0xFFFFFFFF / 3。
+fn e2e_e55_i32x4_mul_b2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x01, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x03,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E55-i32x4-minmax の入力 A1（LE 16B）:
+/// 0x80000000 / 0x7FFFFFFF / 0xFFFFFFFF / 0。B1 と組で signed/unsigned で
+/// 大小が逆転する組（0x80000000 vs 0x7FFFFFFF、0xFFFFFFFF vs 0）を作る。
+fn e2e_e55_i32x4_minmax_a1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E55-i32x4-minmax の入力 B1（LE 16B）:
+/// 0x7FFFFFFF / 0x80000000 / 0 / 0xFFFFFFFF（A1 の各 lane の逆順）。
+fn e2e_e55_i32x4_minmax_b1() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-minmax の入力 A2（LE 16B）:
+/// 0x80000000 / 0x80000000 / 0x7FFFFFFF / 0xFFFFFFFF。B2 と組で等値
+/// （min/max が同じ値）と正負の境界を確認する。
+fn e2e_e55_i32x4_minmax_a2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-minmax の入力 B2（LE 16B）:
+/// 0x80000000 / 0x7FFFFFFF / 0x7FFFFFFF / 0xFFFFFFFF（lane 0 と 3 が等値、
+/// lane 1 と 2 が signed 境界）。
+fn e2e_e55_i32x4_minmax_b2() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i32x4-shift の入力（LE 16B）:
+/// 0x80000001 / 0x7FFFFFFF / 0xFFFFFFFF / 0x12345678。符号ビットを持つ lane と
+/// 持たない lane を混在させ、shl の桁落ち・shr_s の符号拡張・shr_u の
+/// ゼロ拡張を区別する。
+fn e2e_e55_i32x4_shift_vec() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x78,
+    0x56, 0x34, 0x12,
+  ]
+}
+
+///|
+/// E55-i32x4-shift の count。0/1/16/31（通常）と 32/33/255（仕様の `count & 31`
+/// で 0/1/31 にマスクされる境界）を含む。
+fn e2e_e55_i32x4_shift_counts() -> Array[Int32] {
+  [0, 1, 16, 31, 32, 33, 255]
+}
+
+///|
+/// E55-i64x2-unary の入力 1（LE 16B, 2 lane）:
+/// 0x8000000000000000 / 0x7FFFFFFFFFFFFFFF。abs/neg が INT64_MIN を
+/// 0x8000000000000000 のまま返す wrap 境界を含む。
+fn e2e_e55_i64x2_unary_v1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E55-i64x2-unary の入力 2（LE 16B, 2 lane）:
+/// 0xFFFFFFFFFFFFFFFF (-1) / 1。neg(-1)=1、abs(-1)=1 と正の値の非変更を確認する。
+fn e2e_e55_i64x2_unary_v2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E55-i64x2-addsub の入力 A1（LE 16B）:
+/// 0x7FFFFFFFFFFFFFFF / 0x8000000000000000。B1 と組で 0x7FFF...+1 が
+/// 0x8000... へ wrap、0x8000...+0x8000... が 0 へ wrap する。
+fn e2e_e55_i64x2_addsub_a1() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E55-i64x2-addsub の入力 B1（LE 16B）:
+/// 0x0000000000000001 / 0x8000000000000000。
+fn e2e_e55_i64x2_addsub_b1() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E55-i64x2-addsub の入力 A2（LE 16B）:
+/// 0xFFFFFFFFFFFFFFFF (-1) / 0。B2 と組で (-1)+(-1)=0xFFFFFFFFFFFFFFFE、
+/// 0+(-1)=0xFFFFFFFFFFFFFFFF、(-1)-(-1)=0、0-(-1)=1 を作る。
+fn e2e_e55_i64x2_addsub_a2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E55-i64x2-addsub の入力 B2（LE 16B）:
+/// 0xFFFFFFFFFFFFFFFF / 0xFFFFFFFFFFFFFFFF。
+fn e2e_e55_i64x2_addsub_b2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i64x2-mul の入力 A1（LE 16B）:
+/// 0x8000000000000000 / 0xFFFFFFFFFFFFFFFF (-1)。B1 と組で
+/// INT64_MIN*2 の wrap（0）と (-1)*(-1)=1 を作る。
+fn e2e_e55_i64x2_mul_a1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i64x2-mul の入力 B1（LE 16B）:
+/// 0x0000000000000002 / 0xFFFFFFFFFFFFFFFF。
+fn e2e_e55_i64x2_mul_b1() -> Array[Int32] {
+  [
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E55-i64x2-mul の入力 A2（LE 16B）:
+/// 0x7FFFFFFFFFFFFFFF / 0x123456789ABCDEF0。B2 と組で
+/// 0x7FFF...*0x7FFF... の下位 64bit（1）と任意パターンの 64-bit wrap を作る。
+fn e2e_e55_i64x2_mul_a2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xF0, 0xDE, 0xBC, 0x9A, 0x78,
+    0x56, 0x34, 0x12,
+  ]
+}
+
+///|
+/// E55-i64x2-mul の入力 B2（LE 16B）:
+/// 0x7FFFFFFFFFFFFFFF / 0xFEDCBA9876543210。
+fn e2e_e55_i64x2_mul_b2() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x10, 0x32, 0x54, 0x76, 0x98,
+    0xBA, 0xDC, 0xFE,
+  ]
+}
+
+///|
+/// E55-i64x2-shift の入力（LE 16B）:
+/// 0x8000000000000001 / 0x7FFFFFFFFFFFFFFF。符号ビットを持つ lane と持たない
+/// lane を混在させ、shl の桁落ち・shr_s の符号拡張・shr_u のゼロ拡張を区別する。
+fn e2e_e55_i64x2_shift_vec() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E55-i64x2-shift の count。0/1/32/63（通常）と 64/65/255（仕様の `count & 63`
+/// で 0/1/63 にマスクされる境界）を含む。
+fn e2e_e55_i64x2_shift_counts() -> Array[Int32] {
+  [0, 1, 32, 63, 64, 65, 255]
+}
+
+///|
+/// E55 のチェックサム畳み込み（i32x4）: スタック上の結果を local 0 へ保存し、
+/// 全 4 lane を `i32x4.extract_lane`（0xFD 0x1B）で取り出して
+/// `acc + v * 131^(op_i*4+lane+1)` にする（v は `i64.extend_i32_s`）。
+fn e2e_e55_fold_i32x4(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1B, lane]) // local.get 0; i32x4.extract_lane
+    e2e_e53_acc_i32(b, op_i * 4 + lane)
+  }
+}
+
+///|
+/// E55 のチェックサム畳み込み（i64x2）: スタック上の結果を local 0 へ保存し、
+/// 全 2 lane を `i64x2.extract_lane`（0xFD 0x1D）で取り出して
+/// `acc + v * 131^(op_i*2+lane+1)` にする。
+fn e2e_e55_fold_i64x2(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1D, lane])
+    e2e_e53_acc_i64(b, op_i * 2 + lane)
+  }
+}
+
+///|
+/// E55-i32x4-unary の body: abs (0xA0) / neg (0xA1) を 2 つの入力ベクタへ順に
+/// 適用し、各結果の全 4 lane を順序依存 i64 チェックサムへ畳む（op_i は 0..3）。
+fn e2e_e55_i32x4_unary_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  let vecs = [e2e_e55_i32x4_unary_v1(), e2e_e55_i32x4_unary_v2()]
+  let mut op_i = 0
+  for sub in [0xA0, 0xA1] {
+    for v in vecs {
+      e2e_e51_vconst(b, v)
+      e2e_e55_op(b, sub)
+      e2e_e55_fold_i32x4(b, op_i)
+      op_i += 1
+    }
+  }
+  b
+}
+
+///|
+/// E55 の i32x4 二項演算 body: (A, B) の組を pairs に並べ、各 pair へ subops を
+/// 順に適用して、各結果の全 4 lane を順序依存 i64 チェックサムへ畳む
+/// （op_i は pair × subop の通し番号）。
+fn e2e_e55_i32x4_bin_body(
+  pairs : Array[(Array[Int32], Array[Int32])],
+  subops : Array[Int32],
+) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut op_i = 0
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in subops {
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e55_op(b, sub)
+      e2e_e55_fold_i32x4(b, op_i)
+      op_i += 1
+    }
+  }
+  b
+}
+
+///|
+/// E55-i32x4-shift の body: shift 入力に count 0/1/16/31/32/33/255 を i32.const で
+/// 積み、subop を適用して各結果の全 4 lane を畳む（op_i は count 番号）。
+fn e2e_e55_i32x4_shift_body(sub : Int32) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e55_i32x4_shift_vec()
+  for i, c in e2e_e55_i32x4_shift_counts() {
+    e2e_e51_vconst(b, v)
+    e2e_i32_const(b, c)
+    e2e_e55_op(b, sub)
+    e2e_e55_fold_i32x4(b, i)
+  }
+  b
+}
+
+///|
+/// E55-i64x2-unary の body: abs (0xC0) / neg (0xC1) を 2 つの入力ベクタへ順に
+/// 適用し、各結果の全 2 lane を順序依存 i64 チェックサムへ畳む（op_i は 0..3）。
+fn e2e_e55_i64x2_unary_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let vecs = [e2e_e55_i64x2_unary_v1(), e2e_e55_i64x2_unary_v2()]
+  let mut op_i = 0
+  for sub in [0xC0, 0xC1] {
+    for v in vecs {
+      e2e_e51_vconst(b, v)
+      e2e_e55_op(b, sub)
+      e2e_e55_fold_i64x2(b, op_i)
+      op_i += 1
+    }
+  }
+  b
+}
+
+///|
+/// E55 の i64x2 二項演算 body: (A, B) の組を pairs に並べ、各 pair へ subops を
+/// 順に適用して、各結果の全 2 lane を順序依存 i64 チェックサムへ畳む。
+fn e2e_e55_i64x2_bin_body(
+  pairs : Array[(Array[Int32], Array[Int32])],
+  subops : Array[Int32],
+) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut op_i = 0
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in subops {
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e55_op(b, sub)
+      e2e_e55_fold_i64x2(b, op_i)
+      op_i += 1
+    }
+  }
+  b
+}
+
+///|
+/// E55-i64x2-shift の body: shift 入力に count 0/1/32/63/64/65/255 を i32.const で
+/// 積み、subop を適用して各結果の全 2 lane を畳む（op_i は count 番号）。
+fn e2e_e55_i64x2_shift_body(sub : Int32) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e55_i64x2_shift_vec()
+  for i, c in e2e_e55_i64x2_shift_counts() {
+    e2e_e51_vconst(b, v)
+    e2e_i32_const(b, c)
+    e2e_e55_op(b, sub)
+    e2e_e55_fold_i64x2(b, i)
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -5629,6 +6081,297 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x5e64af41f6bef1b2",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-unary: i32x4.abs / neg。abs/neg(0x80000000) が 0x80000000 の
+    // まま（wrap）返る境界を含む 2 入力 × 2 演算 × 4 lane を順序依存 i64
+    // チェックサムで engine オラクルと比較する。
+    {
+      id: "E55-i32x4-unary",
+      fixture: "E55",
+      title: "strict i32x4.abs/neg boundary lanes (INT_MIN wrap, i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e55_i32x4_unary_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xeda127cbd5ad1894",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-addsub: add/sub の 32-bit wrap（0x7FFFFFFF+1、INT_MIN+INT_MIN、
+    // 0xFFFFFFFF+0xFFFFFFFF、0-(-1) 等）を 2 入力対 × 2 演算で比較する。
+    {
+      id: "E55-i32x4-addsub",
+      fixture: "E55",
+      title: "strict i32x4 add/sub 32-bit wrap boundaries (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_bin_body(
+          [
+            (e2e_e55_i32x4_addsub_a1(), e2e_e55_i32x4_addsub_b1()),
+            (e2e_e55_i32x4_addsub_a2(), e2e_e55_i32x4_addsub_b2()),
+          ],
+          [0xAE, 0xB1],
+        ),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x3a3a06ef3340ac34",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-mul: 0x80000000*2=0、0xFFFFFFFF*0xFFFFFFFF=1、
+    // 0x7FFFFFFF*0x7FFFFFFF=1、0x10000*0x10000=0、任意パターン
+    // 0x12345678*0x9ABCDEF0=0x242D2080 の下位 32bit wrap。
+    {
+      id: "E55-i32x4-mul",
+      fixture: "E55",
+      title: "strict i32x4.mul low-32 wrap boundaries (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_bin_body(
+          [
+            (e2e_e55_i32x4_mul_a1(), e2e_e55_i32x4_mul_b1()),
+            (e2e_e55_i32x4_mul_a2(), e2e_e55_i32x4_mul_b2()),
+          ],
+          [0xB5],
+        ),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xfedc49a72b6b4836",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-minmax: min_s/min_u/max_s/max_u の s/u 境界
+    // （0x7FFFFFFF/0x80000000、0xFFFFFFFF/0、等値）を 2 入力対で比較する。
+    {
+      id: "E55-i32x4-minmax",
+      fixture: "E55",
+      title: "strict i32x4 min_s/min_u/max_s/max_u boundaries (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_bin_body(
+          [
+            (e2e_e55_i32x4_minmax_a1(), e2e_e55_i32x4_minmax_b1()),
+            (e2e_e55_i32x4_minmax_a2(), e2e_e55_i32x4_minmax_b2()),
+          ],
+          [0xB6, 0xB7, 0xB8, 0xB9],
+        ),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x74b67ed8bb6e1a5e",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-shift-shl: i32x4.shl に count 0/1/16/31/32/33/255
+    // （count & 31 = 0/1/16/31/0/1/31）を適用し、桁落ちとマスクを比較する。
+    {
+      id: "E55-i32x4-shift-shl",
+      fixture: "E55",
+      title: "strict i32x4.shl counts 0/1/16/31/32/33/255 (mask count & 31)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_shift_body(0xAB),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xbdd252256608600a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-shift-shr-s: 算術右シフトの符号拡張と count & 31 マスク。
+    {
+      id: "E55-i32x4-shift-shr-s",
+      fixture: "E55",
+      title: "strict i32x4.shr_s counts 0/1/16/31/32/33/255 (sign extension, count & 31)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_shift_body(0xAC),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xd226d501795c0152",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i32x4-shift-shr-u: 論理右シフトのゼロ拡張と count & 31 マスク。
+    {
+      id: "E55-i32x4-shift-shr-u",
+      fixture: "E55",
+      title: "strict i32x4.shr_u counts 0/1/16/31/32/33/255 (zero extension, count & 31)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i32x4_shift_body(0xAD),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xe2019b6948c1c28a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-unary: i64x2.abs / neg。abs/neg(0x8000000000000000) が
+    // 0x8000000000000000 のまま（wrap）返る境界を含む。
+    {
+      id: "E55-i64x2-unary",
+      fixture: "E55",
+      title: "strict i64x2.abs/neg boundary lanes (INT64_MIN wrap, i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e55_i64x2_unary_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xfece3e1424b6d726",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-addsub: add/sub の 64-bit wrap（0x7FFF...+1、INT64_MIN+INT64_MIN、
+    // (-1)+(-1)、0-(-1) 等）。
+    {
+      id: "E55-i64x2-addsub",
+      fixture: "E55",
+      title: "strict i64x2 add/sub 64-bit wrap boundaries (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i64x2_bin_body(
+          [
+            (e2e_e55_i64x2_addsub_a1(), e2e_e55_i64x2_addsub_b1()),
+            (e2e_e55_i64x2_addsub_a2(), e2e_e55_i64x2_addsub_b2()),
+          ],
+          [0xCE, 0xD1],
+        ),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x01341bfe6d1177ac",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-mul: 0x8000000000000000*2=0、(-1)*(-1)=1、
+    // 0x7FFF...*0x7FFF...=1、任意パターンの下位 64bit wrap。
+    {
+      id: "E55-i64x2-mul",
+      fixture: "E55",
+      title: "strict i64x2.mul low-64 wrap boundaries (i64 checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i64x2_bin_body(
+          [
+            (e2e_e55_i64x2_mul_a1(), e2e_e55_i64x2_mul_b1()),
+            (e2e_e55_i64x2_mul_a2(), e2e_e55_i64x2_mul_b2()),
+          ],
+          [0xD5],
+        ),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x6cda3b17e4260fa4",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-shift-shl: i64x2.shl に count 0/1/32/63/64/65/255
+    // （count & 63 = 0/1/32/63/0/1/63）を適用し、桁落ちとマスクを比較する。
+    {
+      id: "E55-i64x2-shift-shl",
+      fixture: "E55",
+      title: "strict i64x2.shl counts 0/1/32/63/64/65/255 (mask count & 63)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i64x2_shift_body(0xCB),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x61c5ea23067326dc",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-shift-shr-s: 算術右シフトの符号拡張と count & 63 マスク。
+    {
+      id: "E55-i64x2-shift-shr-s",
+      fixture: "E55",
+      title: "strict i64x2.shr_s counts 0/1/32/63/64/65/255 (sign extension, count & 63)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i64x2_shift_body(0xCC),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xe7115782da8ac6bb",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E55-i64x2-shift-shr-u: 論理右シフトのゼロ拡張と count & 63 マスク。
+    {
+      id: "E55-i64x2-shift-shr-u",
+      fixture: "E55",
+      title: "strict i64x2.shr_u counts 0/1/32/63/64/65/255 (zero extension, count & 63)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e55_i64x2_shift_body(0xCD),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x5930d644f1af2b77",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

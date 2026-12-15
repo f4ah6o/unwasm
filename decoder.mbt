@@ -863,6 +863,35 @@ fn Reader::read_instrs(
           0x98 => I16x8Bin(MaxS)
           0x99 => I16x8Bin(MaxU)
           0x9B => I16x8Bin(AvgrU)
+          // SIMD S4e: i32x4 / i64x2 整数演算 20 命令（比較は S4c で実装済み）。
+          // subopcode 0x80 以上は u32 LEB128 なので、バイト列は 0xA0 0x01 等
+          // の 2 バイトになる（`read_u32` が復号する）。
+          // i32x4 単項 2（abs/neg）。
+          0xA0 => I32x4Unary(Abs)
+          0xA1 => I32x4Unary(Neg)
+          // i32x4 shift 3（shl/shr_s/shr_u）。shift 量は実行時の i32 で即値なし。
+          0xAB => I32x4Shift(Shl)
+          0xAC => I32x4Shift(ShrS)
+          0xAD => I32x4Shift(ShrU)
+          // i32x4 二項 7（add/sub/mul/min_s/min_u/max_s/max_u）。
+          0xAE => I32x4Bin(Add)
+          0xB1 => I32x4Bin(Sub)
+          0xB5 => I32x4Bin(Mul)
+          0xB6 => I32x4Bin(MinS)
+          0xB7 => I32x4Bin(MinU)
+          0xB8 => I32x4Bin(MaxS)
+          0xB9 => I32x4Bin(MaxU)
+          // i64x2 単項 2（abs/neg）。
+          0xC0 => I64x2Unary(Abs)
+          0xC1 => I64x2Unary(Neg)
+          // i64x2 shift 3（shl/shr_s/shr_u）。
+          0xCB => I64x2Shift(Shl)
+          0xCC => I64x2Shift(ShrS)
+          0xCD => I64x2Shift(ShrU)
+          // i64x2 二項 3（add/sub/mul。仕様上 min/max はない）。
+          0xCE => I64x2Bin(Add)
+          0xD1 => I64x2Bin(Sub)
+          0xD5 => I64x2Bin(Mul)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

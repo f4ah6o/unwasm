@@ -64,6 +64,16 @@ pub(all) enum MBinOp {
   I16x8MaxS
   I16x8MaxU
   I16x8AvgrU
+  I32x4Add
+  I32x4Sub
+  I32x4Mul
+  I32x4MinS
+  I32x4MinU
+  I32x4MaxS
+  I32x4MaxU
+  I64x2Add
+  I64x2Sub
+  I64x2Mul
 }
 
 pub(all) struct MBind {
@@ -132,6 +142,8 @@ pub(all) enum MExpr {
   SimdShuffle(Array[Int32], MExpr, MExpr)
   SimdI8x16Shift(MShiftKind, MExpr, MExpr)
   SimdI16x8Shift(MShiftKind, MExpr, MExpr)
+  SimdI32x4Shift(MShiftKind, MExpr, MExpr)
+  SimdI64x2Shift(MShiftKind, MExpr, MExpr)
   SimdCmp(MV128CmpKind, MExpr, MExpr)
   MemLoad(MMemLoadKind, MMemArg, MExpr)
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
@@ -317,6 +329,10 @@ pub(all) enum MUnOp {
   I8x16Popcnt
   I16x8Abs
   I16x8Neg
+  I32x4Abs
+  I32x4Neg
+  I64x2Abs
+  I64x2Neg
 }
 
 pub(all) enum MV128CmpKind {
