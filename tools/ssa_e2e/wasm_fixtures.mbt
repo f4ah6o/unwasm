@@ -503,3 +503,82 @@ fn e2e_module_globals(
     (10, code_payload),
   ])
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7-call: 複数関数・global・memory 付きのモジュール（E61）。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-call: 複数関数（直接 `call`）用のモジュール。`types` の添字が
+/// type index、`func_type_indices[i]` が定義関数 i の型、`bodies[i]` は
+/// 関数 i の `(locals_decl, body)`（body の末尾 end は自動付与）、
+/// `exports` は `(export 名, 関数 index)`。import 関数は含めない。
+/// `globals_payload` は global セクションの完全なペイロード（None なら
+/// セクションを出さない）。`memory_min` が Some なら 1 memory（32-bit、
+/// min ページ数のみ）を出し、`data` は active data segment の
+/// `(offset, bytes)` 列（空なら 11 セクションを出さない）。
+fn e2e_module_calls(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  globals_payload : Array[Int32]?,
+  memory_min : Int32?,
+  data : Array[(Int32, Array[Int32])],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (p, r) = entry
+    type_sec.append(e2e_type_entry(p, r))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(e2e_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec), (3, func_sec)]
+  match memory_min {
+    Some(min_pages) => {
+      let mem_sec : Array[Int32] = [1, 0x00]
+      mem_sec.append(e2e_uleb(min_pages))
+      sections.push((5, mem_sec))
+    }
+    None => ()
+  }
+  match globals_payload {
+    Some(payload) => sections.push((6, payload))
+    None => ()
+  }
+  sections.push((7, exp_sec))
+  sections.push((10, code_sec))
+  if data.length() > 0 {
+    let data_payload : Array[Int32] = [data.length()]
+    for entry in data {
+      let (offset, bytes) = entry
+      data_payload.append([0x00, 0x41])
+      data_payload.append(e2e_sleb64(offset.to_int64()))
+      data_payload.push(0x0B)
+      data_payload.append(e2e_uleb(bytes.length()))
+      data_payload.append(bytes)
+    }
+    sections.push((11, data_payload))
+  }
+  e2e_sections(sections)
+}

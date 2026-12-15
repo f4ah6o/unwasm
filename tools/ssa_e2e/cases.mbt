@@ -4781,6 +4781,232 @@ fn e2e_e60_pminpmax_f64_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// Phase 7-call: 直接呼び出し（E61）。
+// ---------------------------------------------------------------------------
+
+///|
+/// E61: v128 チェックサム畳み込み。スタック上の v128 を `vec_local` へ保存し、
+/// `acc_local` を 131 倍して lane 0..3 を `i64.extend_i32_u` で足し込む。
+/// 呼び出し側で `acc_local` を 0 に初期化し、v128 を積んでから呼ぶ。
+fn e2e_e61_fold_v128(
+  b : Array[Int32],
+  acc_local : Int32,
+  vec_local : Int32,
+) -> Unit {
+  b.append([0x21, vec_local]) // local.set vec
+  for lane in [0, 1, 2, 3] {
+    b.append([0x20, acc_local, 0x42])
+    b.append(e2e_sleb64(131L))
+    b.append([0x7E]) // i64.mul
+    b.append([0x20, vec_local, 0xFD, 0x1B, lane, 0xAD, 0x7C, 0x21, acc_local])
+    // local.get vec; i32x4.extract_lane lane; i64.extend_i32_u; i64.add; local.set acc
+  }
+}
+
+///|
+/// E61-call-scalar-types の関数列: i32/i64/f32/f64 の 1 引数・1 結果 callee
+/// 4 個（add7 / mix64 / scale32 / scale64）を caller が順に呼び、i64 へ畳む。
+/// caller は i32→i64.extend_i32_s、f32→i32.reinterpret_f32→i64.extend_i32_u、
+/// f64→i64.reinterpret_f64 で各結果を混ぜる。
+fn e2e_e61_scalar_types_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let add7 : Array[Int32] = [0x20, 0x00, 0x41, 0x07, 0x6A]
+  let mix64 : Array[Int32] = [0x20, 0x00, 0x42]
+  mix64.append(e2e_sleb64(3L))
+  mix64.append([0x7E, 0x42])
+  mix64.append(e2e_sleb64(0x0123456789ABCDEFL))
+  mix64.append([0x85]) // i64.xor
+  let scale32 : Array[Int32] = [0x20, 0x00]
+  e2e_f32_const(scale32, 0x3FC00000) // 1.5f
+  scale32.push(0x94) // f32.mul
+  let scale64 : Array[Int32] = [0x20, 0x00]
+  e2e_f64_const(scale64, 0x3FD0000000000000L) // 0.25
+  scale64.push(0xA2) // f64.mul
+  let caller : Array[Int32] = []
+  caller.append([0x20, 0x00, 0x10, 0x00, 0xAC]) // i32: add7(a) → i64
+  caller.append([0x20, 0x01, 0x10, 0x01, 0x7C]) // + mix64(b)
+  caller.append([0x20, 0x02, 0x10, 0x02, 0xBC, 0xAD, 0x7C]) // + bits(scale32(c))
+  caller.append([0x20, 0x03, 0x10, 0x03, 0xBD, 0x7C]) // + bits(scale64(d))
+  [([0], add7), ([0], mix64), ([0], scale32), ([0], scale64), ([0], caller)]
+}
+
+///|
+/// E61-call-void-order の関数列: 0 結果の bump(x) が mutable i32 global 0 に
+/// x を加算する。step(x) は bump(x) → bump(2*x) を呼ぶ 0 結果関数、caller は
+/// step(10) → step(1) の後に global 0 を返す（評価順・0 結果・ネスト）。
+fn e2e_e61_void_order_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let bump : Array[Int32] = [0x23, 0x00, 0x20, 0x00, 0x6A, 0x24, 0x00]
+  let step : Array[Int32] = [
+    0x20, 0x00, 0x10, 0x00, 0x20, 0x00, 0x41, 0x02, 0x6C, 0x10, 0x00,
+  ]
+  let f : Array[Int32] = [
+    0x41, 0x0A, 0x10, 0x01, 0x41, 0x01, 0x10, 0x01, 0x23, 0x00,
+  ]
+  [([0], bump), ([0], step), ([0], f)]
+}
+
+///|
+/// E61-call-global-mem の関数列: touch(addr, val) は mutable global 0 に val を
+/// 加算し、memory[addr] へ i32.store して新しい global 0 を返す。caller は
+/// touch(x, 11) → touch(x+4, 22) の後、global と 2 つの load を順に i64
+/// チェックサムへ畳む（callee の global/memory 副作用と順序）。
+fn e2e_e61_global_mem_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let touch : Array[Int32] = [
+    0x23, 0x00, 0x20, 0x01, 0x6A, 0x24, 0x00, // g += val
+     0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, // i32.store align=2 offset=0
+     0x23, 0x00,
+  ]
+  let f : Array[Int32] = []
+  // acc = touch(x, 11)
+  f.append([0x20, 0x00, 0x41, 0x0B, 0x10, 0x00, 0xAC, 0x21, 0x01])
+  // acc = acc*1000 + touch(x+4, 22)
+  f.append([0x20, 0x00, 0x41, 0x04, 0x6A, 0x41, 0x16, 0x10, 0x00, 0xAC])
+  f.append([0x20, 0x01, 0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + i32.load(x)
+  f.append([0x20, 0x00, 0x28, 0x02, 0x00, 0xAC])
+  f.append([0x20, 0x01, 0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + i32.load(x+4)
+  f.append([0x20, 0x00, 0x41, 0x04, 0x6A, 0x28, 0x02, 0x00, 0xAC])
+  f.append([0x20, 0x01, 0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + global.get 0
+  f.append([0x23, 0x00, 0xAC])
+  f.append([0x20, 0x01, 0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E, 0x7C, 0x21, 0x01])
+  f.append([0x20, 0x01])
+  [([0], touch), ([1, 1, 0x7E], f)]
+}
+
+///|
+/// E61-call-recursion の関数列: fact(n) は自己再帰、is_even(n)/is_odd(n) は
+/// 相互再帰（3 関数は同じシグネチャなので slot 0/1/2 を使い分ける）。caller は
+/// fact(a)・is_even(b)・is_odd(b) を呼び、((fact*1000 + even)*1000 + odd) を返す。
+fn e2e_e61_recursion_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let fact : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x01, 0x4C, 0x04, 0x7F, // if n <= 1
+     0x41, 0x01, // then 1
+     0x05, // else
+     0x20, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x00, 0x6C, // n * fact(n-1)
+     0x0B,
+  ]
+  let even : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, // if n == 0
+     0x41, 0x01, // then 1
+     0x05, // else
+     0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x02, // is_odd(n-1)
+     0x0B,
+  ]
+  let odd : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, // if n == 0
+     0x41, 0x00, // then 0
+     0x05, // else
+     0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x01, // is_even(n-1)
+     0x0B,
+  ]
+  let f : Array[Int32] = []
+  f.append([0x20, 0x00, 0x10, 0x00, 0xAC]) // fact(a)
+  f.append([0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E])
+  f.append([0x20, 0x01, 0x10, 0x01, 0xAC, 0x7C]) // + is_even(b)
+  f.append([0x42])
+  f.append(e2e_sleb64(1000L))
+  f.append([0x7E])
+  f.append([0x20, 0x01, 0x10, 0x02, 0xAC, 0x7C]) // + is_odd(b)
+  [([0], fact), ([0], even), ([0], odd), ([0], f)]
+}
+
+///|
+/// E61-call-arg-order の関数列: combine(a, b) = a*100 + b。caller は
+/// 引数 1 の評価で global 0 = x+1 にしてその値を積み、引数 2 の評価で
+/// global 0 = x+2 にしてその値を積んでから combine を呼ぶ。最後の global 0 も
+/// 結果へ混ぜるので、引数の評価順・受け渡し順・副作用の順序が値に現れる。
+fn e2e_e61_arg_order_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let combine : Array[Int32] = [0x20, 0x00, 0x41]
+  combine.append(e2e_sleb64(100L))
+  combine.append([0x6C, 0x20, 0x01, 0x6A])
+  let f : Array[Int32] = [
+    // 引数 1: g = x+1; g.get
+    0x20, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00,
+    // 引数 2: g = x+2; g.get
+     0x20, 0x00, 0x41, 0x02, 0x6A, 0x24, 0x00, 0x23, 0x00,
+    // combine(arg1, arg2) * 1000 + g
+     0x10, 0x00, 0x41, 0xE8, 0x07, 0x6C, 0x23, 0x00, 0x6A,
+  ]
+  [([0], combine), ([0], f)]
+}
+
+///|
+/// E61-call-unused-result の関数列: side(x) は global 0 に x を加算して x*2 を
+/// 返す。caller は 2 回呼んで結果を drop し、global 0 を返す（未使用結果でも
+/// 呼び出しと副作用が残ることの検査）。
+fn e2e_e61_unused_result_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let side : Array[Int32] = [
+    0x23, 0x00, 0x20, 0x00, 0x6A, 0x24, 0x00, // g += x
+     0x20, 0x00, 0x41, 0x02, 0x6C, // return x * 2
+  ]
+  let f : Array[Int32] = [
+    0x41, 0x07, 0x10, 0x00, 0x1A, // side(7); drop
+     0x41, 0x05, 0x10, 0x00, 0x1A, // side(5); drop
+     0x23, 0x00,
+  ]
+  [([0], side), ([0], f)]
+}
+
+///|
+/// E61-call-trap-unreachable の関数列: boom(x) は x > 0 なら unreachable、
+/// そうでなければ x+1 を返す。wrap(x) は boom(x) を呼び、caller f(x) は
+/// wrap(x) を呼ぶ（3 関数は同じシグネチャで slot 0/1/2）。trap が caller まで
+/// 伝播することを検証する。
+fn e2e_e61_trap_unreachable_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let boom : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x00, 0x4A, 0x04, 0x40, 0x00, 0x0B, // if x > 0 { unreachable }
+     0x20, 0x00, 0x41, 0x01, 0x6A,
+  ]
+  let wrap : Array[Int32] = [0x20, 0x00, 0x10, 0x00]
+  let f : Array[Int32] = [0x20, 0x00, 0x10, 0x01]
+  [([0], boom), ([0], wrap), ([0], f)]
+}
+
+///|
+/// E61-call-trap-oob の関数列: peek(addr) は memory[addr] を i32.load する。
+/// caller f(x) は peek(x + 65530) を呼び、x=10 で 1 ページの境界を越えて
+/// out of bounds trap になる（callee 内の trap が caller まで伝播）。
+fn e2e_e61_trap_oob_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let peek : Array[Int32] = [0x20, 0x00, 0x28, 0x02, 0x00]
+  let f : Array[Int32] = [0x20, 0x00, 0x41]
+  f.append(e2e_sleb64(65530L))
+  f.append([0x6A, 0x10, 0x00])
+  [([0], peek), ([0], f)]
+}
+
+///|
+/// E61-call-v128 の関数列: vadd(a, b) は i32x4.add、vxor(v) は v128.xor。
+/// caller は i32 引数 2 個を i32x4.splat で v128 にして vadd → vxor と
+/// 渡し、結果の 4 lane を i64 チェックサムへ畳む（v128 の引数・戻り値・
+/// v128 を運ぶネストした直接呼び出し）。
+fn e2e_e61_v128_bodies() -> Array[(Array[Int32], Array[Int32])] {
+  let vadd : Array[Int32] = [0x20, 0x00, 0x20, 0x01, 0xFD, 0xAE, 0x01]
+  let vx : Array[Int32] = [0x20, 0x00, 0xFD, 0x0C]
+  for lane in [0x01020304, 0x11111111, 0x80000000, 0x7FFFFFFF] {
+    vx.append(e2e_le32(lane))
+  }
+  vx.append([0xFD, 0x51]) // v128.xor
+  let f : Array[Int32] = []
+  f.append([0x20, 0x00, 0xFD, 0x11, 0x20, 0x01, 0xFD, 0x11]) // splat(a), splat(b)
+  f.append([0x10, 0x00, 0x10, 0x01]) // vadd → vxor
+  f.append([0x42, 0x00, 0x21, 0x03]) // i64.const 0; local.set acc(3)
+  e2e_e61_fold_v128(f, 3, 2)
+  f.append([0x20, 0x03])
+  [([0], vadd), ([0], vx), ([2, 1, 0x7B, 1, 0x7E], f)]
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -8937,6 +9163,232 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xac1ca147f4f5d0ff",
       expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-scalar-types: i32/i64/f32/f64 の callee を直接呼び、引数と
+    // 戻り値の型（4 型）が境界を越えて正しく運ばれること・ネストした加算を
+    // チェックサムで検証する。
+    {
+      id: "E61-call-scalar-types",
+      fixture: "E61",
+      title: "strict direct calls with i32/i64/f32/f64 params and results (i64 checksum)",
+      bytes: e2e_module_calls(
+        [
+          ([0x7F], [0x7F]),
+          ([0x7E], [0x7E]),
+          ([0x7D], [0x7D]),
+          ([0x7C], [0x7C]),
+          ([0x7F, 0x7E, 0x7D, 0x7C], [0x7E]),
+        ],
+        [0, 1, 2, 3, 4],
+        [("f", 4)],
+        e2e_e61_scalar_types_bodies(),
+        None,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [
+        "i32:0x00000005", "i64:0x0000000000000007", "f32:0x40400000", "f64:0x4010000000000000",
+      ],
+      expected_status: "ok",
+      expected_value: "i64:0x41134567ca3bce06",
+      expected_ssa_functions: 5,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-void-order: 0 結果 callee の bump を step がネストして呼び、
+    // caller は step(10) → step(1) の順に呼ぶ。global 更新の順序と 0 結果
+    // 呼び出しの保持を検証する。
+    {
+      id: "E61-call-void-order",
+      fixture: "E61",
+      title: "strict zero-result direct calls update a mutable global in order",
+      bytes: e2e_module_calls(
+        [([0x7F], []), ([0x7F], []), ([], [0x7F])],
+        [0, 1, 2],
+        [("f", 2)],
+        e2e_e61_void_order_bodies(),
+        Some(e2e_globals([e2e_global_i32(0, true)])),
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000021",
+      expected_ssa_functions: 3,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-global-mem: callee が mutable global と memory を更新し、
+    // caller が呼び出し結果・load・global を順に i64 へ畳む（副作用と順序）。
+    {
+      id: "E61-call-global-mem",
+      fixture: "E61",
+      title: "strict direct calls whose callee writes a global and memory (i64 checksum)",
+      bytes: e2e_module_calls(
+        [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7E])],
+        [0, 1],
+        [("f", 1)],
+        e2e_e61_global_mem_bodies(),
+        Some(e2e_globals([e2e_global_i32(0, true)])),
+        Some(1),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000004"],
+      expected_status: "ok",
+      expected_value: "i64:0x00000a08d2b3e8d1",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-recursion: 自己再帰 fact と相互再帰 is_even/is_odd（同一
+    // シグネチャの slot 0/1/2）を caller が呼ぶ。
+    {
+      id: "E61-call-recursion",
+      fixture: "E61",
+      title: "strict recursive and mutually recursive direct calls (i64 checksum)",
+      bytes: e2e_module_calls(
+        [([0x7F], [0x7F]), ([0x7F, 0x7F], [0x7E])],
+        [0, 0, 0, 1],
+        [("f", 3)],
+        e2e_e61_recursion_bodies(),
+        None,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005", "i32:0x00000007"],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000007270e01",
+      expected_ssa_functions: 4,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-arg-order: 引数評価中に global を書き換える 2 引数呼び出し。
+    // 引数の評価順（左から右）と callee への受け渡し順が値に現れる。
+    {
+      id: "E61-call-arg-order",
+      fixture: "E61",
+      title: "strict direct call argument evaluation and passing order",
+      bytes: e2e_module_calls(
+        [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7F])],
+        [0, 1],
+        [("f", 1)],
+        e2e_e61_arg_order_bodies(),
+        Some(e2e_globals([e2e_global_i32(0, true)])),
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i32:0x0009431f",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-unused-result: 副作用のある callee の結果を drop しても
+    // 呼び出しが残り、global の更新が起きる。
+    {
+      id: "E61-call-unused-result",
+      fixture: "E61",
+      title: "strict direct calls with dropped results keep their side effects",
+      bytes: e2e_module_calls(
+        [([0x7F], [0x7F]), ([], [0x7F])],
+        [0, 1],
+        [("f", 1)],
+        e2e_e61_unused_result_bodies(),
+        Some(e2e_globals([e2e_global_i32(100, true)])),
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000070",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-trap-unreachable: callee boom の unreachable trap が wrap →
+    // caller へ伝播する（3 関数は同一シグネチャで slot 0/1/2）。
+    {
+      id: "E61-call-trap-unreachable",
+      fixture: "E61",
+      title: "strict callee unreachable traps propagate through nested direct calls",
+      bytes: e2e_module_calls(
+        [([0x7F], [0x7F])],
+        [0, 0, 0],
+        [("f", 2)],
+        e2e_e61_trap_unreachable_bodies(),
+        None,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001"],
+      expected_status: "trap",
+      expected_value: "trap:unreachable",
+      expected_ssa_functions: 3,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-trap-oob: callee peek の out of bounds load trap が caller へ
+    // 伝播する（memory 1 ページ、addr = 10 + 65530 = 65540）。
+    {
+      id: "E61-call-trap-oob",
+      fixture: "E61",
+      title: "strict callee out-of-bounds memory trap propagates to the caller",
+      bytes: e2e_module_calls(
+        [([0x7F], [0x7F])],
+        [0, 0],
+        [("f", 1)],
+        e2e_e61_trap_oob_bodies(),
+        None,
+        Some(1),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x0000000a"],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E61-call-v128: v128 引数 2 個・v128 戻り値の vadd と v128→v128 の
+    // vxor をネストして呼び、4 lane を i64 チェックサムへ畳む。
+    {
+      id: "E61-call-v128",
+      fixture: "E61",
+      title: "strict direct calls passing and returning v128 values (i64 checksum)",
+      bytes: e2e_module_calls(
+        [([0x7B, 0x7B], [0x7B]), ([0x7B], [0x7B]), ([0x7F, 0x7F], [0x7E])],
+        [0, 1, 2],
+        [("f", 2)],
+        e2e_e61_v128_bodies(),
+        None,
+        None,
+        [],
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005", "i32:0x00000007"],
+      expected_status: "ok",
+      expected_value: "i64:0x0000274caf4574f4",
+      expected_ssa_functions: 3,
       expected_fallback: 0,
       expected_reason: None,
       expected_error: None,

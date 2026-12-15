@@ -3525,7 +3525,8 @@ fn ssa_test_import_v128_call_wasm() -> Bytes {
 ///|
 /// A47: v128 を境界に出す import 関数の呼び出し。Legacy は import 関数の型を
 /// 見て明示エラーにし（v128 を Int slot で運ばない）、SSA 非 strict は
-/// `call` が Phase 7 で不適格な関数を Legacy へフォールバックせずエラーにする。
+/// imported 関数呼び出し（不適格理由 `call-import`）を Legacy へ
+/// フォールバックせずエラーにする（Phase 7-call で理由キーを明示化）。
 test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
   let bytes = ssa_test_import_v128_call_wasm()
   let msg_legacy = try {
@@ -3544,7 +3545,7 @@ test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
     e => "\{e}"
   }
   assert_true(msg_ssa.contains("cannot fall back"))
-  assert_true(msg_ssa.contains("call@0"))
+  assert_true(msg_ssa.contains("call-import"))
   let msg_strict = try {
     let _ = ssa_test_ssa(bytes, true)
     "no error"
@@ -3552,7 +3553,7 @@ test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
     e => "\{e}"
   }
   assert_true(msg_strict.contains("strict SSA"))
-  assert_true(msg_strict.contains("call@0"))
+  assert_true(msg_strict.contains("call-import"))
 }
 
 ///|
@@ -14588,4 +14589,1055 @@ test "ssa: A97 out-of-range global index is ineligible" {
   )
   let set_msg = ssa_test_ssa_error(set_bytes, true)
   assert_true(set_msg.contains("global.set@1"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7-call: 定義関数への直接呼び出し（call）。
+//
+// A98: 直接 call の i32/i64/f32/f64/v128 引数・戻り値、0 結果、ネスト、
+//      自己再帰・相互再帰、v128 を運ぶ call、dump/生成コード golden。
+// A99: 効果・評価順・未使用結果でも呼び出し保持（DCE 非削除）、引数順、
+//      R01-R05 非書換え。
+// A100: 不適格（call_indirect / call-import / 多値結果 / 参照型シグネチャ /
+//       範囲外 index）、strict / 非 strict のエラー、SIMD 文脈の
+//       フォールバック禁止、Legacy 不変。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-call: 型セクション 1 エントリ（`0x60 params results`）。
+fn ssa_test_type_entry(
+  params : Array[Int32],
+  results : Array[Int32],
+) -> Array[Int32] {
+  let out : Array[Int32] = [0x60]
+  out.push(params.length())
+  out.append(params)
+  out.push(results.length())
+  out.append(results)
+  out
+}
+
+///|
+/// Phase 7-call: 複数関数モジュール（import・global・table/elem 付き）。
+/// `types` の添字が type index、`func_type_indices[i]` が定義関数 i の型、
+/// `bodies[i]` は `(locals_decl, body)`（末尾 end は自動付与）、`exports` は
+/// `(export 名, 関数 index)`。import 関数は `import_payload` に含め、定義
+/// 関数の func index は import 関数数の後ろに続く（`exports` の index は
+/// wasm の func index をそのまま書く）。
+fn ssa_test_wasm_calls_ex(
+  types : Array[(Array[Int32], Array[Int32])],
+  import_payload : Array[Int32]?,
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  globals_payload : Array[Int32]?,
+  table_payload : Array[Int32]?,
+  elem_payload : Array[Int32]?,
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (params, results) = entry
+    type_sec.append(ssa_test_type_entry(params, results))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(ssa_test_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec)]
+  match import_payload {
+    Some(payload) => sections.push((2, payload))
+    None => ()
+  }
+  sections.push((3, func_sec))
+  match table_payload {
+    Some(payload) => sections.push((4, payload))
+    None => ()
+  }
+  match globals_payload {
+    Some(payload) => sections.push((6, payload))
+    None => ()
+  }
+  sections.push((7, exp_sec))
+  match elem_payload {
+    Some(payload) => sections.push((9, payload))
+    None => ()
+  }
+  sections.push((10, code_sec))
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Phase 7-call: import/table/elem 無しの複数関数モジュール。
+fn ssa_test_wasm_calls(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  globals_payload : Array[Int32]?,
+) -> Bytes {
+  ssa_test_wasm_calls_ex(
+    types,
+    None,
+    func_type_indices,
+    exports,
+    bodies,
+    globals_payload,
+    None,
+    None,
+  )
+}
+
+///|
+/// A98 用: 6 関数（i32/i64/f32/f64/v128 の callee 5 個 + caller）。caller は
+/// 5 型の callee をすべて直接呼び、i64 へ畳む（v128 は i32x4.add の結果を
+/// lane 0 で i64 へ混ぜる）。
+fn ssa_test_a98_types_bytes() -> Bytes {
+  let add7 : Array[Int32] = [0x20, 0x00, 0x41, 0x07, 0x6A]
+  let mix64 : Array[Int32] = [0x20, 0x00, 0x42]
+  mix64.append(ssa_test_sleb64(3L))
+  mix64.append([0x7E, 0x42])
+  mix64.append(ssa_test_sleb64(0x0123456789ABCDEFL))
+  mix64.append([0x85])
+  let scale32 : Array[Int32] = [0x20, 0x00]
+  scale32.append(ssa_test_f32_const_bytes(0x3FC00000))
+  scale32.push(0x94)
+  let scale64 : Array[Int32] = [0x20, 0x00]
+  scale64.append(ssa_test_f64_const_bytes(0x3FD0000000000000L))
+  scale64.push(0xA2)
+  let vadd : Array[Int32] = [0x20, 0x00, 0x20, 0x01, 0xFD, 0xAE, 0x01]
+  let caller : Array[Int32] = []
+  caller.append([0x20, 0x00, 0x10, 0x00, 0xAC])
+  caller.append([0x20, 0x01, 0x10, 0x01, 0x7C])
+  caller.append([0x20, 0x02, 0x10, 0x02, 0xBC, 0xAD, 0x7C])
+  caller.append([0x20, 0x03, 0x10, 0x03, 0xBD, 0x7C])
+  caller.append([0xFD, 0x0C])
+  for lane in [1, 2, 3, 4] {
+    caller.append(ssa_test_le32(lane))
+  }
+  caller.append([0xFD, 0x0C])
+  for lane in [5, 6, 7, 8] {
+    caller.append(ssa_test_le32(lane))
+  }
+  caller.append([0x10, 0x04, 0xFD, 0x1B, 0x00, 0xAD, 0x7C])
+  ssa_test_wasm_calls(
+    [
+      ([0x7F], [0x7F]),
+      ([0x7E], [0x7E]),
+      ([0x7D], [0x7D]),
+      ([0x7C], [0x7C]),
+      ([0x7B, 0x7B], [0x7B]),
+      ([0x7F, 0x7E, 0x7D, 0x7C], [0x7E]),
+    ],
+    [0, 1, 2, 3, 4, 5],
+    [("f", 5)],
+    [
+      ([0], add7),
+      ([0], mix64),
+      ([0], scale32),
+      ([0], scale64),
+      ([0], vadd),
+      ([0], caller),
+    ],
+    None,
+  )
+}
+
+///|
+/// A98 用: 0 結果・未使用結果・ネストした呼び出し。bump は 0 結果で global 0
+/// に加算、step は bump を 2 回呼ぶ 0 結果関数、side は 1 結果で global を
+/// 更新、f は step 呼び出し → side 呼び出し（drop）→ global 0 を返す。
+/// 同一シグネチャの 3 関数で slot 0/1 を使い分ける。
+fn ssa_test_a98_void_bytes() -> Bytes {
+  let bump : Array[Int32] = [0x23, 0x00, 0x20, 0x00, 0x6A, 0x24, 0x00]
+  let step : Array[Int32] = [
+    0x20, 0x00, 0x10, 0x00, 0x20, 0x00, 0x41, 0x02, 0x6C, 0x10, 0x00,
+  ]
+  let side : Array[Int32] = [
+    0x23, 0x00, 0x20, 0x00, 0x6A, 0x24, 0x00, 0x20, 0x00, 0x41, 0x02, 0x6C,
+  ]
+  let f : Array[Int32] = [
+    0x20, 0x00, 0x10, 0x01, 0x20, 0x00, 0x10, 0x02, 0x1A, 0x23, 0x00,
+  ]
+  ssa_test_wasm_calls(
+    [([0x7F], []), ([0x7F], [0x7F]), ([0x7F], [0x7F])],
+    [0, 0, 1, 2],
+    [("f", 3)],
+    [([0], bump), ([0], step), ([0], side), ([0], f)],
+    Some(ssa_test_globals([ssa_test_global_i32(0, true)])),
+  )
+}
+
+///|
+/// A98 用: 自己再帰 fact と相互再帰 even/odd（同一シグネチャの slot 0/1/2）を
+/// caller が呼ぶ。f(a, b) = (fact(a) + even(b)*10) + odd(b)*100。
+fn ssa_test_a98_rec_bytes() -> Bytes {
+  let fact : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x01, 0x4C, 0x04, 0x7F, 0x41, 0x01, 0x05, 0x20, 0x00, 0x20,
+    0x00, 0x41, 0x01, 0x6B, 0x10, 0x00, 0x6C, 0x0B,
+  ]
+  let even : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, 0x41, 0x01, 0x05, 0x20, 0x00, 0x41, 0x01, 0x6B,
+    0x10, 0x02, 0x0B,
+  ]
+  let odd : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, 0x41, 0x00, 0x05, 0x20, 0x00, 0x41, 0x01, 0x6B,
+    0x10, 0x01, 0x0B,
+  ]
+  let f : Array[Int32] = [
+    0x20, 0x00, 0x10, 0x00, 0x20, 0x01, 0x10, 0x01, 0x41, 0x0A, 0x6C, 0x6A, 0x20,
+    0x01, 0x10, 0x02,
+  ]
+  f.push(0x41)
+  f.append(ssa_test_sleb64(100L))
+  f.append([0x6C, 0x6A])
+  ssa_test_wasm_calls(
+    [([0x7F], [0x7F]), ([0x7F, 0x7F], [0x7F])],
+    [0, 0, 0, 1],
+    [("f", 3)],
+    [([0], fact), ([0], even), ([0], odd), ([0], f)],
+    None,
+  )
+}
+
+///|
+/// A99 用: 引数評価中に global 0 を書き換える 2 引数呼び出し。combine(a,b) =
+/// a*100 + b。f(x) は arg1（g = x+1）→ arg2（g = x+2）の順に評価して combine
+/// を呼び、combine*1000 + g を返す。
+fn ssa_test_a99_arg_bytes() -> Bytes {
+  let combine : Array[Int32] = [0x20, 0x00, 0x41]
+  combine.append(ssa_test_sleb64(100L))
+  combine.append([0x6C, 0x20, 0x01, 0x6A])
+  let f : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00, 0x20, 0x00, 0x41, 0x02,
+    0x6A, 0x24, 0x00, 0x23, 0x00, 0x10, 0x00,
+  ]
+  f.push(0x41)
+  f.append(ssa_test_sleb64(1000L))
+  f.append([0x6C, 0x23, 0x00, 0x6A])
+  ssa_test_wasm_calls(
+    [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], combine), ([0], f)],
+    Some(ssa_test_globals([ssa_test_global_i32(0, true)])),
+  )
+}
+
+///|
+/// A99 用: 副作用呼び出しと R04 適用可能なシフトを同じ関数に持つ。
+/// const42（純粋・定数返し）と side（global 0 = 7; 1 を返す）を呼んで結果を
+/// drop し、`global.get 0 + (5 << 0)` を返す。呼び出しは DCE されず、
+/// simplify で R04 が適用されても call 行は書き換わらないことを検査する。
+fn ssa_test_a99_effects_bytes() -> Bytes {
+  let const42 : Array[Int32] = [0x41, 0x2A]
+  let side : Array[Int32] = [0x41, 0x07, 0x24, 0x00, 0x41, 0x01]
+  let f : Array[Int32] = [
+    0x10, 0x00, 0x1A, 0x10, 0x01, 0x1A, 0x23, 0x00, 0x41, 0x05, 0x41, 0x00, 0x74,
+    0x6A,
+  ]
+  ssa_test_wasm_calls(
+    [([], [0x7F]), ([], [0x7F]), ([], [0x7F])],
+    [0, 0, 1],
+    [("f", 2)],
+    [([0], const42), ([0], side), ([0], f)],
+    Some(ssa_test_globals([ssa_test_global_i32(0, true)])),
+  )
+}
+
+///|
+/// A100 用: 直接 `call` を含む 2 関数（callee add1、caller f = add1(x)）。
+/// Legacy の intra-chunk 直接呼び出し `f_0(rt, l_0)` と SSA の
+/// `(rt.fn_sig_0[0])(rt, p_0)` の両方を固定する。
+fn ssa_test_a100_legacy_call_bytes() -> Bytes {
+  let add1 : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let f : Array[Int32] = [0x20, 0x00, 0x10, 0x00]
+  ssa_test_wasm_calls(
+    [([0x7F], [0x7F])],
+    [0, 0],
+    [("f", 1)],
+    [([0], add1), ([0], f)],
+    None,
+  )
+}
+
+///|
+/// A98: 直接 call が i32/i64/f32/f64/v128 の引数・戻り値と 0/1 結果を運び、
+/// dump・統計・生成コード golden が一致する。v128 を運ぶ call（vadd）と
+/// SIMD 結果の利用（extract_lane → i64）を含む。strict / 非 strict / SsaOff
+/// が同じ SSA 出力になる。
+test "ssa: A98 direct calls carry i32/i64/f32/f64/v128 and match dump and generated golden" {
+  let bytes = ssa_test_a98_types_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 6)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 5)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 7 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  yield v2\n\n" +
+    "// func #1 f_1\n" +
+    "func params=[i64] results=[i64] locals=[]\n" +
+    "  v0: param : i64\n" +
+    "  v1 = const 3L : i64\n" +
+    "  v2 = i64.mul v0, v1 : i64\n" +
+    "  v3 = const 81985529216486895L : i64\n" +
+    "  v4 = i64.xor v2, v3 : i64\n" +
+    "  yield v4\n\n" +
+    "// func #2 f_2\n" +
+    "func params=[f32] results=[f32] locals=[]\n" +
+    "  v0: param : f32\n" +
+    "  v1 = f32.const 0x3fc00000 : f32\n" +
+    "  v2 = f32.mul v0, v1 : f32\n" +
+    "  yield v2\n\n" +
+    "// func #3 f_3\n" +
+    "func params=[f64] results=[f64] locals=[]\n" +
+    "  v0: param : f64\n" +
+    "  v1 = f64.const 0x3fd0000000000000 : f64\n" +
+    "  v2 = f64.mul v0, v1 : f64\n" +
+    "  yield v2\n\n" +
+    "// func #4 f_4\n" +
+    "func params=[v128, v128] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : v128\n" +
+    "  v2 = i32x4.add v0, v1 : v128\n" +
+    "  yield v2\n\n" +
+    "// func #5 f_5\n" +
+    "func params=[i32, i64, f32, f64] results=[i64] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : i64\n" +
+    "  v2: param : f32\n" +
+    "  v3: param : f64\n" +
+    "  v4 = call 0 : (i32) -> i32\n" +
+    "  v5 = i64.extend_i32_s v4 : i64\n" +
+    "  v6 = call 1 : (i64) -> i64\n" +
+    "  v7 = i64.add v5, v6 : i64\n" +
+    "  v8 = call 2 : (f32) -> f32\n" +
+    "  v9 = i32.reinterpret_f32 v8 : i32\n" +
+    "  v10 = i64.extend_i32_u v9 : i64\n" +
+    "  v11 = i64.add v7, v10 : i64\n" +
+    "  v12 = call 3 : (f64) -> f64\n" +
+    "  v13 = i64.reinterpret_f64 v12 : i64\n" +
+    "  v14 = i64.add v11, v13 : i64\n" +
+    "  v15 = v128.const 0x00000004000000030000000200000001 : v128\n" +
+    "  v16 = v128.const 0x00000008000000070000000600000005 : v128\n" +
+    "  v17 = call 4 : (v128, v128) -> v128\n" +
+    "  v18 = i32x4.extract_lane 0 v17 : i32\n" +
+    "  v19 = i64.extend_i32_u v18 : i64\n" +
+    "  v20 = i64.add v14, v19 : i64\n" +
+    "  yield v20\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 7\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int64) -> Int64 {\n" +
+    "  let v_1 = 3L\n" +
+    "  let v_2 = p_0 * v_1\n" +
+    "  let v_3 = 81985529216486895L\n" +
+    "  let v_4 = v_2 ^ v_3\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Float) -> Float {\n" +
+    "  let v_1 = Float::reinterpret_from_int(1069547520)\n" +
+    "  let v_2 = (p_0 * v_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_3(rt : @rt.Runtime, p_0 : Double) -> Double {\n" +
+    "  let v_1 = (4598175219545276416L).reinterpret_as_double()\n" +
+    "  let v_2 = (p_0 * v_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_4(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = @simd.i32x4_add(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_5(rt : @rt.Runtime, p_0 : Int, p_1 : Int64, p_2 : Float, p_3 : Double) -> Int64 {\n" +
+    "  let v_4 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  let v_5 = v_4.to_int64()\n" +
+    "  let v_6 = (rt.fn_sig_1[0])(rt, p_1)\n" +
+    "  let v_7 = v_5 + v_6\n" +
+    "  let v_8 = (rt.fn_sig_2[0])(rt, p_2)\n" +
+    "  let v_9 = v_8.reinterpret_as_int()\n" +
+    "  let v_10 = v_9.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_11 = v_7 + v_10\n" +
+    "  let v_12 = (rt.fn_sig_3[0])(rt, p_3)\n" +
+    "  let v_13 = v_12.reinterpret_as_int64()\n" +
+    "  let v_14 = v_11 + v_13\n" +
+    "  let v_15 = @simd.i32x4_const(0x00000001, 0x00000002, 0x00000003, 0x00000004)\n" +
+    "  let v_16 = @simd.i32x4_const(0x00000005, 0x00000006, 0x00000007, 0x00000008)\n" +
+    "  let v_17 = (rt.fn_sig_4[0])(rt, v_15, v_16)\n" +
+    "  let v_18 = @simd.i32x4_extract_lane(v_17, 0).reinterpret_as_int()\n" +
+    "  let v_19 = v_18.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_20 = v_14 + v_19\n" +
+    "  return v_20\n" +
+    "}\n",
+  )
+  // 非 strict と SsaOff は同じ SSA 出力（生成物・dump とも一致）。
+  let nonstrict = ssa_test_ssa(bytes, false)
+  assert_eq(nonstrict.ssa_dump, out.ssa_dump)
+  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(off.ssa_dump, out.ssa_dump)
+  assert_true(ssa_test_files_equal(off.files, out.files))
+}
+
+///|
+/// A98: 0 結果呼び出しは `call N : (...) -> ()` として dump され、生成コード
+/// では `let` 束縛の無い式文になる。未使用結果は `let _ = ...` で呼び出しが
+/// 残る。ネストした 0 結果呼び出し（f → step → bump）と同一シグネチャの
+/// slot 0/1 を固定する。
+test "ssa: A98 zero-result and dropped-result calls keep statements and order" {
+  let bytes = ssa_test_a98_void_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 4)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 4)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = global.get 0 : i32\n" +
+    "  v2 = i32.add v1, v0 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  yield\n\n" +
+    "// func #1 f_1\n" +
+    "func params=[i32] results=[] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  call 0 : (i32) -> ()\n" +
+    "  v1 = const 2 : i32\n" +
+    "  v2 = i32.mul v0, v1 : i32\n" +
+    "  call 0 : (i32) -> ()\n" +
+    "  yield\n\n" +
+    "// func #2 f_2\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = global.get 0 : i32\n" +
+    "  v2 = i32.add v1, v0 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = const 2 : i32\n" +
+    "  v4 = i32.mul v0, v3 : i32\n" +
+    "  yield v4\n\n" +
+    "// func #3 f_3\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  call 1 : (i32) -> ()\n" +
+    "  v1 = call 2 : (i32) -> i32\n" +
+    "  op pos=4 drop v1\n" +
+    "  v2 = global.get 0 : i32\n" +
+    "  yield v2\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n" +
+    "  let v_1 = rt.g_0\n" +
+    "  let v_2 = v_1 + p_0\n" +
+    "  rt.g_0 = v_2\n" +
+    "  return\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Unit {\n" +
+    "  (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  let v_1 = 2\n" +
+    "  let v_2 = p_0 * v_1\n" +
+    "  (rt.fn_sig_0[0])(rt, v_2)\n" +
+    "  return\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = rt.g_0\n" +
+    "  let v_2 = v_1 + p_0\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = 2\n" +
+    "  let v_4 = p_0 * v_3\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_3(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  (rt.fn_sig_0[1])(rt, p_0)\n" +
+    "  let _ = (rt.fn_sig_1[0])(rt, p_0)\n" +
+    "  let v_2 = rt.g_0\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A98: 自己再帰（fact）と相互再帰（even ↔ odd）の直接呼び出し。同一シグネチャ
+/// の 3 関数が sig0 の slot 0/1/2 を使い分け、caller は 3 つを呼んで組み合わせる。
+test "ssa: A98 recursive and mutually recursive direct calls use correct slots" {
+  let bytes = ssa_test_a98_rec_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 4)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 6)
+  // dump: 各再帰呼び出しが call 行として現れる（引数・型列つき）。
+  assert_true(out.ssa_dump.contains("v6 = call 0 : (i32) -> i32")) // fact
+  assert_true(out.ssa_dump.contains("v5 = call 2 : (i32) -> i32")) // even → odd
+  assert_true(out.ssa_dump.contains("v5 = call 1 : (i32) -> i32")) // odd → even
+  assert_true(out.ssa_dump.contains("  v2 = call 0 : (i32) -> i32")) // f → fact
+  assert_true(out.ssa_dump.contains("  v3 = call 1 : (i32) -> i32")) // f → even
+  assert_true(out.ssa_dump.contains("  v7 = call 2 : (i32) -> i32")) // f → odd
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = @rt.b2i(p_0 <= v_1)\n" +
+    "  let mut rs_3_0 : Int = 0\n" +
+    "  if v_2 != 0 {\n" +
+    "    let v_3 = 1\n" +
+    "    rs_3_0 = v_3\n" +
+    "  } else {\n" +
+    "    let v_4 = 1\n" +
+    "    let v_5 = p_0 - v_4\n" +
+    "    let v_6 = (rt.fn_sig_0[0])(rt, v_5)\n" +
+    "    let v_7 = p_0 * v_6\n" +
+    "    rs_3_0 = v_7\n" +
+    "  }\n" +
+    "  let v_8 = rs_3_0\n" +
+    "  return v_8\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = @rt.b2i(p_0 == 0)\n" +
+    "  let mut rs_2_0 : Int = 0\n" +
+    "  if v_1 != 0 {\n" +
+    "    let v_2 = 1\n" +
+    "    rs_2_0 = v_2\n" +
+    "  } else {\n" +
+    "    let v_3 = 1\n" +
+    "    let v_4 = p_0 - v_3\n" +
+    "    let v_5 = (rt.fn_sig_0[2])(rt, v_4)\n" +
+    "    rs_2_0 = v_5\n" +
+    "  }\n" +
+    "  let v_6 = rs_2_0\n" +
+    "  return v_6\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = @rt.b2i(p_0 == 0)\n" +
+    "  let mut rs_2_0 : Int = 0\n" +
+    "  if v_1 != 0 {\n" +
+    "    let v_2 = 0\n" +
+    "    rs_2_0 = v_2\n" +
+    "  } else {\n" +
+    "    let v_3 = 1\n" +
+    "    let v_4 = p_0 - v_3\n" +
+    "    let v_5 = (rt.fn_sig_0[1])(rt, v_4)\n" +
+    "    rs_2_0 = v_5\n" +
+    "  }\n" +
+    "  let v_6 = rs_2_0\n" +
+    "  return v_6\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_3(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  let v_3 = (rt.fn_sig_0[1])(rt, p_1)\n" +
+    "  let v_4 = 10\n" +
+    "  let v_5 = v_3 * v_4\n" +
+    "  let v_6 = v_2 + v_5\n" +
+    "  let v_7 = (rt.fn_sig_0[2])(rt, p_1)\n" +
+    "  let v_8 = 100\n" +
+    "  let v_9 = v_7 * v_8\n" +
+    "  let v_10 = v_6 + v_9\n" +
+    "  return v_10\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A99: 直接呼び出しの引数評価順・副作用の順序。2 引数呼び出しの各引数が
+/// 先行する global.set/get の結果であり、dump でも生成コードでも左から右の
+/// 順に評価・受け渡しされる（`(rt.fn_sig_0[0])(rt, v_3, v_6)`）。
+test "ssa: A99 call argument evaluation order and effect order" {
+  let bytes = ssa_test_a99_arg_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 2)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32, i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : i32\n" +
+    "  v2 = const 100 : i32\n" +
+    "  v3 = i32.mul v0, v2 : i32\n" +
+    "  v4 = i32.add v3, v1 : i32\n" +
+    "  yield v4\n\n" +
+    "// func #1 f_1\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = global.get 0 : i32\n" +
+    "  v4 = const 2 : i32\n" +
+    "  v5 = i32.add v0, v4 : i32\n" +
+    "  store global.set 0 value=v5 : i32\n" +
+    "  v6 = global.get 0 : i32\n" +
+    "  v7 = call 0 : (i32, i32) -> i32\n" +
+    "  v8 = const 1000 : i32\n" +
+    "  v9 = i32.mul v7, v8 : i32\n" +
+    "  v10 = global.get 0 : i32\n" +
+    "  v11 = i32.add v9, v10 : i32\n" +
+    "  yield v11\n\n",
+  )
+  // 2 つの引数評価（global.set/get の組）が call より前に、call 後の
+  // global.get が call より後に現れる。
+  let dump = out.ssa_dump
+  let call_pos = dump.find("v7 = call 0").unwrap()
+  let set1 = dump.find("store global.set 0").unwrap()
+  let set2 = match dump.find("store global.set 0") {
+    Some(_) =>
+      match
+        dump
+        .unsafe_substring(start=set1 + 1, end=dump.length())
+        .find("store global.set 0") {
+        Some(rel) => set1 + 1 + rel
+        None => -1
+      }
+    None => -1
+  }
+  let get_after = match
+    dump
+    .unsafe_substring(start=call_pos, end=dump.length())
+    .find("global.get 0") {
+    Some(rel) => call_pos + rel
+    None => -1
+  }
+  assert_true(set1 < set2)
+  assert_true(set2 < call_pos)
+  assert_true(call_pos < get_after)
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = 100\n" +
+    "  let v_3 = p_0 * v_2\n" +
+    "  let v_4 = v_3 + p_1\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = 2\n" +
+    "  let v_5 = p_0 + v_4\n" +
+    "  rt.g_0 = v_5\n" +
+    "  let v_6 = rt.g_0\n" +
+    "  let v_7 = (rt.fn_sig_0[0])(rt, v_3, v_6)\n" +
+    "  let v_8 = 1000\n" +
+    "  let v_9 = v_7 * v_8\n" +
+    "  let v_10 = rt.g_0\n" +
+    "  let v_11 = v_9 + v_10\n" +
+    "  return v_11\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A99: 呼び出しは効果的（calls/may_trap 等）なので、結果を drop しても
+/// DCE で削除されず、定数返し callee でも fold されない。R01-R05 全規則を
+/// 有効にしても call/drop 行は書き換わらず（R04 は独立なシフトへ適用）、
+/// 生成コードは未使用結果を `let _ = (rt.fn_sig_...` で残す。
+test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
+  let bytes = ssa_test_a99_effects_bytes()
+  let plain = ssa_test_ssa(bytes, true)
+  assert_eq(plain.stats.ssa_functions, 3)
+  assert_eq(plain.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "call"), 2)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "drop"), 2)
+  let plain_funcs = ssa_test_find(plain.files, "chunk_000/funcs.mbt")
+  assert_true(
+    plain.ssa_dump.contains(
+      "  v0 = call 0 : () -> i32\n  op pos=1 drop v0\n" +
+      "  v1 = call 1 : () -> i32\n  op pos=3 drop v1\n",
+    ),
+  )
+  assert_true(plain.ssa_dump.contains("  v5 = i32.shl v3, v4 : i32\n"))
+  assert_true(plain_funcs.contains("  let _ = (rt.fn_sig_0[0])(rt)\n"))
+  assert_true(plain_funcs.contains("  let _ = (rt.fn_sig_0[1])(rt)\n"))
+  // 呼び出しは結果未使用でも副作用ごと残る（const42 の呼び出しも消えない）。
+  assert_eq(
+    plain_funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 42\n" +
+    "  return v_0\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 7\n" +
+    "  rt.g_0 = v_0\n" +
+    "  let v_1 = 1\n" +
+    "  return v_1\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime) -> Int {\n" +
+    "  let _ = (rt.fn_sig_0[0])(rt)\n" +
+    "  let _ = (rt.fn_sig_0[1])(rt)\n" +
+    "  let v_2 = rt.g_0\n" +
+    "  let v_3 = 5\n" +
+    "  let v_4 = 0\n" +
+    "  let v_5 = @rt.i32_shl(v_3, v_4)\n" +
+    "  let v_6 = v_2 + v_5\n" +
+    "  return v_6\n" +
+    "}\n",
+  )
+  // R01-R05 全適用: R04 が `5 << 0` を `5` に書き換える（R04=1 適用）が、
+  // call/drop は R01-R05 のいずれにも書き換えられない。
+  let simp = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: ["r01", "r02", "r03", "r04", "r05"],
+  })
+  assert_eq(simp.stats.ssa_functions, 3)
+  assert_eq(simp.stats.ssa_fallback_functions, 0)
+  assert_eq(simp.stats.ssa_simplify_applied, [("r04", 1)])
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "call"), 2)
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "drop"), 2)
+  assert_true(
+    simp.ssa_dump.contains(
+      "  v0 = call 0 : () -> i32\n  op pos=1 drop v0\n" +
+      "  v1 = call 1 : () -> i32\n  op pos=3 drop v1\n" +
+      "  v2 = global.get 0 : i32\n  v3 = const 5 : i32\n" +
+      "  v6 = i32.add v2, v3 : i32\n  yield v6\n",
+    ),
+  )
+  assert_true(!simp.ssa_dump.contains("i32.shl"))
+  assert_eq(
+    ssa_test_find(simp.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 42\n" +
+    "  return v_0\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 7\n" +
+    "  rt.g_0 = v_0\n" +
+    "  let v_1 = 1\n" +
+    "  return v_1\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime) -> Int {\n" +
+    "  let _ = (rt.fn_sig_0[0])(rt)\n" +
+    "  let _ = (rt.fn_sig_0[1])(rt)\n" +
+    "  let v_2 = rt.g_0\n" +
+    "  let v_3 = 5\n" +
+    "  let v_6 = v_2 + v_3\n" +
+    "  return v_6\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A100: `call_indirect` は Phase 7-call の対象外で不適格のまま。非 strict は
+/// 理由 `call_indirect@1` で Legacy へフォールバックし、strict は明示エラー。
+/// Legacy 経路の生成（`_ci_fidx` / `rt.table_get`）は不変。
+test "ssa: A100 call_indirect stays ineligible and legacy output is unchanged" {
+  let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
+  let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
+  let bytes = ssa_test_wasm_calls_ex(
+    [([], [0x7F]), ([], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    None,
+    Some(table),
+    Some(elem),
+  )
+  let fb = ssa_test_ssa(bytes, false)
+  assert_eq(fb.stats.ssa_functions, 1)
+  assert_eq(fb.stats.ssa_fallback_functions, 1)
+  assert_eq(fb.stats.ssa_fallback_reasons, [("call_indirect@1", 1)])
+  let fb_funcs = ssa_test_find(fb.files, "chunk_000/funcs.mbt")
+  assert_true(fb_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
+  assert_true(fb_funcs.contains("rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("function #1"))
+  assert_true(msg.contains("call_indirect@1"))
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
+  assert_true(legacy_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
+  assert_true(legacy_funcs.contains("rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
+}
+
+///|
+/// A100: imported 関数呼び出しは不適格理由 `call-import`（非 strict は Legacy
+/// へフォールバック、strict は明示エラー）。Legacy の import 呼び出し
+/// `(rt.fn_sig_0[0])(rt, l_0)` は不変で、フォールバック出力は Legacy と一致する。
+test "ssa: A100 imported call is ineligible with call-import and legacy is unchanged" {
+  let import_payload : Array[Int32] = [1, 0x01, 0x6D, 0x01, 0x68, 0x00, 0x00]
+  let bytes = ssa_test_wasm_calls_ex(
+    [([0x7F], [0x7F])],
+    Some(import_payload),
+    [0],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x10, 0x00])],
+    None,
+    None,
+    None,
+  )
+  let fb = ssa_test_ssa(bytes, false)
+  assert_eq(fb.stats.ssa_functions, 0)
+  assert_eq(fb.stats.ssa_fallback_functions, 1)
+  assert_eq(fb.stats.ssa_fallback_reasons, [("call-import", 1)])
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  assert_true(ssa_test_files_equal(fb.files, legacy.files))
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
+      "s_i32_0 = (rt.fn_sig_0[0])(rt, l_0)",
+    ),
+  )
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("function #1"))
+  assert_true(msg.contains("call-import"))
+}
+
+///|
+/// A100: 多値結果の callee への直接呼び出しは `multi-value-result` で不適格。
+/// callee 自身の多値シグネチャも同じ理由で不適格になるため 2 関数とも
+/// フォールバックし、出力は Legacy と一致する（tuple 呼び出しは Legacy 不変）。
+test "ssa: A100 multi-value callee results are ineligible with multi-value-result" {
+  let bytes = ssa_test_wasm_calls(
+    [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x20, 0x00]), ([0], [0x20, 0x00, 0x10, 0x00, 0x6A])],
+    None,
+  )
+  let fb = ssa_test_ssa(bytes, false)
+  assert_eq(fb.stats.ssa_functions, 0)
+  assert_eq(fb.stats.ssa_fallback_functions, 2)
+  assert_eq(fb.stats.ssa_fallback_reasons, [("multi-value-result", 2)])
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  assert_true(ssa_test_files_equal(fb.files, legacy.files))
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
+      "let (_r_0, _r_1) = f_0(rt, l_0)",
+    ),
+  )
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("function #0"))
+  assert_true(msg.contains("multi-value-result"))
+}
+
+///|
+/// A100: 呼び出し先シグネチャの未対応型（参照型）は `call-result-type:<name>` /
+/// `call-param-type:<name>` で不適格になる。funcref 戻りの callee を通る caller
+/// は strict で `call-result-type:funcref` を出し、非 strict は caller と callee
+/// の両方がフォールバックする（Legacy 出力は不変）。funcref 引数の call は
+/// スタック型を検査しない decoder の負例で `call-param-type:funcref` を固定する。
+test "ssa: A100 unsupported callee signature types use call-result-type and call-param-type" {
+  let refr = ssa_test_wasm_calls(
+    [([], [0x7F]), ([], [0x70])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x10, 0x01, 0x1A, 0x41, 0x00]), ([0], [0xD0, 0x70])],
+    None,
+  )
+  let fb = ssa_test_ssa(refr, false)
+  assert_eq(fb.stats.ssa_functions, 0)
+  assert_eq(fb.stats.ssa_fallback_functions, 2)
+  assert_eq(fb.stats.ssa_fallback_reasons, [
+    ("type:funcref", 1),
+    ("call-result-type:funcref", 1),
+  ])
+  let legacy = transpile(ssa_test_decode(refr), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  assert_true(ssa_test_files_equal(fb.files, legacy.files))
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
+      "s_i32_0 = f_1(rt)",
+    ),
+  )
+  let msg = ssa_test_ssa_error(refr, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("function #0"))
+  assert_true(msg.contains("call-result-type:funcref"))
+  let refp = ssa_test_wasm_calls(
+    [([], [0x7F]), ([0x70], [0x7F])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x10, 0x01]), ([0], [0x41, 0x01])],
+    None,
+  )
+  let msg_p = ssa_test_ssa_error(refp, true)
+  assert_true(msg_p.contains("strict SSA"))
+  assert_true(msg_p.contains("function #0"))
+  assert_true(msg_p.contains("call-param-type:funcref"))
+}
+
+///|
+/// A100: 直接呼び出し先が v128 を型に使う場合、呼び出し側が別理由
+/// （memory.size@2）で不適格なら非 strict でも Legacy フォールバックせず
+/// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。対照として
+/// callee がスカラー型なら同じ caller は非 strict でフォールバックする。
+test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallback" {
+  let vconst : Array[Int32] = [0xFD, 0x0C]
+  for lane in [1, 2, 3, 4] {
+    vconst.append(ssa_test_le32(lane))
+  }
+  let bytes = ssa_test_wasm_calls(
+    [([], [0x7B]), ([], [0x7F])],
+    [1, 0],
+    [("f", 0)],
+    [([0], [0x10, 0x01, 0x1A, 0x3F, 0x00]), ([0], vconst)],
+    None,
+  )
+  let msg_ns = ssa_test_ssa_error(bytes, false)
+  assert_true(
+    msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
+  )
+  assert_true(msg_ns.contains("memory.size@2"))
+  let msg_s = ssa_test_ssa_error(bytes, true)
+  assert_true(msg_s.contains("strict SSA"))
+  assert_true(msg_s.contains("function #0"))
+  assert_true(msg_s.contains("memory.size@2"))
+  let scalar = ssa_test_wasm_calls(
+    [([], [0x7F]), ([], [0x7F])],
+    [1, 0],
+    [("f", 0)],
+    [([0], [0x10, 0x01, 0x1A, 0x3F, 0x00]), ([0], [0x41, 0x07])],
+    None,
+  )
+  let ctrl = ssa_test_ssa(scalar, false)
+  assert_eq(ctrl.stats.ssa_functions, 1)
+  assert_eq(ctrl.stats.ssa_fallback_functions, 1)
+  assert_eq(ctrl.stats.ssa_fallback_reasons, [("memory.size@2", 1)])
+}
+
+///|
+/// A100: 範囲外の call index（不正 Wasm）は他の不正 Wasm と同じく
+/// `call@<instr_index>` で不適格（strict で明示エラー）。
+test "ssa: A100 out-of-range call index is ineligible with call@index" {
+  let bytes = ssa_test_wasm_calls(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], [0x10, 0x05])],
+    None,
+  )
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("call@0"))
+}
+
+///|
+/// A100: Legacy の直接呼び出しは不変（intra-chunk の直接 `f_0(rt, l_0)`）。
+/// SSA は同じ Wasm を `(rt.fn_sig_0[0])(rt, p_0)` へ lower する（strict /
+/// 非 strict / SsaOff が一致）。
+test "ssa: A100 legacy direct call output is unchanged and SSA uses fn_sig" {
+  let bytes = ssa_test_a100_legacy_call_bytes()
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  assert_eq(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let l_0 : Int = p_0\n" +
+    "  let mut s_i32_0 : Int = 0\n" +
+    "s_i32_0 = (l_0 + (1))\n" +
+    "return s_i32_0\n" +
+    "}\n" +
+    "\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let l_0 : Int = p_0\n" +
+    "  let mut s_i32_0 : Int = 0\n" +
+    "s_i32_0 = f_0(rt, l_0)\n" +
+    "return s_i32_0\n" +
+    "}\n" +
+    "\n",
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 2)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  return v_1\n" +
+    "}\n",
+  )
+  let nonstrict = ssa_test_ssa(bytes, false)
+  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_true(ssa_test_files_equal(off.files, out.files))
 }
