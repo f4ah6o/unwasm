@@ -165,6 +165,18 @@
 /// 明示エラーにする。v128 global を get/set する関数は非 strict でも Legacy へ
 /// フォールバックせず、Legacy モードではモジュール入口で `--ssa=on` を要求する。
 ///
+/// Phase 7-call は同一モジュール内の定義関数への直接 `call $f` を SSA 適格に
+/// する。呼び出し先は `ModulePlan.funcs[callee]` の `sig_id` / `slot_in_sig` を
+/// 用い、IR は `OpKind::Call(func_idx, sig_id, slot, param_types, result_types,
+/// args, results)`、root は `b.call(fidx, sig_id, slot, params, results)` へ写す。
+/// 呼び出し先の引数・戻り値は i32/i64/f32/f64/v128、結果は 0/1 個のみ適格。
+/// imported 関数呼び出しは不適格理由 `call-import`、未対応型は
+/// `call-param-type:<name>` / `call-result-type:<name>`、多値結果は
+/// `multi-value-result`、範囲外 index は `call@<instr_index>`。`call_indirect`
+/// は Phase 7 後続のため不適格のまま（`call_indirect@<instr_index>`）。
+/// 直接 call された関数のシグネチャが v128 を使う場合、非 strict の Legacy
+/// フォールバックは従来どおり禁止する（Legacy の Int slot 写像で v128 を運ばない）。
+///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
 /// lower 失敗はフォールバックせず TranspileError として表面化する。
@@ -922,6 +934,11 @@ priv enum SsaLeaf {
   /// （`ssa_instr_reason`）が適格性・不正 Wasm として先に判定する。
   GetGlobal(Int32)
   SetGlobal(Int32)
+  /// Phase 7-call: 定義関数への直接呼び出し（`call $f`）。呼び出し先の
+  /// `sig_id` / `slot_in_sig` とシグネチャ型は `ModulePlan` から解決する。
+  /// imported 関数・未対応型・多値結果・範囲外 index は `ssa_instr_reason` が
+  /// 先に不適格にする（`call_indirect` は `SsaLeaf` に載せない）。
+  Call(Int32)
 }
 
 ///|
@@ -1156,6 +1173,9 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     // immutable set）は `ssa_instr_reason` が `ssa_global_info` で判定する。
     GlobalGet(idx) => Some(GetGlobal(idx))
     GlobalSet(idx) => Some(SetGlobal(idx))
+    // Phase 7-call: 直接呼び出し。適格性（imported / 未対応型 / 多値結果 /
+    // 範囲外）は `ssa_instr_reason` が `ModulePlan` で判定する。
+    Call(fidx) => Some(Call(fidx))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1366,18 +1386,81 @@ fn ssa_global_access_reason(
 }
 
 ///|
+/// 関数型の引数・戻り値を SSI の型配列へ写す（Phase 7-call の Builder 写像と
+/// `ssa_call_reason` が共有する）。
+fn ssa_func_type_stypes(
+  ft : FuncType,
+) -> (Array[@ssa.SType], Array[@ssa.SType]) {
+  let params : Array[@ssa.SType] = []
+  for p in ft.params {
+    params.push(ssa_type(p))
+  }
+  let results : Array[@ssa.SType] = []
+  for r in ft.results {
+    results.push(ssa_type(r))
+  }
+  (params, results)
+}
+
+///|
+/// Phase 7-call: 直接 `call $f` 1 命令分の不適格理由。適格なら None。
+/// - 範囲外 index（不正 Wasm）・DCE 済み関数: `call@<instr_index>`
+/// - imported 関数: `call-import`（Legacy へフォールバック。SIMD 文脈では
+///   `emit_function` が非 strict でも明示エラーにする）
+/// - 呼び出し先シグネチャの未対応型: `call-param-type:<name>` /
+///   `call-result-type:<name>`（参照型。Legacy へフォールバック）
+/// - 呼び出し先の多値結果: `multi-value-result`（Legacy へフォールバック）
+fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
+  if fidx < 0 || fidx >= plan.funcs.length() {
+    return Some("call@" + idx.to_string())
+  }
+  let fp = plan.funcs[fidx]
+  match fp.import_field {
+    Some(_) => return Some("call-import")
+    None => ()
+  }
+  // DCE 後は到達関数から呼ばれる定義関数も到達済み。念のため slot 未割当
+  // （DCE 済み・-2）は他の不正 Wasm と同じく `call@<idx>` にする。
+  if fp.slot_in_sig < 0 {
+    return Some("call@" + idx.to_string())
+  }
+  let ft = plan.canonical_sigs[fp.sig_id]
+  for p in ft.params {
+    match p {
+      I32 | I64 | F32 | F64 | V128 => ()
+      _ => return Some("call-param-type:" + ssa_type_name(p))
+    }
+  }
+  for r in ft.results {
+    match r {
+      I32 | I64 | F32 | F64 | V128 => ()
+      _ => return Some("call-result-type:" + ssa_type_name(r))
+    }
+  }
+  if ft.results.length() > 1 {
+    return Some("multi-value-result")
+  }
+  None
+}
+
+///|
 /// 適格性走査 1 命令分の不適格理由。適格なら None。
 /// - load/store: `multi-memory` / `memory64` / `memory-absent`
 /// - global.get/set: `global-import` / `global-type:<name>` /
 ///   `global-immutable-set:<gidx>` / `<mnemonic>@<instr_index>`
+/// - call: `call-import` / `call-param-type:<name>` / `call-result-type:<name>` /
+///   `multi-value-result` / `call@<instr_index>`
+/// - call_indirect: `call_indirect@<instr_index>`（Phase 7 後続）
 /// - その他: `<wasm mnemonic>@<instr_index>`
 fn ssa_instr_reason(
   m : WasmModule,
+  plan : ModulePlan,
   instr : Instr,
   num_locals : Int32,
   idx : Int32,
 ) -> String? {
   match SsaLeaf::of(instr) {
+    Some(Call(fidx)) => ssa_call_reason(plan, fidx, idx)
     Some(Load(_, _))
     | Some(Store(_, _))
     | Some(LoadLane(_, _, _))
@@ -1599,9 +1682,16 @@ fn ssa_module_first_v128_type(
 }
 
 ///|
-/// 命令列が v128 を境界に出す呼び出しを含むか（import 関数の直接呼び出し、
-/// または v128 型の間接呼び出し）。SSA で `call` は Phase 7 のため、非 strict
-/// の Legacy フォールバックが v128 値を Int slot で運ぶ前に検出する（S2）。
+/// 命令列が v128 を境界に出す呼び出しを含むか（シグネチャに v128 を使う
+/// 関数への直接呼び出し、または v128 型の間接呼び出し）。非 strict の Legacy
+/// フォールバックが v128 値を Int slot で運ぶ前に検出する（S2 / Phase 7-call）。
+///
+/// Phase 7-call で定義関数への直接呼び出しが SSA 適格になったが、呼び出し側が
+/// 別理由で Legacy へフォールバックした場合、Legacy emitter は v128 型の関数を
+/// Int slot で呼び出してしまう。imported 関数に限らず、シグネチャに v128 を使う
+/// 定義関数への直接呼び出しもフォールバック禁止（安全側）にする。
+/// 呼び出し先シグネチャがスカラー型だけなら、SSA/Legacy の関数表現は互換
+/// （`rt` + スカラー引数/戻り値）なのでフォールバックを許す。
 fn ssa_instrs_call_v128(
   m : WasmModule,
   plan : ModulePlan,
@@ -1612,12 +1702,8 @@ fn ssa_instrs_call_v128(
       Call(fidx) =>
         if fidx >= 0 && fidx < plan.funcs.length() {
           let fp = plan.funcs[fidx]
-          match fp.import_field {
-            Some(_) =>
-              if ssa_ft_uses_v128(plan.canonical_sigs[fp.sig_id]) {
-                return true
-              }
-            None => ()
+          if ssa_ft_uses_v128(plan.canonical_sigs[fp.sig_id]) {
+            return true
           }
         }
       CallIndirect(tidx, _) =>
@@ -1891,6 +1977,7 @@ fn SsaScan::close_region(self : SsaScan) -> Bool {
 fn SsaScan::scan_instrs(
   self : SsaScan,
   m : WasmModule,
+  plan : ModulePlan,
   instrs : Array[Instr],
   num_locals : Int32,
 ) -> Bool {
@@ -1903,11 +1990,27 @@ fn SsaScan::scan_instrs(
     self.next_idx += 1
     match instr {
       Block(bt, body) =>
-        reachable = self.scan_braced(m, bt, body, num_locals, SsaScanBlock, idx)
+        reachable = self.scan_braced(
+          m,
+          plan,
+          bt,
+          body,
+          num_locals,
+          SsaScanBlock,
+          idx,
+        )
       Loop(bt, body) =>
-        reachable = self.scan_braced(m, bt, body, num_locals, SsaScanLoop, idx)
+        reachable = self.scan_braced(
+          m,
+          plan,
+          bt,
+          body,
+          num_locals,
+          SsaScanLoop,
+          idx,
+        )
       If(bt, then_b, else_b) =>
-        reachable = self.scan_if(m, bt, then_b, else_b, num_locals, idx)
+        reachable = self.scan_if(m, plan, bt, then_b, else_b, num_locals, idx)
       Br(depth) => {
         self.mark_branch_exit(depth)
         reachable = false
@@ -1923,7 +2026,7 @@ fn SsaScan::scan_instrs(
       Unreachable => reachable = false
       Return => reachable = false
       _ =>
-        match ssa_instr_reason(m, instr, num_locals, idx) {
+        match ssa_instr_reason(m, plan, instr, num_locals, idx) {
           Some(key) => self.set_reason(key)
           None => ()
         }
@@ -1937,6 +2040,7 @@ fn SsaScan::scan_instrs(
 fn SsaScan::scan_braced(
   self : SsaScan,
   m : WasmModule,
+  plan : ModulePlan,
   bt : BlockType,
   body : Array[Instr],
   num_locals : Int32,
@@ -1957,7 +2061,7 @@ fn SsaScan::scan_braced(
         None => {
           self.kinds.push(kind)
           self.exits.push(false)
-          let falls = self.scan_instrs(m, body, num_locals)
+          let falls = self.scan_instrs(m, plan, body, num_locals)
           let exit = self.close_region()
           match kind {
             SsaScanLoop => falls
@@ -1974,6 +2078,7 @@ fn SsaScan::scan_braced(
 fn SsaScan::scan_if(
   self : SsaScan,
   m : WasmModule,
+  plan : ModulePlan,
   bt : BlockType,
   then_b : Array[Instr],
   else_b : Array[Instr],
@@ -1994,8 +2099,8 @@ fn SsaScan::scan_if(
         None => {
           self.kinds.push(SsaScanIf)
           self.exits.push(false)
-          let then_falls = self.scan_instrs(m, then_b, num_locals)
-          let else_falls = self.scan_instrs(m, else_b, num_locals)
+          let then_falls = self.scan_instrs(m, plan, then_b, num_locals)
+          let else_falls = self.scan_instrs(m, plan, else_b, num_locals)
           let exit = self.close_region()
           then_falls || else_falls || exit
         }
@@ -2019,6 +2124,7 @@ fn SsaScan::scan_if(
 /// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
 fn ssa_eligibility_reason(
   m : WasmModule,
+  plan : ModulePlan,
   ft : FuncType,
   fb : FuncBody,
 ) -> String? {
@@ -2045,7 +2151,7 @@ fn ssa_eligibility_reason(
   }
   let num_locals = ft.params.length() + fb.locals.length()
   let scan = SsaScan::new()
-  let _ = scan.scan_instrs(m, fb.body, num_locals)
+  let _ = scan.scan_instrs(m, plan, fb.body, num_locals)
   scan.reason
 }
 
@@ -2102,6 +2208,7 @@ fn ssa_blocktype_build(
 /// へ写す。
 fn ssa_emit_leaf(
   m : WasmModule,
+  plan : ModulePlan,
   b : @ssa.Builder,
   instr : Instr,
   stats : SsaBuildStats,
@@ -2322,6 +2429,21 @@ fn ssa_emit_leaf(
         None =>
           abort("internal error: out-of-range global.set reached SSA builder")
       }
+    // Phase 7-call: 定義関数への直接呼び出し。不適格（imported・未対応型・
+    // 多値結果・範囲外）は `ssa_instr_reason` が先に弾くため、ここへ来るのは
+    // 定義関数の 0/1 結果かつ i32/i64/f32/f64/v128 型のシグネチャだけ。
+    // Builder がスタックから引数を右から（Wasm の引数順に）pop し、結果を
+    // 0/1 個 push する。呼び出し先の `sig_id` / `slot_in_sig` は Lower が
+    // `rt.fn_sig_{sig_id}[{slot}]` を引くために渡す。
+    Some(Call(fidx)) => {
+      let fp = plan.funcs[fidx]
+      let (params, results) = ssa_func_type_stypes(
+        plan.canonical_sigs[fp.sig_id],
+      )
+      b.call(fidx, fp.sig_id, fp.slot_in_sig, params, results)
+      stats.record_op("call")
+      true
+    }
     None => false
   }
 }
@@ -2333,6 +2455,7 @@ fn ssa_emit_leaf(
 /// 構築しない（設計 §5.5）。構造命令は Builder のイベント列 API へ写す。
 fn ssa_build_instrs(
   m : WasmModule,
+  plan : ModulePlan,
   b : @ssa.Builder,
   instrs : Array[Instr],
   stats : SsaBuildStats,
@@ -2341,29 +2464,29 @@ fn ssa_build_instrs(
     if b.is_terminated() {
       break
     }
-    if !ssa_emit_leaf(m, b, instr, stats) {
+    if !ssa_emit_leaf(m, plan, b, instr, stats) {
       match instr {
         Block(bt, body) => {
           let (params, results) = ssa_blocktype_build(m, bt)
           b.block(params, results)
           stats.record_op("block")
-          ssa_build_instrs(m, b, body, stats)
+          ssa_build_instrs(m, plan, b, body, stats)
           b.end_block()
         }
         Loop(bt, body) => {
           let (params, results) = ssa_blocktype_build(m, bt)
           b.loop_(params, results)
           stats.record_op("loop")
-          ssa_build_instrs(m, b, body, stats)
+          ssa_build_instrs(m, plan, b, body, stats)
           b.end_loop()
         }
         If(bt, then_b, else_b) => {
           let (params, results) = ssa_blocktype_build(m, bt)
           b.if_(params, results)
           stats.record_op("if")
-          ssa_build_instrs(m, b, then_b, stats)
+          ssa_build_instrs(m, plan, b, then_b, stats)
           b.else_()
-          ssa_build_instrs(m, b, else_b, stats)
+          ssa_build_instrs(m, plan, b, else_b, stats)
           b.end_if()
         }
         Br(depth) => {
@@ -2477,6 +2600,7 @@ fn ssa_build_instrs(
 /// 関数本体を Builder で構築し、Verifier を通す。
 fn build_ssa_func(
   m : WasmModule,
+  plan : ModulePlan,
   ft : FuncType,
   fb : FuncBody,
   simplify : Array[String],
@@ -2499,7 +2623,7 @@ fn build_ssa_func(
     let b = @ssa.Builder::new_with_mutable_locals(
       params, results, locals, mutable_locals,
     )
-    ssa_build_instrs(m, b, fb.body, stats)
+    ssa_build_instrs(m, plan, b, fb.body, stats)
     if !b.is_terminated() {
       // 関数本体の通常出口（Wasm の暗黙 end）は Yield（design §4.1/§7.4）。
       b.fallthrough()
@@ -2580,7 +2704,7 @@ fn emit_ssa_function(
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
-  let f = build_ssa_func(m, ft, fb, simplify, stats)
+  let f = build_ssa_func(m, plan, ft, fb, simplify, stats)
   stats.functions += 1
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
@@ -2610,7 +2734,7 @@ fn emit_function(
       let fidx = plan.num_imported_funcs + def_idx
       let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
       let fb = m.codes[def_idx]
-      match ssa_eligibility_reason(m, ft, fb) {
+      match ssa_eligibility_reason(m, plan, ft, fb) {
         Some(reason) =>
           if reason.has_prefix("global-immutable-set:") {
             // immutable global への global.set は不正 Wasm。Legacy の既存挙動

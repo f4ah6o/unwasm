@@ -69,3 +69,12 @@
 - immutable global への set は SSA 経路で明示エラー（invalid wasm）。
 - ambient は `rt.g_N`（`Runtime` の可変フィールド）。順序は既存の pos 単調順序で固定し、DCE は未使用 get のみ削除可、
   set は削除しない。R01-R05 は get/set を書き換えない。
+
+
+## 7. Call の効果（Phase 7-call）
+
+- `call` は `calls=true`・`may_trap=true` に加え、任意の callee がメモリ・global・table を読み書きし
+  ホストへ再入しうるため、`reads_memory`/`writes_memory`/`reads_global`/`writes_global`/`reads_table`/
+  `writes_table`/`host_reentry`/`nan` をすべて true とする保守的モデル。`orders_ops=true`。
+- DCE は呼び出しを削除しない（結果未使用でも `let _ =` または式文で残す）。R01-R05 は Call を書き換えない。
+- 直接 call の対象は定義関数（5 型・0/1 結果）。call_indirect・imported call・多値結果は root で不適格。

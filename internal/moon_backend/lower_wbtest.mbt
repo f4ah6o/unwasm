@@ -8121,3 +8121,319 @@ test "lower simd-s6b: unused target ops are dropped without helper calls" {
   assert_false(printed.contains("_w2m_"))
   assert_false(printed.contains("@simd."))
 }
+
+///|
+/// Phase 7-call: 定義関数への直接呼び出し golden（i32/i64/f32/f64 の引数・
+/// 戻り値）。`(rt.fn_sig_<sig_id>[<slot>])(rt, args...)` を 1 結果の let 束縛
+/// として出力する。引数は IR の args 順（左から右）のまま渡る。
+test "lower: direct call i32/i64/f32/f64 golden" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I64, @ssa.F32, @ssa.F64],
+    [@ssa.I32, @ssa.I64, @ssa.F32, @ssa.F64],
+    [
+      @ssa.I32,
+      @ssa.I64,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.I32,
+      @ssa.I64,
+      @ssa.F32,
+      @ssa.F64,
+    ],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(4)]),
+      ),
+      test_op(
+        1,
+        @ssa.Call(2, 1, 3, [@ssa.I64], [@ssa.I64], [test_v(1)], [test_v(5)]),
+      ),
+      test_op(
+        2,
+        @ssa.Call(3, 2, 1, [@ssa.F32], [@ssa.F32], [test_v(2)], [test_v(6)]),
+      ),
+      test_op(
+        3,
+        @ssa.Call(4, 3, 2, [@ssa.F64], [@ssa.F64], [test_v(3)], [test_v(7)]),
+      ),
+    ],
+    @ssa.Return([test_v(4), test_v(5), test_v(6), test_v(7)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int64, p_2 : Float, p_3 : Double) -> (Int, Int64, Float, Double) {\n  let v_4 = (rt.fn_sig_0[0])(rt, p_0)\n  let v_5 = (rt.fn_sig_1[3])(rt, p_1)\n  let v_6 = (rt.fn_sig_2[1])(rt, p_2)\n  let v_7 = (rt.fn_sig_3[2])(rt, p_3)\n  return (v_4, v_5, v_6, v_7)\n}\n",
+  )
+}
+
+///|
+/// Phase 7-call: v128 を運ぶ直接呼び出しと 0 結果呼び出しの golden。
+/// v128 は `V128` のまま渡し、0 結果は式文 `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`
+/// として出力する（結果なしの Unit 呼び出し）。
+test "lower: direct call v128 and zero-result golden" {
+  let f = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.Call(
+          2,
+          0,
+          0,
+          [@ssa.V128, @ssa.I32],
+          [@ssa.V128],
+          [test_v(0), test_v(1)],
+          [test_v(2)],
+        ),
+      ),
+      test_op(1, @ssa.Call(3, 1, 5, [@ssa.V128], [], [test_v(2)], [])),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  let v_2 = (rt.fn_sig_0[0])(rt, p_0, p_1)\n  (rt.fn_sig_1[5])(rt, v_2)\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 7-call: ネスト（呼び出し結果を別の呼び出しの引数へ渡す）・自己再帰・
+/// 相互呼び出しの golden。呼び出し先は `func_idx` ではなく `sig_id` / `slot`
+/// で関数テーブルを引くため、自己呼び出しも同じ生成形になる。
+test "lower: direct call nested, recursive and mutual golden" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.Call(0, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(1)]),
+      ),
+      test_op(
+        1,
+        @ssa.Call(1, 1, 2, [@ssa.I32], [@ssa.I32], [test_v(1)], [test_v(2)]),
+      ),
+      test_op(
+        2,
+        @ssa.Call(2, 2, 0, [@ssa.I32], [@ssa.I32], [test_v(2)], [test_v(3)]),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n  let v_2 = (rt.fn_sig_1[2])(rt, v_1)\n  let v_3 = (rt.fn_sig_2[0])(rt, v_2)\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// Phase 7-call: call は calls / may_trap の効果を持つため DCE しない。
+/// - 結果が未使用でも呼び出しを `let _ = ...` で残す。
+/// - 引数を計算する op（const / bin）も、呼び出しにだけ使われるなら実体化する。
+/// - 0 結果の呼び出しも式文として残し、ops 配列の順序を保つ。
+test "lower: direct call is kept when unused and materializes arguments" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(7), test_v(1))),
+      test_op(1, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(1), test_v(2))),
+      test_op(
+        2,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(2)], [test_v(3)]),
+      ),
+      test_op(3, @ssa.Call(2, 1, 1, [], [], [], [])),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = 7\n  let v_2 = p_0 + v_1\n  let _ = (rt.fn_sig_0[0])(rt, v_2)\n  (rt.fn_sig_1[1])(rt)\n  return p_0\n}\n",
+  )
+}
+
+///|
+/// Phase 7-call: 呼び出し結果を後続の計算・別の呼び出しへ使う場合の golden。
+/// 呼び出しの順序と結果の利用が保たれる。
+test "lower: direct call results feed later calls and arithmetic" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 2, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(1)]),
+      ),
+      test_op(
+        1,
+        @ssa.Call(2, 1, 0, [@ssa.I32], [@ssa.I32], [test_v(1)], [test_v(2)]),
+      ),
+      test_op(2, @ssa.Bin(@ssa.I32Add, test_v(1), test_v(2), test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = (rt.fn_sig_0[2])(rt, p_0)\n  let v_2 = (rt.fn_sig_1[0])(rt, v_1)\n  let v_3 = v_1 + v_2\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// Phase 7-call: call の型・arity・値 ID・添字の検証（LowerError）。
+test "lower: call type and index errors" {
+  // 引数型が param_types と一致しない。
+  let arg_mismatch = test_func(
+    [@ssa.I64],
+    [],
+    [@ssa.I64],
+    [test_op(0, @ssa.Call(1, 0, 0, [@ssa.I32], [], [test_v(0)], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(arg_mismatch).contains(
+      "call argument 0 v_0 has type i64, expected i32",
+    ),
+  )
+  // 結果型が result_types と一致しない。
+  let result_mismatch = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(1)]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(result_mismatch).contains(
+      "call result 0 v_1 has type i64, expected i32",
+    ),
+  )
+  // 引数個数が param_types と一致しない。
+  let args_arity = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Call(1, 0, 0, [@ssa.I32, @ssa.I32], [], [test_v(0)], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(args_arity).contains("call: 1 argument(s), expected 2"),
+  )
+  // 結果個数が result_types と一致しない。
+  let results_arity = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.Call(1, 0, 0, [@ssa.I32], [], [test_v(0)], [test_v(1)]))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(results_arity).contains("call: 1 result(s), expected 0"),
+  )
+  // 多値結果（2 個）は lower 対象外。
+  let multi_results = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [], [@ssa.I32, @ssa.I32], [], [test_v(0), test_v(1)]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(multi_results).contains(
+      "call: multi-value results (2) are not lowerable",
+    ),
+  )
+  // 参照型の引数・結果は lower しない。
+  let ref_param = test_func(
+    [],
+    [],
+    [@ssa.FuncRef],
+    [test_op(0, @ssa.Call(1, 0, 0, [@ssa.FuncRef], [], [test_v(0)], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(ref_param).contains(
+      "does not lower funcref typed call parameter 0",
+    ),
+  )
+  let ref_result = test_func(
+    [],
+    [],
+    [@ssa.FuncRef],
+    [test_op(0, @ssa.Call(1, 0, 0, [], [@ssa.FuncRef], [], [test_v(0)]))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(ref_result).contains(
+      "does not lower funcref typed call result 0",
+    ),
+  )
+  // 負の func_idx / sig_id / slot。
+  let neg_func = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.Call(-1, 0, 0, [], [], [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(neg_func).contains("call function index -1 is out of range"),
+  )
+  let neg_sig = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.Call(1, -2, 0, [], [], [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(neg_sig).contains("call signature index -2 is out of range"),
+  )
+  let neg_slot = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.Call(1, 0, -3, [], [], [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_error(neg_slot).contains("call slot -3 is out of range"))
+  // 範囲外の値 ID。
+  let bad_arg = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Call(1, 0, 0, [@ssa.I32], [], [test_v(9)], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(bad_arg).contains(
+      "call argument in f_0: value v_9 is out of range (values=1)",
+    ),
+  )
+  let bad_result = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.Call(1, 0, 0, [], [@ssa.I32], [], [test_v(9)]))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(bad_result).contains(
+      "call result in f_0: value v_9 is out of range (values=1)",
+    ),
+  )
+}

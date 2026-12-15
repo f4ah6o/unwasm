@@ -751,6 +751,34 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
         "store \{kind.mnemonic()} \{lane} value=\{dump_value(vec)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
       )
     }
+    // Phase 7-call: 行追加のみ（design §7.4）。決定的形式:
+    //   1 結果: `v3 = call 5 : (v128, v128) -> v128`
+    //   0 結果: `call 5 : (i32) -> ()`
+    //   多結果（不正 IR の防御描画）: `v3, v4 = call 5 : (i32) -> (i32, i64)`
+    // func_idx と型列だけを描画する（args/sig_id/slot は出さない）。
+    Call(func_idx, _, _, param_types, result_types, _, results) => {
+      self.indent(depth)
+      if results.length() > 0 {
+        for i, v in results {
+          if i > 0 {
+            self.sb.write_string(", ")
+          }
+          self.sb.write_string(dump_value(v))
+        }
+        self.sb.write_string(" = ")
+      }
+      self.sb.write_string("call \{func_idx} : (")
+      self.sb.write_string(dump_types(param_types))
+      self.sb.write_string(") -> ")
+      if result_types.length() == 1 {
+        self.sb.write_string(dump_type(result_types[0]))
+      } else {
+        self.sb.write_string("(")
+        self.sb.write_string(dump_types(result_types))
+        self.sb.write_string(")")
+      }
+      self.sb.write_char('\n')
+    }
     BrIf(cond, target, args) => {
       self.indent(depth)
       self.sb.write_string(

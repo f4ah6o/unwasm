@@ -1477,6 +1477,82 @@ pub fn Builder::store_lane(
 }
 
 ///|
+/// Phase 7-call の直接呼び出し（`call $f`）。定義関数 `func_idx` のシグネチャを
+/// `sig_id`/`slot`（Runtime の `rt.fn_sig_{sig_id}[slot]`）と型列
+/// `params`/`results` で受け取る。
+///
+/// スタックから引数を右（最後の引数）から順に pop して型検査し、`args` を
+/// Wasm の引数順（左から右）に並べる。結果は `results` の型ごとに新しい
+/// `ValueId` を作って左から順に stack に push する（0/1 結果）。
+/// 型は I32/I64/F32/F64/V128 のみ許可し、参照型と 2 個以上の結果は
+/// E_SSA_BUILD_TYPE_MISMATCH（多値は現行対象外）、引数不足は
+/// E_SSA_BUILD_STACK_UNDERFLOW、引数型不一致は E_SSA_BUILD_TYPE_MISMATCH。
+/// 効果は calls/may_trap/読書き memory・global・table 等のため Verifier の
+/// pos 単調検査に参加する。
+pub fn Builder::call(
+  self : Builder,
+  func_idx : Int32,
+  sig_id : Int32,
+  slot : Int32,
+  params : Array[SType],
+  results : Array[SType],
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  for ty in params {
+    if !is_call_type(ty) {
+      raise build_err(
+        TypeMismatch,
+        "call \{func_idx}: unsupported parameter type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  for ty in results {
+    if !is_call_type(ty) {
+      raise build_err(
+        TypeMismatch,
+        "call \{func_idx}: unsupported result type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  if results.length() > 1 {
+    raise build_err(
+      TypeMismatch,
+      "call \{func_idx}: multi-value results are not supported (got \{results.length()} result(s); 0 or 1 only)",
+    )
+  }
+  let n = params.length()
+  let popped : Array[ValueId] = Array(capacity=n)
+  for i = 0; i < n; i = i + 1 {
+    popped.push(self.pop_typed(params[n - 1 - i]))
+  }
+  let args : Array[ValueId] = Array(capacity=n)
+  for i = n - 1; i >= 0; i = i - 1 {
+    args.push(popped[i])
+  }
+  let result_values : Array[ValueId] = []
+  for ty in results {
+    result_values.push(self.fresh(ty))
+  }
+  // 呼び出し側の配列と IR 内の配列を共有しない（op はイミュータブルに扱う）。
+  let param_types : Array[SType] = []
+  for ty in params {
+    param_types.push(ty)
+  }
+  let result_types : Array[SType] = []
+  for ty in results {
+    result_types.push(ty)
+  }
+  self.push_op(
+    pos,
+    Call(func_idx, sig_id, slot, param_types, result_types, args, result_values),
+  )
+  for out in result_values {
+    self.stack.push(out)
+  }
+}
+
+///|
 /// 領域出口の結果値をスタック上から取り、残余は捨てる（Wasm の分岐規則どおり）。
 fn Builder::pop_results(self : Builder) -> Array[ValueId] raise BuildError {
   let n = self.results.length()

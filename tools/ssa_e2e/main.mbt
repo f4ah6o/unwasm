@@ -2785,6 +2785,102 @@ fn e2e_s6b_generated_ok(
 }
 
 ///|
+/// E61: 文字列 `needle` の出現回数（重なりなし）。
+fn e2e_count_occ(src : String, needle : String) -> Int32 {
+  if needle.length() == 0 {
+    return 0
+  }
+  let mut count = 0
+  let mut rest = src
+  while true {
+    match rest.find(needle) {
+      Some(i) => {
+        count += 1
+        let next = i + needle.length()
+        if next >= rest.length() {
+          break
+        }
+        rest = rest.unsafe_substring(start=next, end=rest.length())
+      }
+      None => break
+    }
+  }
+  count
+}
+
+///|
+/// E61: 各ケースで生成される直接呼び出しの `(rt.fn_sig_<sig_id>[<slot>])(rt`
+/// パターンと期待回数。sig_id / slot は type セクション順と関数順（同一
+/// canonical signature 内の slot）から決まる。
+fn e2e_e61_call_patterns(id : String) -> Array[(String, Int32)] {
+  match id {
+    "E61-call-scalar-types" =>
+      [
+        ("(rt.fn_sig_0[0])(rt", 1),
+        ("(rt.fn_sig_1[0])(rt", 1),
+        ("(rt.fn_sig_2[0])(rt", 1),
+        ("(rt.fn_sig_3[0])(rt", 1),
+      ]
+    "E61-call-void-order" =>
+      [("(rt.fn_sig_0[0])(rt", 2), ("(rt.fn_sig_0[1])(rt", 2)]
+    "E61-call-global-mem" => [("(rt.fn_sig_0[0])(rt", 2)]
+    "E61-call-recursion" =>
+      [
+        ("(rt.fn_sig_0[0])(rt", 2),
+        ("(rt.fn_sig_0[1])(rt", 2),
+        ("(rt.fn_sig_0[2])(rt", 2),
+      ]
+    "E61-call-arg-order" => [("(rt.fn_sig_0[0])(rt", 1)]
+    "E61-call-unused-result" => [("(rt.fn_sig_0[0])(rt", 2)]
+    "E61-call-trap-unreachable" =>
+      [("(rt.fn_sig_0[0])(rt", 1), ("(rt.fn_sig_0[1])(rt", 1)]
+    "E61-call-trap-oob" => [("(rt.fn_sig_0[0])(rt", 1)]
+    "E61-call-v128" => [("(rt.fn_sig_0[0])(rt", 1), ("(rt.fn_sig_1[0])(rt", 1)]
+    _ => []
+  }
+}
+
+///|
+/// E61: Phase 7-call の生成コード契約の静的検査。
+/// - 直接呼び出しが `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` で lower される
+///   （sig_id/slot/呼び出し回数の一致。他に `rt.fn_sig_` 呼び出しが無い）
+/// - 0 結果の呼び出しは `let` 束縛せず式文として残る
+/// - 未使用結果の呼び出しは `let _ = (rt.fn_sig_...` で副作用ごと残る
+/// - 引数は左から右の順で渡る（2 引数以上の呼び出しの引数個数を検査）
+fn e2e_e61_generated_ok(id : String, src : String) -> Bool {
+  let patterns = e2e_e61_call_patterns(id)
+  if patterns.length() == 0 {
+    return true
+  }
+  let mut total_expected = 0
+  for entry in patterns {
+    let (needle, expected) = entry
+    if e2e_count_occ(src, needle) != expected {
+      return false
+    }
+    total_expected += expected
+  }
+  if e2e_count_occ(src, "(rt.fn_sig_") != total_expected {
+    return false
+  }
+  if id == "E61-call-void-order" {
+    // 0 結果: `let ... = (rt.fn_sig_0[0])(rt` の形では出ず、式文になる。
+    !src.contains("= (rt.fn_sig_0[0])(rt") &&
+    !src.contains("= (rt.fn_sig_0[1])(rt") &&
+    src.contains("\n  (rt.fn_sig_0[0])(rt") &&
+    src.contains("\n  (rt.fn_sig_0[1])(rt")
+  } else if id == "E61-call-unused-result" {
+    e2e_count_occ(src, "let _ = (rt.fn_sig_0[0])(rt") == 2
+  } else if id == "E61-call-arg-order" {
+    // 引数は評価順（左から右）に渡る: arg1 = v_3（g = x+1 の結果）、
+    // arg2 = v_6（g = x+2 の結果）。逆順・欠落は不合格。
+    src.contains("= (rt.fn_sig_0[0])(rt, v_3, v_6)\n")
+  } else {
+    true
+  }
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -3128,6 +3224,19 @@ fn e2e_run_exec(
       "generated global code for " +
       c.id +
       " matches the Phase 7-global contract",
+    )
+  }
+  // E61: Phase 7-call の生成コード契約（直接呼び出しの `(rt.fn_sig_K[S])(rt`
+  // 形・0 結果の式文・未使用結果の `let _ =`）の静的検査。
+  if c.id.has_prefix("E61-") {
+    o.check(
+      e2e_e61_generated_ok(
+        c.id,
+        e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
+      ),
+      "generated direct-call code for " +
+      c.id +
+      " matches the Phase 7-call contract",
     )
   }
   // S6b: E57/E60 の signaling NaN quieting と pmin/pmax ヘルパ契約（対象演算の
@@ -4436,6 +4545,115 @@ fn e2e_self_check(
           if !e2e_s6b_generated_ok(
               "E60-pminpmax-f64x2", "///|\nfn _w2m_quiet_f64x2(v : V128) -> V128 {\n  v\n}\n",
               "  \"moonbitlang/core/simd\" @simd,\n",
+            ) {
+            detected += 1
+          }
+        }
+        // (r) Phase 7-call: E61 の生成コード契約（直接呼び出しの
+        // `(rt.fn_sig_K[S])(rt` 形・sig/slot/回数・0 結果の式文・未使用結果の
+        // `let _ =`）が改ざんを検出できること。
+        if c.id == "E61-call-recursion" {
+          // 正しい呼び出し列は合格（対照）。
+          let good = "  let v_0 = (rt.fn_sig_0[0])(rt, v_1)\n" +
+            "  let v_1 = (rt.fn_sig_0[1])(rt, v_2)\n" +
+            "  let v_2 = (rt.fn_sig_0[2])(rt, v_3)\n" +
+            "  (rt.fn_sig_0[0])(rt, v_4)\n" +
+            "  (rt.fn_sig_0[1])(rt, v_5)\n" +
+            "  (rt.fn_sig_0[2])(rt, v_6)\n"
+          total += 1
+          if e2e_e61_generated_ok("E61-call-recursion", good) {
+            detected += 1
+          }
+          // 呼び出し 1 個の欠落は不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-recursion",
+              "  let v_0 = (rt.fn_sig_0[0])(rt, v_1)\n" +
+              "  let v_1 = (rt.fn_sig_0[1])(rt, v_2)\n" +
+              "  let v_2 = (rt.fn_sig_0[2])(rt, v_3)\n" +
+              "  (rt.fn_sig_0[0])(rt, v_4)\n" +
+              "  (rt.fn_sig_0[1])(rt, v_5)\n",
+            ) {
+            detected += 1
+          }
+          // slot の取り違え（is_odd の 2 → 0）は不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-recursion",
+              "  let v_0 = (rt.fn_sig_0[0])(rt, v_1)\n" +
+              "  let v_1 = (rt.fn_sig_0[1])(rt, v_2)\n" +
+              "  let v_2 = (rt.fn_sig_0[2])(rt, v_3)\n" +
+              "  (rt.fn_sig_0[0])(rt, v_4)\n" +
+              "  (rt.fn_sig_0[1])(rt, v_5)\n" +
+              "  (rt.fn_sig_0[0])(rt, v_6)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E61-call-void-order" {
+          let good = "  (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  (rt.fn_sig_0[0])(rt, v_1)\n" +
+            "  (rt.fn_sig_0[1])(rt, v_2)\n" +
+            "  (rt.fn_sig_0[1])(rt, v_3)\n"
+          total += 1
+          if e2e_e61_generated_ok("E61-call-void-order", good) {
+            detected += 1
+          }
+          // 0 結果呼び出しを `let` で束縛した生成コードは不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-void-order",
+              "  let v_x = (rt.fn_sig_0[0])(rt, v_0)\n" +
+              "  (rt.fn_sig_0[0])(rt, v_1)\n" +
+              "  (rt.fn_sig_0[1])(rt, v_2)\n" +
+              "  (rt.fn_sig_0[1])(rt, v_3)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E61-call-unused-result" {
+          let good = "  let _ = (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  let _ = (rt.fn_sig_0[0])(rt, v_1)\n"
+          total += 1
+          if e2e_e61_generated_ok("E61-call-unused-result", good) {
+            detected += 1
+          }
+          // 未使用結果を式文だけにして副作用を落とした生成コードは不合格
+          // （`let _ =` が無い）。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-unused-result",
+              "  (rt.fn_sig_0[0])(rt, v_0)\n" + "  (rt.fn_sig_0[0])(rt, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 呼び出し 1 個の欠落は不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-unused-result", "  let _ = (rt.fn_sig_0[0])(rt, v_0)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E61-call-arg-order" {
+          // 引数が左から右の順（v_3, v_6）で渡る呼び出しは合格（対照）。
+          total += 1
+          if e2e_e61_generated_ok(
+              "E61-call-arg-order", "  let v_7 = (rt.fn_sig_0[0])(rt, v_3, v_6)\n",
+            ) {
+            detected += 1
+          }
+          // 引数順を入れ替えた呼び出しは不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-arg-order", "  let v_7 = (rt.fn_sig_0[0])(rt, v_6, v_3)\n",
+            ) {
+            detected += 1
+          }
+          // 引数 1 個の欠落は不合格。
+          total += 1
+          if !e2e_e61_generated_ok(
+              "E61-call-arg-order", "  let v_7 = (rt.fn_sig_0[0])(rt, v_3)\n",
             ) {
             detected += 1
           }

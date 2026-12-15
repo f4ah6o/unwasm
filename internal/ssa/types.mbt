@@ -26,6 +26,16 @@ fn is_global_type(ty : SType) -> Bool {
 }
 
 ///|
+/// call の引数・結果として扱える値型か（Phase 7-call: i32/i64/f32/f64/v128
+/// のみ。参照型の直接呼び出しは対象外）。Builder と Verifier が共有する。
+fn is_call_type(ty : SType) -> Bool {
+  match ty {
+    I32 | I64 | F32 | F64 | V128 => true
+    FuncRef | ExternRef => false
+  }
+}
+
+///|
 /// 関数内で一意な値 ID。定義元は「関数引数・領域引数・演算結果」のいずれか 1 つ。
 #derive(Eq, Debug)
 pub(all) struct ValueId {
@@ -1546,6 +1556,25 @@ pub(all) enum OpKind {
   // nan=false、pos 順序固定（memory-effects.md §1/§3）。
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
   StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
+  // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し（call_indirect と
+  // imported 関数は対象外）。
+  // - `func_idx` は呼び出し先の関数索引。
+  // - `sig_id` / `slot` は Runtime の関数テーブル `rt.fn_sig_{sig_id}[slot]` を
+  //   引くための情報（Lower が Func 単体でテーブルを引けるようにする。モジュールの
+  //   canonical signature と slot は Root が算出する）。
+  // - `param_types` / `result_types` を op に保持し、Func 単体で Verifier が
+  //   検証できるようにする（I32/I64/F32/F64/V128 のみ）。
+  // - `args` は Wasm の引数順（左から右）。`results` は 0/1 個（将来の多値用に
+  //   配列で持つが、現行の Verifier は 2 個以上を E_SSA_UNSUPPORTED_SHAPE で拒否）。
+  Call(
+    Int32,
+    Int32,
+    Int32,
+    Array[SType],
+    Array[SType],
+    Array[ValueId],
+    Array[ValueId],
+  )
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -1766,6 +1795,24 @@ fn op_effect(kind : OpKind) -> Effect {
     LoadLane(_, _, _, _, _, _) =>
       { ..pure, may_trap: true, reads_memory: true, }
     StoreLane(_, _, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
+    // Phase 7-call: 直接呼び出しは任意の callee が何をしうるか保守的に扱う。
+    // calls/may_trap/メモリ・グローバル・テーブル読み書き/host_reentry/nan を
+    // すべて true にし、元命令順の単一順序に固定する（orders_ops=true）。
+    // DCE 不可（calls=true）、R01-R05 は書換え対象にしない。
+    Call(_, _, _, _, _, _, _) =>
+      {
+        ..pure,
+        may_trap: true,
+        reads_memory: true,
+        writes_memory: true,
+        reads_global: true,
+        writes_global: true,
+        reads_table: true,
+        writes_table: true,
+        calls: true,
+        host_reentry: true,
+        nan: true,
+      }
     // 構造化制御は control エフェクトを持つ（design §6.2 改訂）。
     // 構成順の検査なので、内部領域の演算はこの演算の後（DFS）に続く。
     Block(_, _, _) | Loop(_, _, _) | If(_, _, _, _, _) | BrIf(_, _, _) =>
