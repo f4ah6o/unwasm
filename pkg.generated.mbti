@@ -139,6 +139,36 @@ pub(all) enum I16x8UnOp {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum I32x4BinOp {
+  Add
+  Sub
+  Mul
+  MinS
+  MinU
+  MaxS
+  MaxU
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum I32x4UnOp {
+  Abs
+  Neg
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum I64x2BinOp {
+  Add
+  Sub
+  Mul
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum I64x2UnOp {
+  Abs
+  Neg
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum I8x16BinOp {
   Add
   AddSatS
@@ -471,6 +501,12 @@ pub(all) enum Instr {
   I16x8Unary(I16x8UnOp)
   I16x8Shift(ShiftKind)
   I16x8Bin(I16x8BinOp)
+  I32x4Unary(I32x4UnOp)
+  I32x4Shift(ShiftKind)
+  I32x4Bin(I32x4BinOp)
+  I64x2Unary(I64x2UnOp)
+  I64x2Shift(ShiftKind)
+  I64x2Bin(I64x2BinOp)
 }
 
 #derive(Eq, @debug.Debug)

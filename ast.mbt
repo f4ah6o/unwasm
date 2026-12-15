@@ -175,11 +175,12 @@ pub(all) enum I8x16UnOp {
 }
 
 ///|
-/// SIMD S4b/S4d: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
-/// lane 幅は variant（`I8x16Shift` / `I16x8Shift`）が表す。シフト量は i32 で、
-/// Wasm 仕様どおり lane 幅でマスクされる（i8x16 は `count & 7`、i16x8 は
-/// `count & 15`。core simd library の `i8x16_shl` / `i16x8_shl` 等が実装内で
-/// 行う）。
+/// SIMD S4b/S4d/S4e: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
+/// lane 幅は variant（`I8x16Shift` / `I16x8Shift` / `I32x4Shift` /
+/// `I64x2Shift`）が表す。シフト量は i32 で、Wasm 仕様どおり lane 幅でマスク
+/// される（i8x16 は `count & 7`、i16x8 は `count & 15`、i32x4 は
+/// `count & 31`、i64x2 は `count & 63`。core simd library の `i8x16_shl` /
+/// `i16x8_shl` / `i32x4_shl` / `i64x2_shl` 等が実装内で行う）。
 #derive(Eq, Debug)
 pub(all) enum ShiftKind {
   Shl
@@ -232,6 +233,48 @@ pub(all) enum I16x8BinOp {
   MaxS
   MaxU
   AvgrU
+}
+
+///|
+/// SIMD S4e: i32x4 単項演算の種別（`i32x4.abs` / `i32x4.neg`）。
+/// 入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I32x4UnOp {
+  Abs
+  Neg
+}
+
+///|
+/// SIMD S4e: i32x4 二項整数演算の種別（`i32x4.add` 〜 `i32x4.max_u` の
+/// 7 命令）。入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I32x4BinOp {
+  Add
+  Sub
+  Mul
+  MinS
+  MinU
+  MaxS
+  MaxU
+}
+
+///|
+/// SIMD S4e: i64x2 単項演算の種別（`i64x2.abs` / `i64x2.neg`）。
+/// 入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I64x2UnOp {
+  Abs
+  Neg
+}
+
+///|
+/// SIMD S4e: i64x2 二項整数演算の種別（`i64x2.add` / `i64x2.sub` /
+/// `i64x2.mul` の 3 命令）。入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I64x2BinOp {
+  Add
+  Sub
+  Mul
 }
 
 ///|
@@ -654,6 +697,18 @@ pub(all) enum Instr {
   I16x8Unary(I16x8UnOp)
   I16x8Shift(ShiftKind)
   I16x8Bin(I16x8BinOp)
+
+  // SIMD (0xFD) S4e: i32x4 / i64x2 整数演算 20 命令（比較は S4c で実装済み）。
+  // i32x4 は単項 2（abs/neg）、shift 3（shl/shr_s/shr_u。`ShiftKind` は共通で
+  // lane 幅は variant が表す）、二項 7（add/sub/mul/min_s/min_u/max_s/max_u）。
+  // i64x2 は単項 2（abs/neg）、shift 3、二項 3（add/sub/mul。仕様上
+  // min/max はない）。既存 variant は不変。
+  I32x4Unary(I32x4UnOp)
+  I32x4Shift(ShiftKind)
+  I32x4Bin(I32x4BinOp)
+  I64x2Unary(I64x2UnOp)
+  I64x2Shift(ShiftKind)
+  I64x2Bin(I64x2BinOp)
 }
 
 ///|

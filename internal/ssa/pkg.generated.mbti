@@ -92,6 +92,16 @@ pub(all) enum BinOp {
   I16x8MaxS
   I16x8MaxU
   I16x8AvgrU
+  I32x4Add
+  I32x4Sub
+  I32x4Mul
+  I32x4MinS
+  I32x4MinU
+  I32x4MaxS
+  I32x4MaxU
+  I64x2Add
+  I64x2Sub
+  I64x2Mul
 }
 pub fn BinOp::may_trap(Self) -> Bool
 
@@ -410,6 +420,8 @@ pub fn ShiftKind::name(Self) -> String
 pub(all) enum ShiftShape {
   I8x16
   I16x8
+  I32x4
+  I64x2
 }
 pub fn ShiftShape::mnemonic(Self, ShiftKind) -> String
 pub fn ShiftShape::name(Self) -> String
@@ -511,6 +523,10 @@ pub(all) enum UnOp {
   I8x16Popcnt
   I16x8Abs
   I16x8Neg
+  I32x4Abs
+  I32x4Neg
+  I64x2Abs
+  I64x2Neg
 }
 pub fn UnOp::may_trap(Self) -> Bool
 

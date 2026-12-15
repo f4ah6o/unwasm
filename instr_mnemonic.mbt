@@ -118,6 +118,50 @@ fn i16x8_bin_op_name(op : I16x8BinOp) -> String {
 }
 
 ///|
+/// S4e の i32x4 単項演算の wasm mnemonic 接尾辞（`i32x4.abs` の `abs` 部分）。
+fn i32x4_un_op_name(op : I32x4UnOp) -> String {
+  match op {
+    Abs => "abs"
+    Neg => "neg"
+  }
+}
+
+///|
+/// S4e の i32x4 二項整数演算の wasm mnemonic 接尾辞（`i32x4.min_s` の
+/// `min_s` 部分）。
+fn i32x4_bin_op_name(op : I32x4BinOp) -> String {
+  match op {
+    Add => "add"
+    Sub => "sub"
+    Mul => "mul"
+    MinS => "min_s"
+    MinU => "min_u"
+    MaxS => "max_s"
+    MaxU => "max_u"
+  }
+}
+
+///|
+/// S4e の i64x2 単項演算の wasm mnemonic 接尾辞（`i64x2.abs` の `abs` 部分）。
+fn i64x2_un_op_name(op : I64x2UnOp) -> String {
+  match op {
+    Abs => "abs"
+    Neg => "neg"
+  }
+}
+
+///|
+/// S4e の i64x2 二項整数演算の wasm mnemonic 接尾辞（`i64x2.mul` の `mul`
+/// 部分）。
+fn i64x2_bin_op_name(op : I64x2BinOp) -> String {
+  match op {
+    Add => "add"
+    Sub => "sub"
+    Mul => "mul"
+  }
+}
+
+///|
 /// S4c の整数比較の shape 名（wasm 命令の接頭辞 "i8x16"/"i16x8"/"i32x4"/
 /// "i64x2"）。
 fn v128_cmp_shape_name(kind : V128CmpKind) -> String {
@@ -492,5 +536,12 @@ fn instr_mnemonic(instr : Instr) -> String {
     I16x8Unary(op) => "i16x8." + i16x8_un_op_name(op)
     I16x8Shift(kind) => "i16x8." + shift_kind_suffix(kind)
     I16x8Bin(op) => "i16x8." + i16x8_bin_op_name(op)
+    // SIMD S4e: i32x4 / i64x2 整数演算 20 命令（比較以外）。
+    I32x4Unary(op) => "i32x4." + i32x4_un_op_name(op)
+    I32x4Shift(kind) => "i32x4." + shift_kind_suffix(kind)
+    I32x4Bin(op) => "i32x4." + i32x4_bin_op_name(op)
+    I64x2Unary(op) => "i64x2." + i64x2_un_op_name(op)
+    I64x2Shift(kind) => "i64x2." + shift_kind_suffix(kind)
+    I64x2Bin(op) => "i64x2." + i64x2_bin_op_name(op)
   }
 }

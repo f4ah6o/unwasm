@@ -120,7 +120,17 @@ fn bin_types(op : BinOp) -> (SType, SType) {
     | I16x8MinU
     | I16x8MaxS
     | I16x8MaxU
-    | I16x8AvgrU => (V128, V128)
+    | I16x8AvgrU
+    | I32x4Add
+    | I32x4Sub
+    | I32x4Mul
+    | I32x4MinS
+    | I32x4MinU
+    | I32x4MaxS
+    | I32x4MaxU
+    | I64x2Add
+    | I64x2Sub
+    | I64x2Mul => (V128, V128)
   }
 }
 
@@ -162,8 +172,16 @@ fn un_types(op : UnOp) -> (SType, SType) {
     I64ReinterpretF64 => (F64, I64)
     F32ReinterpretI32 => (I32, F32)
     F64ReinterpretI64 => (I64, F64)
-    V128Not | I8x16Abs | I8x16Neg | I8x16Popcnt | I16x8Abs | I16x8Neg =>
-      (V128, V128)
+    V128Not
+    | I8x16Abs
+    | I8x16Neg
+    | I8x16Popcnt
+    | I16x8Abs
+    | I16x8Neg
+    | I32x4Abs
+    | I32x4Neg
+    | I64x2Abs
+    | I64x2Neg => (V128, V128)
   }
 }
 
@@ -899,12 +917,14 @@ pub fn Builder::v128_shift(
 }
 
 ///|
-/// SIMD S4d の形状付きベクタ shift。Wasm のスタックは `[vec(v128), shift(i32)]`
-/// （shift が上）なので、shift を先に pop し、次に vec を pop して
-/// `V128Shift(shape, kind, shift, vec, out)` を発行し、結果の v128 を push する。
-/// シフト量のマスク（i8x16 は `count & 7`、i16x8 は `count & 15`）は lower が
-/// 呼ぶ core simd library（`@simd.i8x16_shl` / `@simd.i16x8_shl` 等）が実装内で
-/// 行うため、lower は i32 をそのまま渡す（IR でも i32 のまま保持する）。
+/// SIMD S4d/S4e の形状付きベクタ shift。Wasm のスタックは
+/// `[vec(v128), shift(i32)]`（shift が上）なので、shift を先に pop し、次に
+/// vec を pop して `V128Shift(shape, kind, shift, vec, out)` を発行し、結果の
+/// v128 を push する。シフト量のマスク（i8x16 は `count & 7`、i16x8 は
+/// `count & 15`、i32x4 は `count & 31`、i64x2 は `count & 63`）は lower が
+/// 呼ぶ core simd library（`@simd.i8x16_shl` / `@simd.i16x8_shl` /
+/// `@simd.i32x4_shl` / `@simd.i64x2_shl` 等）が実装内で行うため、lower は
+/// i32 をそのまま渡す（IR でも i32 のまま保持する）。
 pub fn Builder::v128_shift_w(
   self : Builder,
   shape : ShiftShape,
