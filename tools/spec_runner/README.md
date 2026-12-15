@@ -93,7 +93,11 @@ JSON の `{"type":"v128","lane_type":"i8|i16|i32|i64|f32|f64","value":[...]}` �
 - 対象は `assert_invalid`（binary）と `assert_malformed`（binary）。
   どちらも `decode` を先に試し、成功したものだけ `transpile_with_ssa` する。
   `decode` 拒否と `transpile` 拒否を分けて集計する（Legacy の SIMD 拒否による
-  誤った pass を避けるため、`--ssa` と同じ設定を使う）。
+  誤った pass を避けるため、`--ssa` と同じ設定を使う）。ただし未実装機能による
+  TranspileError も「拒否」に数えられるため、`--ssa on` での実測では
+  `transpile-reject=0` であることを確認してから数字を読む（将来 Phase 7 機能が
+  欠けていると invalid モジュールが誤って pass 扱いになり得る）。
+  `--ssa on` の初回実測は decode-reject=48 / transpile-reject=0 / 受理=621。
 - `assert_malformed` の `module_type: "text"` は `wast2json` が `.wat` を残すだけで
   バイナリを生成しないため対象外。件数を `assert_malformed (text): N case(s) ignored`
   として表示する（SIMD spec の malformed 510 件はすべて text）。
