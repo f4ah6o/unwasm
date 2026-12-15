@@ -143,6 +143,25 @@
 /// wasm2moon の lowering 意味論は不変）。生成コードは実 API 名・引数個数・呼び出し
 /// 回数に加え、比較/変換結果を V128 のまま int 化しないことも静的に検査する。
 ///
+/// SIMD S6b の E60 は、f32x4 / f64x2 の min/max と ceil/floor/trunc/nearest
+/// （6 命令 × 2 形状 = 12 演算）が signaling NaN 入力に対して quiet bit の立った
+/// arithmetic NaN を返すことを、data 不要・trap なしの 4 ケースで検証する。
+/// 結果は整数 lane（`i32x4.extract_lane` / `i64x2.extract_lane`）として取り出し、
+/// NaN lane は quiet bit の有無で canonical quiet NaN / signaling sentinel へ
+/// 正規化してチェックサムへ畳む（payload の target 差を許容しつつ NaN 性と
+/// quiet bit をビット検証し、非 NaN lane は ±0・inf・subnormal・通常値を生ビットで
+/// 比較する）。`E60-quiet-f32x4` / `E60-quiet-f64x2` は min/max と 4 rounding に
+/// 加え、qNaN のみの入力へ rounding を適用した exact fold で qNaN payload の
+/// 不変も確認する。`E60-pminpmax-f32x4` / `E60-pminpmax-f64x2` は pmin/pmax が
+/// オペランド選択（sNaN 第 1 オペランドを quiet 化せずそのまま返す）であることを
+/// 生ビット exact fold で固定する。生成コードは、対象 12 演算が
+/// `_w2m_quiet_f32x4(...)` / `_w2m_quiet_f64x2(...)` の 1 let 内ラップで包まれ、
+/// pmin/pmax は quieting で包まず比較 + bitselect の `_w2m_pmin_*` /
+/// `_w2m_pmax_*` ヘルパ呼び出しへ lower され（`@simd.f32x4_pmin` 等は生成されない）、
+/// ヘルパ定義が chunk 先頭に shape ごとに quiet → pmin → pmax の順で必要なものだけ
+/// 1 個ずつ生成されること、ヘルパ不要の既存 E57 ケースにヘルパが付かないことを
+/// 静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -878,6 +897,32 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "global.get", "global.set", "v128.const", "drop", "i32x4.extract_lane", "local.set",
         "local.get", "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
       ]
+    // E60: SIMD S6b の signaling NaN quieting。整数 lane 抽出の quiet 検査 fold
+    // （i32x4.extract_lane / i64x2.extract_lane・NaN/quiet 判定・select・
+    // i64.extend_i32_u・i64.const/mul/add）と各演算を固定する。
+    "E60-quiet-f32x4" =>
+      [
+        "f32x4.min", "f32x4.max", "f32x4.ceil", "f32x4.floor", "f32x4.trunc", "f32x4.nearest",
+        "v128.const", "local.set", "local.get", "i32x4.extract_lane", "i32.const",
+        "i32.and", "i32.gt_u", "select", "i64.extend_i32_u", "i64.const", "i64.mul",
+        "i64.add",
+      ]
+    "E60-quiet-f64x2" =>
+      [
+        "f64x2.min", "f64x2.max", "f64x2.ceil", "f64x2.floor", "f64x2.trunc", "f64x2.nearest",
+        "v128.const", "local.set", "local.get", "i64x2.extract_lane", "i64.const",
+        "i64.and", "i64.gt_u", "i64.eqz", "i32.eqz", "select", "i64.mul", "i64.add",
+      ]
+    "E60-pminpmax-f32x4" =>
+      [
+        "f32x4.pmin", "f32x4.pmax", "v128.const", "local.set", "local.get", "i32x4.extract_lane",
+        "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E60-pminpmax-f64x2" =>
+      [
+        "f64x2.pmin", "f64x2.pmax", "v128.const", "local.set", "local.get", "i64x2.extract_lane",
+        "i64.const", "i64.mul", "i64.add",
+      ]
     _ => []
   }
 }
@@ -1210,7 +1255,11 @@ fn e2e_tamper_hex(s : String) -> String {
 /// 返す。S4a 7 命令の引数は変数参照と十進リテラルだけなので、最初の `)` が
 /// その呼び出しの終端になる。
 fn e2e_simd_call_args(src : String, name : String) -> String? {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   match src.find(key) {
     None => None
     Some(start) => {
@@ -1323,7 +1372,11 @@ fn e2e_e52_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let is_shift = name == "i8x16_shl" ||
     name == "i8x16_shr_s" ||
     name == "i8x16_shr_u"
@@ -1451,7 +1504,11 @@ fn e2e_e53_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let mut rest = src
   let mut count = 0
   while true {
@@ -1553,7 +1610,11 @@ fn e2e_e54_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let is_shift = name == "i16x8_shl" ||
     name == "i16x8_shr_s" ||
     name == "i16x8_shr_u"
@@ -1659,7 +1720,11 @@ fn e2e_e55_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let is_shift = name == "i32x4_shl" ||
     name == "i32x4_shr_s" ||
     name == "i32x4_shr_u" ||
@@ -1807,7 +1872,11 @@ fn e2e_e56_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let mut rest = src
   let mut count = 0
   while true {
@@ -1895,7 +1964,11 @@ fn e2e_e57_parse_call_args(after_open : String) -> (Array[String], Int32)? {
 /// E57: 生成コード中の `@simd.<name>(...)` 全呼び出しの引数リストを出現順で
 /// 返す。
 fn e2e_e57_call_args(src : String, name : String) -> Array[Array[String]] {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let out : Array[Array[String]] = []
   let mut rest = src
   while true {
@@ -1931,7 +2004,11 @@ fn e2e_e57_calls_ok(
   nargs : Int32,
   expect_count : Int32,
 ) -> Bool {
-  let key = "@simd." + name + "("
+  let key = if name.has_prefix("_w2m_") {
+    name + "("
+  } else {
+    "@simd." + name + "("
+  }
   let mut rest = src
   let mut count = 0
   while true {
@@ -1985,7 +2062,7 @@ fn e2e_e57_api_calls(id : String) -> Array[(String, Int32, Int32)] {
     "E57-arith-f32x4" =>
       [
         ("f32x4_abs", 1, 2),
-        ("f32x4_neg", 1, 2),
+        ("_w2m_neg_f32x4", 1, 3),
         ("f32x4_sqrt", 1, 2),
         ("f32x4_add", 2, 3),
         ("f32x4_sub", 2, 3),
@@ -1996,7 +2073,7 @@ fn e2e_e57_api_calls(id : String) -> Array[(String, Int32, Int32)] {
     "E57-arith-f64x2" =>
       [
         ("f64x2_abs", 1, 4),
-        ("f64x2_neg", 1, 4),
+        ("_w2m_neg_f64x2", 1, 5),
         ("f64x2_sqrt", 1, 4),
         ("f64x2_add", 2, 6),
         ("f64x2_sub", 2, 6),
@@ -2005,21 +2082,9 @@ fn e2e_e57_api_calls(id : String) -> Array[(String, Int32, Int32)] {
         ("f64x2_extract_lane", 2, 72),
       ]
     "E57-minmax-f32x4" =>
-      [
-        ("f32x4_min", 2, 3),
-        ("f32x4_max", 2, 3),
-        ("f32x4_pmin", 2, 3),
-        ("f32x4_pmax", 2, 3),
-        ("f32x4_extract_lane", 2, 48),
-      ]
+      [("f32x4_min", 2, 3), ("f32x4_max", 2, 3), ("f32x4_extract_lane", 2, 48)]
     "E57-minmax-f64x2" =>
-      [
-        ("f64x2_min", 2, 4),
-        ("f64x2_max", 2, 4),
-        ("f64x2_pmin", 2, 4),
-        ("f64x2_pmax", 2, 4),
-        ("f64x2_extract_lane", 2, 32),
-      ]
+      [("f64x2_min", 2, 4), ("f64x2_max", 2, 4), ("f64x2_extract_lane", 2, 32)]
     "E57-rounding-f32x4" =>
       [
         ("f32x4_ceil", 1, 5),
@@ -2421,6 +2486,305 @@ fn e2e_e59_generated_ok(
 }
 
 ///|
+/// S6b: 生成コード中の部分文字列 `needle` の非重複出現回数。
+fn e2e_s6b_count(src : String, needle : String) -> Int32 {
+  if needle.length() == 0 {
+    return 0
+  }
+  let mut rest = src
+  let mut n = 0
+  while true {
+    match rest.find(needle) {
+      Some(idx) => {
+        n += 1
+        rest = rest.unsafe_substring(
+          start=idx + needle.length(),
+          end=rest.length(),
+        )
+      }
+      None => break
+    }
+  }
+  n
+}
+
+///|
+/// S6b: `@simd.<api>(` の全出現が `_w2m_quiet_<shape>(@simd.<api>(` の形で
+/// 直前に包まれていること、かつ出現回数が `expect_count` に一致することを確認する。
+fn e2e_s6b_wrap_ok(
+  src : String,
+  api : String,
+  helper : String,
+  expect_count : Int32,
+) -> Bool {
+  let key = "@simd." + api + "("
+  let wrap = helper + "("
+  let mut rest = src
+  let mut count = 0
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        count += 1
+        if idx < wrap.length() {
+          return false
+        }
+        if rest.unsafe_substring(start=idx - wrap.length(), end=idx) != wrap {
+          return false
+        }
+        rest = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+      }
+      None => break
+    }
+  }
+  count == expect_count
+}
+
+///|
+/// S6b: `@simd.<api>(` が quieting ヘルパで包まれておらず、出現回数が
+/// `expect_count` に一致することを確認する。pmin/pmax は比較 + bitselect
+/// ヘルパ（`_w2m_pmin_*` / `_w2m_pmax_*`）へ lower されるため、E57/E60 の
+/// 期待生成コードでは `@simd.f32x4_pmin` 等の出現回数は 0 になる。
+fn e2e_s6b_unwrapped_ok(
+  src : String,
+  api : String,
+  expect_count : Int32,
+) -> Bool {
+  !src.contains("_w2m_quiet_f32x4(@simd." + api + "(") &&
+  !src.contains("_w2m_quiet_f64x2(@simd." + api + "(") &&
+  e2e_s6b_count(src, "@simd." + api + "(") == expect_count
+}
+
+///|
+/// S6b: quieting ヘルパの定義数・呼び出し数・利用形を確認する。定義は
+/// `fn _w2m_quiet_<shape>(`、呼び出しは `_w2m_quiet_<shape>(@simd.` の形だけを
+/// 許し、定義数が `expect_defs`（0/1）、呼び出し数が `expect_calls` に一致し、
+/// 二重ラップ等の余分な出現が無いこと（全出現 = 定義 + 呼び出し）を確認する。
+fn e2e_s6b_helper_ok(
+  src : String,
+  helper : String,
+  expect_defs : Int32,
+  expect_calls : Int32,
+) -> Bool {
+  let defs = e2e_s6b_count(src, "fn " + helper + "(")
+  let wrapped = e2e_s6b_count(src, helper + "(@simd.")
+  let total = e2e_s6b_count(src, helper + "(")
+  defs == expect_defs && wrapped == expect_calls && total == defs + wrapped
+}
+
+///|
+/// S6b: pmin/pmax ヘルパのような通常の関数呼び出しの定義数と（2 引数呼び出しを
+/// 含む）出現回数を確認する。定義は `fn <name>(`、呼び出しは `<name>(` で、定義以外の
+/// 全出現を呼び出しと数える。
+fn e2e_s6b_fn_ok(
+  src : String,
+  name : String,
+  expect_defs : Int32,
+  expect_calls : Int32,
+) -> Bool {
+  let defs = e2e_s6b_count(src, "fn " + name + "(")
+  let total = e2e_s6b_count(src, name + "(")
+  defs == expect_defs && total - defs == expect_calls
+}
+
+///|
+/// S6b: quieting ヘルパ定義の本体が quiet bit 定数（f32: 0x00400000、
+/// f64: 0x0008000000000000）と `@simd.v128_or_(` を含むことを確認する。
+fn e2e_s6b_helper_body_ok(
+  src : String,
+  helper : String,
+  quiet_const : String,
+) -> Bool {
+  let decl = "fn " + helper + "(v : V128) -> V128 {"
+  match src.find(decl) {
+    Some(start) => {
+      let tail = src.unsafe_substring(
+        start=start + decl.length(),
+        end=src.length(),
+      )
+      let end = match tail.find("///|\n") {
+        Some(rel) => rel
+        None => tail.length()
+      }
+      let body = tail.unsafe_substring(start=0, end~)
+      body.contains("@simd.v128_or_(") && body.contains(quiet_const)
+    }
+    None => false
+  }
+}
+
+///|
+/// S6b: pmin/pmax ヘルパ定義の本体が「比較 + bitselect」であることを確認する。
+/// `cmp_api` は `f32x4_lt` / `f32x4_gt` / `f64x2_lt` / `f64x2_gt`。NaN 比較は
+/// 偽なので第 1 オペランド a が選ばれ、sNaN ビットを quiet 化せず保持する。
+/// 本体に quieting 用の `@simd.v128_or_(` が無いことも確認する。
+fn e2e_s6b_pmin_body_ok(
+  src : String,
+  helper : String,
+  cmp_api : String,
+) -> Bool {
+  let decl = "fn " + helper + "(a : V128, b : V128) -> V128 {"
+  match src.find(decl) {
+    Some(start) => {
+      let tail = src.unsafe_substring(
+        start=start + decl.length(),
+        end=src.length(),
+      )
+      let end = match tail.find("///|\n") {
+        Some(rel) => rel
+        None => tail.length()
+      }
+      let body = tail.unsafe_substring(start=0, end~)
+      body.contains("@simd." + cmp_api + "(b, a)") &&
+      body.contains("@simd.v128_bitselect(b, a, m)") &&
+      !body.contains("@simd.v128_or_(")
+    }
+    None => false
+  }
+}
+
+///|
+/// S6b: chunk 先頭（最初の `pub fn` より前）に期待するヘルパ定義だけが、指定の
+/// 固定順（shape ごとに quiet → pmin → pmax）で 1 個ずつ `///|` 区切り付きで
+/// 置かれていることを確認する。`helpers` に無いヘルパ定義（重複含む）は不合格。
+fn e2e_s6b_helper_defs_ok(src : String, helpers : Array[String]) -> Bool {
+  let mut last = -1
+  for h in helpers {
+    let decl = "///|\nfn " + h + "("
+    match src.find(decl) {
+      Some(pos) => if pos <= last { return false } else { last = pos }
+      None => return false
+    }
+  }
+  if e2e_s6b_count(src, "fn _w2m_") != helpers.length() {
+    return false
+  }
+  match src.find("pub fn ") {
+    Some(fpos) => last < fpos
+    None => true
+  }
+}
+
+///|
+/// S6b: signaling NaN quieting の生成コード契約の静的検査。
+/// 対象 12 演算（f32x4/f64x2 の min/max・ceil/floor/trunc/nearest）は
+/// `_w2m_quiet_f32x4(` / `_w2m_quiet_f64x2(` で包まれ、chunk 先頭にヘルパ定義が
+/// shape ごとに 1 個だけ生成される。pmin/pmax は quieting で包まず、比較 +
+/// bitselect の `_w2m_pmin_*` / `_w2m_pmax_*` ヘルパへ lower され、chunk 先頭では
+/// shape ごとに quiet → pmin → pmax の順に並ぶ（`@simd.f32x4_pmin` 等は生成
+/// されない）。ヘルパを必要としない既存 E57（splat-lane・arith）ケースには
+/// ヘルパが生成されない。
+fn e2e_s6b_generated_ok(
+  id : String,
+  funcs : String,
+  chunk_pkg : String,
+) -> Bool {
+  let simd_marker = "\"moonbitlang/core/simd\" @simd"
+  let h32 = "_w2m_quiet_f32x4"
+  let h64 = "_w2m_quiet_f64x2"
+  let pmin32 = "_w2m_pmin_f32x4"
+  let pmax32 = "_w2m_pmax_f32x4"
+  let pmin64 = "_w2m_pmin_f64x2"
+  let pmax64 = "_w2m_pmax_f64x2"
+  match id {
+    "E57-splat-lane-f32x4" | "E57-splat-lane-f64x2" => !funcs.contains("_w2m_")
+    "E57-arith-f32x4" | "E57-arith-f64x2" =>
+      !funcs.contains("_w2m_quiet") &&
+      !funcs.contains("_w2m_pmin") &&
+      !funcs.contains("_w2m_pmax")
+    "E57-minmax-f32x4" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h32, pmin32, pmax32]) &&
+      e2e_s6b_helper_ok(funcs, h32, 1, 6) &&
+      e2e_s6b_helper_body_ok(funcs, h32, "0x00400000") &&
+      e2e_s6b_fn_ok(funcs, pmin32, 1, 3) &&
+      e2e_s6b_fn_ok(funcs, pmax32, 1, 3) &&
+      e2e_s6b_pmin_body_ok(funcs, pmin32, "f32x4_lt") &&
+      e2e_s6b_pmin_body_ok(funcs, pmax32, "f32x4_gt") &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_min", h32, 3) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_max", h32, 3) &&
+      e2e_s6b_unwrapped_ok(funcs, "f32x4_pmin", 0) &&
+      e2e_s6b_unwrapped_ok(funcs, "f32x4_pmax", 0)
+    "E57-minmax-f64x2" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h64, pmin64, pmax64]) &&
+      e2e_s6b_helper_ok(funcs, h64, 1, 8) &&
+      e2e_s6b_helper_body_ok(funcs, h64, "0x0008000000000000") &&
+      e2e_s6b_fn_ok(funcs, pmin64, 1, 4) &&
+      e2e_s6b_fn_ok(funcs, pmax64, 1, 4) &&
+      e2e_s6b_pmin_body_ok(funcs, pmin64, "f64x2_lt") &&
+      e2e_s6b_pmin_body_ok(funcs, pmax64, "f64x2_gt") &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_min", h64, 4) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_max", h64, 4) &&
+      e2e_s6b_unwrapped_ok(funcs, "f64x2_pmin", 0) &&
+      e2e_s6b_unwrapped_ok(funcs, "f64x2_pmax", 0)
+    "E57-rounding-f32x4" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h32]) &&
+      e2e_s6b_helper_ok(funcs, h32, 1, 20) &&
+      e2e_s6b_helper_body_ok(funcs, h32, "0x00400000") &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_ceil", h32, 5) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_floor", h32, 5) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_trunc", h32, 5) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_nearest", h32, 5)
+    "E57-rounding-f64x2" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h64]) &&
+      e2e_s6b_helper_ok(funcs, h64, 1, 36) &&
+      e2e_s6b_helper_body_ok(funcs, h64, "0x0008000000000000") &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_ceil", h64, 9) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_floor", h64, 9) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_trunc", h64, 9) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_nearest", h64, 9)
+    "E60-quiet-f32x4" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h32]) &&
+      e2e_s6b_helper_ok(funcs, h32, 1, 32) &&
+      e2e_s6b_helper_body_ok(funcs, h32, "0x00400000") &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_min", h32, 4) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_max", h32, 4) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_ceil", h32, 6) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_floor", h32, 6) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_trunc", h32, 6) &&
+      e2e_s6b_wrap_ok(funcs, "f32x4_nearest", h32, 6)
+    "E60-quiet-f64x2" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [h64]) &&
+      e2e_s6b_helper_ok(funcs, h64, 1, 54) &&
+      e2e_s6b_helper_body_ok(funcs, h64, "0x0008000000000000") &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_min", h64, 5) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_max", h64, 5) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_ceil", h64, 11) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_floor", h64, 11) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_trunc", h64, 11) &&
+      e2e_s6b_wrap_ok(funcs, "f64x2_nearest", h64, 11)
+    "E60-pminpmax-f32x4" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [pmin32, pmax32]) &&
+      !funcs.contains("_w2m_quiet_") &&
+      e2e_s6b_fn_ok(funcs, pmin32, 1, 5) &&
+      e2e_s6b_fn_ok(funcs, pmax32, 1, 5) &&
+      e2e_s6b_pmin_body_ok(funcs, pmin32, "f32x4_lt") &&
+      e2e_s6b_pmin_body_ok(funcs, pmax32, "f32x4_gt") &&
+      e2e_s6b_unwrapped_ok(funcs, "f32x4_pmin", 0) &&
+      e2e_s6b_unwrapped_ok(funcs, "f32x4_pmax", 0)
+    "E60-pminpmax-f64x2" =>
+      chunk_pkg.contains(simd_marker) &&
+      e2e_s6b_helper_defs_ok(funcs, [pmin64, pmax64]) &&
+      !funcs.contains("_w2m_quiet_") &&
+      e2e_s6b_fn_ok(funcs, pmin64, 1, 5) &&
+      e2e_s6b_fn_ok(funcs, pmax64, 1, 5) &&
+      e2e_s6b_pmin_body_ok(funcs, pmin64, "f64x2_lt") &&
+      e2e_s6b_pmin_body_ok(funcs, pmax64, "f64x2_gt") &&
+      e2e_s6b_unwrapped_ok(funcs, "f64x2_pmin", 0) &&
+      e2e_s6b_unwrapped_ok(funcs, "f64x2_pmax", 0)
+    _ => true
+  }
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -2764,6 +3128,21 @@ fn e2e_run_exec(
       "generated global code for " +
       c.id +
       " matches the Phase 7-global contract",
+    )
+  }
+  // S6b: E57/E60 の signaling NaN quieting と pmin/pmax ヘルパ契約（対象演算の
+  // ラップ・chunk 先頭のヘルパ定義 1 個と順序・pmin/pmax の比較 + bitselect
+  // ヘルパ呼び出し・ヘルパ不要ケースの非生成）の静的検査。
+  if c.id.has_prefix("E57-") || c.id.has_prefix("E60-") {
+    o.check(
+      e2e_s6b_generated_ok(
+        c.id,
+        e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
+        e2e_generated_or_empty(out.files, "chunk_000/moon.pkg"),
+      ),
+      "generated code for " +
+      c.id +
+      " matches the S6b quiet/pminpmax helper contract",
     )
   }
 }
@@ -3643,7 +4022,15 @@ fn e2e_self_check(
           // 呼び出し回数が期待より少ない生成コードは不合格。
           total += 1
           if !e2e_e57_generated_ok(
-              "E57-arith-f32x4", "@simd.f32x4_abs(v_0)\n@simd.f32x4_neg(v_0)\n@simd.f32x4_sqrt(v_0)\n@simd.f32x4_add(v_0, v_1)\n@simd.f32x4_sub(v_0, v_1)\n@simd.f32x4_mul(v_0, v_1)\n@simd.f32x4_div(v_0, v_1)\n",
+              "E57-arith-f32x4", "@simd.f32x4_abs(v_0)\n_w2m_neg_f32x4(v_0)\n@simd.f32x4_sqrt(v_0)\n@simd.f32x4_add(v_0, v_1)\n@simd.f32x4_sub(v_0, v_1)\n@simd.f32x4_mul(v_0, v_1)\n@simd.f32x4_div(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // S6b: ヘルパ不要の既存 E57 ケースに `_w2m_quiet_` が生成されると不合格。
+          total += 1
+          if !e2e_s6b_generated_ok(
+              "E57-arith-f32x4", "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n  v\n}\n",
+              "",
             ) {
             detected += 1
           }
@@ -3652,6 +4039,39 @@ fn e2e_self_check(
           // pmax が pmin に化けた（呼び出し名の取り違え）生成コードは不合格。
           total += 1
           if !e2e_e57_calls_ok("@simd.f64x2_pmin(v_0, v_1)", "f64x2_pmax", 2, 4) {
+            detected += 1
+          }
+          // S6b: pmin/pmax ヘルパの定義順・欠落・本体改ざんを検出できること。
+          // pmax ヘルパ定義が欠けた生成コードは不合格。
+          total += 1
+          if !e2e_s6b_helper_defs_ok(
+              "///|\nfn _w2m_quiet_f64x2(v : V128) -> V128 {\n}\n" +
+              "///|\nfn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n}\n" +
+              "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> Int {\n}\n",
+              ["_w2m_quiet_f64x2", "_w2m_pmin_f64x2", "_w2m_pmax_f64x2"],
+            ) {
+            detected += 1
+          }
+          // pmin ヘルパの本体が bitselect ではなく quieting（v128_or_）なら不合格。
+          total += 1
+          if !e2e_s6b_pmin_body_ok(
+              "fn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n" +
+              "  let m = @simd.f64x2_lt(b, a)\n" +
+              "  @simd.v128_or_(b, m)\n}\n",
+              "_w2m_pmin_f64x2",
+              "f64x2_lt",
+            ) {
+            detected += 1
+          }
+          // 正しい pmin ヘルパ本体は合格（対照）。
+          total += 1
+          if e2e_s6b_pmin_body_ok(
+              "fn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n" +
+              "  let m = @simd.f64x2_lt(b, a)\n" +
+              "  @simd.v128_bitselect(b, a, m)\n}\n",
+              "_w2m_pmin_f64x2",
+              "f64x2_lt",
+            ) {
             detected += 1
           }
         }
@@ -3900,6 +4320,123 @@ fn e2e_self_check(
             "  let v_5 = rt.g_0\n"
           total += 1
           if !e2e_e59_generated_ok("E59-v128-dce-order", swapped, boot, pkg, "") {
+            detected += 1
+          }
+        }
+        // (r) SIMD S6b: E60 の quieting ヘルパ契約（対象演算のラップ・ヘルパ定義数・
+        // ヘルパ本体の quiet bit 定数・pmin/pmax の非ラップと非生成）が改ざんを
+        // 検出できること。
+        if c.id == "E60-quiet-f32x4" {
+          // 包まれていない @simd.f32x4_min は不合格。
+          total += 1
+          if !e2e_s6b_wrap_ok(
+              "@simd.f32x4_min(v_0, v_1)", "f32x4_min", "_w2m_quiet_f32x4", 1,
+            ) {
+            detected += 1
+          }
+          // 正しいラップ形は合格（対照）。
+          total += 1
+          if e2e_s6b_wrap_ok(
+              "_w2m_quiet_f32x4(@simd.f32x4_min(v_0, v_1))", "f32x4_min", "_w2m_quiet_f32x4",
+              1,
+            ) {
+            detected += 1
+          }
+          // ヘルパ呼び出し回数が期待より少ない生成コードは不合格。
+          total += 1
+          if !e2e_s6b_helper_ok(
+              "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n  @simd.v128_or_(v, v)\n}\n" +
+              "  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_min(v_0, v_1))\n",
+              "_w2m_quiet_f32x4",
+              1,
+              2,
+            ) {
+            detected += 1
+          }
+          // ヘルパ定義の重複は不合格。
+          total += 1
+          if !e2e_s6b_helper_ok(
+              "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n}\n" +
+              "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n}\n" +
+              "  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_min(v_0, v_1))\n",
+              "_w2m_quiet_f32x4",
+              1,
+              1,
+            ) {
+            detected += 1
+          }
+          // ヘルパ本体の quiet bit 定数が抜けた生成コードは不合格。
+          total += 1
+          if !e2e_s6b_helper_body_ok(
+              "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n  @simd.v128_or_(v, q)\n}\n",
+              "_w2m_quiet_f32x4", "0x00400000",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E60-quiet-f64x2" {
+          // f64 ヘルパの quiet bit 定数取り違え（f32 の 0x00400000）は不合格。
+          total += 1
+          if !e2e_s6b_helper_body_ok(
+              "fn _w2m_quiet_f64x2(v : V128) -> V128 {\n  @simd.v128_or_(v, q)\n}\n",
+              "_w2m_quiet_f64x2", "0x0008000000000000",
+            ) {
+            detected += 1
+          }
+          // f64 演算を f32 ヘルパで包んだ生成コードは不合格。
+          total += 1
+          if !e2e_s6b_wrap_ok(
+              "_w2m_quiet_f32x4(@simd.f64x2_ceil(v_0))", "f64x2_ceil", "_w2m_quiet_f64x2",
+              1,
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E60-pminpmax-f32x4" {
+          // S6b: pmin/pmax の比較 + bitselect ヘルパ契約が改ざんを検出できること。
+          // 旧形の `@simd.f32x4_pmin(...)` 呼び出しが残る生成コードは不合格。
+          total += 1
+          if !e2e_s6b_unwrapped_ok(
+              "@simd.f32x4_pmin(v_0, v_1)", "f32x4_pmin", 0,
+            ) {
+            detected += 1
+          }
+          // `@simd.f32x4_pmin` を含まないヘルパ呼び出し形は合格（対照）。
+          total += 1
+          if e2e_s6b_unwrapped_ok("_w2m_pmin_f32x4(v_0, v_1)", "f32x4_pmin", 0) {
+            detected += 1
+          }
+          // ヘルパ定義の重複は不合格。
+          total += 1
+          if !e2e_s6b_fn_ok(
+              "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n}\n" +
+              "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n}\n" +
+              "  let v_2 = _w2m_pmin_f32x4(v_0, v_1)\n",
+              "_w2m_pmin_f32x4",
+              1,
+              1,
+            ) {
+            detected += 1
+          }
+          // pmin ヘルパの比較引数順が (a, b) に入れ替わった生成コードは不合格。
+          total += 1
+          if !e2e_s6b_pmin_body_ok(
+              "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n" +
+              "  let m = @simd.f32x4_lt(a, b)\n" +
+              "  @simd.v128_bitselect(b, a, m)\n}\n",
+              "_w2m_pmin_f32x4",
+              "f32x4_lt",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E60-pminpmax-f64x2" {
+          // pmin/pmax のみの chunk に quieting ヘルパが生成されると不合格。
+          total += 1
+          if !e2e_s6b_generated_ok(
+              "E60-pminpmax-f64x2", "///|\nfn _w2m_quiet_f64x2(v : V128) -> V128 {\n  v\n}\n",
+              "  \"moonbitlang/core/simd\" @simd,\n",
+            ) {
             detected += 1
           }
         }
