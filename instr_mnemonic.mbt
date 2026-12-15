@@ -49,6 +49,45 @@ fn lane_width_name(width : LaneWidth) -> String {
 }
 
 ///|
+/// S4b の i8x16 単項演算の wasm mnemonic 接尾辞（`i8x16.abs` の `abs` 部分）。
+fn i8x16_un_op_name(op : I8x16UnOp) -> String {
+  match op {
+    Abs => "abs"
+    Neg => "neg"
+    Popcnt => "popcnt"
+  }
+}
+
+///|
+/// S4b のベクタ shift の wasm mnemonic 接尾辞（`i8x16.shl` の `shl` 部分）。
+fn shift_kind_suffix(kind : ShiftKind) -> String {
+  match kind {
+    Shl => "shl"
+    ShrS => "shr_s"
+    ShrU => "shr_u"
+  }
+}
+
+///|
+/// S4b の i8x16 二項整数演算の wasm mnemonic 接尾辞（`i8x16.add_sat_s` の
+/// `add_sat_s` 部分）。
+fn i8x16_bin_op_name(op : I8x16BinOp) -> String {
+  match op {
+    Add => "add"
+    AddSatS => "add_sat_s"
+    AddSatU => "add_sat_u"
+    Sub => "sub"
+    SubSatS => "sub_sat_s"
+    SubSatU => "sub_sat_u"
+    MinS => "min_s"
+    MinU => "min_u"
+    MaxS => "max_s"
+    MaxU => "max_u"
+    AvgrU => "avgr_u"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
@@ -351,5 +390,9 @@ fn instr_mnemonic(instr : Instr) -> String {
     V128Bitselect => "v128.bitselect"
     I8x16Shuffle(_) => "i8x16.shuffle"
     I8x16Swizzle => "i8x16.swizzle"
+    // SIMD S4b: i8x16 整数演算 17 命令（比較以外）。
+    I8x16Unary(op) => "i8x16." + i8x16_un_op_name(op)
+    I8x16Shift(kind) => "i8x16." + shift_kind_suffix(kind)
+    I8x16Bin(op) => "i8x16." + i8x16_bin_op_name(op)
   }
 }

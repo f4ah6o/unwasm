@@ -771,6 +771,28 @@ fn Reader::read_instrs(
           0x4F => V128AndNot
           0x50 => V128Or
           0x52 => V128Bitselect
+          // SIMD S4b: i8x16 整数演算 17 命令。
+          // 単項 3（abs/neg/popcnt）。
+          0x60 => I8x16Unary(Abs)
+          0x61 => I8x16Unary(Neg)
+          0x62 => I8x16Unary(Popcnt)
+          // shift 3（shl/shr_s/shr_u）。shift 量は実行時の i32 で即値なし。
+          0x6B => I8x16Shift(Shl)
+          0x6C => I8x16Shift(ShrS)
+          0x6D => I8x16Shift(ShrU)
+          // 二項 11（add/add_sat_s/add_sat_u/sub/sub_sat_s/sub_sat_u/
+          // min_s/min_u/max_s/max_u/avgr_u）。
+          0x6E => I8x16Bin(Add)
+          0x6F => I8x16Bin(AddSatS)
+          0x70 => I8x16Bin(AddSatU)
+          0x71 => I8x16Bin(Sub)
+          0x72 => I8x16Bin(SubSatS)
+          0x73 => I8x16Bin(SubSatU)
+          0x76 => I8x16Bin(MinS)
+          0x77 => I8x16Bin(MinU)
+          0x78 => I8x16Bin(MaxS)
+          0x79 => I8x16Bin(MaxU)
+          0x7B => I8x16Bin(AvgrU)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

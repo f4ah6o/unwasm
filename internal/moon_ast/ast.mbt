@@ -118,6 +118,20 @@ pub(all) enum MBinOp {
   // 16 以上は 0 を選ぶ（MoonBit simd ライブラリの仕様）。描画は
   // `@simd.i8x16_swizzle(value, indices)`。
   I8x16Swizzle
+  // SIMD S4b: i8x16 の二項整数演算 11 命令（v128, v128 -> v128）。
+  // 描画はすべて `@simd.i8x16_*` 呼び出し（実 API 名は variant 名の
+  // 小文字表記と一致する）。飽和・符号なし・avgr_u は variant 名で区別する。
+  I8x16Add
+  I8x16AddSatS
+  I8x16AddSatU
+  I8x16Sub
+  I8x16SubSatS
+  I8x16SubSatU
+  I8x16MinS
+  I8x16MinU
+  I8x16MaxS
+  I8x16MaxU
+  I8x16AvgrU
 }
 
 ///|
@@ -202,6 +216,25 @@ pub(all) enum MUnOp {
   F64ReinterpretI64
   // SIMD S4a: v128.not。描画は `@simd.v128_not(a)`。
   V128Not
+  // SIMD S4b: i8x16 の単項整数演算 3 命令（v128 -> v128）。
+  // 描画は `@simd.i8x16_abs(a)` / `i8x16_neg(a)` / `i8x16_popcnt(a)`。
+  I8x16Abs
+  I8x16Neg
+  I8x16Popcnt
+}
+
+///|
+/// SIMD S4b: v128 シフト命令の種別（`i8x16.shl` / `shr_s` / `shr_u`）。
+/// シフトは (v128, i32) -> v128 で二項整数演算（v128, v128）とは
+/// オペランド型が異なるため、`MBinOp` ではなく `MExpr::SimdI8x16Shift` の
+/// 専用ノードで形状を持つ。variant 名は root / @ssa の `ShiftKind` と一致する。
+/// シフト量の mod 8（`shift & 7`）は MoonBit simd ライブラリの
+/// `i8x16_shl` / `i8x16_shr_s` / `i8x16_shr_u` が実装内で行うため、
+/// 生成式では呼び出し側のマスクを付けず i32 値をそのまま第 2 引数へ渡す。
+pub(all) enum MShiftKind {
+  Shl
+  ShrS
+  ShrU
 }
 
 ///|
@@ -453,6 +486,12 @@ pub(all) enum MExpr {
   // 即値で、0..15 は a、16..31 は b の lane を選ぶ。描画は
   // `@simd.i8x16_shuffle(a, b, i0, ..., i15)`（16 個の Int32 引数）。
   SimdShuffle(Array[Int32], MExpr, MExpr)
+  // SIMD S4b: i8x16 のシフト 3 命令（vec: V128, shift: i32 -> V128）。
+  // Wasm のスタック順（vec, shift。shift が上）をそのまま構造で保持し、
+  // 描画は `@simd.i8x16_shl(vec, shift)` / `i8x16_shr_s` / `i8x16_shr_u`。
+  // シフト量は i32 のビット表現（MoonBit `Int`）のまま渡し、mod 8 の
+  // マスクはライブラリ側（`i8x16_shl` 等の実装内 `shift & 7`）に任せる。
+  SimdI8x16Shift(MShiftKind, MExpr, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -640,6 +679,17 @@ fn bin_prec(op : MBinOp) -> Int32 {
     | V128AndNot
     | V128Or
     | I8x16Swizzle
+    | I8x16Add
+    | I8x16AddSatS
+    | I8x16AddSatU
+    | I8x16Sub
+    | I8x16SubSatS
+    | I8x16SubSatU
+    | I8x16MinS
+    | I8x16MinU
+    | I8x16MaxS
+    | I8x16MaxU
+    | I8x16AvgrU
     | F32Min
     | F32Max
     | F32Copysign
@@ -685,6 +735,17 @@ fn bin_str(op : MBinOp) -> String {
     | V128AndNot
     | V128Or
     | I8x16Swizzle
+    | I8x16Add
+    | I8x16AddSatS
+    | I8x16AddSatU
+    | I8x16Sub
+    | I8x16SubSatS
+    | I8x16SubSatU
+    | I8x16MinS
+    | I8x16MinU
+    | I8x16MaxS
+    | I8x16MaxU
+    | I8x16AvgrU
     | F32Min
     | F32Max
     | F32Copysign
@@ -915,6 +976,44 @@ fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
     // SIMD S4a: v128.not は `@simd.v128_not(a)` の呼び出し（原子的な式）。
     V128Not =>
       ("@simd.v128_not(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    // SIMD S4b: i8x16 の単項整数演算（abs / neg / popcnt）。実 API 名は
+    // variant 名の小文字表記と一致し、`@simd.i8x16_*` 呼び出しとして描画する。
+    I8x16Abs | I8x16Neg | I8x16Popcnt =>
+      (
+        "@simd." + i8x16_un_api(op) + "(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
+  }
+}
+
+///|
+/// SIMD S4b: i8x16 単項演算の実 API 名（`@simd.<api>(v)` の `<api>`）。
+fn i8x16_un_api(op : MUnOp) -> String {
+  match op {
+    I8x16Abs => "i8x16_abs"
+    I8x16Neg => "i8x16_neg"
+    I8x16Popcnt => "i8x16_popcnt"
+    _ => abort("moon_ast: not an i8x16 unary op")
+  }
+}
+
+///|
+/// SIMD S4b: i8x16 二項演算の実 API 名（`@simd.<api>(a, b)` の `<api>`）。
+/// 実 API は wasm mnemonic の `.` を `_` にした名前（`i8x16_add_sat_s` 等）。
+fn i8x16_bin_api(op : MBinOp) -> String {
+  match op {
+    I8x16Add => "i8x16_add"
+    I8x16AddSatS => "i8x16_add_sat_s"
+    I8x16AddSatU => "i8x16_add_sat_u"
+    I8x16Sub => "i8x16_sub"
+    I8x16SubSatS => "i8x16_sub_sat_s"
+    I8x16SubSatU => "i8x16_sub_sat_u"
+    I8x16MinS => "i8x16_min_s"
+    I8x16MinU => "i8x16_min_u"
+    I8x16MaxS => "i8x16_max_s"
+    I8x16MaxU => "i8x16_max_u"
+    I8x16AvgrU => "i8x16_avgr_u"
+    _ => abort("moon_ast: not an i8x16 binary op")
   }
 }
 
@@ -968,6 +1067,29 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
     I8x16Swizzle =>
       (
         "@simd.i8x16_swizzle(" +
+        expr_str(lhs, 0, false) +
+        ", " +
+        expr_str(rhs, 0, false) +
+        ")",
+        PREC_ATOM,
+      )
+    // SIMD S4b: i8x16 の二項整数演算 11 命令（add/sub と飽和・min/max・
+    // avgr_u）。実 API 名は `i8x16_*` で、いずれも原子式の関数呼び出し。
+    I8x16Add
+    | I8x16AddSatS
+    | I8x16AddSatU
+    | I8x16Sub
+    | I8x16SubSatS
+    | I8x16SubSatU
+    | I8x16MinS
+    | I8x16MinU
+    | I8x16MaxS
+    | I8x16MaxU
+    | I8x16AvgrU =>
+      (
+        "@simd." +
+        i8x16_bin_api(op) +
+        "(" +
         expr_str(lhs, 0, false) +
         ", " +
         expr_str(rhs, 0, false) +
@@ -1230,6 +1352,44 @@ fn simd_shuffle_str(lanes : Array[Int32], a : MExpr, b : MExpr) -> String {
   expr_str(b, 0, false) +
   ", " +
   simd_shuffle_lanes_str(lanes) +
+  ")"
+}
+
+///|
+/// SIMD S4b: i8x16 シフトの実 API 名。wasm mnemonic の `.` を `_` にした
+/// `i8x16_shl` / `i8x16_shr_s` / `i8x16_shr_u`。
+fn i8x16_shift_api(kind : MShiftKind) -> String {
+  match kind {
+    Shl => "i8x16_shl"
+    ShrS => "i8x16_shr_s"
+    ShrU => "i8x16_shr_u"
+  }
+}
+
+///|
+/// SIMD S4b: i8x16 シフト 3 命令の生成形。
+///
+/// `@simd.i8x16_shl(vec, shift)` / `i8x16_shr_s` / `i8x16_shr_u`
+///
+/// - 実 API は `(value : V128, shift : Int32) -> V128`。Wasm のスタック順
+///   （vec, shift）と一致する。
+/// - Wasm 仕様のシフト量は `shift & 7`（mod 8）だが、MoonBit simd の実装
+///   （`~/.moon/lib/core/simd/simd_int_shift.mbt`）が各関数の冒頭で
+///   `let shift = shift & 7` を行い、doc にも "modulo lane width" と明記
+///   しているため、呼び出し側で `& 7` を重ねず i32 値をそのまま渡す
+///   （`tools/simd_spec/moonbit_api.tsv` の adaptation 列も「ライブラリ側で
+///   幅 mod」）。
+fn simd_i8x16_shift_str(
+  kind : MShiftKind,
+  value : MExpr,
+  shift : MExpr,
+) -> String {
+  "@simd." +
+  i8x16_shift_api(kind) +
+  "(" +
+  expr_str(value, 0, false) +
+  ", " +
+  expr_str(shift, 0, false) +
   ")"
 }
 
@@ -1661,6 +1821,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // （shuffle）で描画し、評価順を入れ替えない。
     SimdBitselect(a, b, mask) => simd_bitselect_str(a, b, mask)
     SimdShuffle(lanes, a, b) => simd_shuffle_str(lanes, a, b)
+    // SIMD S4b: i8x16 シフト。vec → shift の順で描画する（Wasm スタック順）。
+    SimdI8x16Shift(kind, value, shift) =>
+      simd_i8x16_shift_str(kind, value, shift)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

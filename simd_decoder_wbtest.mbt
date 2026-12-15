@@ -1142,3 +1142,146 @@ test "simd decode S4a: unknown subopcodes in the S4a range stay explicit errors"
     "unsupported 0xFD sub-opcode 94",
   )
 }
+
+///|
+test "simd decode S4b: 17 i8x16 integer ops decode to grouped variants" {
+  let subs : Array[Int32] = [
+    0x60, 0x61, 0x62, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73, 0x76,
+    0x77, 0x78, 0x79, 0x7B,
+  ]
+  let body : Array[Int32] = [0x00]
+  for sub in subs {
+    body.push(0xFD)
+    body.push(sub)
+  }
+  body.push(0x0B)
+  let m = decode(simd_module_with_body(body))
+  assert_eq(m.codes.length(), 1)
+  let instrs = m.codes[0].body
+  assert_eq(instrs.length(), 17)
+  match instrs[0] {
+    I8x16Unary(Abs) => ()
+    _ => abort("instrs[0]: expected I8x16Unary(Abs)")
+  }
+  match instrs[1] {
+    I8x16Unary(Neg) => ()
+    _ => abort("instrs[1]: expected I8x16Unary(Neg)")
+  }
+  match instrs[2] {
+    I8x16Unary(Popcnt) => ()
+    _ => abort("instrs[2]: expected I8x16Unary(Popcnt)")
+  }
+  match instrs[3] {
+    I8x16Shift(Shl) => ()
+    _ => abort("instrs[3]: expected I8x16Shift(Shl)")
+  }
+  match instrs[4] {
+    I8x16Shift(ShrS) => ()
+    _ => abort("instrs[4]: expected I8x16Shift(ShrS)")
+  }
+  match instrs[5] {
+    I8x16Shift(ShrU) => ()
+    _ => abort("instrs[5]: expected I8x16Shift(ShrU)")
+  }
+  match instrs[6] {
+    I8x16Bin(Add) => ()
+    _ => abort("instrs[6]: expected I8x16Bin(Add)")
+  }
+  match instrs[7] {
+    I8x16Bin(AddSatS) => ()
+    _ => abort("instrs[7]: expected I8x16Bin(AddSatS)")
+  }
+  match instrs[8] {
+    I8x16Bin(AddSatU) => ()
+    _ => abort("instrs[8]: expected I8x16Bin(AddSatU)")
+  }
+  match instrs[9] {
+    I8x16Bin(Sub) => ()
+    _ => abort("instrs[9]: expected I8x16Bin(Sub)")
+  }
+  match instrs[10] {
+    I8x16Bin(SubSatS) => ()
+    _ => abort("instrs[10]: expected I8x16Bin(SubSatS)")
+  }
+  match instrs[11] {
+    I8x16Bin(SubSatU) => ()
+    _ => abort("instrs[11]: expected I8x16Bin(SubSatU)")
+  }
+  match instrs[12] {
+    I8x16Bin(MinS) => ()
+    _ => abort("instrs[12]: expected I8x16Bin(MinS)")
+  }
+  match instrs[13] {
+    I8x16Bin(MinU) => ()
+    _ => abort("instrs[13]: expected I8x16Bin(MinU)")
+  }
+  match instrs[14] {
+    I8x16Bin(MaxS) => ()
+    _ => abort("instrs[14]: expected I8x16Bin(MaxS)")
+  }
+  match instrs[15] {
+    I8x16Bin(MaxU) => ()
+    _ => abort("instrs[15]: expected I8x16Bin(MaxU)")
+  }
+  match instrs[16] {
+    I8x16Bin(AvgrU) => ()
+    _ => abort("instrs[16]: expected I8x16Bin(AvgrU)")
+  }
+  let names : Array[String] = [
+    "i8x16.abs", "i8x16.neg", "i8x16.popcnt", "i8x16.shl", "i8x16.shr_s", "i8x16.shr_u",
+    "i8x16.add", "i8x16.add_sat_s", "i8x16.add_sat_u", "i8x16.sub", "i8x16.sub_sat_s",
+    "i8x16.sub_sat_u", "i8x16.min_s", "i8x16.min_u", "i8x16.max_s", "i8x16.max_u",
+    "i8x16.avgr_u",
+  ]
+  for i, name in names {
+    assert_eq(instr_mnemonic(instrs[i]), name)
+  }
+}
+
+///|
+test "simd decode S4b: i8x16 subopcodes are read as unsigned LEB128" {
+  // 0xFB 0x00 = 0x7B（i8x16.avgr_u）の 2 バイト LEB128。
+  let m = decode(simd_module_with_body([0x00, 0xFD, 0xFB, 0x00, 0x0B]))
+  let instrs = m.codes[0].body
+  assert_eq(instrs.length(), 1)
+  match instrs[0] {
+    I8x16Bin(AvgrU) => ()
+    _ => abort("expected I8x16Bin(AvgrU) for multi-byte LEB128 subopcode")
+  }
+  // 0xE0 0x00 = 0x60（i8x16.abs）。
+  let m2 = decode(simd_module_with_body([0x00, 0xFD, 0xE0, 0x00, 0x0B]))
+  let instrs2 = m2.codes[0].body
+  assert_eq(instrs2.length(), 1)
+  match instrs2[0] {
+    I8x16Unary(Abs) => ()
+    _ => abort("expected I8x16Unary(Abs) for multi-byte LEB128 subopcode")
+  }
+}
+
+///|
+test "simd decode S4b: unimplemented gaps 0x74/0x75/0x7a stay explicit errors" {
+  // 0x74/0x75/0x7A は f64x2.ceil/floor/trunc（S5 の範囲で未実装）。
+  // S4b の subopcode 隙間が未知 subopcode として明示エラーになることを固定する。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x74, 0x0B]),
+    "unsupported 0xFD sub-opcode 116",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x75, 0x0B]),
+    "unsupported 0xFD sub-opcode 117",
+  )
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x7A, 0x0B]),
+    "unsupported 0xFD sub-opcode 122",
+  )
+  // 0x7C は i16x8.extadd_pairwise_i8x16_s（未実装）。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x7C, 0x0B]),
+    "unsupported 0xFD sub-opcode 124",
+  )
+  // S4b 命令の直後で本体が終端しても panic せず DecodeError。
+  simd_expect_decode_error(
+    simd_module_with_body([0x00, 0xFD, 0x60]),
+    "unexpected EOF",
+  )
+}

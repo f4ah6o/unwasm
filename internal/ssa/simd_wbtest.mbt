@@ -1601,3 +1601,356 @@ test "ssa simd S4a: verifier treats logical/bitselect/shuffle as pure movable ac
   )
   expect_verify_ok(f, "simd-s4a-pure-movable")
 }
+
+///|
+/// S4b の 17 命令（i8x16 単項 3・shift 3・二項 11）の期待 dump を小関数で
+/// 明示する。stack 順 [vec, i32] は dump の `v3 = i8x16.shl v0, v2` で固定する。
+test "ssa simd S4b: builder i8x16 arithmetic/shift dump golden" {
+  let b = Builder::new([V128, V128, I32], [V128], [])
+  b.local_get(0)
+  b.un(I8x16Abs)
+  b.local_get(0)
+  b.un(I8x16Neg)
+  b.local_get(0)
+  b.un(I8x16Popcnt)
+  b.local_get(0)
+  b.local_get(2)
+  b.v128_shift(Shl)
+  b.local_get(0)
+  b.local_get(2)
+  b.v128_shift(ShrS)
+  b.local_get(0)
+  b.local_get(2)
+  b.v128_shift(ShrU)
+  let bins : Array[BinOp] = [
+    I8x16Add,
+    I8x16AddSatS,
+    I8x16AddSatU,
+    I8x16Sub,
+    I8x16SubSatS,
+    I8x16SubSatU,
+    I8x16MinS,
+    I8x16MinU,
+    I8x16MaxS,
+    I8x16MaxU,
+    I8x16AvgrU,
+  ]
+  for op in bins {
+    b.local_get(0)
+    b.local_get(1)
+    b.bin(op)
+  }
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4b-golden")
+  let expected = "func params=[v128, v128, i32] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1: param : v128\n" +
+    "  v2: param : i32\n" +
+    "  v3 = i8x16.abs v0 : v128\n" +
+    "  v4 = i8x16.neg v0 : v128\n" +
+    "  v5 = i8x16.popcnt v0 : v128\n" +
+    "  v6 = i8x16.shl v0, v2 : v128\n" +
+    "  v7 = i8x16.shr_s v0, v2 : v128\n" +
+    "  v8 = i8x16.shr_u v0, v2 : v128\n" +
+    "  v9 = i8x16.add v0, v1 : v128\n" +
+    "  v10 = i8x16.add_sat_s v0, v1 : v128\n" +
+    "  v11 = i8x16.add_sat_u v0, v1 : v128\n" +
+    "  v12 = i8x16.sub v0, v1 : v128\n" +
+    "  v13 = i8x16.sub_sat_s v0, v1 : v128\n" +
+    "  v14 = i8x16.sub_sat_u v0, v1 : v128\n" +
+    "  v15 = i8x16.min_s v0, v1 : v128\n" +
+    "  v16 = i8x16.min_u v0, v1 : v128\n" +
+    "  v17 = i8x16.max_s v0, v1 : v128\n" +
+    "  v18 = i8x16.max_u v0, v1 : v128\n" +
+    "  v19 = i8x16.avgr_u v0, v1 : v128\n" +
+    "  yield v19\n"
+  assert_eq(dump(f), expected)
+}
+
+///|
+test "ssa simd S4b: dump rows match the contract examples" {
+  let b = Builder::new([V128, V128, I32], [V128], [])
+  b.local_get(0)
+  b.un(I8x16Abs)
+  b.local_get(0)
+  b.local_get(1)
+  b.bin(I8x16Add)
+  b.local_get(0)
+  b.local_get(2)
+  b.v128_shift(Shl)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4b-contract-rows")
+  let d = dump(f)
+  assert_true(d.contains("v3 = i8x16.abs v0 : v128\n"))
+  assert_true(d.contains("v4 = i8x16.add v0, v1 : v128\n"))
+  assert_true(d.contains("v5 = i8x16.shl v0, v2 : v128\n"))
+}
+
+///|
+test "ssa simd S4b: builder rejects i8x16 operand type mismatches and underflow" {
+  let un_i32 = Builder::new([I32], [V128], [])
+  un_i32.local_get(0)
+  expect_build_error(TypeMismatch, "simd-s4b-un-i32", fn() raise BuildError {
+    un_i32.un(I8x16Abs)
+  })
+
+  let bin_i32 = Builder::new([I32, V128], [V128], [])
+  bin_i32.local_get(0)
+  bin_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4b-bin-i32", fn() raise BuildError {
+    bin_i32.bin(I8x16Add)
+  })
+
+  // スタックは [vec(v128), shift(i32)]。vec が i32 なら vec の型検査で落ちる。
+  let shift_vec_i32 = Builder::new([I32, I32], [V128], [])
+  shift_vec_i32.local_get(0)
+  shift_vec_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4b-shift-vec-i32", fn() raise BuildError {
+    shift_vec_i32.v128_shift(Shl)
+  })
+
+  // shift が v128 なら shift の型検査で落ちる。
+  let shift_count_v128 = Builder::new([V128, V128], [V128], [])
+  shift_count_v128.local_get(0)
+  shift_count_v128.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4b-shift-count-v128", fn() raise BuildError {
+    shift_count_v128.v128_shift(ShrS)
+  })
+
+  let underflow = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4b-shift-underflow", fn() raise BuildError {
+    underflow.v128_shift(ShrU)
+  })
+
+  // shift のみ（vec 欠落）もスタック不足。
+  let one = Builder::new([I32], [V128], [])
+  one.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s4b-shift-one", fn() raise BuildError {
+    one.v128_shift(Shl)
+  })
+}
+
+///|
+test "ssa simd S4b: verifier rejects i8x16 bin/un operand and result type mismatches" {
+  let bins : Array[BinOp] = [
+    I8x16Add,
+    I8x16AddSatS,
+    I8x16AddSatU,
+    I8x16Sub,
+    I8x16SubSatS,
+    I8x16SubSatU,
+    I8x16MinS,
+    I8x16MinU,
+    I8x16MaxS,
+    I8x16MaxU,
+    I8x16AvgrU,
+  ]
+  for i, op in bins {
+    let bad_lhs = t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, Bin(op, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_lhs, TypeMismatch, "simd-s4b-bin-lhs-\{i}")
+    let bad_rhs = t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, Bin(op, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_rhs, TypeMismatch, "simd-s4b-bin-rhs-\{i}")
+    let bad_out = t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body([I32], [t_op(0, Bin(op, t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+    )
+    expect_verify_first_code(bad_out, TypeMismatch, "simd-s4b-bin-out-\{i}")
+  }
+
+  let uns : Array[UnOp] = [I8x16Abs, I8x16Neg, I8x16Popcnt]
+  for i, op in uns {
+    let bad_in = t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body([V128], [t_op(0, Un(op, t_v(0), t_v(1)))], Yield([t_v(1)])),
+    )
+    expect_verify_first_code(bad_in, TypeMismatch, "simd-s4b-un-in-\{i}")
+    let bad_out = t_func(
+      [V128],
+      [I32],
+      [V128, I32],
+      t_body([I32], [t_op(0, Un(op, t_v(0), t_v(1)))], Yield([t_v(1)])),
+    )
+    expect_verify_first_code(bad_out, TypeMismatch, "simd-s4b-un-out-\{i}")
+  }
+}
+
+///|
+test "ssa simd S4b: verifier rejects v128 shift operand and result type mismatches" {
+  // vec が i32。
+  let bad_vec = t_func(
+    [I32, I32],
+    [V128],
+    [I32, I32, V128],
+    t_body(
+      [V128],
+      [t_op(0, V128Shift(Shl, t_v(1), t_v(0), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  let vec_errors = verify(bad_vec)
+  assert_true(vec_errors.length() > 0)
+  assert_eq(vec_errors[0].code, TypeMismatch)
+  assert_true(
+    vec_errors[0].message.contains(
+      "i8x16.shl vec: value 0 has type i32, expected v128",
+    ),
+  )
+
+  // shift が v128。
+  let bad_shift = t_func(
+    [V128, V128],
+    [V128],
+    [V128, V128, V128],
+    t_body(
+      [V128],
+      [t_op(0, V128Shift(ShrS, t_v(1), t_v(0), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  let shift_errors = verify(bad_shift)
+  assert_true(shift_errors.length() > 0)
+  assert_eq(shift_errors[0].code, TypeMismatch)
+  assert_true(
+    shift_errors[0].message.contains(
+      "i8x16.shr_s shift: value 1 has type v128, expected i32",
+    ),
+  )
+
+  // 出力が i32。
+  let bad_out = t_func(
+    [V128, I32],
+    [I32],
+    [V128, I32, I32],
+    t_body(
+      [I32],
+      [t_op(0, V128Shift(ShrU, t_v(1), t_v(0), t_v(2)))],
+      Yield([t_v(2)]),
+    ),
+  )
+  let out_errors = verify(bad_out)
+  assert_true(out_errors.length() > 0)
+  assert_eq(out_errors[0].code, TypeMismatch)
+  assert_true(
+    out_errors[0].message.contains(
+      "i8x16.shr_u: output value 2 has type i32, expected v128",
+    ),
+  )
+}
+
+///|
+fn simd_s4b_expect_pure(e : Effect) -> Unit raise {
+  assert_true(!e.may_trap)
+  assert_true(!e.reads_memory)
+  assert_true(!e.writes_memory)
+  assert_true(!e.writes_local)
+  assert_true(!e.reads_global)
+  assert_true(!e.writes_global)
+  assert_true(!e.reads_table)
+  assert_true(!e.writes_table)
+  assert_true(!e.calls)
+  assert_true(!e.host_reentry)
+  assert_true(!e.sync)
+  assert_true(!e.control)
+  assert_true(!e.nan)
+  assert_true(!e.orders_ops())
+}
+
+///|
+test "ssa simd S4b: op_effect is pure and movable for i8x16 arithmetic and shift" {
+  let bins : Array[BinOp] = [
+    I8x16Add,
+    I8x16AddSatS,
+    I8x16AddSatU,
+    I8x16Sub,
+    I8x16SubSatS,
+    I8x16SubSatU,
+    I8x16MinS,
+    I8x16MinU,
+    I8x16MaxS,
+    I8x16MaxU,
+    I8x16AvgrU,
+  ]
+  for op in bins {
+    assert_true(!op.may_trap())
+    simd_s4b_expect_pure(op_effect(Bin(op, t_v(0), t_v(1), t_v(2))))
+  }
+  let uns : Array[UnOp] = [I8x16Abs, I8x16Neg, I8x16Popcnt]
+  for op in uns {
+    assert_true(!op.may_trap())
+    simd_s4b_expect_pure(op_effect(Un(op, t_v(0), t_v(1))))
+  }
+  let shifts : Array[ShiftKind] = [Shl, ShrS, ShrU]
+  for kind in shifts {
+    simd_s4b_expect_pure(op_effect(V128Shift(kind, t_v(2), t_v(0), t_v(3))))
+  }
+}
+
+///|
+/// 純粋 op は movable。子領域内の S4b 17 命令（pos=1..17）は親の制御 op
+/// （Block, pos=18）の後でも効果順序違反にならない。いずれかが orders_ops
+/// なら E_SSA_EFFECT_ORDER になる。
+test "ssa simd S4b: verifier treats i8x16 arithmetic and shift as pure movable across regions" {
+  let child = t_region(
+    Some(t_l(0)),
+    [],
+    [],
+    [],
+    0,
+    0,
+    [
+      t_op(1, Un(I8x16Abs, t_v(0), t_v(3))),
+      t_op(2, Un(I8x16Neg, t_v(0), t_v(4))),
+      t_op(3, Un(I8x16Popcnt, t_v(0), t_v(5))),
+      t_op(4, V128Shift(Shl, t_v(2), t_v(0), t_v(6))),
+      t_op(5, V128Shift(ShrS, t_v(2), t_v(0), t_v(7))),
+      t_op(6, V128Shift(ShrU, t_v(2), t_v(0), t_v(8))),
+      t_op(7, Bin(I8x16Add, t_v(0), t_v(1), t_v(9))),
+      t_op(8, Bin(I8x16AddSatS, t_v(0), t_v(1), t_v(10))),
+      t_op(9, Bin(I8x16AddSatU, t_v(0), t_v(1), t_v(11))),
+      t_op(10, Bin(I8x16Sub, t_v(0), t_v(1), t_v(12))),
+      t_op(11, Bin(I8x16SubSatS, t_v(0), t_v(1), t_v(13))),
+      t_op(12, Bin(I8x16SubSatU, t_v(0), t_v(1), t_v(14))),
+      t_op(13, Bin(I8x16MinS, t_v(0), t_v(1), t_v(15))),
+      t_op(14, Bin(I8x16MinU, t_v(0), t_v(1), t_v(16))),
+      t_op(15, Bin(I8x16MaxS, t_v(0), t_v(1), t_v(17))),
+      t_op(16, Bin(I8x16MaxU, t_v(0), t_v(1), t_v(18))),
+      t_op(17, Bin(I8x16AvgrU, t_v(0), t_v(1), t_v(19))),
+    ],
+    Yield([]),
+  )
+  let values : Array[SType] = [V128, V128, I32]
+  for _i = 0; _i < 17; _i = _i + 1 {
+    values.push(V128)
+  }
+  let f = t_func(
+    [V128, V128, I32],
+    [],
+    values,
+    t_body([], [t_op(18, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s4b-pure-movable")
+}

@@ -78,6 +78,8 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S4a: bitselect / shuffle は単一出力。
     @ssa.V128Bitselect(_, _, _, out) => Some(out)
     @ssa.I8x16Shuffle(_, _, _, out) => Some(out)
+    // SIMD S4b: shift は単一出力。
+    @ssa.V128Shift(_, _, _, out) => Some(out)
     _ => None
   }
 }
@@ -98,6 +100,8 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // SIMD S4a: bitselect は a, b, mask、shuffle は a, b を入力として辿る。
     @ssa.V128Bitselect(a, b, mask, _) => [a, b, mask]
     @ssa.I8x16Shuffle(_, a, b, _) => [a, b]
+    // SIMD S4b: shift は vec（v128）と shift（i32）を入力として辿る。
+    @ssa.V128Shift(_, shift, vec, _) => [vec, shift]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -145,6 +149,8 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     // SIMD S4a: 論理・bitselect・shuffle/swizzle は pure（may_trap=false、
     // 副作用なし）なので movable として DCE で削除できる。
     @ssa.V128Bitselect(_, _, _, _) | @ssa.I8x16Shuffle(_, _, _, _) => true
+    // SIMD S4b: shift も pure（may_trap=false、副作用なし）なので DCE 可能。
+    @ssa.V128Shift(_, _, _, _) => true
     _ => false
   }
 }
@@ -418,6 +424,10 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       )
     @ssa.I8x16Shuffle(lanes, a, b, out) =>
       @ssa.I8x16Shuffle(lanes, self.resolve(a), self.resolve(b), out)
+    // SIMD S4b: shift は入力（shift, vec）だけを置換写像で解決する
+    // （kind と入出力の形は変えない）。
+    @ssa.V128Shift(kind, shift, vec, out) =>
+      @ssa.V128Shift(kind, self.resolve(shift), self.resolve(vec), out)
     // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
     // （memarg・入出力の形は変えない）。
     @ssa.Load(kind, memarg, addr, out) =>

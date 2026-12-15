@@ -40,6 +40,17 @@ pub(all) enum MBinOp {
   V128AndNot
   V128Or
   I8x16Swizzle
+  I8x16Add
+  I8x16AddSatS
+  I8x16AddSatU
+  I8x16Sub
+  I8x16SubSatS
+  I8x16SubSatU
+  I8x16MinS
+  I8x16MinU
+  I8x16MaxS
+  I8x16MaxU
+  I8x16AvgrU
 }
 
 pub(all) struct MBind {
@@ -106,6 +117,7 @@ pub(all) enum MExpr {
   SimdAnyTrue(MExpr)
   SimdBitselect(MExpr, MExpr, MExpr)
   SimdShuffle(Array[Int32], MExpr, MExpr)
+  SimdI8x16Shift(MShiftKind, MExpr, MExpr)
   MemLoad(MMemLoadKind, MMemArg, MExpr)
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
@@ -201,6 +213,12 @@ pub(all) enum MMemStoreKind {
   V128
 }
 
+pub(all) enum MShiftKind {
+  Shl
+  ShrS
+  ShrU
+}
+
 pub(all) enum MStmt {
   Let(String, MExpr)
   LetMut(Array[MBind])
@@ -279,6 +297,9 @@ pub(all) enum MUnOp {
   F32ReinterpretI32
   F64ReinterpretI64
   V128Not
+  I8x16Abs
+  I8x16Neg
+  I8x16Popcnt
 }
 
 // Type aliases
