@@ -525,6 +525,20 @@ fn validate_op(
     }
     @ssa.Drop(value) =>
       check_value_id(value, ctx.n_values, "drop value in \{ctx.fname}")
+    // Phase 7-global: 定義 global の get / set。型は op が持つ `ty` と値型の
+    // 一致を検査し、`ty` は lower 可能な scalar / v128 に限る（ref 型は
+    // lower_type が LowerError にする）。global 添字は負を拒否する
+    // （定義 global の総数は Func 単体からは分からないため上限は検査しない）。
+    @ssa.GlobalGet(gidx, ty, out) => {
+      validate_global_op(ctx, "global.get result", gidx, ty)
+      check_value_id(out, ctx.n_values, "global.get result in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, out, ty, "global.get result")
+    }
+    @ssa.GlobalSet(gidx, ty, val) => {
+      validate_global_op(ctx, "global.set value", gidx, ty)
+      check_value_id(val, ctx.n_values, "global.set value in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, val, ty, "global.set value")
+    }
     // SIMD S1/S2: v128 入力 → i32（i64x2 は i64）出力。lane は 0..n-1 の
     // 即値（範囲外は LowerError）。
     @ssa.ExtractLane(kind, lane, input, out) => {
@@ -1299,6 +1313,11 @@ fn analyze_op(
         ctx.mark_needed(else_v, "select else value")
       }
     @ssa.Drop(_) => ()
+    // Phase 7-global: global.get は入力を持たない読み取り。結果が未使用なら
+    // 式ごと落とす（DCE 可。観測可能な効果はない）。global.set は副作用
+    // （writes_global）なので常に文を出し、値式を無条件に実体化する。
+    @ssa.GlobalGet(_, _, _) => ()
+    @ssa.GlobalSet(_, _, val) => ctx.mark_needed(val, "global.set value")
     // SIMD S1/S2: 未使用なら純粋演算として落とす（入力も要求しない）。
     @ssa.ExtractLane(kind, _, input, out) =>
       if ctx.needed[out.index] {

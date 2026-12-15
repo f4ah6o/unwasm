@@ -1450,6 +1450,13 @@ fn test_code_uses_simd(test_code : String) -> Bool {
 /// 生成 chunk の `moon.pkg` と同じ設定（docs/simd/constraints.md §2.4）。
 /// `@simd` を使わないテストでは入力をそのまま返す（既存の非 SIMD 生成物は不変）。
 fn boot_pkg_with_simd_test(pkg : String) -> String {
+  // 生成側（wasm2moon の emitter）が v128 global 等で既に @simd import と
+  // experimental options を追加している場合は二重追加しない（options の重複で
+  // moon check が E4192 になるため）。
+  if find_substr(pkg, "moonbitlang/core/simd") >= 0 ||
+    find_substr(pkg, "@simd") >= 0 {
+    return pkg
+  }
   let out = StringBuilder(capacity=pkg.length() + 160)
   let mut inserted = false
   let mut found_brace = false

@@ -458,6 +458,12 @@ test "boot_pkg_with_simd_test adds @simd import and experimental options" {
 }
 
 ///|
+test "boot_pkg_with_simd_test is idempotent when @simd is already configured" {
+  let pkg = "import {\n  \"spec/batch_0/m0/rt\" @rt,\n  \"spec/batch_0/m0/chunk_000\" @chunk_000,\n  \"moonbitlang/core/simd\" @simd,\n}\n\noptions(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\nwarnings = \"-alert_experimental\"\n"
+  assert_eq(boot_pkg_with_simd_test(pkg), pkg)
+}
+
+///|
 test "aggregate_report collects skip reasons and clone_base preserves them" {
   let r = ModuleResult::new("m_m0")
   r.ret_total = 2

@@ -4237,6 +4237,152 @@ fn e2e_e58_trunc_sat_f64_body() -> Array[Int32] {
 }
 
 ///|
+/// Phase 7-global: v128 チェックサム畳み込み（E59）。ローカル 0 = i64 acc、
+/// ローカル 1 = v128 vec。スタック上の v128 を local 1 へ保存し、4 lane を
+/// `acc = acc * 131 + lane`（i64.extend_i32_u）で順に畳み込む。lane の順序と
+/// 値に依存するため、set/get の順序や DCE 漏れが最終値に現れる。
+fn e2e_e59_fold_v128(b : Array[Int32]) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane in [0, 1, 2, 3] {
+    b.append([0x20, 0x00, 0x42]) // local.get 0; i64.const 131
+    b.append(e2e_sleb64(131L))
+    b.append([0x7E]) // i64.mul
+    b.append([0x20, 0x01, 0xFD, 0x1B, lane, 0xAD, 0x7C, 0x21, 0x00])
+    // local.get 1; i32x4.extract_lane lane; i64.extend_i32_u; i64.add; local.set 0
+  }
+}
+
+///|
+/// E59: `v128.const` を積む（0xFD 0x0C + 16 バイト LE）。
+fn e2e_e59_vconst(b : Array[Int32], lanes : Array[Int32]) -> Unit {
+  b.append([0xFD, 0x0C])
+  for lane in lanes {
+    b.append(e2e_le32(lane))
+  }
+}
+
+///|
+/// E59-scalar-const-get: i32/i64/f32/f64 global の const 初期化を get し、
+/// 順序依存の i64 チェックサムへ畳む。f32/f64 は trunc で整数化して混ぜる
+/// （1.5 → 1、-2.5 → -2）。
+fn e2e_e59_scalar_const_get_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // acc = global.get 0 (i32 → i64.extend_i32_s)
+  b.append([0x23, 0x00, 0xAC])
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E) // i64.mul
+  b.append([0x23, 0x01, 0x7C]) // global.get 1 (i64); i64.add
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  b.append([0x23, 0x02, 0xAE, 0x7C]) // global.get 2 (f32); i64.trunc_f32_s; i64.add
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  b.append([0x23, 0x03, 0xB0, 0x7C]) // global.get 3 (f64); i64.trunc_f64_s; i64.add
+  b
+}
+
+///|
+/// E59-scalar-set-order: mutable global の set→get、set/get/set 順序、
+/// 未使用 `global.get`（g4）を含む。i32/i64/f32/f64 すべてを更新して読む。
+fn e2e_e59_scalar_set_order_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x23, 0x04, 0x1A] // global.get 4; drop（未使用 get）
+  b.append([0x23, 0x00, 0x41, 0x05, 0x6A, 0x24, 0x00]) // g0 += 5 (10 → 15)
+  b.append([0x23, 0x00, 0x41, 0x02, 0x6C, 0xAC]) // acc = g0 * 2 = 30
+  b.append([0x23, 0x01, 0x42, 0x04, 0x7C, 0x24, 0x01]) // g1 += 4 (-3 → 1)
+  b.append([0x23, 0x01, 0x7C]) // acc += g1 = 31
+  b.append([0x23, 0x00, 0x41, 0x07, 0x6A, 0x24, 0x00]) // g0 = 22
+  b.append([0x23, 0x00, 0x41, 0x03, 0x6B, 0x24, 0x00]) // g0 = 19（set/get/set）
+  b.append([0x23, 0x00, 0xAC, 0x7C]) // acc += 19 = 50
+  b.append([0x23, 0x02]) // g2 (f32)
+  e2e_f32_const(b, 0x40000000) // 2.0
+  b.append([0x92, 0x24, 0x02]) // f32.add; global.set 2（1.5 → 3.5）
+  b.append([0x23, 0x02, 0xAE, 0x7C]) // acc += trunc(3.5) = 53
+  b.append([0x23, 0x03]) // g3 (f64)
+  e2e_f64_const(b, 0x4014000000000000L) // 5.0
+  b.append([0xA0, 0x24, 0x03]) // f64.add; global.set 3（-2.5 → 2.5）
+  b.append([0x23, 0x03, 0xB0, 0x7C]) // acc += trunc(2.5) = 55
+  b
+}
+
+///|
+/// E59-scalar-bits: f32/f64 global の NaN payload・-0.0 をビットのまま get し、
+/// mutable global へ f32/f64 定数（NaN payload・最小 subnormal）を set→get する。
+fn e2e_e59_scalar_bits_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0x23, 0x00, 0xBC, 0xAD]) // g0 (f32) → i32.reinterpret_f32 → i64.extend_i32_u
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  b.append([0x23, 0x01, 0xBD, 0x7C]) // g1 (f64) → i64.reinterpret_f64; add
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  b.append([0x23, 0x02, 0xBC, 0xAD, 0x7C]) // g2 (-0.0f) bits; add
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  b.append([0x23, 0x03, 0xBD, 0x7C]) // g3 (-0.0d) bits; add
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  e2e_f32_const(b, 0x7FC00123) // NaN payload
+  b.append([0x24, 0x02]) // global.set 2
+  b.append([0x23, 0x02, 0xBC, 0xAD, 0x7C]) // set→get でビット一致を確認
+  b.append([0x42])
+  b.append(e2e_sleb64(131L))
+  b.push(0x7E)
+  e2e_f64_const(b, 1L) // 最小 subnormal
+  b.append([0x24, 0x01]) // global.set 1
+  b.append([0x23, 0x01, 0xBD, 0x7C]) // set→get
+  b
+}
+
+///|
+/// E59-v128-get-simd: v128.const で初期化した mutable/immutable global を
+/// get し、i32x4.add → i32x4.mul の SIMD 演算結果をチェックサムへ畳む。
+fn e2e_e59_v128_get_simd_body() -> Array[Int32] {
+  let b : Array[Int32] = [
+    0x23, 0x00, 0x23, 0x01, 0xFD, 0xAE, 0x01, // g0 + g1 (i32x4.add)
+     0x23, 0x02, 0xFD, 0xB5, 0x01, // * g2 (i32x4.mul)
+  ]
+  e2e_e59_fold_v128(b)
+  b.append([0x20, 0x00]) // local.get 0
+  b
+}
+
+///|
+/// E59-v128-set-roundtrip: global.set → global.get の roundtrip。
+/// g0 = g0 + g1; g1 = g0 xor g2; g0 = g0 + g1; その g0 を読んで畳む。
+fn e2e_e59_v128_set_roundtrip_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0x23, 0x00, 0x23, 0x01, 0xFD, 0xAE, 0x01, 0x24, 0x00])
+  b.append([0x23, 0x00, 0x23, 0x02, 0xFD, 0x51, 0x24, 0x01])
+  b.append([0x23, 0x00, 0x23, 0x01, 0xFD, 0xAE, 0x01, 0x24, 0x00])
+  b.append([0x23, 0x00])
+  e2e_e59_fold_v128(b)
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
+/// E59-v128-dce-order: 未使用の immutable v128 global get（g1）を drop し、
+/// g0 へ 2 回 set（9 → 8）してから get する。未使用 get の DCE と set 順序を
+/// 生成コードで確認する。
+fn e2e_e59_v128_dce_order_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x23, 0x01, 0x1A] // global.get 1; drop
+  e2e_e59_vconst(b, [9, 9, 9, 9])
+  b.append([0x24, 0x00])
+  e2e_e59_vconst(b, [8, 8, 8, 8])
+  b.append([0x24, 0x00, 0x23, 0x00])
+  e2e_e59_fold_v128(b)
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -8135,6 +8281,175 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: ["i32:0x00000000"],
       expected_status: "ok",
       expected_value: "i64:0x9ea2d1abe696bbc6",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-scalar-const-get: i32/i64/f32/f64 global の const 初期化を get し、
+    // 順序依存の i64 チェックサムへ畳む（immutable/mutable 混在）。
+    {
+      id: "E59-scalar-const-get",
+      fixture: "E59",
+      title: "strict i32/i64/f32/f64 global const init and get (i64 checksum)",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [0],
+        e2e_e59_scalar_const_get_body(),
+        e2e_globals([
+          e2e_global_i32(0x12345678, false),
+          e2e_global_i64(5000000000L, true),
+          e2e_global_f32(0x3FC00000, false),
+          e2e_global_f64(0xC004000000000000L, true),
+        ]),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0002be82482df529",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-scalar-set-order: mutable global の set→get、set/get/set 順序、
+    // 未使用 global.get（g4）を含む。i32/i64/f32/f64 すべてを更新して読む。
+    {
+      id: "E59-scalar-set-order",
+      fixture: "E59",
+      title: "strict mutable scalar global set/get order and unused get DCE (i64 checksum)",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [0],
+        e2e_e59_scalar_set_order_body(),
+        e2e_globals([
+          e2e_global_i32(10, true),
+          e2e_global_i64(-3L, true),
+          e2e_global_f32(0x3FC00000, true),
+          e2e_global_f64(0xC004000000000000L, true),
+          e2e_global_i32(99, false),
+        ]),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000000000037",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-scalar-bits: f32/f64 global の NaN payload・-0.0 をビット保持で get し、
+    // mutable global へ f32/f64 定数（NaN payload・最小 subnormal）を set→get する。
+    {
+      id: "E59-scalar-bits",
+      fixture: "E59",
+      title: "strict f32/f64 global init/get/set preserve NaN payload and -0.0 bits",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [0],
+        e2e_e59_scalar_bits_body(),
+        e2e_globals([
+          e2e_global_f32(0x7FC12345, false),
+          e2e_global_f64(0x7FF8000000001234L, true),
+          e2e_global_f32(0x80000000, true),
+          e2e_global_f64(0x8000000000000000L, false),
+        ]),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xc916a54836875e5d",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-v128-get-simd: v128.const で初期化した mutable/immutable global を
+    // get し、i32x4.add → i32x4.mul の結果を 4 lane の順序依存チェックサムへ畳む。
+    {
+      id: "E59-v128-get-simd",
+      fixture: "E59",
+      title: "strict v128 const global get into i32x4.add/mul with lane checksum",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [2, 1, 0x7E, 1, 0x7B],
+        e2e_e59_v128_get_simd_body(),
+        e2e_globals([
+          e2e_global_v128([0x01020304, 0x10, 0x7FFFFFFF, 0x80000000], true),
+          e2e_global_v128([1, 0xFFFFFFFF, 2, 3], false),
+          e2e_global_v128(
+            [0x11111111, 0x22222222, 0x33333333, 0x44444444],
+            false,
+          ),
+        ]),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x001968ef868b964a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-v128-set-roundtrip: v128 global の set→get roundtrip を 3 個の
+    // global で行い、global export "g" = g0（V128）も生成物に含める。
+    {
+      id: "E59-v128-set-roundtrip",
+      fixture: "E59",
+      title: "strict v128 global set→get roundtrip across multiple globals and exported global",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [2, 1, 0x7E, 1, 0x7B],
+        e2e_e59_v128_set_roundtrip_body(),
+        e2e_globals([
+          e2e_global_v128([0, 0, 0, 0], true),
+          e2e_global_v128([5, 6, 7, 8], true),
+          e2e_global_v128([0x10000, 0x20000, 0x30000, 0x40000], false),
+        ]),
+        [("g", 0)],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x00000022d69433b4",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E59-v128-dce-order: 未使用の immutable v128 global get（g1）を drop し、
+    // g0 へ 2 回 set（9 → 8）してから get する。生成コードで未使用 get の削除と
+    // set の順序を確認する。
+    {
+      id: "E59-v128-dce-order",
+      fixture: "E59",
+      title: "strict v128 global unused get DCE and consecutive set order",
+      bytes: e2e_module_globals(
+        [],
+        [0x7E],
+        [2, 1, 0x7E, 1, 0x7B],
+        e2e_e59_v128_dce_order_body(),
+        e2e_globals([
+          e2e_global_v128([0, 0, 0, 0], true),
+          e2e_global_v128([0xDEADBEEF, 1, 2, 3], false),
+        ]),
+        [],
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000001148940",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

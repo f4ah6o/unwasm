@@ -60,3 +60,12 @@
   `v6 = i32.load offset=4 align=2 addr=v0 : i32` / `store i32.store8 value=v2 addr=v0 offset=0 align=0`
   （offset/align は u32 10 進、pos 非表示）。
 - O4: アトミックの順序モデル（Phase 8 で別途）。
+
+
+## 6. Global の効果（Phase 7-global）
+
+- `global.get` は `reads_global=true`、`global.set` は `writes_global=true`。どちらも `orders_ops=true`、`may_trap=false`。
+- 対象は定義 global（i32/i64/f32/f64/v128）。imported global は root で `global-import` 不適格、参照型は不適格。
+- immutable global への set は SSA 経路で明示エラー（invalid wasm）。
+- ambient は `rt.g_N`（`Runtime` の可変フィールド）。順序は既存の pos 単調順序で固定し、DCE は未使用 get のみ削除可、
+  set は削除しない。R01-R05 は get/set を書き換えない。

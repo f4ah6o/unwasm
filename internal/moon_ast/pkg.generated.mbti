@@ -161,6 +161,7 @@ pub(all) enum MExpr {
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
   MemStoreLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
+  GlobalGet(Int32, MType)
 }
 
 pub(all) struct MFunc {
@@ -268,6 +269,7 @@ pub(all) enum MStmt {
   LabeledWhile(String, Array[MStmt])
   LabeledBlock(String, Array[MStmt])
   Return(MExpr?)
+  GlobalSet(Int32, MType, MExpr)
 }
 
 pub(all) enum MType {

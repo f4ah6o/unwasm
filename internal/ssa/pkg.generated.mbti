@@ -165,6 +165,8 @@ pub fn Builder::end_loop(Self) -> Unit raise BuildError
 pub fn Builder::extract_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::fallthrough(Self) -> Unit raise BuildError
 pub fn Builder::finish(Self) -> Func raise BuildError
+pub fn Builder::global_get(Self, Int32, SType) -> ValueId raise BuildError
+pub fn Builder::global_set(Self, Int32, SType) -> Unit raise BuildError
 pub fn Builder::if_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::is_terminated(Self) -> Bool
 pub fn Builder::load(Self, LoadKind, MemArg) -> ValueId raise BuildError
@@ -447,6 +449,8 @@ pub(all) enum OpKind {
   LocalTee(Int32, ValueId, ValueId)
   Select(ValueId, ValueId, ValueId, ValueId)
   Drop(ValueId)
+  GlobalGet(Int32, SType, ValueId)
+  GlobalSet(Int32, SType, ValueId)
   ExtractLane(V128LaneKind, Int32, ValueId, ValueId)
   ReplaceLane(V128LaneKind, Int32, ValueId, ValueId, ValueId)
   Splat(V128LaneKind, ValueId, ValueId)

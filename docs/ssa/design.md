@@ -816,6 +816,30 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - 既知の toolchain 問題: native `--release` の `i32x4.trunc_sat_*` 定数伝播（`docs/simd/constraints.md` §7）。
   E58 の trunc_sat 2 ケースは実行時値化で回避。S6 公式テストでは target 別に切り分ける。
 
+### 12.19 Phase 7-global（scalar / v128 global の SSA 対応）
+
+- IR: `OpKind::GlobalGet(gidx : Int32, ty : SType, out)` / `GlobalSet(gidx : Int32, ty : SType, val)`。
+  型は I32/I64/F32/F64/V128 のみ（参照型は TypeMismatch）。設計 §4.3 の `GlobalGet(Int, ValueId)` を
+  型付きに拡張したもの。Builder: `global_get(gidx, ty)` / `global_set(gidx, ty)`。
+  効果: get は `reads_global`、set は `writes_global`、どちらも `orders_ops=true`・`may_trap=false`・`nan=false`。
+  DCE は未使用 GlobalGet のみ削除可、GlobalSet は削除不可。R01-R05 は get/set を書き換えない。
+- Verifier: get の out 型 == ty、set の val 型 == ty。dump は
+  `v2 = global.get 0 : i32` / `store global.set 0 value=v2 : i32`。
+- Root: 定義 global（スカラー + v128）を SSA 適格に。imported global は不適格理由 `global-import`、
+  参照型 global は `global-type:<name>`、範囲外は `global.get@<idx>`、immutable への set は
+  `global-immutable-set:<gidx>`（SSA 経路で明示エラー）。v128 global を get/set する関数は非 strict でも
+  Legacy フォールバック禁止。Legacy の v128 global は `SIMD requires --ssa=on: ...` で明示エラー。
+  S2 の「v128 global 未対応」ゲートは撤廃。
+- Lower/emitter: `rt.g_N` 参照と `rt.g_N = value` 代入。v128 global は `Runtime` の `g_N : V128`、
+  `v128.const` 初期化を `@simd.i32x4_const(...)` でビット保持し、`rt/moon.pkg` と `boot/moon.pkg` に必要な
+  `@simd` import / experimental オプションを v128 global があるときだけ追加。Snapshot の V128 直列化も追加。
+- 検証: e2e E59（6 cases、scalar/v128 global、Node engine 一致）、wbtest A95-A97。
+- S6 再実測（main + 本 PR、`--ssa on --target native --check-negative`、spec_runner の boot/moon.pkg 重複追加も冪等化）:
+  58 ファイル・307 module blocks で Transpile/Compile **305/307**、assert_return **24,080/24,281**、trap **54/54**、
+  overall **24,134/24,335**。v128 global 起因の失敗は解消（S6a 基準 299/307・23,952 から +6 module・+128 assert）。
+  残りは直接 call 2 module（25 assert、Phase 7-call）、sNaN quieting 4 module（176 assert、SIMD 意味論）、
+  assert_invalid 621 件（validation 層）で、それぞれ別 PR。詳細は `docs/simd/s6.md`。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

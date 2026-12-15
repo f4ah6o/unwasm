@@ -35,7 +35,23 @@
 ///   replace / splat / bitmask / all_true / any_true。extract は戻り値の
 ///   UInt32/UInt64 を i32/i64 へ再解釈し、all_true/any_true は Bool を
 ///   既存の `@rt.b2i(...)` 経路で i32 化する。lane 範囲外は LowerError。
-/// - v128 global は S2 対象外（SSA IR に global op が無い。Phase 7 で扱う）。
+/// - v128 global は S1/S2 では対象外だったが、Phase 7-global で SSA IR に
+///   global op が入ったため lower する（下記 Phase 7-global の範囲）。
+///
+/// Phase 7-global の範囲（定義 global の get/set）:
+/// - IR の `GlobalGet(gidx, ty, out)` / `GlobalSet(gidx, ty, val)` を 1 対 1 で
+///   `@moon_ast.GlobalGet(gidx, ty)` / `@moon_ast.GlobalSet(gidx, ty, value)` へ
+///   写す。生成形は `let v_N = rt.g_<gidx>`（get）と
+///   `rt.g_<gidx> = <value>`（set）で、`ty` は i32/i64/f32/f64/v128 を
+///   `Int` / `Int64` / `Float` / `Double` / `V128` へ写す。
+/// - 型検証: op の `ty` が lower 可能な scalar / v128 であること、get の出力型
+///   と set の値型が `ty` に一致すること、global 添字が非負であることを検査し、
+///   不正は LowerError。ref 型の global は lower しない。
+/// - 効果と DCE: get は読み取りのみで未使用なら式ごと落とす（DCE 可）。set は
+///   writes_global の副作用を持つため未使用でも削除せず、ops 配列順のまま
+///   出力する（並べ替えない）。評価順は右辺式 → 代入。
+/// - imported global / immutable global への set の可否は root の適格性・検証の
+///   責務で、lower は Index・型だけを見る（Func 単体に global 表は無い）。
 ///
 /// Phase 7-memory-1 の範囲（memory 0 の基本 load/store 23 命令）:
 /// - IR の `Load` / `Store` を `@moon_ast.MemLoad` / `@moon_ast.MemStore` へ
@@ -1788,6 +1804,26 @@ fn require_mutable_local(
       "phase 4 only lowers \{what} of mutable locals: local \{idx} is not in mutable_locals (in \{fname})",
     )
   }
+}
+
+///|
+/// Phase 7-global: global op の添字・型検証。
+/// - `gidx` は非負（定義 global の総数は Func 単体では持たないため上限は
+///   root / Verifier 側の責務）。
+/// - `ty` は lower 可能な型（i32/i64/f32/f64/v128）。ref 型の global は
+///   lower しないため `lower_type` の LowerError で拒否する。
+fn validate_global_op(
+  ctx : LowerCtx,
+  what : String,
+  gidx : Int32,
+  ty : @ssa.SType,
+) -> Unit raise LowerError {
+  if gidx < 0 {
+    raise LowerError(
+      "\{what}: global index \{gidx} is out of range (in \{ctx.fname})",
+    )
+  }
+  let _ = lower_type(ctx.fname, "\{what} (global #\{gidx})", ty)
 }
 
 ///|

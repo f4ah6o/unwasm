@@ -782,6 +782,26 @@ fn lower_op(
         true
       }
     @ssa.Drop(_) => true
+    // Phase 7-global: 定義 global の get / set を 1:1 で lower する。
+    // - get は `let v_N = rt.g_<gidx>`。結果が未使用なら式ごと落とす
+    //   （DCE 可。分析側で needed が立たない）。
+    // - set は `rt.g_<gidx> = <value>` の代入文。副作用（writes_global）を
+    //   持つため未使用でも削除せず、ops 配列順のまま出力する（並べ替えない）。
+    // - 型は op の `ty`（検証済み）を `MType` へ写す。v128 は `V128`。
+    @ssa.GlobalGet(gidx, ty, out) => {
+      if ctx.needed[out.index] {
+        let mty = lower_type(ctx.fname, "global.get result", ty)
+        emit_let(ctx, out_stmts, out, @moon_ast.GlobalGet(gidx, mty))
+      }
+      true
+    }
+    @ssa.GlobalSet(gidx, ty, val) => {
+      let mty = lower_type(ctx.fname, "global.set value", ty)
+      out_stmts.push(
+        @moon_ast.GlobalSet(gidx, mty, use_expr(ctx, val, "global.set value")),
+      )
+      true
+    }
     // SIMD S1/S2: `@simd.<shape>_extract_lane_(s|u)(v, lane)` を i32/i64 の
     // ビット表現へ再解釈する。純粋演算なので未使用なら値を落とす
     // （入力も要求しない）。

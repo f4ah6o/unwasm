@@ -544,6 +544,10 @@ fn collect_defs(
       Select(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "select output")
       Drop(_) => ()
+      // Phase 7-global: global.get は出力 1、global.set は出力なし。
+      GlobalGet(_, _, out) =>
+        record_def(ctx, out, path, op_index, "global.get output")
+      GlobalSet(_, _, _) => ()
       ExtractLane(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "extract_lane output")
       ReplaceLane(_, _, _, _, out) =>
@@ -2114,6 +2118,58 @@ fn verify_store_lane(
 }
 
 ///|
+/// `GlobalGet(gidx, ty, out)`: 定義 global の読み取り。`ty` は
+/// i32/i64/f32/f64/v128 のみ許可し（参照型は TypeMismatch）、出力 `out` の
+/// 型は `ty` と一致しなければならない。
+fn verify_global_get(
+  ctx : VerifyCtx,
+  gidx : Int32,
+  ty : SType,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "global.get \{gidx}"
+  if !is_global_type(ty) {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: unsupported global type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+    )
+    define_value(ctx, out, None, TypeMismatch, path, op_index, what)
+    return
+  }
+  define_value(ctx, out, Some(ty), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `GlobalSet(gidx, ty, val)`: 定義 global への書き込み。`ty` は
+/// i32/i64/f32/f64/v128 のみ許可し（参照型は TypeMismatch）、値 `val` の型は
+/// `ty` と一致しなければならない。出力なし。
+fn verify_global_set(
+  ctx : VerifyCtx,
+  gidx : Int32,
+  ty : SType,
+  val : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "global.set \{gidx}"
+  if !is_global_type(ty) {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: unsupported global type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+    )
+    use_value(ctx, val, None, TypeMismatch, path, op_index, what + " value")
+    return
+  }
+  use_value(ctx, val, Some(ty), TypeMismatch, path, op_index, what + " value")
+}
+
+///|
 fn verify_op(
   ctx : VerifyCtx,
   op : Op,
@@ -2213,6 +2269,10 @@ fn verify_op(
     Select(cond, a, b, out) =>
       verify_select(ctx, cond, a, b, out, path, op_index)
     Drop(v) => use_value(ctx, v, None, TypeMismatch, path, op_index, "drop")
+    GlobalGet(gidx, ty, out) =>
+      verify_global_get(ctx, gidx, ty, out, path, op_index)
+    GlobalSet(gidx, ty, val) =>
+      verify_global_set(ctx, gidx, ty, val, path, op_index)
     ExtractLane(kind, lane, input, out) =>
       verify_extract_lane(ctx, kind, lane, input, out, path, op_index)
     ReplaceLane(kind, lane, vec, scalar, out) =>

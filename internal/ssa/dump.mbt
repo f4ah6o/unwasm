@@ -459,6 +459,21 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.indent(depth)
       self.sb.write_string("op pos=\{op.pos} drop \{dump_value(v)}\n")
     }
+    // Phase 7-global: 行追加のみ（design §7.4）。pos は表示せず、
+    // get は `v<out> = global.get <gidx> : <ty>`、set は
+    // `store global.set <gidx> value=v<val> : <ty>` の決定的形式。
+    GlobalGet(gidx, ty, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = global.get \{gidx} : \{dump_type(ty)}\n",
+      )
+    }
+    GlobalSet(gidx, ty, val) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "store global.set \{gidx} value=\{dump_value(val)} : \{dump_type(ty)}\n",
+      )
+    }
     ExtractLane(kind, lane, input, out) => {
       self.indent(depth)
       self.sb.write_string(

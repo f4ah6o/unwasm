@@ -108,8 +108,9 @@ JSON の `{"type":"v128","lane_type":"i8|i16|i32|i64|f32|f64","value":[...]}` �
 ## 制限
 
 - 複数結果の v128 は skip（未検証）で、合格には数えない。
-- v128 global は SSA で未対応（Phase 7）のため、対象モジュールは
-  `TranspileError: SIMD S2: v128 globals are not supported yet (Phase 7)` で失敗する。
+- 定義 v128 global は SSA（Phase 7-global）で対応済み。imported global は未対応（`global-import` 不適格）のため、
+  対象モジュールは Legacy フォールバックまたは明示エラーになる。連鎖（linking）モジュールは
+  `--filter` の対象に含めても task 0 で実行されない。
 - 生成テストは `boot/spec_test.mbt` を `moon test` で実行する。`moon check --deny-warn`
   を生成パッケージへ直接実行すると、既存のテストコード由来の
   `test_unqualified_package` 警告が出る（ランナーは `moon test` を使う）。

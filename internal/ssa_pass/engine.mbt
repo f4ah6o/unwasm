@@ -70,6 +70,9 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.Cmp(_, _, _, out) => Some(out)
     @ssa.Select(_, _, _, out) => Some(out)
     @ssa.LocalTee(_, _, out) => Some(out)
+    // Phase 7-global: global.get は単一出力、global.set は出力なし。
+    @ssa.GlobalGet(_, _, out) => Some(out)
+    @ssa.GlobalSet(_, _, _) => None
     // Phase 7-memory-1: load は単一出力（store は出力なし）。
     @ssa.Load(_, _, _, out) => Some(out)
     // SIMD S3b: lane load は単一出力、lane store は出力なし。
@@ -147,6 +150,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
     @ssa.Drop(v) => [v]
+    // Phase 7-global: global.set は値を入力として辿る（global.get は入力なし）。
+    @ssa.GlobalGet(_, _, _) => []
+    @ssa.GlobalSet(_, _, val) => [val]
     @ssa.BrIf(cond, _, args) => {
       let out : Array[@ssa.ValueId] = [cond]
       for v in args {
@@ -183,6 +189,10 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Select(_, _, _, _) => true
     @ssa.Bin(op, _, _, _) => !op.may_trap()
     @ssa.Un(op, _, _) => !op.may_trap()
+    // Phase 7-global: global.get は読み取りのみで観測不能（未使用なら DCE 可）。
+    // global.set は書き込み効果（観測可能）なので削除しない。
+    @ssa.GlobalGet(_, _, _) => true
+    @ssa.GlobalSet(_, _, _) => false
     // Phase 7-memory-1: load/store は may_trap かつメモリ効果を持つため削除しない。
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
@@ -558,6 +568,9 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)
+    // Phase 7-global: global.get は形そのまま、global.set は値入力だけ置換解決。
+    @ssa.GlobalGet(gidx, ty, out) => @ssa.GlobalGet(gidx, ty, out)
+    @ssa.GlobalSet(gidx, ty, val) => @ssa.GlobalSet(gidx, ty, self.resolve(val))
     @ssa.Select(cond, a, b, out) =>
       @ssa.Select(self.resolve(cond), self.resolve(a), self.resolve(b), out)
     @ssa.Drop(v) => @ssa.Drop(self.resolve(v))

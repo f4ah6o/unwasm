@@ -846,6 +846,38 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "local.set", "local.get", "i32x4.splat", "v128.xor", "i32x4.extract_lane",
         "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
       ]
+    // E59: Phase 7-global の scalar / v128 global get/set。ケースごとに実行
+    // される global 命令・チェックサム畳み込み・SIMD 演算を固定する。
+    "E59-scalar-const-get" =>
+      [
+        "global.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add", "i64.trunc_f32_s",
+        "i64.trunc_f64_s",
+      ]
+    "E59-scalar-set-order" =>
+      [
+        "global.get", "global.set", "drop", "i32.add", "i32.mul", "i32.sub", "i64.extend_i32_s",
+        "i64.add", "f32.add", "f64.add", "i64.trunc_f32_s", "i64.trunc_f64_s",
+      ]
+    "E59-scalar-bits" =>
+      [
+        "global.get", "global.set", "i32.reinterpret_f32", "i64.reinterpret_f64",
+        "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add", "f32.const", "f64.const",
+      ]
+    "E59-v128-get-simd" =>
+      [
+        "global.get", "i32x4.add", "i32x4.mul", "local.set", "local.get", "i32x4.extract_lane",
+        "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E59-v128-set-roundtrip" =>
+      [
+        "global.get", "global.set", "i32x4.add", "v128.xor", "i32x4.extract_lane",
+        "local.set", "local.get", "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E59-v128-dce-order" =>
+      [
+        "global.get", "global.set", "v128.const", "drop", "i32x4.extract_lane", "local.set",
+        "local.get", "i64.extend_i32_u", "i64.const", "i64.mul", "i64.add",
+      ]
     _ => []
   }
 }
@@ -2284,6 +2316,111 @@ fn e2e_e58_synth_src(id : String, skip_api : String) -> String {
 }
 
 ///|
+/// 生成ファイル列から suffix 一致の内容を取り出す。無ければ空文字列
+/// （E59 の契約検査は空文字列を不合格として扱う）。
+fn e2e_generated_or_empty(
+  files : Array[@w2m.GeneratedFile],
+  suffix : String,
+) -> String {
+  match e2e_find_generated(files, suffix) {
+    Some(s) => s
+    None => ""
+  }
+}
+
+///|
+/// E59: Phase 7-global の生成コード契約の静的検査。引数は生成ファイルから
+/// 取り出した chunk_000/funcs.mbt・boot/register.mbt・chunk_000/moon.pkg・
+/// boot/module.mbt。global の読み書き順序、未使用 get の DCE、f32/f64 の
+/// ビット保持初期化、v128 の `@simd.i32x4_const` 初期化と `@simd` import、
+/// global export を確認する。
+fn e2e_e59_generated_ok(
+  id : String,
+  funcs : String,
+  boot : String,
+  chunk_pkg : String,
+  module_src : String,
+) -> Bool {
+  let simd_marker = "\"moonbitlang/core/simd\" @simd"
+  if id == "E59-scalar-const-get" {
+    funcs.contains("let v_0 = rt.g_0") &&
+    funcs.contains("let v_4 = rt.g_1") &&
+    funcs.contains("let v_8 = rt.g_2") &&
+    funcs.contains("let v_13 = rt.g_3") &&
+    !chunk_pkg.contains(simd_marker)
+  } else if id == "E59-scalar-set-order" {
+    // 未使用 get（g4）は lower の DCE で消え、set は 4 型とも残る。
+    !funcs.contains("rt.g_4") &&
+    funcs.contains("  rt.g_0 = v_3\n") &&
+    funcs.contains("  rt.g_1 = v_10\n") &&
+    funcs.contains("  rt.g_2 = v_24\n") &&
+    funcs.contains("  rt.g_3 = v_30\n") &&
+    boot.contains("  rt.g_0 = 10\n") &&
+    boot.contains("  rt.g_1 = -3L\n") &&
+    boot.contains("  rt.g_2 = Float::reinterpret_from_int(1069547520)\n") &&
+    boot.contains(
+      "  rt.g_3 = (-4610560118520545280L).reinterpret_as_double()\n",
+    ) &&
+    boot.contains("  rt.g_4 = 99\n")
+  } else if id == "E59-scalar-bits" {
+    boot.contains("  rt.g_0 = Float::reinterpret_from_int(2143363909)\n") &&
+    boot.contains("  rt.g_1 = (9221120237041095220L).reinterpret_as_double()\n") &&
+    boot.contains("  rt.g_2 = Float::reinterpret_from_int(-2147483648)\n") &&
+    boot.contains(
+      "  rt.g_3 = (-9223372036854775808L).reinterpret_as_double()\n",
+    ) &&
+    funcs.contains("Float::reinterpret_from_int(2143289635)") &&
+    funcs.contains("(1L).reinterpret_as_double()")
+  } else if id == "E59-v128-get-simd" {
+    chunk_pkg.contains(simd_marker) &&
+    boot.contains(
+      "  rt.g_0 = @simd.i32x4_const(0x01020304, 0x00000010, 0x7fffffff, 0x80000000)\n",
+    ) &&
+    boot.contains(
+      "  rt.g_1 = @simd.i32x4_const(0x00000001, 0xffffffff, 0x00000002, 0x00000003)\n",
+    ) &&
+    boot.contains(
+      "  rt.g_2 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n",
+    ) &&
+    funcs.contains("@simd.i32x4_add(") &&
+    funcs.contains("@simd.i32x4_mul(")
+  } else if id == "E59-v128-set-roundtrip" {
+    chunk_pkg.contains(simd_marker) &&
+    boot.contains(
+      "  rt.g_0 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n",
+    ) &&
+    boot.contains(
+      "  rt.g_1 = @simd.i32x4_const(0x00000005, 0x00000006, 0x00000007, 0x00000008)\n",
+    ) &&
+    boot.contains(
+      "  rt.g_2 = @simd.i32x4_const(0x00010000, 0x00020000, 0x00030000, 0x00040000)\n",
+    ) &&
+    funcs.contains("  rt.g_0 = v_4\n") &&
+    funcs.contains("  rt.g_1 = v_7\n") &&
+    funcs.contains("  rt.g_0 = v_10\n") &&
+    funcs.contains("@simd.v128_xor(") &&
+    module_src.contains(
+      "pub fn Module::g(self : Module) -> V128 {\n  self.rt.g_0\n}\n",
+    )
+  } else if id == "E59-v128-dce-order" {
+    chunk_pkg.contains(simd_marker) &&
+    !funcs.contains("rt.g_1") &&
+    boot.contains(
+      "  rt.g_1 = @simd.i32x4_const(0xdeadbeef, 0x00000001, 0x00000002, 0x00000003)\n",
+    ) &&
+    funcs.contains(
+      "  let v_3 = @simd.i32x4_const(0x00000009, 0x00000009, 0x00000009, 0x00000009)\n" +
+      "  rt.g_0 = v_3\n" +
+      "  let v_4 = @simd.i32x4_const(0x00000008, 0x00000008, 0x00000008, 0x00000008)\n" +
+      "  rt.g_0 = v_4\n" +
+      "  let v_5 = rt.g_0\n",
+    )
+  } else {
+    true
+  }
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -2612,6 +2749,22 @@ fn e2e_run_exec(
         )
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
+  }
+  // E59: Phase 7-global の global 読み書き・DCE・ビット保持初期化・v128
+  // `@simd` import・global export の生成コード契約。
+  if c.id.has_prefix("E59-") {
+    o.check(
+      e2e_e59_generated_ok(
+        c.id,
+        e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
+        e2e_generated_or_empty(out.files, "boot/register.mbt"),
+        e2e_generated_or_empty(out.files, "chunk_000/moon.pkg"),
+        e2e_generated_or_empty(out.files, "boot/module.mbt"),
+      ),
+      "generated global code for " +
+      c.id +
+      " matches the Phase 7-global contract",
+    )
   }
 }
 
@@ -3600,6 +3753,153 @@ fn e2e_self_check(
               "@simd.i32x4_trunc_sat_f64x2_s_zero(v_0)", "i32x4_trunc_sat_f64x2_u_zero",
               1, 1,
             ) {
+            detected += 1
+          }
+        }
+        // (q) Phase 7-global: E59 の生成コード契約（global の読み書き順序・
+        // 未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd`
+        // 初期化と import・global export）が改ざんを検出できること。
+        if c.id == "E59-scalar-set-order" {
+          let funcs = "  rt.g_0 = v_3\n  rt.g_1 = v_10\n  rt.g_2 = v_24\n  rt.g_3 = v_30\n"
+          let boot = "  rt.g_0 = 10\n  rt.g_1 = -3L\n" +
+            "  rt.g_2 = Float::reinterpret_from_int(1069547520)\n" +
+            "  rt.g_3 = (-4610560118520545280L).reinterpret_as_double()\n" +
+            "  rt.g_4 = 99\n"
+          // 正しい生成コードは合格（対照）。
+          total += 1
+          if e2e_e59_generated_ok("E59-scalar-set-order", funcs, boot, "", "") {
+            detected += 1
+          }
+          // 未使用 get（g4）が DCE されず残ると不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-scalar-set-order",
+              funcs + "  let v_x = rt.g_4\n",
+              boot,
+              "",
+              "",
+            ) {
+            detected += 1
+          }
+          // boot の初期化値が 1 違うと不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-scalar-set-order",
+              funcs,
+              "  rt.g_0 = 11\n" +
+              boot.unsafe_substring(
+                start=boot.find("  rt.g_1").unwrap(),
+                end=boot.length(),
+              ),
+              "",
+              "",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E59-scalar-bits" {
+          let funcs = "Float::reinterpret_from_int(2143289635) " +
+            "(1L).reinterpret_as_double()"
+          let boot = "  rt.g_0 = Float::reinterpret_from_int(2143363909)\n" +
+            "  rt.g_1 = (9221120237041095220L).reinterpret_as_double()\n" +
+            "  rt.g_2 = Float::reinterpret_from_int(-2147483648)\n" +
+            "  rt.g_3 = (-9223372036854775808L).reinterpret_as_double()\n"
+          total += 1
+          if e2e_e59_generated_ok("E59-scalar-bits", funcs, boot, "", "") {
+            detected += 1
+          }
+          // f32 初期化の NaN payload が 1 違うと不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-scalar-bits",
+              funcs,
+              "  rt.g_0 = Float::reinterpret_from_int(2143363910)\n" +
+              boot.unsafe_substring(
+                start=boot.find("  rt.g_1").unwrap(),
+                end=boot.length(),
+              ),
+              "",
+              "",
+            ) {
+            detected += 1
+          }
+          // set 側の f32 定数ビットが 1 違うと不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-scalar-bits", "Float::reinterpret_from_int(2143289636) (1L).reinterpret_as_double()",
+              boot, "", "",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E59-v128-set-roundtrip" {
+          let funcs = "  rt.g_0 = v_4\n  rt.g_1 = v_7\n  rt.g_0 = v_10\n" +
+            "@simd.v128_xor(v_5, v_6)\n"
+          let boot = "  rt.g_0 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n" +
+            "  rt.g_1 = @simd.i32x4_const(0x00000005, 0x00000006, 0x00000007, 0x00000008)\n" +
+            "  rt.g_2 = @simd.i32x4_const(0x00010000, 0x00020000, 0x00030000, 0x00040000)\n"
+          let pkg = "  \"moonbitlang/core/simd\" @simd,\n"
+          let module_src = "pub fn Module::g(self : Module) -> V128 {\n  self.rt.g_0\n}\n"
+          total += 1
+          if e2e_e59_generated_ok(
+              "E59-v128-set-roundtrip", funcs, boot, pkg, module_src,
+            ) {
+            detected += 1
+          }
+          // global.set が 1 つ消えた生成コードは不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-v128-set-roundtrip", "  rt.g_0 = v_4\n  rt.g_1 = v_7\n", boot,
+              pkg, module_src,
+            ) {
+            detected += 1
+          }
+          // chunk に @simd import が無いと不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-v128-set-roundtrip", funcs, boot, "", module_src,
+            ) {
+            detected += 1
+          }
+          // global export の型が V128 でないと不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-v128-set-roundtrip", funcs, boot, pkg, "pub fn Module::g(self : Module) -> Int {\n  self.rt.g_0\n}\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E59-v128-dce-order" {
+          let boot = "  rt.g_1 = @simd.i32x4_const(0xdeadbeef, 0x00000001, 0x00000002, 0x00000003)\n"
+          let pkg = "  \"moonbitlang/core/simd\" @simd,\n"
+          let good = "  let v_3 = @simd.i32x4_const(0x00000009, 0x00000009, 0x00000009, 0x00000009)\n" +
+            "  rt.g_0 = v_3\n" +
+            "  let v_4 = @simd.i32x4_const(0x00000008, 0x00000008, 0x00000008, 0x00000008)\n" +
+            "  rt.g_0 = v_4\n" +
+            "  let v_5 = rt.g_0\n"
+          total += 1
+          if e2e_e59_generated_ok("E59-v128-dce-order", good, boot, pkg, "") {
+            detected += 1
+          }
+          // 未使用 get の rt.g_1 が残ると不合格。
+          total += 1
+          if !e2e_e59_generated_ok(
+              "E59-v128-dce-order",
+              good + "  let v_x = rt.g_1\n",
+              boot,
+              pkg,
+              "",
+            ) {
+            detected += 1
+          }
+          // set の順序が入れ替わると不合格。
+          let swapped = "  let v_3 = @simd.i32x4_const(0x00000008, 0x00000008, 0x00000008, 0x00000008)\n" +
+            "  rt.g_0 = v_3\n" +
+            "  let v_4 = @simd.i32x4_const(0x00000009, 0x00000009, 0x00000009, 0x00000009)\n" +
+            "  rt.g_0 = v_4\n" +
+            "  let v_5 = rt.g_0\n"
+          total += 1
+          if !e2e_e59_generated_ok("E59-v128-dce-order", swapped, boot, pkg, "") {
             detected += 1
           }
         }
