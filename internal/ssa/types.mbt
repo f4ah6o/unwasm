@@ -26,8 +26,9 @@ fn is_global_type(ty : SType) -> Bool {
 }
 
 ///|
-/// call の引数・結果として扱える値型か（Phase 7-call: i32/i64/f32/f64/v128
-/// のみ。参照型の直接呼び出しは対象外）。Builder と Verifier が共有する。
+/// call / call_indirect の引数・結果として扱える値型か（Phase 7-call /
+/// Phase 7-indirect: i32/i64/f32/f64/v128 のみ。参照型の直接呼び出しと参照型
+/// シグネチャは対象外）。Builder と Verifier が共有する。
 fn is_call_type(ty : SType) -> Bool {
   match ty {
     I32 | I64 | F32 | F64 | V128 => true
@@ -1575,6 +1576,27 @@ pub(all) enum OpKind {
     Array[ValueId],
     Array[ValueId],
   )
+  // Phase 7-indirect（PR #53 の Call と同じ設計）: funcref table 経由の間接呼び出し
+  // （`call_indirect (type $t)`）。table は elem セグメントで初期化済みの
+  // funcref table。
+  // - `table_idx` は呼び出す table の索引、`type_idx` は呼び出し型の Wasm 型索引。
+  // - `sig_id` は canonical signature（Lower が Runtime の
+  //   `rt.fn_sig_{sig_id}[slot]` を引くため。type_idx との対応は Root が算出）。
+  // - `param_types` / `result_types` を op に保持し、Func 単体で Verifier が
+  //   検証できるようにする（I32/I64/F32/F64/V128 のみ、結果は 0/1 個）。
+  // - `index` は stack 上の table 要素索引（I32）。`args` は Wasm の引数順
+  //   （左から右）。`results` は 0/1 個（将来の多値用に配列で持つが、現行の
+  //   Verifier は 2 個以上を E_SSA_UNSUPPORTED_SHAPE で拒否）。
+  CallIndirect(
+    Int32,
+    Int32,
+    Int32,
+    Array[SType],
+    Array[SType],
+    ValueId,
+    Array[ValueId],
+    Array[ValueId],
+  )
   // 構造（Phase 1 は型と Verifier 検査のみ）
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
@@ -1800,6 +1822,25 @@ fn op_effect(kind : OpKind) -> Effect {
     // すべて true にし、元命令順の単一順序に固定する（orders_ops=true）。
     // DCE 不可（calls=true）、R01-R05 は書換え対象にしない。
     Call(_, _, _, _, _, _, _) =>
+      {
+        ..pure,
+        may_trap: true,
+        reads_memory: true,
+        writes_memory: true,
+        reads_global: true,
+        writes_global: true,
+        reads_table: true,
+        writes_table: true,
+        calls: true,
+        host_reentry: true,
+        nan: true,
+      }
+    // Phase 7-indirect: 間接呼び出しは直接 call と同じく、任意の callee が
+    // 何をしうるか保守的に扱う。calls/may_trap/メモリ・グローバル・テーブル
+    // 読み書き（table 参照自体も含む）/host_reentry/nan をすべて true にし、
+    // 元命令順の単一順序に固定する（orders_ops=true）。DCE 不可（calls=true）、
+    // R01-R05 は書換え対象にしない。
+    CallIndirect(_, _, _, _, _, _, _, _) =>
       {
         ..pure,
         may_trap: true,
