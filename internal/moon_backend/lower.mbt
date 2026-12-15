@@ -248,6 +248,43 @@
 ///   V128 入出力。lane 範囲（f32x4 0..3、f64x2 0..1）は LowerError。不正は
 ///   LowerError（診断には wasm mnemonic `f32x4.add` 等を使う）。
 ///
+/// SIMD S5b の範囲（f32x4 / f64x2 の浮動小数点比較 12・変換 10 の 22 命令）:
+/// - IR の 3 種の OpKind（`F32x4Cmp` / `F64x2Cmp` / `V128Convert`）を、AST の
+///   `SimdFloatCmp` / `SimdFloatConvert` へ 1 対 1 で写す。`@ssa.FloatCmpOp`
+///   （6 演算子）→ `@moon_ast.MV128FloatCmpKind`（12 値）、
+///   `@ssa.V128ConvertKind`（10 値）→ `@moon_ast.MV128FloatConvertKind`
+///   （10 値）の写像は `lower_f32_cmp_kind` / `lower_f64_cmp_kind` /
+///   `lower_v128_convert_kind` が唯一の表（比較の形状は
+///   `MV128FloatCmpKind` で分け、変換は variant 名のまま写す）。文字列は
+///   合成しない。
+/// - 生成形は実 API 名の呼び出し（`tools/simd_spec/moonbit_api.tsv` が正）:
+///   比較は `@simd.f32x4_eq(a, b)` / `@simd.f64x2_ge(a, b)` 等の 2 引数
+///   （Wasm のスタック順 a → b）、変換は
+///   `@simd.f32x4_demote_f64x2_zero(v)` /
+///   `@simd.i32x4_trunc_sat_f32x4_s(v)` 等の 1 引数。結果はすべて V128 の
+///   まま（比較マスクをも `@rt.b2i` 等で int 化しない）。
+/// - 意味論は core simd library（`~/.moon/lib/core/simd/simd_float.mbt`）が
+///   Wasm 仕様どおりに実装しているため、lower は 1 命令 = 1 実 API 呼び出しを
+///   確定させるだけで、スカラー演算への分解・rt ヘルパ・マスク・飽和・
+///   再解釈は付けない:
+///   - 比較: lane ごとに V128 の全ビット 1 / 0 のマスク。NaN は eq/lt/gt/le/ge
+///     が偽・ne のみ真、`-0` と `+0` は eq で真（core の `f32x4_compare` /
+///     `f64x2_compare` が IEEE 754 の比較をそのまま使う）。
+///   - `demote_f64x2_zero` / `promote_low_f32x4`: 下位 2 lane を変換し、demote
+///     の上位 2 lane は 0（core は `@float.Float::from_double` / `.to_double()`）。
+///   - `trunc_sat_*`: trap なしの飽和切り捨て。NaN → 0、±inf / 範囲外有限値は
+///     飽和、`_u` は負値 → 0、小数は 0 方向へ切り捨て（core の
+///     `f32_trunc_sat_s/u` / `f64_trunc_sat_s/u`）。`f64x2` 系の上位 2 lane は
+///     0（`i32x4_const(..., 0, 0)`）。
+///   - `convert_*`: i32 → f32 は ties-to-even 丸め（`Float::from_int` /
+///     `Float::from_uint`）、i32 → f64 は下位 2 lane を正確に変換（`.to_double()`）。
+/// - 22 命令はすべて pure（may_trap=false、memory 効果なし、movable）なので、
+///   結果が未使用なら入力の計算ごと式を落とす（DCE 対象）。NaN・丸め・飽和の
+///   ため定数畳み込み・代数簡約はしない。
+/// - Verifier: 比較は a・b・out が V128、変換は v・out が V128。不正は
+///   LowerError（診断には wasm mnemonic `f32x4.eq` / `f32x4.convert_i32x4_s`
+///   等を使う）。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -1576,6 +1613,91 @@ fn lower_f64x2_bin_expr(
   b : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
   @moon_ast.SimdFloatBin(lower_f64_bin_kind(op), a, b)
+}
+
+///|
+/// SIMD S5b: `@ssa.FloatCmpOp` → `@moon_ast.MV128FloatCmpKind`（f32x4）の
+/// 1 対 1 写像。6 演算子（eq/ne/lt/gt/le/ge）を variant 名のまま写す（実 API
+/// 名は Printer の `v128_float_cmp_api` が唯一の対応表）。
+fn lower_f32_cmp_kind(op : @ssa.FloatCmpOp) -> @moon_ast.MV128FloatCmpKind {
+  match op {
+    Eq => @moon_ast.F32x4Eq
+    Ne => @moon_ast.F32x4Ne
+    Lt => @moon_ast.F32x4Lt
+    Gt => @moon_ast.F32x4Gt
+    Le => @moon_ast.F32x4Le
+    Ge => @moon_ast.F32x4Ge
+  }
+}
+
+///|
+/// SIMD S5b: `@ssa.FloatCmpOp` → `@moon_ast.MV128FloatCmpKind`（f64x2）の
+/// 1 対 1 写像。
+fn lower_f64_cmp_kind(op : @ssa.FloatCmpOp) -> @moon_ast.MV128FloatCmpKind {
+  match op {
+    Eq => @moon_ast.F64x2Eq
+    Ne => @moon_ast.F64x2Ne
+    Lt => @moon_ast.F64x2Lt
+    Gt => @moon_ast.F64x2Gt
+    Le => @moon_ast.F64x2Le
+    Ge => @moon_ast.F64x2Ge
+  }
+}
+
+///|
+/// SIMD S5b: `@ssa.V128ConvertKind` → `@moon_ast.MV128FloatConvertKind` の
+/// 1 対 1 写像。10 命令（demote / promote / trunc_sat ×4 / convert ×4）を
+/// variant 名のまま写す（実 API 名は Printer の `v128_float_convert_api` が
+/// 唯一の対応表）。
+fn lower_v128_convert_kind(
+  kind : @ssa.V128ConvertKind,
+) -> @moon_ast.MV128FloatConvertKind {
+  match kind {
+    F32x4DemoteF64x2Zero => @moon_ast.F32x4DemoteF64x2Zero
+    F64x2PromoteLowF32x4 => @moon_ast.F64x2PromoteLowF32x4
+    I32x4TruncSatF32x4S => @moon_ast.I32x4TruncSatF32x4S
+    I32x4TruncSatF32x4U => @moon_ast.I32x4TruncSatF32x4U
+    I32x4TruncSatF64x2SZero => @moon_ast.I32x4TruncSatF64x2SZero
+    I32x4TruncSatF64x2UZero => @moon_ast.I32x4TruncSatF64x2UZero
+    F32x4ConvertI32x4S => @moon_ast.F32x4ConvertI32x4S
+    F32x4ConvertI32x4U => @moon_ast.F32x4ConvertI32x4U
+    F64x2ConvertLowI32x4S => @moon_ast.F64x2ConvertLowI32x4S
+    F64x2ConvertLowI32x4U => @moon_ast.F64x2ConvertLowI32x4U
+  }
+}
+
+///|
+/// SIMD S5b: f32x4 の比較を AST の `SimdFloatCmp` へ lower する。引数は Wasm の
+/// スタック順 a → b のまま保持し、`@simd.f32x4_*` の 2 引数呼び出しになる。
+/// 結果は V128 の lane マスクで、int 化しない。
+fn lower_f32x4_cmp_expr(
+  op : @ssa.FloatCmpOp,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatCmp(lower_f32_cmp_kind(op), a, b)
+}
+
+///|
+/// SIMD S5b: f64x2 の比較を AST の `SimdFloatCmp` へ lower する。引数は a → b の
+/// まま保持し、`@simd.f64x2_*` の 2 引数呼び出しになる。
+fn lower_f64x2_cmp_expr(
+  op : @ssa.FloatCmpOp,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatCmp(lower_f64_cmp_kind(op), a, b)
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換（demote / promote / trunc_sat ×4 /
+/// convert ×4）を AST の `SimdFloatConvert` へ lower する。1 入力 v の
+/// `@simd.<api>(v)` 呼び出しになり、結果は V128 のまま。
+fn lower_v128_convert_expr(
+  kind : @ssa.V128ConvertKind,
+  v : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatConvert(lower_v128_convert_kind(kind), v)
 }
 
 ///|

@@ -4774,3 +4774,431 @@ test "ssa simd S5a: verifier treats all 10 ops as pure movable across regions" {
   )
   expect_verify_ok(f, "simd-s5a-pure-movable")
 }
+
+// ---------------------------------------------------------------------------
+// S5b: f32x4 / f64x2 浮動小数点比較・変換 22 命令。
+// ---------------------------------------------------------------------------
+
+///|
+/// S5b の比較演算子 6 種（eq/ne/lt/gt/le/ge）。
+fn simd_s5b_cmp_ops() -> Array[FloatCmpOp] {
+  [Eq, Ne, Lt, Gt, Le, Ge]
+}
+
+///|
+/// S5b の変換 10 種（demote/promote 2 → trunc_sat_f32x4 2 →
+/// convert_i32x4 2 → trunc_sat_f64x2 2 → convert_low_i32x4 2）。
+fn simd_s5b_convert_kinds() -> Array[V128ConvertKind] {
+  [
+    F32x4DemoteF64x2Zero,
+    F64x2PromoteLowF32x4,
+    I32x4TruncSatF32x4S,
+    I32x4TruncSatF32x4U,
+    F32x4ConvertI32x4S,
+    F32x4ConvertI32x4U,
+    I32x4TruncSatF64x2SZero,
+    I32x4TruncSatF64x2UZero,
+    F64x2ConvertLowI32x4S,
+    F64x2ConvertLowI32x4U,
+  ]
+}
+
+///|
+/// S5b の比較 12 mnemonic（f32x4 6 → f64x2 6 の順）。
+fn simd_s5b_cmp_names() -> Array[String] {
+  [
+    "f32x4.eq", "f32x4.ne", "f32x4.lt", "f32x4.gt", "f32x4.le", "f32x4.ge", "f64x2.eq",
+    "f64x2.ne", "f64x2.lt", "f64x2.gt", "f64x2.le", "f64x2.ge",
+  ]
+}
+
+///|
+/// S5b の変換 10 mnemonic（subopcode と同じ順）。
+fn simd_s5b_convert_names() -> Array[String] {
+  [
+    "f32x4.demote_f64x2_zero", "f64x2.promote_low_f32x4", "i32x4.trunc_sat_f32x4_s",
+    "i32x4.trunc_sat_f32x4_u", "f32x4.convert_i32x4_s", "f32x4.convert_i32x4_u",
+    "i32x4.trunc_sat_f64x2_s_zero", "i32x4.trunc_sat_f64x2_u_zero", "f64x2.convert_low_i32x4_s",
+    "f64x2.convert_low_i32x4_u",
+  ]
+}
+
+///|
+test "ssa simd S5b: FloatCmpOp/V128ConvertKind enums have 22 distinct wasm mnemonics" {
+  let op_names : Array[String] = ["eq", "ne", "lt", "gt", "le", "ge"]
+  let ops = simd_s5b_cmp_ops()
+  assert_eq(ops.length(), 6)
+  let actual : Array[String] = []
+  for i, op in ops {
+    assert_eq(op.name(), op_names[i])
+    actual.push(op.f32x4_mnemonic())
+  }
+  for op in ops {
+    actual.push(op.f64x2_mnemonic())
+  }
+  let kinds = simd_s5b_convert_kinds()
+  assert_eq(kinds.length(), 10)
+  for kind in kinds {
+    actual.push(kind.name())
+  }
+  let names : Array[String] = []
+  for name in simd_s5b_cmp_names() {
+    names.push(name)
+  }
+  for name in simd_s5b_convert_names() {
+    names.push(name)
+  }
+  assert_eq(actual.length(), 22)
+  assert_eq(names.length(), 22)
+  assert_eq(actual, names)
+  // 22 個が互いに異なる。
+  for i = 0; i < 22; i = i + 1 {
+    for j = i + 1; j < 22; j = j + 1 {
+      assert_true(names[i] != names[j])
+    }
+  }
+  // shape と演算子の対応を個別に確認する。
+  assert_eq(ops[0].f32x4_mnemonic(), "f32x4.eq")
+  assert_eq(ops[5].f32x4_mnemonic(), "f32x4.ge")
+  assert_eq(ops[1].f64x2_mnemonic(), "f64x2.ne")
+  assert_eq(ops[4].f64x2_mnemonic(), "f64x2.le")
+  assert_eq(kinds[0].name(), "f32x4.demote_f64x2_zero")
+  assert_eq(kinds[1].name(), "f64x2.promote_low_f32x4")
+  assert_eq(kinds[2].name(), "i32x4.trunc_sat_f32x4_s")
+  assert_eq(kinds[3].name(), "i32x4.trunc_sat_f32x4_u")
+  assert_eq(kinds[4].name(), "f32x4.convert_i32x4_s")
+  assert_eq(kinds[5].name(), "f32x4.convert_i32x4_u")
+  assert_eq(kinds[6].name(), "i32x4.trunc_sat_f64x2_s_zero")
+  assert_eq(kinds[7].name(), "i32x4.trunc_sat_f64x2_u_zero")
+  assert_eq(kinds[8].name(), "f64x2.convert_low_i32x4_s")
+  assert_eq(kinds[9].name(), "f64x2.convert_low_i32x4_u")
+}
+
+///|
+test "ssa simd S5b: builder cmp/convert dump golden" {
+  // 比較 12（f32x4 6 → f64x2 6）。結果は v128 の lane マスク。
+  let cmp = Builder::new([V128, V128], [V128], [])
+  for op in simd_s5b_cmp_ops() {
+    cmp.local_get(0)
+    cmp.local_get(1)
+    cmp.v128_f32x4_cmp(op)
+  }
+  for op in simd_s5b_cmp_ops() {
+    cmp.local_get(0)
+    cmp.local_get(1)
+    cmp.v128_f64x2_cmp(op)
+  }
+  cmp.fallthrough()
+  let cf = cmp.finish()
+  expect_verify_ok(cf, "simd-s5b-cmp-golden")
+  let cnames = simd_s5b_cmp_names()
+  let csb = StringBuilder()
+  csb.write_string("func params=[v128, v128] results=[v128] locals=[]\n")
+  csb.write_string("  v0: param : v128\n")
+  csb.write_string("  v1: param : v128\n")
+  for i, name in cnames {
+    csb.write_string("  v\{i + 2} = \{name} v0, v1 : v128\n")
+  }
+  csb.write_string("  yield v13\n")
+  assert_eq(dump(cf), csb.to_string())
+
+  // 変換 10（入力 v0、出力 v1..v10）。
+  let conv = Builder::new([V128], [V128], [])
+  for kind in simd_s5b_convert_kinds() {
+    conv.local_get(0)
+    conv.v128_convert(kind)
+  }
+  conv.fallthrough()
+  let vf = conv.finish()
+  expect_verify_ok(vf, "simd-s5b-convert-golden")
+  let vnames = simd_s5b_convert_names()
+  let vsb = StringBuilder()
+  vsb.write_string("func params=[v128] results=[v128] locals=[]\n")
+  vsb.write_string("  v0: param : v128\n")
+  for i, name in vnames {
+    vsb.write_string("  v\{i + 1} = \{name} v0 : v128\n")
+  }
+  vsb.write_string("  yield v10\n")
+  assert_eq(dump(vf), vsb.to_string())
+}
+
+///|
+test "ssa simd S5b: dump rows match the contract examples" {
+  let b = Builder::new([V128, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_f32x4_cmp(Eq)
+  b.local_get(0)
+  b.v128_convert(F32x4ConvertI32x4S)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s5b-contract-rows")
+  let d = dump(f)
+  assert_true(d.contains("v2 = f32x4.eq v0, v1 : v128\n"))
+  assert_true(d.contains("v3 = f32x4.convert_i32x4_s v0 : v128\n"))
+}
+
+///|
+test "ssa simd S5b: builder stack order and operand/type checks" {
+  // cmp は [a, b]（b が上）を pop し、IR では (a, b, out) の順に保持する。
+  let b = Builder::new([V128, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_f32x4_cmp(Ge)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s5b-order")
+  match f.body.ops[0].kind {
+    F32x4Cmp(got, a, b2, out) => {
+      assert_eq(got, Ge)
+      assert_eq(a.index, 0)
+      assert_eq(b2.index, 1)
+      assert_eq(out.index, 2)
+    }
+    _ => abort("simd-s5b-order: expected F32x4Cmp")
+  }
+  let c = Builder::new([V128], [V128], [])
+  c.local_get(0)
+  c.v128_convert(F64x2PromoteLowF32x4)
+  c.fallthrough()
+  let cf = c.finish()
+  expect_verify_ok(cf, "simd-s5b-convert-order")
+  match cf.body.ops[0].kind {
+    V128Convert(kind, v, out) => {
+      assert_eq(kind, F64x2PromoteLowF32x4)
+      assert_eq(v.index, 0)
+      assert_eq(out.index, 1)
+    }
+    _ => abort("simd-s5b-convert-order: expected V128Convert")
+  }
+
+  // 比較 12: a / b が v128 でなければ TypeMismatch。
+  for op in simd_s5b_cmp_ops() {
+    let bad32_a = Builder::new([I32, V128], [V128], [])
+    bad32_a.local_get(0)
+    bad32_a.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5b-cmp32-a", fn() raise BuildError {
+      bad32_a.v128_f32x4_cmp(op)
+    })
+    let bad32_b = Builder::new([V128, I32], [V128], [])
+    bad32_b.local_get(0)
+    bad32_b.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5b-cmp32-b", fn() raise BuildError {
+      bad32_b.v128_f32x4_cmp(op)
+    })
+    let bad64_a = Builder::new([F64, V128], [V128], [])
+    bad64_a.local_get(0)
+    bad64_a.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5b-cmp64-a", fn() raise BuildError {
+      bad64_a.v128_f64x2_cmp(op)
+    })
+    let bad64_b = Builder::new([V128, F32], [V128], [])
+    bad64_b.local_get(0)
+    bad64_b.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s5b-cmp64-b", fn() raise BuildError {
+      bad64_b.v128_f64x2_cmp(op)
+    })
+  }
+  // 変換 10: 入力が v128 でなければ TypeMismatch。
+  for kind in simd_s5b_convert_kinds() {
+    let bad = Builder::new([I32], [V128], [])
+    bad.local_get(0)
+    expect_build_error(TypeMismatch, "simd-s5b-convert-v", fn() raise BuildError {
+      bad.v128_convert(kind)
+    })
+  }
+  // オペランド不足は StackUnderflow。
+  let empty_cmp = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s5b-cmp-empty", fn() raise BuildError {
+    empty_cmp.v128_f64x2_cmp(Eq)
+  })
+  let one_cmp = Builder::new([V128], [V128], [])
+  one_cmp.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s5b-cmp-one", fn() raise BuildError {
+    one_cmp.v128_f32x4_cmp(Ne)
+  })
+  let empty_conv = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s5b-convert-empty", fn() raise BuildError {
+    empty_conv.v128_convert(I32x4TruncSatF32x4S)
+  })
+}
+
+///|
+test "ssa simd S5b: verifier accepts hand-built valid IR for all 22 ops" {
+  let ops : Array[Op] = []
+  let values : Array[SType] = [V128, V128]
+  for op in simd_s5b_cmp_ops() {
+    let out = t_v(values.length())
+    ops.push(t_op(ops.length(), F32x4Cmp(op, t_v(0), t_v(1), out)))
+    values.push(V128)
+  }
+  for op in simd_s5b_cmp_ops() {
+    let out = t_v(values.length())
+    ops.push(t_op(ops.length(), F64x2Cmp(op, t_v(0), t_v(1), out)))
+    values.push(V128)
+  }
+  for kind in simd_s5b_convert_kinds() {
+    let out = t_v(values.length())
+    ops.push(t_op(ops.length(), V128Convert(kind, t_v(0), out)))
+    values.push(V128)
+  }
+  let last = t_v(values.length() - 1)
+  let f = t_func(
+    [V128, V128],
+    [V128],
+    values,
+    t_body([V128], ops, Yield([last])),
+  )
+  expect_verify_ok(f, "simd-s5b-hand-built")
+}
+
+///|
+test "ssa simd S5b: verifier rejects type violations with mnemonic messages" {
+  // F32x4Cmp: a の型不一致。
+  let bad_a = verify(
+    t_func(
+      [F32, V128],
+      [V128],
+      [F32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, F32x4Cmp(Ne, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bad_a.length() > 0)
+  assert_eq(bad_a[0].code, TypeMismatch)
+  assert_true(
+    bad_a[0].message.contains("f32x4.ne a: value 0 has type f32, expected v128"),
+  )
+  // F64x2Cmp: b の型不一致。
+  let bad_b = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, F64x2Cmp(Ge, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bad_b.length() > 0)
+  assert_eq(bad_b[0].code, TypeMismatch)
+  assert_true(
+    bad_b[0].message.contains("f64x2.ge b: value 1 has type i32, expected v128"),
+  )
+  // F64x2Cmp: 出力の型不一致。
+  let bad_out = verify(
+    t_func(
+      [V128, V128],
+      [F32],
+      [V128, V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, F64x2Cmp(Lt, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(bad_out.length() > 0)
+  assert_eq(bad_out[0].code, TypeMismatch)
+  assert_true(
+    bad_out[0].message.contains(
+      "f64x2.lt: output value 2 has type f32, expected v128",
+    ),
+  )
+  // V128Convert: 入力の型不一致。
+  let bad_conv_in = verify(
+    t_func(
+      [F32],
+      [V128],
+      [F32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Convert(I32x4TruncSatF32x4S, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(bad_conv_in.length() > 0)
+  assert_eq(bad_conv_in[0].code, TypeMismatch)
+  assert_true(
+    bad_conv_in[0].message.contains(
+      "i32x4.trunc_sat_f32x4_s v: value 0 has type f32, expected v128",
+    ),
+  )
+  // V128Convert: 出力の型不一致。
+  let bad_conv_out = verify(
+    t_func(
+      [V128],
+      [F32],
+      [V128, F32],
+      t_body(
+        [F32],
+        [t_op(0, V128Convert(F32x4DemoteF64x2Zero, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(bad_conv_out.length() > 0)
+  assert_eq(bad_conv_out[0].code, TypeMismatch)
+  assert_true(
+    bad_conv_out[0].message.contains(
+      "f32x4.demote_f64x2_zero: output value 1 has type f32, expected v128",
+    ),
+  )
+}
+
+///|
+/// S5b の 3 op は pure（may_trap=false、副作用なし、nan=true）で movable
+/// （orders_ops=false）。
+fn simd_s5b_expect_pure(e : Effect) -> Unit raise {
+  assert_true(!e.may_trap)
+  assert_true(!e.reads_memory)
+  assert_true(!e.writes_memory)
+  assert_true(!e.writes_local)
+  assert_true(!e.reads_global)
+  assert_true(!e.writes_global)
+  assert_true(!e.reads_table)
+  assert_true(!e.writes_table)
+  assert_true(!e.calls)
+  assert_true(!e.host_reentry)
+  assert_true(!e.sync)
+  assert_true(!e.control)
+  assert_true(e.nan)
+  assert_true(!e.orders_ops())
+}
+
+///|
+test "ssa simd S5b: op_effect is pure (nan=true) and movable for all 22 ops" {
+  for op in simd_s5b_cmp_ops() {
+    simd_s5b_expect_pure(op_effect(F32x4Cmp(op, t_v(0), t_v(1), t_v(2))))
+    simd_s5b_expect_pure(op_effect(F64x2Cmp(op, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in simd_s5b_convert_kinds() {
+    simd_s5b_expect_pure(op_effect(V128Convert(kind, t_v(0), t_v(1))))
+  }
+}
+
+///|
+/// 純粋 op は movable。子領域内の S5b 3 op は親の制御 op の後でも効果順序
+/// 違反にならない。
+test "ssa simd S5b: verifier treats all 3 op kinds as pure movable across regions" {
+  let child_ops : Array[Op] = [
+    t_op(1, F32x4Cmp(Eq, t_v(0), t_v(1), t_v(2))),
+    t_op(2, F64x2Cmp(Le, t_v(0), t_v(1), t_v(3))),
+    t_op(3, V128Convert(F64x2PromoteLowF32x4, t_v(2), t_v(4))),
+  ]
+  let child = t_region(Some(t_l(0)), [], [], [], 0, 0, child_ops, Yield([]))
+  let values : Array[SType] = [V128, V128, V128, V128, V128]
+  let f = t_func(
+    [V128, V128],
+    [],
+    values,
+    t_body([], [t_op(4, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s5b-pure-movable")
+}

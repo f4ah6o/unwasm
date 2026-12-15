@@ -7213,3 +7213,503 @@ test "lower simd-s5a: unused pure ops are dropped" {
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = Float::reinterpret_from_int(1065353216)\n  let v_5 = @simd.f32x4_splat(v_4)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f32x4_nearest(v_5)\n  let v_8 = @simd.f32x4_pmin(v_7, p_1)\n  let v_9 = @simd.f32x4_replace_lane(v_8, v_6, 2)\n  return v_9\n}\n",
   )
 }
+
+///|
+/// SIMD S5b: 22 命令（比較 12・変換 10）の lower golden 用の手組み Func。
+/// params は p_0 / p_1 が V128。f32x4 比較 6（eq/ne/lt/gt/le/ge）→ f64x2
+/// 比較 6 → 変換 10（demote → promote → trunc_sat f32 s/u → trunc_sat f64
+/// s/u_zero → convert f32 s/u → convert f64 low s/u）の順に v_2..v_23 を並べ、
+/// 最後の結果 v_23 を返す。
+fn simd_s5b_func() -> @ssa.Func {
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<22 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Cmp(@ssa.Eq, test_v(0), test_v(1), test_v(2))),
+    test_op(1, @ssa.F32x4Cmp(@ssa.Ne, test_v(2), test_v(1), test_v(3))),
+    test_op(2, @ssa.F32x4Cmp(@ssa.Lt, test_v(3), test_v(0), test_v(4))),
+    test_op(3, @ssa.F32x4Cmp(@ssa.Gt, test_v(4), test_v(1), test_v(5))),
+    test_op(4, @ssa.F32x4Cmp(@ssa.Le, test_v(5), test_v(0), test_v(6))),
+    test_op(5, @ssa.F32x4Cmp(@ssa.Ge, test_v(6), test_v(1), test_v(7))),
+    test_op(6, @ssa.F64x2Cmp(@ssa.Eq, test_v(7), test_v(0), test_v(8))),
+    test_op(7, @ssa.F64x2Cmp(@ssa.Ne, test_v(8), test_v(1), test_v(9))),
+    test_op(8, @ssa.F64x2Cmp(@ssa.Lt, test_v(9), test_v(0), test_v(10))),
+    test_op(9, @ssa.F64x2Cmp(@ssa.Gt, test_v(10), test_v(1), test_v(11))),
+    test_op(10, @ssa.F64x2Cmp(@ssa.Le, test_v(11), test_v(0), test_v(12))),
+    test_op(11, @ssa.F64x2Cmp(@ssa.Ge, test_v(12), test_v(1), test_v(13))),
+    test_op(
+      12,
+      @ssa.V128Convert(@ssa.F32x4DemoteF64x2Zero, test_v(13), test_v(14)),
+    ),
+    test_op(
+      13,
+      @ssa.V128Convert(@ssa.F64x2PromoteLowF32x4, test_v(14), test_v(15)),
+    ),
+    test_op(
+      14,
+      @ssa.V128Convert(@ssa.I32x4TruncSatF32x4S, test_v(15), test_v(16)),
+    ),
+    test_op(
+      15,
+      @ssa.V128Convert(@ssa.I32x4TruncSatF32x4U, test_v(16), test_v(17)),
+    ),
+    test_op(
+      16,
+      @ssa.V128Convert(@ssa.I32x4TruncSatF64x2SZero, test_v(17), test_v(18)),
+    ),
+    test_op(
+      17,
+      @ssa.V128Convert(@ssa.I32x4TruncSatF64x2UZero, test_v(18), test_v(19)),
+    ),
+    test_op(
+      18,
+      @ssa.V128Convert(@ssa.F32x4ConvertI32x4S, test_v(19), test_v(20)),
+    ),
+    test_op(
+      19,
+      @ssa.V128Convert(@ssa.F32x4ConvertI32x4U, test_v(20), test_v(21)),
+    ),
+    test_op(
+      20,
+      @ssa.V128Convert(@ssa.F64x2ConvertLowI32x4S, test_v(21), test_v(22)),
+    ),
+    test_op(
+      21,
+      @ssa.V128Convert(@ssa.F64x2ConvertLowI32x4U, test_v(22), test_v(23)),
+    ),
+  ]
+  test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(23)]),
+  )
+}
+
+///|
+/// SIMD S5b: 22 命令の lower golden。すべて `@simd.<api>` の実 API 呼び出し
+/// 1 個で、比較は 2 引数 a → b（結果は V128 のマスクのまま、`@rt.b2i` 等の
+/// int 化は付かない）、変換は 1 引数 v（結果は V128 のまま）。関数シグネチャの
+/// V128 はそのまま `V128` で描画される。
+test "lower simd-s5b: 22 cmp/convert golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.f32x4_eq(p_0, p_1)\n  let v_3 = @simd.f32x4_ne(v_2, p_1)\n  let v_4 = @simd.f32x4_lt(v_3, p_0)\n  let v_5 = @simd.f32x4_gt(v_4, p_1)\n  let v_6 = @simd.f32x4_le(v_5, p_0)\n  let v_7 = @simd.f32x4_ge(v_6, p_1)\n  let v_8 = @simd.f64x2_eq(v_7, p_0)\n  let v_9 = @simd.f64x2_ne(v_8, p_1)\n  let v_10 = @simd.f64x2_lt(v_9, p_0)\n  let v_11 = @simd.f64x2_gt(v_10, p_1)\n  let v_12 = @simd.f64x2_le(v_11, p_0)\n  let v_13 = @simd.f64x2_ge(v_12, p_1)\n  let v_14 = @simd.f32x4_demote_f64x2_zero(v_13)\n  let v_15 = @simd.f64x2_promote_low_f32x4(v_14)\n  let v_16 = @simd.i32x4_trunc_sat_f32x4_s(v_15)\n  let v_17 = @simd.i32x4_trunc_sat_f32x4_u(v_16)\n  let v_18 = @simd.i32x4_trunc_sat_f64x2_s_zero(v_17)\n  let v_19 = @simd.i32x4_trunc_sat_f64x2_u_zero(v_18)\n  let v_20 = @simd.f32x4_convert_i32x4_s(v_19)\n  let v_21 = @simd.f32x4_convert_i32x4_u(v_20)\n  let v_22 = @simd.f64x2_convert_low_i32x4_s(v_21)\n  let v_23 = @simd.f64x2_convert_low_i32x4_u(v_22)\n  return v_23\n}\n"
+  assert_eq(lower_printed(simd_s5b_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s5b_func()), lower_printed(simd_s5b_func()))
+  // 比較結果・変換結果に int 化・再解釈・Scalar 演算への展開は入らない。
+  let printed = lower_printed(simd_s5b_func())
+  assert_false(printed.contains("b2i"))
+  assert_false(printed.contains("reinterpret"))
+  assert_false(printed.contains("f32x4_extract_lane"))
+  assert_false(printed.contains("f32x4_replace_lane"))
+}
+
+///|
+/// SIMD S5b: 型エラー（V128 以外の入出力）が LowerError になり、診断には
+/// wasm mnemonic（`f32x4.eq` / `f64x2.ge` / `f32x4.convert_i32x4_s` 等）が
+/// 入る。12 比較演算子・10 変換種別すべてで a / b / v / output の検査を固定
+/// する。
+test "lower simd-s5b: type errors are LowerError" {
+  // 比較 6 演算子 × 形状 2。a / b / output の型違いを検査する。
+  let f32_ops : Array[(@ssa.FloatCmpOp, String)] = [
+    (@ssa.Eq, "f32x4.eq"),
+    (@ssa.Ne, "f32x4.ne"),
+    (@ssa.Lt, "f32x4.lt"),
+    (@ssa.Gt, "f32x4.gt"),
+    (@ssa.Le, "f32x4.le"),
+    (@ssa.Ge, "f32x4.ge"),
+  ]
+  for entry in f32_ops {
+    let (op, mnemonic) = entry
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.F32, @ssa.V128],
+          [],
+          [@ssa.F32, @ssa.V128, @ssa.V128],
+          [test_op(0, @ssa.F32x4Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} a v_0 has type f32, expected v128 (in f_0)",
+    )
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.V128, @ssa.F32],
+          [],
+          [@ssa.V128, @ssa.F32, @ssa.V128],
+          [test_op(0, @ssa.F32x4Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} b v_1 has type f32, expected v128 (in f_0)",
+    )
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.V128, @ssa.V128],
+          [],
+          [@ssa.V128, @ssa.V128, @ssa.F32],
+          [test_op(0, @ssa.F32x4Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} output v_2 has type f32, expected v128 (in f_0)",
+    )
+  }
+  let f64_ops : Array[(@ssa.FloatCmpOp, String)] = [
+    (@ssa.Eq, "f64x2.eq"),
+    (@ssa.Ne, "f64x2.ne"),
+    (@ssa.Lt, "f64x2.lt"),
+    (@ssa.Gt, "f64x2.gt"),
+    (@ssa.Le, "f64x2.le"),
+    (@ssa.Ge, "f64x2.ge"),
+  ]
+  for entry in f64_ops {
+    let (op, mnemonic) = entry
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.F64, @ssa.V128],
+          [],
+          [@ssa.F64, @ssa.V128, @ssa.V128],
+          [test_op(0, @ssa.F64x2Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} a v_0 has type f64, expected v128 (in f_0)",
+    )
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.V128, @ssa.F64],
+          [],
+          [@ssa.V128, @ssa.F64, @ssa.V128],
+          [test_op(0, @ssa.F64x2Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} b v_1 has type f64, expected v128 (in f_0)",
+    )
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.V128, @ssa.V128],
+          [],
+          [@ssa.V128, @ssa.V128, @ssa.F64],
+          [test_op(0, @ssa.F64x2Cmp(op, test_v(0), test_v(1), test_v(2)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{mnemonic} output v_2 has type f64, expected v128 (in f_0)",
+    )
+  }
+  // 変換 10 種。input（v） / output の型違いを検査する。
+  let convert_kinds : Array[(@ssa.V128ConvertKind, String)] = [
+    (@ssa.F32x4DemoteF64x2Zero, "f32x4.demote_f64x2_zero"),
+    (@ssa.F64x2PromoteLowF32x4, "f64x2.promote_low_f32x4"),
+    (@ssa.I32x4TruncSatF32x4S, "i32x4.trunc_sat_f32x4_s"),
+    (@ssa.I32x4TruncSatF32x4U, "i32x4.trunc_sat_f32x4_u"),
+    (@ssa.I32x4TruncSatF64x2SZero, "i32x4.trunc_sat_f64x2_s_zero"),
+    (@ssa.I32x4TruncSatF64x2UZero, "i32x4.trunc_sat_f64x2_u_zero"),
+    (@ssa.F32x4ConvertI32x4S, "f32x4.convert_i32x4_s"),
+    (@ssa.F32x4ConvertI32x4U, "f32x4.convert_i32x4_u"),
+    (@ssa.F64x2ConvertLowI32x4S, "f64x2.convert_low_i32x4_s"),
+    (@ssa.F64x2ConvertLowI32x4U, "f64x2.convert_low_i32x4_u"),
+  ]
+  for entry in convert_kinds {
+    let (kind, name) = entry
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.F32],
+          [],
+          [@ssa.F32, @ssa.V128],
+          [test_op(0, @ssa.V128Convert(kind, test_v(0), test_v(1)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{name} input v_0 has type f32, expected v128 (in f_0)",
+    )
+    assert_eq(
+      lower_error(
+        test_func(
+          [@ssa.V128],
+          [],
+          [@ssa.V128, @ssa.F32],
+          [test_op(0, @ssa.V128Convert(kind, test_v(0), test_v(1)))],
+          @ssa.Return([]),
+        ),
+      ),
+      "\{name} output v_1 has type f32, expected v128 (in f_0)",
+    )
+  }
+}
+
+///|
+/// SIMD S5b: 22 命令はすべて pure。未使用の比較・変換は入力の計算ごと DCE
+/// され、使われている演算とその入力だけが残る。v128.const も未使用の変換の
+/// 入力なら落ちる。
+test "lower simd-s5b: unused pure ops are dropped" {
+  // 22 命令をすべて未使用のまま並べる（return は p_0）。
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<22 {
+    values.push(@ssa.V128)
+  }
+  let all_unused = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    [
+      test_op(0, @ssa.F32x4Cmp(@ssa.Eq, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.F32x4Cmp(@ssa.Ne, test_v(2), test_v(1), test_v(3))),
+      test_op(2, @ssa.F32x4Cmp(@ssa.Lt, test_v(3), test_v(0), test_v(4))),
+      test_op(3, @ssa.F32x4Cmp(@ssa.Gt, test_v(4), test_v(1), test_v(5))),
+      test_op(4, @ssa.F32x4Cmp(@ssa.Le, test_v(5), test_v(0), test_v(6))),
+      test_op(5, @ssa.F32x4Cmp(@ssa.Ge, test_v(6), test_v(1), test_v(7))),
+      test_op(6, @ssa.F64x2Cmp(@ssa.Eq, test_v(7), test_v(0), test_v(8))),
+      test_op(7, @ssa.F64x2Cmp(@ssa.Ne, test_v(8), test_v(1), test_v(9))),
+      test_op(8, @ssa.F64x2Cmp(@ssa.Lt, test_v(9), test_v(0), test_v(10))),
+      test_op(9, @ssa.F64x2Cmp(@ssa.Gt, test_v(10), test_v(1), test_v(11))),
+      test_op(10, @ssa.F64x2Cmp(@ssa.Le, test_v(11), test_v(0), test_v(12))),
+      test_op(11, @ssa.F64x2Cmp(@ssa.Ge, test_v(12), test_v(1), test_v(13))),
+      test_op(
+        12,
+        @ssa.V128Convert(@ssa.F32x4DemoteF64x2Zero, test_v(13), test_v(14)),
+      ),
+      test_op(
+        13,
+        @ssa.V128Convert(@ssa.F64x2PromoteLowF32x4, test_v(14), test_v(15)),
+      ),
+      test_op(
+        14,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF32x4S, test_v(15), test_v(16)),
+      ),
+      test_op(
+        15,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF32x4U, test_v(16), test_v(17)),
+      ),
+      test_op(
+        16,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF64x2SZero, test_v(17), test_v(18)),
+      ),
+      test_op(
+        17,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF64x2UZero, test_v(18), test_v(19)),
+      ),
+      test_op(
+        18,
+        @ssa.V128Convert(@ssa.F32x4ConvertI32x4S, test_v(19), test_v(20)),
+      ),
+      test_op(
+        19,
+        @ssa.V128Convert(@ssa.F32x4ConvertI32x4U, test_v(20), test_v(21)),
+      ),
+      test_op(
+        20,
+        @ssa.V128Convert(@ssa.F64x2ConvertLowI32x4S, test_v(21), test_v(22)),
+      ),
+      test_op(
+        21,
+        @ssa.V128Convert(@ssa.F64x2ConvertLowI32x4U, test_v(22), test_v(23)),
+      ),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(all_unused),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている連鎖（f32x4.lt → convert_i32x4_s → f64x2.ge）だけが残り、
+  // 未使用の比較・変換・v128.const は入力ごと落ちる。
+  let used_values : Array[@ssa.SType] = []
+  for _ in 0..<10 {
+    used_values.push(@ssa.V128)
+  }
+  let used = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    used_values,
+    [
+      test_op(0, @ssa.F32x4Cmp(@ssa.Lt, test_v(0), test_v(1), test_v(2))),
+      test_op(
+        1,
+        @ssa.V128Convert(@ssa.F32x4ConvertI32x4S, test_v(2), test_v(3)),
+      ),
+      test_op(2, @ssa.F64x2Cmp(@ssa.Ge, test_v(3), test_v(0), test_v(4))),
+      // 未使用の比較とその変換。
+      test_op(3, @ssa.F32x4Cmp(@ssa.Ne, test_v(0), test_v(1), test_v(5))),
+      test_op(
+        4,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF64x2SZero, test_v(5), test_v(6)),
+      ),
+      // 未使用の v128.const とその変換（const も落ちる）。
+      test_op(5, @ssa.Const(@ssa.V128(0L, 0L), test_v(7))),
+      test_op(
+        6,
+        @ssa.V128Convert(@ssa.F32x4DemoteF64x2Zero, test_v(7), test_v(8)),
+      ),
+      // 未使用の変換（入力は p_1）。
+      test_op(
+        7,
+        @ssa.V128Convert(@ssa.F64x2PromoteLowF32x4, test_v(1), test_v(9)),
+      ),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.f32x4_lt(p_0, p_1)\n  let v_3 = @simd.f32x4_convert_i32x4_s(v_2)\n  let v_4 = @simd.f64x2_ge(v_3, p_0)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S5b: R01-R05 非対象。lower は S5b 22 命令の簡約・定数畳み込み・
+/// 代数書き換えを一切行わない。定数 v128 を入力にしても比較・変換はそのまま
+/// `@simd.*` 呼び出しとして残り、呼び出し回数・引数順も変わらない。
+test "lower simd-s5b: constant operands are not folded (R01-R05 non-target)" {
+  let f = test_func(
+    [@ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(1))),
+      test_op(1, @ssa.Const(@ssa.V128(-1L, -1L), test_v(2))),
+      test_op(2, @ssa.F32x4Cmp(@ssa.Eq, test_v(1), test_v(2), test_v(3))),
+      test_op(
+        3,
+        @ssa.V128Convert(@ssa.F32x4ConvertI32x4S, test_v(3), test_v(4)),
+      ),
+      test_op(4, @ssa.F64x2Cmp(@ssa.Lt, test_v(2), test_v(4), test_v(5))),
+      test_op(
+        5,
+        @ssa.V128Convert(@ssa.I32x4TruncSatF32x4S, test_v(5), test_v(6)),
+      ),
+    ],
+    @ssa.Return([test_v(6)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n  let v_1 = @simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000)\n  let v_2 = @simd.i32x4_const(0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff)\n  let v_3 = @simd.f32x4_eq(v_1, v_2)\n  let v_4 = @simd.f32x4_convert_i32x4_s(v_3)\n  let v_5 = @simd.f64x2_lt(v_2, v_4)\n  let v_6 = @simd.i32x4_trunc_sat_f32x4_s(v_5)\n  return v_6\n}\n",
+  )
+  // 22 命令すべてを定数 v128 に適用しても、1 命令 1 呼び出しのまま残る。
+  let all_const = simd_s5b_const_func()
+  let printed = lower_printed(all_const)
+  for
+    api in [
+      "f32x4_eq", "f32x4_ne", "f32x4_lt", "f32x4_gt", "f32x4_le", "f32x4_ge", "f64x2_eq",
+      "f64x2_ne", "f64x2_lt", "f64x2_gt", "f64x2_le", "f64x2_ge", "f32x4_demote_f64x2_zero",
+      "f64x2_promote_low_f32x4", "i32x4_trunc_sat_f32x4_s", "i32x4_trunc_sat_f32x4_u",
+      "i32x4_trunc_sat_f64x2_s_zero", "i32x4_trunc_sat_f64x2_u_zero", "f32x4_convert_i32x4_s",
+      "f32x4_convert_i32x4_u", "f64x2_convert_low_i32x4_s", "f64x2_convert_low_i32x4_u",
+    ] {
+    assert_true(printed.contains("@simd." + api + "("))
+  }
+  assert_eq(count_substr(printed, "@simd."), 24)
+}
+
+///|
+/// SIMD S5b: R01-R05 非対象の検査用。2 個の定数 v128（v_0 = 0、v_1 = -1）を
+/// 入力に、22 命令を 1 つずつ独立に適用し、22 個の結果を多値 return で返す。
+/// 各演算の入力は定数なので、lower が畳み込むなら `@simd.*` 呼び出しが消える
+/// （未使用の演算も DCE で消える）。定数 2 個 + 22 命令 = 24 個の `@simd.*`
+/// 呼び出しが残ることを期待する。
+fn simd_s5b_const_func() -> @ssa.Func {
+  let f32_ops : Array[@ssa.FloatCmpOp] = [
+    @ssa.Eq,
+    @ssa.Ne,
+    @ssa.Lt,
+    @ssa.Gt,
+    @ssa.Le,
+    @ssa.Ge,
+  ]
+  let f64_ops : Array[@ssa.FloatCmpOp] = [
+    @ssa.Eq,
+    @ssa.Ne,
+    @ssa.Lt,
+    @ssa.Gt,
+    @ssa.Le,
+    @ssa.Ge,
+  ]
+  let kinds : Array[@ssa.V128ConvertKind] = [
+    @ssa.F32x4DemoteF64x2Zero,
+    @ssa.F64x2PromoteLowF32x4,
+    @ssa.I32x4TruncSatF32x4S,
+    @ssa.I32x4TruncSatF32x4U,
+    @ssa.I32x4TruncSatF64x2SZero,
+    @ssa.I32x4TruncSatF64x2UZero,
+    @ssa.F32x4ConvertI32x4S,
+    @ssa.F32x4ConvertI32x4U,
+    @ssa.F64x2ConvertLowI32x4S,
+    @ssa.F64x2ConvertLowI32x4U,
+  ]
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.Const(@ssa.V128(0L, 0L), test_v(0))),
+    test_op(1, @ssa.Const(@ssa.V128(-1L, -1L), test_v(1))),
+  ]
+  let mut out_idx = 2
+  let results : Array[@ssa.SType] = []
+  let ret_args : Array[@ssa.ValueId] = []
+  for op in f32_ops {
+    ops.push(
+      test_op(
+        ops.length(),
+        @ssa.F32x4Cmp(op, test_v(0), test_v(1), test_v(out_idx)),
+      ),
+    )
+    results.push(@ssa.V128)
+    ret_args.push(test_v(out_idx))
+    out_idx = out_idx + 1
+  }
+  for op in f64_ops {
+    ops.push(
+      test_op(
+        ops.length(),
+        @ssa.F64x2Cmp(op, test_v(0), test_v(1), test_v(out_idx)),
+      ),
+    )
+    results.push(@ssa.V128)
+    ret_args.push(test_v(out_idx))
+    out_idx = out_idx + 1
+  }
+  for kind in kinds {
+    ops.push(
+      test_op(ops.length(), @ssa.V128Convert(kind, test_v(0), test_v(out_idx))),
+    )
+    results.push(@ssa.V128)
+    ret_args.push(test_v(out_idx))
+    out_idx = out_idx + 1
+  }
+  let all_values : Array[@ssa.SType] = []
+  for _ in 0..<out_idx {
+    all_values.push(@ssa.V128)
+  }
+  test_func([], results, all_values, ops, @ssa.Return(ret_args))
+}
+
+///|
+/// 文字列中に部分文字列 `needle` が現れる回数（重なりは数えない）。
+fn count_substr(haystack : String, needle : String) -> Int32 {
+  let mut count = 0
+  let mut pos = 0
+  while pos + needle.length() <= haystack.length() {
+    if haystack[pos:pos + needle.length()] == needle {
+      count = count + 1
+      pos = pos + needle.length()
+    } else {
+      pos = pos + 1
+    }
+  }
+  count
+}

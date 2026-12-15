@@ -1195,6 +1195,58 @@ pub fn Builder::v128_f64x2_bin(
 }
 
 ///|
+/// SIMD S5b の f32x4 比較（eq/ne/lt/gt/le/ge）。Wasm のスタックは `[a, b]`
+/// （b が上）なので b を先に pop し、次に a を pop して
+/// `F32x4Cmp(op, a, b, out)` を発行し、結果の v128（lane マスク）を push する。
+/// 効果は pure。
+pub fn Builder::v128_f32x4_cmp(
+  self : Builder,
+  op : FloatCmpOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F32x4Cmp(op, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5b の f64x2 比較（eq/ne/lt/gt/le/ge）。スタック [a, b] を pop して
+/// `F64x2Cmp(op, a, b, out)` を発行し、結果の v128（lane マスク）を push する。
+pub fn Builder::v128_f64x2_cmp(
+  self : Builder,
+  op : FloatCmpOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F64x2Cmp(op, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5b の変換 10 命令（f32x4.demote_f64x2_zero / f64x2.promote_low_f32x4 /
+/// i32x4.trunc_sat_f32x4_s/u / f32x4.convert_i32x4_s/u /
+/// i32x4.trunc_sat_f64x2_s_zero/u_zero / f64x2.convert_low_i32x4_s/u）。
+/// v128 を 1 つ pop して `V128Convert(kind, v, out)` を発行し、結果の v128 を
+/// push する。効果は pure（trunc_sat は飽和で trap しない）。
+pub fn Builder::v128_convert(
+  self : Builder,
+  kind : V128ConvertKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Convert(kind, v, out))
+  self.stack.push(out)
+}
+
+///|
 /// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）と SIMD S3a の
 /// `v128.load`。
 ///

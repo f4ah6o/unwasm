@@ -794,6 +794,95 @@ pub fn F64BinOp::mnemonic(self : F64BinOp) -> String {
 }
 
 ///|
+/// SIMD S5b: f32x4 / f64x2 比較の演算子（6 演算）。
+/// eq / ne / lt / gt / le / ge。shape は `OpKind::F32x4Cmp` /
+/// `OpKind::F64x2Cmp` が持つ（`FloatCmpOp` 自体は shape を持たない）。
+/// 結果は V128 の lane マスクで、NaN を含む lane は ne のみ真・他は偽。
+/// `-0` と `+0` は eq/le/ge で真。NaN のため定数畳み込み・代数簡約はしない。
+#derive(Eq, Debug)
+pub(all) enum FloatCmpOp {
+  Eq
+  Ne
+  Lt
+  Gt
+  Le
+  Ge
+}
+
+///|
+/// 比較演算子名（wasm mnemonic の `.` 以降: "eq"/"ne"/"lt"/"gt"/"le"/"ge"）。
+pub fn FloatCmpOp::name(self : FloatCmpOp) -> String {
+  match self {
+    Eq => "eq"
+    Ne => "ne"
+    Lt => "lt"
+    Gt => "gt"
+    Le => "le"
+    Ge => "ge"
+  }
+}
+
+///|
+/// f32x4 比較の wasm mnemonic 全体（`"f32x4.eq"` 等）。
+/// dump・検証エラー文言・lower の表記に使う。
+pub fn FloatCmpOp::f32x4_mnemonic(self : FloatCmpOp) -> String {
+  "f32x4." + self.name()
+}
+
+///|
+/// f64x2 比較の wasm mnemonic 全体（`"f64x2.eq"` 等）。
+pub fn FloatCmpOp::f64x2_mnemonic(self : FloatCmpOp) -> String {
+  "f64x2." + self.name()
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換 10 命令の種別
+/// （demote / promote 2、convert 4、trunc_sat 4）。
+///
+/// - `F32x4DemoteF64x2Zero`: 下位 2 つの f64 lane を f32 へ nearest-even で
+///   丸め、上位 2 lane は 0。
+/// - `F64x2PromoteLowF32x4`: 下位 2 つの f32 lane を f64 へ正確に拡張。
+/// - `I32x4TruncSatF32x4S/U` / `I32x4TruncSatF64x2SZero/UZero`: 飽和切り捨て
+///   （trap なし。NaN → 0、±inf / 範囲外は飽和）。f64x2 系は上位 2 lane が 0。
+/// - `F32x4ConvertI32x4S/U` / `F64x2ConvertLowI32x4S/U`: 整数 lane を
+///   浮動小数点へ変換（f32x4 は ties-to-even、f64x2 は下位 2 lane を正確に）。
+///
+/// 入出力はとも v128。すべて pure（may_trap=false、副作用なし、movable）。
+/// NaN / 丸め / 飽和のため定数畳み込み・代数簡約はしない（R01-R05 対象外）。
+#derive(Eq, Debug)
+pub(all) enum V128ConvertKind {
+  F32x4DemoteF64x2Zero
+  F64x2PromoteLowF32x4
+  I32x4TruncSatF32x4S
+  I32x4TruncSatF32x4U
+  F32x4ConvertI32x4S
+  F32x4ConvertI32x4U
+  I32x4TruncSatF64x2SZero
+  I32x4TruncSatF64x2UZero
+  F64x2ConvertLowI32x4S
+  F64x2ConvertLowI32x4U
+}
+
+///|
+/// 変換の wasm mnemonic 全体（`"f32x4.demote_f64x2_zero"` /
+/// `"f32x4.convert_i32x4_s"` / `"i32x4.trunc_sat_f64x2_u_zero"` 等）。
+/// dump・検証エラー文言・lower の表記に使う。
+pub fn V128ConvertKind::name(self : V128ConvertKind) -> String {
+  match self {
+    F32x4DemoteF64x2Zero => "f32x4.demote_f64x2_zero"
+    F64x2PromoteLowF32x4 => "f64x2.promote_low_f32x4"
+    I32x4TruncSatF32x4S => "i32x4.trunc_sat_f32x4_s"
+    I32x4TruncSatF32x4U => "i32x4.trunc_sat_f32x4_u"
+    F32x4ConvertI32x4S => "f32x4.convert_i32x4_s"
+    F32x4ConvertI32x4U => "f32x4.convert_i32x4_u"
+    I32x4TruncSatF64x2SZero => "i32x4.trunc_sat_f64x2_s_zero"
+    I32x4TruncSatF64x2UZero => "i32x4.trunc_sat_f64x2_u_zero"
+    F64x2ConvertLowI32x4S => "f64x2.convert_low_i32x4_s"
+    F64x2ConvertLowI32x4U => "f64x2.convert_low_i32x4_u"
+  }
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -1418,6 +1507,14 @@ pub(all) enum OpKind {
   // - 二項（add/sub/mul/div/min/max/pmin/pmax）: op, a, b（V128）-> 出力 1（V128）。
   F32x4Bin(F32BinOp, ValueId, ValueId, ValueId) // op, a, b -> out
   F64x2Bin(F64BinOp, ValueId, ValueId, ValueId) // op, a, b -> out
+  // SIMD S5b: f32x4 / f64x2 浮動小数点比較（12 命令）と変換（10 命令）。
+  // すべて入出力 V128、pure（may_trap=false、副作用なし、movable）。
+  // NaN / 丸め / 飽和のため定数畳み込み・代数簡約はしない（R01-R05 対象外）。
+  // - 比較（eq/ne/lt/gt/le/ge）: op, a, b（V128）-> 出力 1（V128 の lane マスク）。
+  F32x4Cmp(FloatCmpOp, ValueId, ValueId, ValueId) // op, a, b -> out
+  F64x2Cmp(FloatCmpOp, ValueId, ValueId, ValueId) // op, a, b -> out
+  // - 変換（demote/promote/convert 4/trunc_sat 4）: kind, v（V128）-> 出力 1（V128）。
+  V128Convert(V128ConvertKind, ValueId, ValueId) // kind, v -> out
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1613,7 +1710,10 @@ fn op_effect(kind : OpKind) -> Effect {
     | F32x4Un(_, _, _)
     | F64x2Un(_, _, _)
     | F32x4Bin(_, _, _, _)
-    | F64x2Bin(_, _, _, _) => { ..pure, nan: true, }
+    | F64x2Bin(_, _, _, _)
+    | F32x4Cmp(_, _, _, _)
+    | F64x2Cmp(_, _, _, _)
+    | V128Convert(_, _, _) => { ..pure, nan: true, }
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

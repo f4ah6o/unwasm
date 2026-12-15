@@ -803,6 +803,19 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   Legacy は 36 命令を明示エラー。
 - 検証: e2e E57（8 cases、NaN は NaN 性・非 NaN はビット一致で engine 比較）、wbtest A89-A91。inventory 214/236。
 
+### 12.18 S5b（f32x4 / f64x2 比較・変換 22 命令、236/236 達成）
+
+- 比較 12（eq/ne/lt/gt/le/ge、結果は V128 lane マスク、NaN は eq/lt/gt/le/ge 偽・ne 真）、
+  demote/promote 2（f32x4.demote_f64x2_zero は上位 2 lane 0、f64x2.promote_low_f32x4 は下位 2 lane）、
+  convert 4、trunc_sat 4（trap なし、NaN→0、±inf 飽和、`_u` は負値→0、f64x2 系は上位 2 lane 0）。
+- IR: `FloatCmpOp`(6)・`V128ConvertKind`(10)、`OpKind::F32x4Cmp/F64x2Cmp/V128Convert`。pure（movable）、
+  NaN/丸めのため R01-R05 対象外。
+- lower: `@simd.f32x4_eq` 等 12、`@simd.f32x4_demote_f64x2_zero` 等 10。結果は V128 のまま。
+  Legacy は 22 命令を明示エラー。
+- 検証: e2e E58（8 cases）、wbtest A92-A94。inventory 236/236（未実装 0）。
+- 既知の toolchain 問題: native `--release` の `i32x4.trunc_sat_*` 定数伝播（`docs/simd/constraints.md` §7）。
+  E58 の trunc_sat 2 ケースは実行時値化で回避。S6 公式テストでは target 別に切り分ける。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

@@ -328,6 +328,38 @@ fn float_bin_op_name(op : FloatBinOp) -> String {
 }
 
 ///|
+/// S5b の浮動小数点ベクタ比較の wasm mnemonic 接尾辞
+/// （`f32x4.eq` の `eq` 部分）。
+fn float_cmp_op_name(op : FloatCmpOp) -> String {
+  match op {
+    Eq => "eq"
+    Ne => "ne"
+    Lt => "lt"
+    Gt => "gt"
+    Le => "le"
+    Ge => "ge"
+  }
+}
+
+///|
+/// S5b の浮動小数点ベクタ変換 10 命令の wasm mnemonic 全体
+/// （`f32x4.demote_f64x2_zero` 〜 `f64x2.convert_low_i32x4_u`）。
+fn v128_convert_mnemonic(kind : V128ConvertKind) -> String {
+  match kind {
+    F32x4DemoteF64x2Zero => "f32x4.demote_f64x2_zero"
+    F64x2PromoteLowF32x4 => "f64x2.promote_low_f32x4"
+    I32x4TruncSatF32x4S => "i32x4.trunc_sat_f32x4_s"
+    I32x4TruncSatF32x4U => "i32x4.trunc_sat_f32x4_u"
+    F32x4ConvertI32x4S => "f32x4.convert_i32x4_s"
+    F32x4ConvertI32x4U => "f32x4.convert_i32x4_u"
+    I32x4TruncSatF64x2SZero => "i32x4.trunc_sat_f64x2_s_zero"
+    I32x4TruncSatF64x2UZero => "i32x4.trunc_sat_f64x2_u_zero"
+    F64x2ConvertLowI32x4S => "f64x2.convert_low_i32x4_s"
+    F64x2ConvertLowI32x4U => "f64x2.convert_low_i32x4_u"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
@@ -661,5 +693,9 @@ fn instr_mnemonic(instr : Instr) -> String {
       v128_float_shape_name(shape) + "." + float_un_op_name(op)
     V128FloatBin(shape, op) =>
       v128_float_shape_name(shape) + "." + float_bin_op_name(op)
+    // SIMD S5b: f32x4 / f64x2 比較 12 命令と変換 10 命令。
+    V128FloatCmp(shape, op) =>
+      v128_float_shape_name(shape) + "." + float_cmp_op_name(op)
+    V128Convert(kind) => v128_convert_mnemonic(kind)
   }
 }

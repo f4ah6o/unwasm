@@ -3102,3 +3102,221 @@ test "printer: simd-s5a function golden" {
     "// wasm func #0: simds5a\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = @simd.f32x4_splat(p_2)\n  let v_5 = @simd.f64x2_splat(p_3)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f64x2_extract_lane(p_1, 1)\n  let v_8 = @simd.f32x4_replace_lane(v_4, v_6, 2)\n  let v_9 = @simd.f64x2_replace_lane(v_5, v_7, 0)\n  let v_10 = @simd.f32x4_abs(v_8)\n  let v_11 = @simd.f32x4_neg(v_10)\n  let v_12 = @simd.f32x4_sqrt(v_11)\n  let v_13 = @simd.f32x4_ceil(v_12)\n  let v_14 = @simd.f32x4_floor(v_13)\n  let v_15 = @simd.f32x4_trunc(v_14)\n  let v_16 = @simd.f32x4_nearest(v_15)\n  let v_17 = @simd.f64x2_abs(v_9)\n  let v_18 = @simd.f64x2_neg(v_17)\n  let v_19 = @simd.f64x2_sqrt(v_18)\n  let v_20 = @simd.f64x2_ceil(v_19)\n  let v_21 = @simd.f64x2_floor(v_20)\n  let v_22 = @simd.f64x2_trunc(v_21)\n  let v_23 = @simd.f64x2_nearest(v_22)\n  let v_24 = @simd.f32x4_add(v_16, p_0)\n  let v_25 = @simd.f32x4_sub(v_24, p_0)\n  let v_26 = @simd.f32x4_mul(v_25, p_0)\n  let v_27 = @simd.f32x4_div(v_26, p_0)\n  let v_28 = @simd.f32x4_min(v_27, p_0)\n  let v_29 = @simd.f32x4_max(v_28, p_0)\n  let v_30 = @simd.f32x4_pmin(v_29, p_0)\n  let v_31 = @simd.f32x4_pmax(v_30, p_0)\n  let v_32 = @simd.f64x2_add(v_23, p_1)\n  let v_33 = @simd.f64x2_sub(v_32, p_1)\n  let v_34 = @simd.f64x2_mul(v_33, p_1)\n  let v_35 = @simd.f64x2_div(v_34, p_1)\n  let v_36 = @simd.f64x2_min(v_35, p_1)\n  let v_37 = @simd.f64x2_max(v_36, p_1)\n  let v_38 = @simd.f64x2_pmin(v_37, p_1)\n  let v_39 = @simd.f64x2_pmax(v_38, p_1)\n  return v_39\n}\n",
   )
 }
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の比較 12 命令の実 API 名
+/// （`tools/simd_spec/moonbit_api.tsv` の moonbit_api 列と一致）。形状と演算子が
+/// variant 名で区別される。
+fn s5b_float_cmp_table() -> Array[(MV128FloatCmpKind, String)] {
+  [
+    (F32x4Eq, "f32x4_eq"),
+    (F32x4Ne, "f32x4_ne"),
+    (F32x4Lt, "f32x4_lt"),
+    (F32x4Gt, "f32x4_gt"),
+    (F32x4Le, "f32x4_le"),
+    (F32x4Ge, "f32x4_ge"),
+    (F64x2Eq, "f64x2_eq"),
+    (F64x2Ne, "f64x2_ne"),
+    (F64x2Lt, "f64x2_lt"),
+    (F64x2Gt, "f64x2_gt"),
+    (F64x2Le, "f64x2_le"),
+    (F64x2Ge, "f64x2_ge"),
+  ]
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換 10 命令の実 API 名
+/// （`tools/simd_spec/moonbit_api.tsv` の moonbit_api 列と一致）。demote /
+/// promote / trunc_sat ×4 / convert ×4。
+fn s5b_float_convert_table() -> Array[(MV128FloatConvertKind, String)] {
+  [
+    (F32x4DemoteF64x2Zero, "f32x4_demote_f64x2_zero"),
+    (F64x2PromoteLowF32x4, "f64x2_promote_low_f32x4"),
+    (I32x4TruncSatF32x4S, "i32x4_trunc_sat_f32x4_s"),
+    (I32x4TruncSatF32x4U, "i32x4_trunc_sat_f32x4_u"),
+    (I32x4TruncSatF64x2SZero, "i32x4_trunc_sat_f64x2_s_zero"),
+    (I32x4TruncSatF64x2UZero, "i32x4_trunc_sat_f64x2_u_zero"),
+    (F32x4ConvertI32x4S, "f32x4_convert_i32x4_s"),
+    (F32x4ConvertI32x4U, "f32x4_convert_i32x4_u"),
+    (F64x2ConvertLowI32x4S, "f64x2_convert_low_i32x4_s"),
+    (F64x2ConvertLowI32x4U, "f64x2_convert_low_i32x4_u"),
+  ]
+}
+
+///|
+/// SIMD S5b: 22 命令（比較 12・変換 10）はすべて `@simd.<api>` 呼び出しとして
+/// 描画する。22 件すべての API 名・引数数・引数順を固定する。比較は 2 引数
+/// `(a, b)`、変換は 1 引数 `(v)` で、結果はどちらも V128 のまま（`@rt.b2i` 等の
+/// int 化・再解釈は付けない）。
+test "printer: simd-s5b all 22 float cmp/convert forms" {
+  let a : MExpr = Var("a")
+  let b : MExpr = Var("b")
+  let seen : Map[String, Bool] = Map([])
+  let mut count = 0
+  // 比較 12 命令（eq/ne/lt/gt/le/ge × f32x4/f64x2）。
+  let cmp_entries = s5b_float_cmp_table()
+  assert_eq(cmp_entries.length(), 12)
+  for entry in cmp_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdFloatCmp(kind, a, b))
+    assert_eq(text, "  @simd." + api + "(a, b)")
+    // 2 引数（a → b の順）で、結果は V128 マスクのまま。
+    assert_true(text.find("(a, b)") is Some(_))
+    assert_false(text.contains("reinterpret"))
+    assert_false(text.contains("b2i"))
+    assert_false(text.contains("=="))
+    assert_false(text.contains("<"))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // 変換 10 命令（demote/promote/trunc_sat/convert）。
+  let convert_entries = s5b_float_convert_table()
+  assert_eq(convert_entries.length(), 10)
+  for entry in convert_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdFloatConvert(kind, a))
+    assert_eq(text, "  @simd." + api + "(a)")
+    // 1 引数（カンマ無し）で、結果は V128 のまま。
+    assert_false(text.contains(", "))
+    assert_false(text.contains("reinterpret"))
+    assert_false(text.contains("b2i"))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // 合計 22 命令、API 名は重複しない。
+  assert_eq(count, 22)
+  assert_eq(seen.length(), 22)
+  // 実 API 名の代表をピンポイントで固定する（取り違え防止）。
+  for
+    api in [
+      "f32x4_eq", "f32x4_ne", "f32x4_lt", "f32x4_gt", "f32x4_le", "f32x4_ge", "f64x2_eq",
+      "f64x2_ne", "f64x2_lt", "f64x2_gt", "f64x2_le", "f64x2_ge", "f32x4_demote_f64x2_zero",
+      "f64x2_promote_low_f32x4", "i32x4_trunc_sat_f32x4_s", "i32x4_trunc_sat_f32x4_u",
+      "i32x4_trunc_sat_f64x2_s_zero", "i32x4_trunc_sat_f64x2_u_zero", "f32x4_convert_i32x4_s",
+      "f32x4_convert_i32x4_u", "f64x2_convert_low_i32x4_s", "f64x2_convert_low_i32x4_u",
+    ] {
+    assert_true(seen.contains(api))
+  }
+}
+
+///|
+/// SIMD S5b: 比較の引数順は Wasm のスタック順 a → b、変換は 1 引数 v。
+/// 入れ子の呼び出しは原子的な式として括弧を付けず、型変換・ラッパを挟まない
+/// （結果は V128 のまま）。x の位置で引数の取り違えが起きないことも固定する。
+test "printer: simd-s5b argument order and nesting" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  let x : MExpr = Var("v_2")
+  assert_eq(
+    render_expr(SimdFloatCmp(F32x4Lt, a, b)),
+    "  @simd.f32x4_lt(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(SimdFloatCmp(F64x2Ge, b, a)),
+    "  @simd.f64x2_ge(v_1, v_0)",
+  )
+  assert_eq(
+    render_expr(SimdFloatCmp(F64x2Ne, x, a)),
+    "  @simd.f64x2_ne(v_2, v_0)",
+  )
+  // 変換は (v) の 1 引数。
+  assert_eq(
+    render_expr(SimdFloatConvert(F32x4DemoteF64x2Zero, b)),
+    "  @simd.f32x4_demote_f64x2_zero(v_1)",
+  )
+  assert_eq(
+    render_expr(SimdFloatConvert(F64x2PromoteLowF32x4, a)),
+    "  @simd.f64x2_promote_low_f32x4(v_0)",
+  )
+  assert_eq(
+    render_expr(SimdFloatConvert(I32x4TruncSatF32x4U, x)),
+    "  @simd.i32x4_trunc_sat_f32x4_u(v_2)",
+  )
+  assert_eq(
+    render_expr(SimdFloatConvert(F64x2ConvertLowI32x4S, x)),
+    "  @simd.f64x2_convert_low_i32x4_s(v_2)",
+  )
+  // 入れ子: 比較の結果を変換へ、変換の結果を比較へ、そのまま括弧無しで渡す。
+  assert_eq(
+    render_expr(
+      SimdFloatConvert(I32x4TruncSatF32x4S, SimdFloatCmp(F32x4Lt, a, b)),
+    ),
+    "  @simd.i32x4_trunc_sat_f32x4_s(@simd.f32x4_lt(v_0, v_1))",
+  )
+  assert_eq(
+    render_expr(
+      SimdFloatCmp(
+        F64x2Eq,
+        SimdFloatConvert(F64x2PromoteLowF32x4, a),
+        SimdFloatUn(F64x2Abs, b),
+      ),
+    ),
+    "  @simd.f64x2_eq(@simd.f64x2_promote_low_f32x4(v_0), @simd.f64x2_abs(v_1))",
+  )
+  assert_eq(
+    render_expr(
+      SimdFloatConvert(
+        F32x4ConvertI32x4S,
+        SimdFloatConvert(I32x4TruncSatF64x2SZero, a),
+      ),
+    ),
+    "  @simd.f32x4_convert_i32x4_s(@simd.i32x4_trunc_sat_f64x2_s_zero(v_0))",
+  )
+  // 決定性。
+  let e : MExpr = SimdFloatCmp(
+    F32x4Ge,
+    SimdFloatConvert(F32x4ConvertI32x4U, a),
+    SimdFloatBin(F32x4Add, b, x),
+  )
+  assert_eq(render_expr(e), render_expr(e))
+  assert_eq(
+    render_expr(e),
+    "  @simd.f32x4_ge(@simd.f32x4_convert_i32x4_u(v_0), @simd.f32x4_add(v_1, v_2))",
+  )
+}
+
+///|
+/// SIMD S5b: 22 命令を含む関数全体の golden。f32x4 比較 6 → f64x2 比較 6 →
+/// 変換 10（demote → promote → trunc_sat f32 s/u → trunc_sat f64 s/u_zero →
+/// convert f32 s/u → convert f64 low s/u）の順に並べ、各結果を V128 のまま
+/// 次の式へ渡す。比較結果に int 化が入らないこと、型注釈が V128 のままである
+/// ことを固定する。
+test "printer: simd-s5b function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simds5b"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128)],
+    result: V128,
+    body: [
+      Let("v_2", SimdFloatCmp(F32x4Eq, Var("p_0"), Var("p_1"))),
+      Let("v_3", SimdFloatCmp(F32x4Ne, Var("v_2"), Var("p_1"))),
+      Let("v_4", SimdFloatCmp(F32x4Lt, Var("v_3"), Var("p_0"))),
+      Let("v_5", SimdFloatCmp(F32x4Gt, Var("v_4"), Var("p_1"))),
+      Let("v_6", SimdFloatCmp(F32x4Le, Var("v_5"), Var("p_0"))),
+      Let("v_7", SimdFloatCmp(F32x4Ge, Var("v_6"), Var("p_1"))),
+      Let("v_8", SimdFloatCmp(F64x2Eq, Var("v_7"), Var("p_0"))),
+      Let("v_9", SimdFloatCmp(F64x2Ne, Var("v_8"), Var("p_1"))),
+      Let("v_10", SimdFloatCmp(F64x2Lt, Var("v_9"), Var("p_0"))),
+      Let("v_11", SimdFloatCmp(F64x2Gt, Var("v_10"), Var("p_1"))),
+      Let("v_12", SimdFloatCmp(F64x2Le, Var("v_11"), Var("p_0"))),
+      Let("v_13", SimdFloatCmp(F64x2Ge, Var("v_12"), Var("p_1"))),
+      Let("v_14", SimdFloatConvert(F32x4DemoteF64x2Zero, Var("v_13"))),
+      Let("v_15", SimdFloatConvert(F64x2PromoteLowF32x4, Var("v_14"))),
+      Let("v_16", SimdFloatConvert(I32x4TruncSatF32x4S, Var("v_15"))),
+      Let("v_17", SimdFloatConvert(I32x4TruncSatF32x4U, Var("v_16"))),
+      Let("v_18", SimdFloatConvert(I32x4TruncSatF64x2SZero, Var("v_17"))),
+      Let("v_19", SimdFloatConvert(I32x4TruncSatF64x2UZero, Var("v_18"))),
+      Let("v_20", SimdFloatConvert(F32x4ConvertI32x4S, Var("v_19"))),
+      Let("v_21", SimdFloatConvert(F32x4ConvertI32x4U, Var("v_20"))),
+      Let("v_22", SimdFloatConvert(F64x2ConvertLowI32x4S, Var("v_21"))),
+      Let("v_23", SimdFloatConvert(F64x2ConvertLowI32x4U, Var("v_22"))),
+      Return(Some(Var("v_23"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simds5b\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.f32x4_eq(p_0, p_1)\n  let v_3 = @simd.f32x4_ne(v_2, p_1)\n  let v_4 = @simd.f32x4_lt(v_3, p_0)\n  let v_5 = @simd.f32x4_gt(v_4, p_1)\n  let v_6 = @simd.f32x4_le(v_5, p_0)\n  let v_7 = @simd.f32x4_ge(v_6, p_1)\n  let v_8 = @simd.f64x2_eq(v_7, p_0)\n  let v_9 = @simd.f64x2_ne(v_8, p_1)\n  let v_10 = @simd.f64x2_lt(v_9, p_0)\n  let v_11 = @simd.f64x2_gt(v_10, p_1)\n  let v_12 = @simd.f64x2_le(v_11, p_0)\n  let v_13 = @simd.f64x2_ge(v_12, p_1)\n  let v_14 = @simd.f32x4_demote_f64x2_zero(v_13)\n  let v_15 = @simd.f64x2_promote_low_f32x4(v_14)\n  let v_16 = @simd.i32x4_trunc_sat_f32x4_s(v_15)\n  let v_17 = @simd.i32x4_trunc_sat_f32x4_u(v_16)\n  let v_18 = @simd.i32x4_trunc_sat_f64x2_s_zero(v_17)\n  let v_19 = @simd.i32x4_trunc_sat_f64x2_u_zero(v_18)\n  let v_20 = @simd.f32x4_convert_i32x4_s(v_19)\n  let v_21 = @simd.f32x4_convert_i32x4_u(v_20)\n  let v_22 = @simd.f64x2_convert_low_i32x4_s(v_21)\n  let v_23 = @simd.f64x2_convert_low_i32x4_u(v_22)\n  return v_23\n}\n",
+  )
+}

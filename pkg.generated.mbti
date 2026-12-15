@@ -104,6 +104,16 @@ pub(all) enum FloatBinOp {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum FloatCmpOp {
+  Eq
+  Ne
+  Lt
+  Gt
+  Le
+  Ge
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum FloatUnOp {
   Abs
   Neg
@@ -540,6 +550,8 @@ pub(all) enum Instr {
   V128ReplaceLaneF(V128FloatShape, Int32)
   V128FloatUn(V128FloatShape, FloatUnOp)
   V128FloatBin(V128FloatShape, FloatBinOp)
+  V128FloatCmp(V128FloatShape, FloatCmpOp)
+  V128Convert(V128ConvertKind)
 }
 
 #derive(Eq, @debug.Debug)
@@ -690,6 +702,20 @@ pub(all) enum V128CmpKind {
   I64x2GtS
   I64x2LeS
   I64x2GeS
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ConvertKind {
+  F32x4DemoteF64x2Zero
+  F64x2PromoteLowF32x4
+  I32x4TruncSatF32x4S
+  I32x4TruncSatF32x4U
+  F32x4ConvertI32x4S
+  F32x4ConvertI32x4U
+  I32x4TruncSatF64x2SZero
+  I32x4TruncSatF64x2UZero
+  F64x2ConvertLowI32x4S
+  F64x2ConvertLowI32x4U
 }
 
 #derive(Eq, @debug.Debug)

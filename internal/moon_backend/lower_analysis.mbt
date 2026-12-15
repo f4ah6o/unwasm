@@ -824,6 +824,38 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
       let _ = lower_type(ctx.fname, "\{name} output", V128)
     }
+    // SIMD S5b: 浮動小数点 SIMD の比較 12 命令と変換 10 命令。比較は a / b /
+    // out、変換は v / out がすべて V128（結果は比較が lane マスク、変換が
+    // 変換後の V128 で、どちらも int 化しない）。診断には wasm mnemonic
+    // （`f32x4.eq` / `f32x4.convert_i32x4_s` 等）を使う。
+    @ssa.F32x4Cmp(op, a, b, out) => {
+      let name = op.f32x4_mnemonic()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F64x2Cmp(op, a, b, out) => {
+      let name = op.f64x2_mnemonic()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.V128Convert(kind, v, out) => {
+      let name = kind.name()
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1400,6 +1432,25 @@ fn analyze_op(
         let name = op.mnemonic()
         ctx.mark_needed(a, "\{name} a")
         ctx.mark_needed(b, "\{name} b")
+      }
+    // SIMD S5b: 浮動小数点 SIMD の比較 12 命令と変換 10 命令はすべて pure
+    // （may_trap=false、副作用なし）。結果が使われる場合だけ入力を実体化する
+    // （未使用なら入力の計算ごと式を落とす）。比較は a → b、変換は v。
+    @ssa.F32x4Cmp(op, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = op.f32x4_mnemonic()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
+      }
+    @ssa.F64x2Cmp(op, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = op.f64x2_mnemonic()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
+      }
+    @ssa.V128Convert(kind, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "\{kind.name()} input")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で

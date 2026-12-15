@@ -145,6 +145,30 @@ S4E_MNEMONICS = {
     "i64x2.sub",
     "i64x2.mul",
 }
+S5B_MNEMONICS = {
+    "f32x4.eq",
+    "f32x4.ne",
+    "f32x4.lt",
+    "f32x4.gt",
+    "f32x4.le",
+    "f32x4.ge",
+    "f64x2.eq",
+    "f64x2.ne",
+    "f64x2.lt",
+    "f64x2.gt",
+    "f64x2.le",
+    "f64x2.ge",
+    "f32x4.demote_f64x2_zero",
+    "f64x2.promote_low_f32x4",
+    "i32x4.trunc_sat_f32x4_s",
+    "i32x4.trunc_sat_f32x4_u",
+    "i32x4.trunc_sat_f64x2_s_zero",
+    "i32x4.trunc_sat_f64x2_u_zero",
+    "f32x4.convert_i32x4_s",
+    "f32x4.convert_i32x4_u",
+    "f64x2.convert_low_i32x4_s",
+    "f64x2.convert_low_i32x4_u",
+}
 S5A_MNEMONICS = {
     "f32x4.splat",
     "f64x2.splat",
@@ -220,7 +244,7 @@ S4F_MNEMONICS = {
 }
 S4_STATUS = {m: ("S4", "S4", "S4", "未実装", "S4") for m in (S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS | S4D_MNEMONICS | S4E_MNEMONICS | S4F_MNEMONICS)}
 S4_STATUS.update(S3_STATUS)
-S5_STATUS = {m: ("S5", "S5", "S5", "未実装", "S5") for m in S5A_MNEMONICS}
+S5_STATUS = {m: ("S5", "S5", "S5", "未実装", "S5") for m in (S5A_MNEMONICS | S5B_MNEMONICS)}
 S5_STATUS.update(S4_STATUS)
 
 BASE_SHA = "c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b"
@@ -555,7 +579,7 @@ def main() -> int:
             "ssa": S5_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
             "scalar": S5_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
             "native": S5_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
-            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else ("E51 (実装済み・実行比較)" if mnemonic in S4A_MNEMONICS else ("E52 (実装済み・実行比較)" if mnemonic in S4B_MNEMONICS else ("E53 (実装済み・実行比較)" if mnemonic in S4C_MNEMONICS else ("E54 (実装済み・実行比較)" if mnemonic in S4D_MNEMONICS else ("E55 (実装済み・実行比較)" if mnemonic in S4E_MNEMONICS else ("E56 (実装済み・実行比較)" if mnemonic in S4F_MNEMONICS else ("E57 (実装済み・実行比較)" if mnemonic in S5A_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"))))))))))),
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else ("E51 (実装済み・実行比較)" if mnemonic in S4A_MNEMONICS else ("E52 (実装済み・実行比較)" if mnemonic in S4B_MNEMONICS else ("E53 (実装済み・実行比較)" if mnemonic in S4C_MNEMONICS else ("E54 (実装済み・実行比較)" if mnemonic in S4D_MNEMONICS else ("E55 (実装済み・実行比較)" if mnemonic in S4E_MNEMONICS else ("E56 (実装済み・実行比較)" if mnemonic in S4F_MNEMONICS else ("E57 (実装済み・実行比較)" if mnemonic in S5A_MNEMONICS else ("E58 (実装済み・実行比較)" if mnemonic in S5B_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)")))))))))))),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -637,13 +661,14 @@ def main() -> int:
         )
     md_table = "\n".join(md_rows)
 
-    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS | S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS | S4D_MNEMONICS | S4E_MNEMONICS | S4F_MNEMONICS | S5A_MNEMONICS)
+    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS | S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS | S4D_MNEMONICS | S4E_MNEMONICS | S4F_MNEMONICS | S5A_MNEMONICS | S5B_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S3 注記と命令表・§4/§6.3 を正とする。**
-> **S5a 時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4 の 131 + S5a の 36）。残り 22 命令は S5b（float 比較 12・demote/promote 2・convert 4・trunc_sat 4）。
-> 残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> **S5b 完了時点: 236 命令のうち {implemented} 命令を実装済み（236/236、未実装 0）**。
+> S6（公式テスト適合）・S7（実測高速化）・S8（対象環境検証）は別途判定する。
+> {("残り " + str(len(rows) - implemented) + " 命令は未実装である。") if len(rows) > implemented else "未実装の命令は 0 件（236/236 実装済み）。"}「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
@@ -721,7 +746,7 @@ tools/simd_spec/probe_current_state.sh
 
 - **V128 値型**: 関数型 `(v128) -> (v128)` のモジュールは `Decoded:` まで到達する（読み取り可能）。
 - **0xFD 命令（S0 時点の実測）**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否された。
-  現在は 0xFD の LEB128 分岐と S1/S2/S3 の 47 命令を実装済み（下表・§6/§6.2）。
+  現在は 0xFD の LEB128 分岐と S1〜S5b の 236 命令すべてを実装済み（下表・§6）。
   （メッセージの `0x253` は opcode 253 = 0xFD を 10 進 Int として保持した値の表示。）
   0xFD は prefix の段階で拒否され、subopcode の LEB128 は読まれない。
 - **LEB128 経路**: 符号なし LEB128 の読み取りは `Reader::read_u32`（decoder.mbt:37）。
@@ -736,7 +761,7 @@ tools/simd_spec/probe_current_state.sh
 
 **S0 時点の事実と現在の実装状態**:
 - S0 時点: V128 値型は decode 可能、0xFD 命令は decode 不能、SSA の `SType::V128` はあるが op/constant/lower は未対応だった。
-- 現在（S1/S2/S3）: 0xFD の 47 命令を SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6/§6.2）。
+- 現在（S1〜S5b）: 0xFD の 236 命令すべてを SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6）。
   Legacy 経路は v128 型・SIMD 命令を明示エラーにする。
 
 ## 3. 表の生成方法と機械検査
@@ -792,9 +817,9 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2/S3/S4/S5a で {implemented} 命令（整数 SIMD 178 + float 演算・丸め・splat/lane 36）を実装。残り {len(rows) - implemented} 件は
+- 実装状態: S1〜S5b で {implemented} 命令（整数 SIMD 178 + float 演算・丸め・splat/lane 36 + float 比較 12 + 変換 10）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
-- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 47 命令は E41/E42/E43/E48/E49 で実行比較し、
+- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 236 命令は E41〜E58 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
 
 ### 4.1 分類内訳
@@ -986,6 +1011,20 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
   Legacy は 36 命令を明示エラー。
 - 検証: e2e E57（8 cases、NaN は NaN 性で比較・非 NaN はビット一致、engine 一致）、wbtest A89-A91。
   inventory 214/236。
+
+## 6.11 S5b（f32x4 / f64x2 比較・変換 22 命令、236/236 達成）
+
+- 比較 12（f32x4/f64x2 の eq/ne/lt/gt/le/ge、結果は V128 lane マスク、NaN は eq/lt/gt/le/ge 偽・ne 真）、
+  demote/promote 2、convert 4（f32x4.convert_i32x4_s/u、f64x2.convert_low_i32x4_s/u）、
+  trunc_sat 4（i32x4.trunc_sat_f32x4_s/u、i32x4.trunc_sat_f64x2_s/u_zero、trap なし・NaN→0・飽和・f64x2 系は上位 2 lane 0）。
+- IR: `FloatCmpOp`(6)・`V128ConvertKind`(10)、`OpKind::F32x4Cmp/F64x2Cmp/V128Convert`。pure（movable）、
+  NaN/丸めのため R01-R05 対象外。
+- lower: 比較は `@simd.f32x4_eq` 等、変換は `@simd.f32x4_demote_f64x2_zero` 等 10 種。結果は V128 のまま。
+  Legacy は 22 命令を明示エラー。
+- 検証: e2e E58（8 cases、216 cases/2052 cells/self-check 928）、wbtest A92-A94。inventory 236/236。
+- **既知の toolchain 問題**: MoonBit native `--release` で `@simd.i32x4_trunc_sat_*` に定数 V128 を渡す
+  複数呼び出しが誤値を返す（debug/js/wasm/wasm-gc は正しい）。E58 の trunc_sat 2 ケースは入力の実行時値化で回避し、
+  最小再現と実測を `.local/toolchain-issues/` に記録（`docs/simd/constraints.md` §7 参照）。
 
 ## 7. 未解決事項
 

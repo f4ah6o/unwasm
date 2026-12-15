@@ -434,6 +434,40 @@ pub(all) enum FloatBinOp {
 }
 
 ///|
+/// SIMD S5b: f32x4 / f64x2 比較の演算子（6 演算）。
+/// eq / ne / lt / gt / le / ge。shape は
+/// `V128FloatCmp(V128FloatShape, FloatCmpOp)` が持つ。
+#derive(Eq, Debug)
+pub(all) enum FloatCmpOp {
+  Eq
+  Ne
+  Lt
+  Gt
+  Le
+  Ge
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換 10 命令の種別
+/// （demote / promote 2、convert 4、trunc_sat 4）。
+///
+/// variant 名は wasm 命令の `形状.演算` をそのまま写す（mnemonic は
+/// `instr_mnemonic` が 1 対 1 に対応させる）。入出力はとも v128。
+#derive(Eq, Debug)
+pub(all) enum V128ConvertKind {
+  F32x4DemoteF64x2Zero
+  F64x2PromoteLowF32x4
+  I32x4TruncSatF32x4S
+  I32x4TruncSatF32x4U
+  F32x4ConvertI32x4S
+  F32x4ConvertI32x4U
+  I32x4TruncSatF64x2SZero
+  I32x4TruncSatF64x2UZero
+  F64x2ConvertLowI32x4S
+  F64x2ConvertLowI32x4U
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -849,6 +883,16 @@ pub(all) enum Instr {
   V128FloatUn(V128FloatShape, FloatUnOp)
   // 二項（add/sub/mul/div/min/max/pmin/pmax）: v128, v128 -> v128。
   V128FloatBin(V128FloatShape, FloatBinOp)
+
+  // SIMD (0xFD) S5b: 浮動小数点比較・変換 22 命令。既存 variant は不変。
+  // 比較 12: f32x4.eq/ne/lt/gt/le/ge（0x41-0x46）、
+  // f64x2.eq/ne/lt/gt/le/ge（0x47-0x4C）。2 入力 v128 -> v128（lane マスク）。
+  V128FloatCmp(V128FloatShape, FloatCmpOp)
+  // 変換 10: f32x4.demote_f64x2_zero（0x5E）、f64x2.promote_low_f32x4（0x5F）、
+  // i32x4.trunc_sat_f32x4_s/u（0xF8/0xF9）、f32x4.convert_i32x4_s/u（0xFA/0xFB）、
+  // i32x4.trunc_sat_f64x2_s_zero/u_zero（0xFC/0xFD）、
+  // f64x2.convert_low_i32x4_s/u（0xFE/0xFF）。1 入力 v128 -> v128。
+  V128Convert(V128ConvertKind)
 }
 
 ///|
