@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -84,6 +84,23 @@ shl の桁落ち・shr_s の符号拡張・shr_u のゼロ拡張を engine オ�
 `i8x16_shl(v, s)` など）と正しい引数個数で、shift には呼び出し側の `& 7` を
 付けない（mod 8 は MoonBit simd ライブラリ側の `shift & 7`）ことも静的検査で固定する。
 
+SIMD S4c は整数比較 36 命令（i8x16/i16x8/i32x4 の `eq`/`ne`/`lt_s`/`lt_u`/
+`gt_s`/`gt_u`/`le_s`/`le_u`/`ge_s`/`ge_u` の 10 ずつと、i64x2 の符号付き
+`eq`/`ne`/`lt_s`/`gt_s`/`le_s`/`ge_s` の 6）の E53 系 4 ケースを追加する。
+data セクション不要で、結果は V128 のマスク（真なら lane 全ビット 1、偽なら 0）。
+`E53-i8x16` は 0x00/0x01、0x7F/0x80、0xFF/0x00 の s/u 差と等値 4 組、
+`E53-i16x8` は 0x7FFF/0x8000、0xFFFF/0x0000 の s/u 差と等値 2 組、
+`E53-i32x4` は 0x7FFFFFFF/0x80000000、0xFFFFFFFF/0x00000000 の s/u 差と
+0x80000000 の等値、`E53-i64x2` は 0x7FFF.../0x8000... と -1/0、および等値
+（0x8000.../0）の 2 入力対を全 6 演算へ適用し、抽出した全 lane を通し番号の
+重み 131^(位置+1)（mod 2^64）の順序依存 i64 チェックサムへ畳む。マスクは
+i8x16 が 0xFF/0x00、i16x8 が 0xFFFF/0x0000、i32x4 が 0xFFFFFFFF/0、
+i64x2 が全 1/0 として `i8x16/i16x8.extract_lane_u`・`i32x4/i64x2.extract_lane`
+に現れることを engine オラクルと比較する。生成コードが実 API 名
+（`@simd.i8x16_eq(a, b)` 等）の 2 引数呼び出しで、各形状 1 回（i64x2 は
+入力対 2 組で 2 回）現れ、比較結果を `.reinterpret_as_int()` 等で int 化しない
+ことも静的検査で固定する。
+
 ## 実行
 
 ```bash
@@ -96,7 +113,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -127,11 +144,15 @@ PASS E52-minmax-avgr (8/8 cells): strict i8x16 min_s/min_u/max_s/max_u boundarie
 PASS E52-shift-shl (8/8 cells): strict i8x16.shl counts 0/1/7/8/9/15/255 (mask count & 7)
 PASS E52-shift-shr-s (8/8 cells): strict i8x16.shr_s counts 0/1/7/8/9/15/255 (sign extension, count & 7)
 PASS E52-shift-shr-u (8/8 cells): strict i8x16.shr_u counts 0/1/7/8/9/15/255 (zero extension, count & 7)
+PASS E53-i8x16 (8/8 cells): strict i8x16 eq/ne/lt/gt/le/ge s/u masks at 8-bit boundaries (i64 checksum)
+PASS E53-i16x8 (8/8 cells): strict i16x8 eq/ne/lt/gt/le/ge s/u masks at 16-bit boundaries (i64 checksum)
+PASS E53-i32x4 (8/8 cells): strict i32x4 eq/ne/lt/gt/le/ge s/u masks at 32-bit boundaries (i64 checksum)
+PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-bit boundaries (i64 checksum)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 641/641 tampered cases detected
-ssa_e2e: cases=164 fixtures=58 passed=164 failed=0 cells=1636/1636
+self_check: 663/663 tampered cases detected
+ssa_e2e: cases=168 fixtures=59 passed=168 failed=0 cells=1668/1668
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -174,7 +195,13 @@ ssa_e2e: cases=164 fixtures=58 passed=164 failed=0 cells=1636/1636
   `cases=158 fixtures=57 cells=1588/1588`）。生成パッケージ（E52-unary / E52-addsub /
   E52-minmax-avgr / E52-shift-shl / E52-shift-shr-s / E52-shift-shr-u）は
   native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
-- 内訳: E01-E52（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b、計 137 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S4c 追加後: `cases=168 fixtures=59 passed=168 failed=0 cells=1668/1668`、
+  `self_check=663/663`。E53 系 4 ケース（i8x16 10 演算、i16x8 10 演算、i32x4 10 演算、
+  i64x2 符号付き 6 演算 × 2 入力対）を追加（既存 164 ケースは不変。既存分の実測は
+  `cases=164 fixtures=58 cells=1636/1636`）。生成パッケージ（E53-i8x16 /
+  E53-i16x8 / E53-i32x4 / E53-i64x2）は native/js/wasm/wasm-gc の全 target で
+  `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E53（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c、計 141 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -309,6 +336,10 @@ ssa_e2e: cases=164 fixtures=58 passed=164 failed=0 cells=1636/1636
 | E52-shift-shl | `i8x16.shl` count 0/1/7/8/9/15/255（`count & 7` マスク） | strict SSA | `OK:i64:0xee763427c8411f56` |
 | E52-shift-shr-s | `i8x16.shr_s` count 0/1/7/8/9/15/255（符号拡張 + マスク） | strict SSA | `OK:i64:0xc05b9fe8fcaf2a26` |
 | E52-shift-shr-u | `i8x16.shr_u` count 0/1/7/8/9/15/255（ゼロ拡張 + マスク） | strict SSA | `OK:i64:0x287d16ea539d7622` |
+| E53-i8x16 | i8x16 10 比較（0x00/0x01、0x7F/0x80、0xFF/0x00 の s/u 差、等値、マスク 0xFF/0x00） | strict SSA | `OK:i64:0x5fb9a092475458a0` |
+| E53-i16x8 | i16x8 10 比較（0x7FFF/0x8000、0xFFFF/0x0000 の s/u 差、等値、マスク 0xFFFF/0x0000） | strict SSA | `OK:i64:0xc2cc1b7e40c6e450` |
+| E53-i32x4 | i32x4 10 比較（0x7FFFFFFF/0x80000000、0xFFFFFFFF/0 の s/u 差、等値、マスク 0xFFFFFFFF/0） | strict SSA | `OK:i64:0xe72177213906fcb8` |
+| E53-i64x2 | i64x2 符号付き 6 比較 × 2 入力対（0x7FFF.../0x8000...、-1/0、等値、マスク全 1/0） | strict SSA | `OK:i64:0xd72630df3332c3b8` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

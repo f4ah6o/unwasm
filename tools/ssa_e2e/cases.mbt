@@ -2046,6 +2046,253 @@ fn e2e_e52_shift_body(sub : Int32) -> Array[Int32] {
   b
 }
 
+// SIMD S4c: 整数比較 36 命令（E53）。
+//
+// i8x16/i16x8/i32x4 の 10 演算（eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u）
+// と i64x2 の符号付き 6 演算（eq/ne/lt_s/gt_s/le_s/ge_s）を data 無しの
+// 1 関数で実行し、結果の V128 マスクを lane ごとに抽出して順序依存の i64
+// チェックサムへ畳む。結果はスカラー比較の i32 0/1 ではなく lane 全ビット
+// 1/0 のマスクなので、i8x16 は 0xFF/0x00、i16x8 は 0xFFFF/0x0000、i32x4 は
+// 0xFFFFFFFF/0、i64x2 は全 1/0 がそのまま抽出値に現れる。
+// 重みは 131^(位置+1)（mod 2^64）で、全演算・全 lane を通した通し番号を
+// 使うため、演算の入れ替え・lane の入れ替え・マスク幅の誤りを検出できる。
+// s/u の境界（0x00/0x01、0x7F/0x80、0xFF/0x00、0x7FFF/0x8000、
+// 0x7FFFFFFF/0x80000000、0x7FFF.../0x8000...、-1/0）を lane に割り当てる。
+// ---------------------------------------------------------------------------
+
+///|
+/// E53 の i8x16 入力 A。境界（0x00/0x01、0x7F/0x80、0xFF/0x00）と等値
+/// （0x80/0x80、0xFF/0xFF、0x00/0x00、0x7F/0x7F）、s/u で大小が逆転する組
+/// （0x00/0x80、0x7F/0xFF、0x55/0xAA）を 16 lane に割り当てる。
+fn e2e_e53_i8_a() -> Array[Int32] {
+  [
+    0x00, 0x01, 0x7F, 0x80, 0xFF, 0x00, 0x80, 0xFF, 0x00, 0x7F, 0x01, 0xFE, 0x80,
+    0x00, 0x7F, 0x55,
+  ]
+}
+
+///|
+/// E53 の i8x16 入力 B。A と組で lane 0/1（0 vs 1）、2/3（0x7F vs 0x80）、
+/// 4/5（0xFF vs 0x00）の s/u 差、6-9 の等値、10-15 の大小を作る。
+fn e2e_e53_i8_b() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x80, 0x7F, 0x00, 0xFF, 0x80, 0xFF, 0x00, 0x7F, 0x02, 0xFF, 0xFF,
+    0x80, 0xFF, 0xAA,
+  ]
+}
+
+///|
+/// E53 の i16x8 入力 A（LE 16B）。lane 0/1 は 0/1、2/3 は 0x7FFF/0x8000、
+/// 4/5 は 0xFFFF/0x0000（s/u で大小が逆転）、6/7 は等値（0x8000/0x8000、
+/// 0x7FFF/0x7FFF）。
+fn e2e_e53_i16_a() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x01, 0x00, 0xFF, 0x7F, 0x00, 0x80, 0xFF, 0xFF, 0x00, 0x00, 0x00,
+    0x80, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E53 の i16x8 入力 B（LE 16B）。A と組で 0x0000/0x0001、0x7FFF/0x8000、
+/// 0xFFFF/0x0000、等値 0x8000/0x8000 と 0x7FFF/0x7FFF を作る。
+fn e2e_e53_i16_b() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x80, 0xFF, 0x7F, 0x00, 0x00, 0xFF, 0xFF, 0x00,
+    0x80, 0xFF, 0x7F,
+  ]
+}
+
+///|
+/// E53 の i32x4 入力 A（LE 16B）。lane 0: 0、lane 1: 0x7FFFFFFF、
+/// lane 2: 0xFFFFFFFF（-1）、lane 3: 0x80000000。
+fn e2e_e53_i32_a() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E53 の i32x4 入力 B（LE 16B）。lane 0: 1、lane 1: 0x80000000、
+/// lane 2: 0、lane 3: 0x80000000（等値）。
+fn e2e_e53_i32_b() -> Array[Int32] {
+  [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E53 の i64x2 入力対 1 の A（LE 16B）。lane 0 = 0x7FFFFFFFFFFFFFFF、
+/// lane 1 = 0xFFFFFFFFFFFFFFFF（-1）。
+fn e2e_e53_i64_a1() -> Array[Int32] {
+  [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E53 の i64x2 入力対 1 の B。lane 0 = 0x8000000000000000、
+/// lane 1 = 0（-1 対 0 の符号付き境界）。
+fn e2e_e53_i64_b1() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E53 の i64x2 入力対 2（等値用）。lane 0 = 0x8000000000000000（負の最小値）、
+/// lane 1 = 0。eq の真（全 1）と ne の偽（0）、le/ge の真を確認する。
+fn e2e_e53_i64_eq() -> Array[Int32] {
+  [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E53 のチェックサム畳み込み（i32 値）: スタック `[acc(i64), v(i32)]` を
+/// `acc + v * 131^(index+1)` にする（v は `i64.extend_i32_s` で符号拡張）。
+/// E51/E52 の `e2e_e51_acc` と違い、演算と lane の通し番号を重みに使うため
+/// 演算の順序入れ替えも検出できる。
+fn e2e_e53_acc_i32(b : Array[Int32], index : Int32) -> Unit {
+  b.push(0xAC) // i64.extend_i32_s
+  b.push(0x42) // i64.const weight
+  b.append(e2e_sleb64(e2e_e51_weight(index)))
+  b.push(0x7E) // i64.mul
+  b.push(0x7C) // i64.add
+}
+
+///|
+/// E53 のチェックサム畳み込み（i64 値、i64x2 用）: スタック `[acc(i64), v(i64)]`
+/// を `acc + v * 131^(index+1)` にする。
+fn e2e_e53_acc_i64(b : Array[Int32], index : Int32) -> Unit {
+  b.push(0x42) // i64.const weight
+  b.append(e2e_sleb64(e2e_e51_weight(index)))
+  b.push(0x7E) // i64.mul
+  b.push(0x7C) // i64.add
+}
+
+///|
+/// E53: スタック上の v128 マスクを local 0 へ保存し、i8x16 lane 0..15 を
+/// `i8x16.extract_lane_u` で取り出す。マスクは lane ごとに 0xFF/0x00 なので
+/// 抽出値は 255/0 になる。重みは演算番号 `op_i` と lane の通し番号。
+fn e2e_e53_fold_i8x16(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 16; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x16, lane])
+    e2e_e53_acc_i32(b, op_i * 16 + lane)
+  }
+}
+
+///|
+/// E53: i16x8 マスク（0xFFFF/0x0000）の全 8 lane を
+/// `i16x8.extract_lane_u` で取り出して畳み込む。
+fn e2e_e53_fold_i16x8(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 8; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x19, lane])
+    e2e_e53_acc_i32(b, op_i * 8 + lane)
+  }
+}
+
+///|
+/// E53: i32x4 マスク（0xFFFFFFFF/0）の全 4 lane を `i32x4.extract_lane` で
+/// 取り出して畳み込む（0xFFFFFFFF は i32 -1 として i64 へ符号拡張される）。
+fn e2e_e53_fold_i32x4(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1B, lane])
+    e2e_e53_acc_i32(b, op_i * 4 + lane)
+  }
+}
+
+///|
+/// E53: i64x2 マスク（全 1/0）の 2 lane を `i64x2.extract_lane` で取り出して
+/// 畳み込む。全 1 は i64 -1 としてそのまま掛け加える。`pos` は結果ベクタの
+/// 通し番号（重みは `pos * 2 + lane`）。
+fn e2e_e53_fold_i64x2(b : Array[Int32], pos : Int32) -> Unit {
+  b.append([0x21, 0x00])
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1D, lane])
+    e2e_e53_acc_i64(b, pos * 2 + lane)
+  }
+}
+
+///|
+/// E53-i8x16 の body: i8x16 の eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u
+/// （0x23-0x2C）を A/B に順に適用し、各 V128 マスクの全 16 lane を畳み込む。
+fn e2e_e53_i8x16_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  let va = e2e_e53_i8_a()
+  let vb = e2e_e53_i8_b()
+  for op_i = 0; op_i < 10; op_i = op_i + 1 {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    b.append([0xFD, 0x23 + op_i])
+    e2e_e53_fold_i8x16(b, op_i)
+  }
+  b
+}
+
+///|
+/// E53-i16x8 の body: i16x8 の 10 比較（0x2D-0x36）を A/B に順に適用し、
+/// 各 V128 マスクの全 8 lane（0xFFFF/0x0000）を畳み込む。
+fn e2e_e53_i16x8_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let va = e2e_e53_i16_a()
+  let vb = e2e_e53_i16_b()
+  for op_i = 0; op_i < 10; op_i = op_i + 1 {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    b.append([0xFD, 0x2D + op_i])
+    e2e_e53_fold_i16x8(b, op_i)
+  }
+  b
+}
+
+///|
+/// E53-i32x4 の body: i32x4 の 10 比較（0x37-0x40）を A/B に順に適用し、
+/// 各 V128 マスクの全 4 lane（0xFFFFFFFF/0）を畳み込む。
+fn e2e_e53_i32x4_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let va = e2e_e53_i32_a()
+  let vb = e2e_e53_i32_b()
+  for op_i = 0; op_i < 10; op_i = op_i + 1 {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    b.append([0xFD, 0x37 + op_i])
+    e2e_e53_fold_i32x4(b, op_i)
+  }
+  b
+}
+
+///|
+/// E53-i64x2 の body: i64x2 の符号付き 6 比較（0xD6-0xDB）を 2 組の入力
+/// （境界 0x7FFF.../0x8000... と -1/0、等値 0x8000.../0x8000... と 0/0）へ
+/// 順に適用し、各 V128 マスクの 2 lane（全 1/0）を `i64x2.extract_lane` で
+/// 取り出して畳み込む。subopcode 0xD6-0xDB は ULEB128 で 2 バイト。
+fn e2e_e53_i64x2_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let a1 = e2e_e53_i64_a1()
+  let b1 = e2e_e53_i64_b1()
+  let eq = e2e_e53_i64_eq()
+  for op_i = 0; op_i < 6; op_i = op_i + 1 {
+    for pair_i = 0; pair_i < 2; pair_i = pair_i + 1 {
+      let va = if pair_i == 0 { a1 } else { eq }
+      let vb = if pair_i == 0 { b1 } else { eq }
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      b.append([0xFD])
+      b.append(e2e_uleb(0xD6 + op_i))
+      e2e_e53_fold_i64x2(b, op_i * 2 + pair_i)
+    }
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -4954,6 +5201,74 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x287d16ea539d7622",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E53-i8x16: i8x16 の 10 比較すべて。0x00/0x01、0x7F/0x80、0xFF/0x00 の
+    // s/u 差と等値 4 組を 16 lane に割り当て、結果マスク（0xFF/0x00）の全 lane を
+    // 通し重み付き i64 チェックサムで engine オラクルと比較する。
+    {
+      id: "E53-i8x16",
+      fixture: "E53",
+      title: "strict i8x16 eq/ne/lt/gt/le/ge s/u masks at 8-bit boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e53_i8x16_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x5fb9a092475458a0",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E53-i16x8: i16x8 の 10 比較すべて。0x7FFF/0x8000、0xFFFF/0x0000 の
+    // s/u 差と等値（0x8000/0x7FFF）を 8 lane に割り当て、マスク
+    // （0xFFFF/0x0000）の全 lane を比較する。
+    {
+      id: "E53-i16x8",
+      fixture: "E53",
+      title: "strict i16x8 eq/ne/lt/gt/le/ge s/u masks at 16-bit boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e53_i16x8_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xc2cc1b7e40c6e450",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E53-i32x4: i32x4 の 10 比較すべて。0x7FFFFFFF/0x80000000、
+    // 0xFFFFFFFF/0x00000000 の s/u 差と 0x80000000 の等値を 4 lane に割り当て、
+    // マスク（0xFFFFFFFF/0）の全 lane を比較する。
+    {
+      id: "E53-i32x4",
+      fixture: "E53",
+      title: "strict i32x4 eq/ne/lt/gt/le/ge s/u masks at 32-bit boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e53_i32x4_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xe72177213906fcb8",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E53-i64x2: 符号付き 6 比較（eq/ne/lt_s/gt_s/le_s/ge_s）。0x7FFFFFFF.../
+    // 0x80000000... と -1/0、および等値（0x80000000.../0）の 2 組を全 6 演算に
+    // 適用し、i64x2.extract_lane で全 1/0 のマスクを確認する。
+    {
+      id: "E53-i64x2",
+      fixture: "E53",
+      title: "strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-bit boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e53_i64x2_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xd72630df3332c3b8",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
