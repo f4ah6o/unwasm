@@ -231,6 +231,14 @@ Phase 7-call は定義関数への直接 `call` の E61 系 9 ケースを追加
 運ぶ直接呼び出し）を engine オラクルと比較する。生成コードは `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`
 の sig/slot/回数、0 結果の式文、未使用結果の `let _ =`、引数順を静的に検査する。
 
+Phase 7-indirect は `call_indirect` の E62 系 9 ケースを追加する。正常系は
+`E62-indirect-scalar-types` / `E62-indirect-v128` / `E62-indirect-arg-order` /
+`E62-indirect-recursion` / `E62-indirect-callee-global-mem`、trap は
+`E62-indirect-trap-oob` / `E62-indirect-trap-oob-neg` / `E62-indirect-trap-uninitialized` /
+`E62-indirect-trap-mismatch`。生成コードは OOB の明示 bounds check → `rt.table_get` → 未初期化 abort →
+`rt.func_packed` → 型不一致 abort → `(rt.fn_sig_<sid>[_ci_p & 1048575])(rt, args...)` の順序、table/sig 別の回数、
+引数順を静的に検査する。
+
 ## 実行
 
 ```bash
@@ -243,7 +251,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）、E62 の生成コード検査（bounds check/abort 欠落・sig/table 取違え・引数入替・`func_packed` 化け）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -281,8 +289,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1035/1035 tampered cases detected
-ssa_e2e: cases=235 fixtures=67 passed=235 failed=0 cells=2212/2212
+self_check: 1084/1084 tampered cases detected
+ssa_e2e: cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -377,7 +385,10 @@ ssa_e2e: cases=235 fixtures=67 passed=235 failed=0 cells=2212/2212
   引数順・未使用結果・trap 伝播 2 種・v128）を追加（既存 226 ケースの入力・期待値は不変。
   cells 2140 → 2212、self-check +38）。生成パッケージ（E61 9 ケース）は 4 target の
   `moon check --deny-warn` と Node engine 比較（非 trap 7 ケース、trap 2 種は trap 一致）を実測済み。
-- 内訳: E01-E61（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call、計 208 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- Phase 7-indirect 追加後: `cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284`、
+  `self_check=1084/1084`。E62 系 9 ケース（call_indirect: 正常 5・trap 4）を追加（既存 235 ケースの入力・
+  期待値は不変。cells 2212 → 2284、self-check +49）。
+- 内訳: E01-E62（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect、計 217 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -583,6 +594,15 @@ ssa_e2e: cases=235 fixtures=67 passed=235 failed=0 cells=2212/2212
 | E61-call-trap-unreachable | 直接 call: callee の unreachable trap 伝播 | strict SSA | `OK:trap:unreachable` |
 | E61-call-trap-oob | 直接 call: callee のメモリ OOB trap 伝播 | strict SSA | `OK:trap:out_of_bounds` |
 | E61-call-v128 | 直接 call: v128 を運ぶ引数・戻り値 | strict SSA | `OK:i64:0x0000274caf4574f4` |
+| E62-indirect-scalar-types | call_indirect: i32/i64/f32/f64 の引数・戻り値 | strict SSA | `OK:i64:0x410b4567ca3bcca0` |
+| E62-indirect-v128 | call_indirect: v128 シグネチャと table 0/1 | strict SSA | `OK:i64:0x0002527bb3985a90` |
+| E62-indirect-arg-order | call_indirect: 引数評価順と index 順 | strict SSA | `OK:i32:0x00009e39` |
+| E62-indirect-recursion | call_indirect: 再帰（fact/even/odd を index 0/1/2） | strict SSA | `OK:i64:0x0000000000124f81` |
+| E62-indirect-callee-global-mem | call_indirect: global/memory を触る callee | strict SSA | `OK:i64:0x0000132375326cdb` |
+| E62-indirect-trap-oob | call_indirect: table index OOB trap | strict SSA | `OK:trap:out_of_bounds` |
+| E62-indirect-trap-oob-neg | call_indirect: 負の table index trap | strict SSA | `OK:trap:out_of_bounds` |
+| E62-indirect-trap-uninitialized | call_indirect: 未初期化要素 trap | strict SSA | `OK:trap:indirect_call_type_mismatch` |
+| E62-indirect-trap-mismatch | call_indirect: シグネチャ不一致 trap | strict SSA | `OK:trap:indirect_call_type_mismatch` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。
