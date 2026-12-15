@@ -643,6 +643,19 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
       let _ = lower_type(ctx.fname, "\{name} output", V128)
     }
+    // SIMD S4c: v128 整数比較 36 命令。a / b / out はすべて V128（結果は
+    // lane マスクの V128 で、i32 0/1 にはならない）。kind ごとの型差は無い。
+    // 診断には wasm mnemonic（`i8x16.eq` 等）を使う。
+    @ssa.V128Cmp(kind, a, b, out) => {
+      let name = kind.name()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1133,6 +1146,14 @@ fn analyze_op(
         let name = "i8x16." + kind.name()
         ctx.mark_needed(shift, "\{name} shift")
         ctx.mark_needed(vec, "\{name} vector")
+      }
+    // SIMD S4c: v128 整数比較は pure。結果が使われる場合だけ a と b を
+    // 実体化する（未使用なら入力の計算ごと式を落とす）。
+    @ssa.V128Cmp(kind, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で

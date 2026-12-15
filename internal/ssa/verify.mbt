@@ -562,6 +562,9 @@ fn collect_defs(
       // SIMD S4b: shift は出力 1。
       V128Shift(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "v128.shift output")
+      // SIMD S4c: 整数比較は出力 1（v128 のマスク）。
+      V128Cmp(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.cmp output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1707,6 +1710,25 @@ fn verify_v128_shift(
 }
 
 ///|
+/// `V128Cmp(kind, a, b, out)`: 整数比較。a/b は v128、out は v128 のマスク
+/// （lane ごとに全ビット 1/0）。36 種すべて同じ型規則で、shape や signed /
+/// unsigned による型の違いはない（型違反の文言に wasm mnemonic を使う）。
+fn verify_v128_cmp(
+  ctx : VerifyCtx,
+  kind : V128CmpKind,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.name()
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -1931,6 +1953,8 @@ fn verify_op(
       verify_i8x16_shuffle(ctx, lanes, a, b, out, path, op_index)
     V128Shift(kind, shift, vec, out) =>
       verify_v128_shift(ctx, kind, shift, vec, out, path, op_index)
+    V128Cmp(kind, a, b, out) =>
+      verify_v128_cmp(ctx, kind, a, b, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>

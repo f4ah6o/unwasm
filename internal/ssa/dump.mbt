@@ -502,6 +502,17 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
     }
+    // SIMD S4c: 整数比較。wasm mnemonic 全体（`i8x16.lt_s` 等）を使い、
+    // `v3 = i8x16.lt_s v0, v1 : v128` の決定的形式で描画する。結果は v128 の
+    // マスクなので、dump 上の型は v128 のまま（i32 にしない）。
+    V128Cmp(kind, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
     // Phase 7-memory-1: 行追加のみ（design §7.4）。pos は表示せず、memarg は
     // wasm テキストと同じ `offset=`/`align=`（u32 10進）で描画する。
     Load(kind, memarg, addr, out) => {

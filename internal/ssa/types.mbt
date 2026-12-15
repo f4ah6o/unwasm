@@ -389,6 +389,120 @@ pub fn ShiftKind::name(self : ShiftKind) -> String {
 }
 
 ///|
+/// SIMD S4c: 整数比較の種別（i8x16/i16x8/i32x4 の 10 演算ずつ + i64x2 の
+/// 符号付き 6 演算 = 36）。入力 2 つは v128、結果は v128 のマスク
+/// （lane 幅は shape の幅で、各 lane が真なら全ビット 1、偽なら 0）。
+/// i64x2 は unsigned 比較を持たない（`lt_s/gt_s/le_s/ge_s` のみ）。
+#derive(Eq, Debug)
+pub(all) enum V128CmpKind {
+  // i8x16（10）
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  // i16x8（10）
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  // i32x4（10）
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  // i64x2（6、符号付きのみ）
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
+}
+
+///|
+/// 整数比較の shape 名（wasm mnemonic の接頭辞: "i8x16"/"i16x8"/"i32x4"/
+/// "i64x2"）。
+pub fn V128CmpKind::shape_name(self : V128CmpKind) -> String {
+  match self {
+    I8x16Eq
+    | I8x16Ne
+    | I8x16LtS
+    | I8x16LtU
+    | I8x16GtS
+    | I8x16GtU
+    | I8x16LeS
+    | I8x16LeU
+    | I8x16GeS
+    | I8x16GeU => "i8x16"
+    I16x8Eq
+    | I16x8Ne
+    | I16x8LtS
+    | I16x8LtU
+    | I16x8GtS
+    | I16x8GtU
+    | I16x8LeS
+    | I16x8LeU
+    | I16x8GeS
+    | I16x8GeU => "i16x8"
+    I32x4Eq
+    | I32x4Ne
+    | I32x4LtS
+    | I32x4LtU
+    | I32x4GtS
+    | I32x4GtU
+    | I32x4LeS
+    | I32x4LeU
+    | I32x4GeS
+    | I32x4GeU => "i32x4"
+    I64x2Eq | I64x2Ne | I64x2LtS | I64x2GtS | I64x2LeS | I64x2GeS => "i64x2"
+  }
+}
+
+///|
+/// 整数比較の演算子名（wasm mnemonic の `.` 以降: "eq"/"ne"/"lt_s"/"lt_u"/
+/// "gt_s"/"gt_u"/"le_s"/"le_u"/"ge_s"/"ge_u"）。lower の実 API 名
+/// `@simd.<shape>_<op>` の組み立てにも使う。
+pub fn V128CmpKind::op_name(self : V128CmpKind) -> String {
+  match self {
+    I8x16Eq | I16x8Eq | I32x4Eq | I64x2Eq => "eq"
+    I8x16Ne | I16x8Ne | I32x4Ne | I64x2Ne => "ne"
+    I8x16LtS | I16x8LtS | I32x4LtS | I64x2LtS => "lt_s"
+    I8x16LtU | I16x8LtU | I32x4LtU => "lt_u"
+    I8x16GtS | I16x8GtS | I32x4GtS | I64x2GtS => "gt_s"
+    I8x16GtU | I16x8GtU | I32x4GtU => "gt_u"
+    I8x16LeS | I16x8LeS | I32x4LeS | I64x2LeS => "le_s"
+    I8x16LeU | I16x8LeU | I32x4LeU => "le_u"
+    I8x16GeS | I16x8GeS | I32x4GeS | I64x2GeS => "ge_s"
+    I8x16GeU | I16x8GeU | I32x4GeU => "ge_u"
+  }
+}
+
+///|
+/// 整数比較の wasm mnemonic 全体（`"i8x16.eq"` 〜 `"i64x2.ge_s"`）。
+/// dump・Verifier のエラー文言・Legacy の明示エラーに使う。
+pub fn V128CmpKind::name(self : V128CmpKind) -> String {
+  self.shape_name() + "." + self.op_name()
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -912,6 +1026,11 @@ pub(all) enum OpKind {
   // （v128）。Wasm のスタック順は [vec, i32] で shift が上。`kind` は
   // Shl/ShrS/ShrU。効果は pure（may_trap=false、副作用なし、movable）。
   V128Shift(ShiftKind, ValueId, ValueId, ValueId)
+  // SIMD S4c: 整数比較。a, b（v128, v128）-> 出力 1（v128 のマスク）。
+  // Wasm のスタック順は [a, b] で b が上。結果は lane ごとに全ビット 1/0
+  // （スカラー比較の i32 0/1 とは異なる）。効果は pure（may_trap=false、
+  // 副作用なし、movable、DCE 可能）。
+  V128Cmp(V128CmpKind, ValueId, ValueId, ValueId)
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1088,7 +1207,8 @@ fn op_effect(kind : OpKind) -> Effect {
     | AnyTrue(_, _)
     | V128Bitselect(_, _, _, _)
     | I8x16Shuffle(_, _, _, _)
-    | V128Shift(_, _, _, _) => pure
+    | V128Shift(_, _, _, _)
+    | V128Cmp(_, _, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

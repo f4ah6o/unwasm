@@ -793,6 +793,50 @@ fn Reader::read_instrs(
           0x78 => I8x16Bin(MaxS)
           0x79 => I8x16Bin(MaxU)
           0x7B => I8x16Bin(AvgrU)
+          // SIMD S4c: 整数比較 36 命令。結果は v128 のマスク（lane ごとに
+          // 全ビット 1/0）。i8x16/i16x8/i32x4 は eq/ne/lt_s/lt_u/gt_s/gt_u/
+          // le_s/le_u/ge_s/ge_u の 10 ずつ、i64x2 は符号付き 6 のみ。
+          // i8x16（0x23-0x2C）。
+          0x23 => V128Cmp(I8x16Eq)
+          0x24 => V128Cmp(I8x16Ne)
+          0x25 => V128Cmp(I8x16LtS)
+          0x26 => V128Cmp(I8x16LtU)
+          0x27 => V128Cmp(I8x16GtS)
+          0x28 => V128Cmp(I8x16GtU)
+          0x29 => V128Cmp(I8x16LeS)
+          0x2A => V128Cmp(I8x16LeU)
+          0x2B => V128Cmp(I8x16GeS)
+          0x2C => V128Cmp(I8x16GeU)
+          // i16x8（0x2D-0x36）。
+          0x2D => V128Cmp(I16x8Eq)
+          0x2E => V128Cmp(I16x8Ne)
+          0x2F => V128Cmp(I16x8LtS)
+          0x30 => V128Cmp(I16x8LtU)
+          0x31 => V128Cmp(I16x8GtS)
+          0x32 => V128Cmp(I16x8GtU)
+          0x33 => V128Cmp(I16x8LeS)
+          0x34 => V128Cmp(I16x8LeU)
+          0x35 => V128Cmp(I16x8GeS)
+          0x36 => V128Cmp(I16x8GeU)
+          // i32x4（0x37-0x40）。
+          0x37 => V128Cmp(I32x4Eq)
+          0x38 => V128Cmp(I32x4Ne)
+          0x39 => V128Cmp(I32x4LtS)
+          0x3A => V128Cmp(I32x4LtU)
+          0x3B => V128Cmp(I32x4GtS)
+          0x3C => V128Cmp(I32x4GtU)
+          0x3D => V128Cmp(I32x4LeS)
+          0x3E => V128Cmp(I32x4LeU)
+          0x3F => V128Cmp(I32x4GeS)
+          0x40 => V128Cmp(I32x4GeU)
+          // i64x2（0xD6-0xDB、符号付きのみ）。subopcode は u32 LEB128 なので
+          // バイト列は 0xD6 0x01 等になる。
+          0xD6 => V128Cmp(I64x2Eq)
+          0xD7 => V128Cmp(I64x2Ne)
+          0xD8 => V128Cmp(I64x2LtS)
+          0xD9 => V128Cmp(I64x2GtS)
+          0xDA => V128Cmp(I64x2LeS)
+          0xDB => V128Cmp(I64x2GeS)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

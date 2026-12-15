@@ -5157,3 +5157,293 @@ test "lower simd-s4b: shift type errors are LowerError" {
     ),
   )
 }
+
+///|
+/// SIMD S4c: 36 命令（i8x16 10・i16x8 10・i32x4 10・i64x2 6）を含む関数。
+/// 各比較の結果（V128 の lane マスク）を次の比較の左オペランドへ連ね、
+/// 全 36 命令が実際に使われる形にする。p_0 / p_1 は V128。
+fn simd_s4c_func() -> @ssa.Func {
+  test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.V128Cmp(@ssa.I8x16Eq, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.V128Cmp(@ssa.I8x16Ne, test_v(2), test_v(1), test_v(3))),
+      test_op(2, @ssa.V128Cmp(@ssa.I8x16LtS, test_v(3), test_v(1), test_v(4))),
+      test_op(3, @ssa.V128Cmp(@ssa.I8x16LtU, test_v(4), test_v(1), test_v(5))),
+      test_op(4, @ssa.V128Cmp(@ssa.I8x16GtS, test_v(5), test_v(1), test_v(6))),
+      test_op(5, @ssa.V128Cmp(@ssa.I8x16GtU, test_v(6), test_v(1), test_v(7))),
+      test_op(6, @ssa.V128Cmp(@ssa.I8x16LeS, test_v(7), test_v(1), test_v(8))),
+      test_op(7, @ssa.V128Cmp(@ssa.I8x16LeU, test_v(8), test_v(1), test_v(9))),
+      test_op(8, @ssa.V128Cmp(@ssa.I8x16GeS, test_v(9), test_v(1), test_v(10))),
+      test_op(9, @ssa.V128Cmp(@ssa.I8x16GeU, test_v(10), test_v(1), test_v(11))),
+      test_op(10, @ssa.V128Cmp(@ssa.I16x8Eq, test_v(11), test_v(1), test_v(12))),
+      test_op(11, @ssa.V128Cmp(@ssa.I16x8Ne, test_v(12), test_v(1), test_v(13))),
+      test_op(
+        12,
+        @ssa.V128Cmp(@ssa.I16x8LtS, test_v(13), test_v(1), test_v(14)),
+      ),
+      test_op(
+        13,
+        @ssa.V128Cmp(@ssa.I16x8LtU, test_v(14), test_v(1), test_v(15)),
+      ),
+      test_op(
+        14,
+        @ssa.V128Cmp(@ssa.I16x8GtS, test_v(15), test_v(1), test_v(16)),
+      ),
+      test_op(
+        15,
+        @ssa.V128Cmp(@ssa.I16x8GtU, test_v(16), test_v(1), test_v(17)),
+      ),
+      test_op(
+        16,
+        @ssa.V128Cmp(@ssa.I16x8LeS, test_v(17), test_v(1), test_v(18)),
+      ),
+      test_op(
+        17,
+        @ssa.V128Cmp(@ssa.I16x8LeU, test_v(18), test_v(1), test_v(19)),
+      ),
+      test_op(
+        18,
+        @ssa.V128Cmp(@ssa.I16x8GeS, test_v(19), test_v(1), test_v(20)),
+      ),
+      test_op(
+        19,
+        @ssa.V128Cmp(@ssa.I16x8GeU, test_v(20), test_v(1), test_v(21)),
+      ),
+      test_op(20, @ssa.V128Cmp(@ssa.I32x4Eq, test_v(21), test_v(1), test_v(22))),
+      test_op(21, @ssa.V128Cmp(@ssa.I32x4Ne, test_v(22), test_v(1), test_v(23))),
+      test_op(
+        22,
+        @ssa.V128Cmp(@ssa.I32x4LtS, test_v(23), test_v(1), test_v(24)),
+      ),
+      test_op(
+        23,
+        @ssa.V128Cmp(@ssa.I32x4LtU, test_v(24), test_v(1), test_v(25)),
+      ),
+      test_op(
+        24,
+        @ssa.V128Cmp(@ssa.I32x4GtS, test_v(25), test_v(1), test_v(26)),
+      ),
+      test_op(
+        25,
+        @ssa.V128Cmp(@ssa.I32x4GtU, test_v(26), test_v(1), test_v(27)),
+      ),
+      test_op(
+        26,
+        @ssa.V128Cmp(@ssa.I32x4LeS, test_v(27), test_v(1), test_v(28)),
+      ),
+      test_op(
+        27,
+        @ssa.V128Cmp(@ssa.I32x4LeU, test_v(28), test_v(1), test_v(29)),
+      ),
+      test_op(
+        28,
+        @ssa.V128Cmp(@ssa.I32x4GeS, test_v(29), test_v(1), test_v(30)),
+      ),
+      test_op(
+        29,
+        @ssa.V128Cmp(@ssa.I32x4GeU, test_v(30), test_v(1), test_v(31)),
+      ),
+      test_op(30, @ssa.V128Cmp(@ssa.I64x2Eq, test_v(31), test_v(1), test_v(32))),
+      test_op(31, @ssa.V128Cmp(@ssa.I64x2Ne, test_v(32), test_v(1), test_v(33))),
+      test_op(
+        32,
+        @ssa.V128Cmp(@ssa.I64x2LtS, test_v(33), test_v(1), test_v(34)),
+      ),
+      test_op(
+        33,
+        @ssa.V128Cmp(@ssa.I64x2GtS, test_v(34), test_v(1), test_v(35)),
+      ),
+      test_op(
+        34,
+        @ssa.V128Cmp(@ssa.I64x2LeS, test_v(35), test_v(1), test_v(36)),
+      ),
+      test_op(
+        35,
+        @ssa.V128Cmp(@ssa.I64x2GeS, test_v(36), test_v(1), test_v(37)),
+      ),
+    ],
+    @ssa.Return([test_v(37)]),
+  )
+}
+
+///|
+/// SIMD S4c: 36 命令の lower golden。すべて `@simd.<shape>_<op>(a, b)` の
+/// 2 引数呼び出しで、結果は V128 の lane マスクのまま（`@rt.b2i` 等で
+/// int 化しない）。形状順（i8x16 → i16x8 → i32x4 → i64x2）に全 36 命令を固定。
+test "lower simd-s4c: 36 v128 comparisons golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_eq(p_0, p_1)\n  let v_3 = @simd.i8x16_ne(v_2, p_1)\n  let v_4 = @simd.i8x16_lt_s(v_3, p_1)\n  let v_5 = @simd.i8x16_lt_u(v_4, p_1)\n  let v_6 = @simd.i8x16_gt_s(v_5, p_1)\n  let v_7 = @simd.i8x16_gt_u(v_6, p_1)\n  let v_8 = @simd.i8x16_le_s(v_7, p_1)\n  let v_9 = @simd.i8x16_le_u(v_8, p_1)\n  let v_10 = @simd.i8x16_ge_s(v_9, p_1)\n  let v_11 = @simd.i8x16_ge_u(v_10, p_1)\n  let v_12 = @simd.i16x8_eq(v_11, p_1)\n  let v_13 = @simd.i16x8_ne(v_12, p_1)\n  let v_14 = @simd.i16x8_lt_s(v_13, p_1)\n  let v_15 = @simd.i16x8_lt_u(v_14, p_1)\n  let v_16 = @simd.i16x8_gt_s(v_15, p_1)\n  let v_17 = @simd.i16x8_gt_u(v_16, p_1)\n  let v_18 = @simd.i16x8_le_s(v_17, p_1)\n  let v_19 = @simd.i16x8_le_u(v_18, p_1)\n  let v_20 = @simd.i16x8_ge_s(v_19, p_1)\n  let v_21 = @simd.i16x8_ge_u(v_20, p_1)\n  let v_22 = @simd.i32x4_eq(v_21, p_1)\n  let v_23 = @simd.i32x4_ne(v_22, p_1)\n  let v_24 = @simd.i32x4_lt_s(v_23, p_1)\n  let v_25 = @simd.i32x4_lt_u(v_24, p_1)\n  let v_26 = @simd.i32x4_gt_s(v_25, p_1)\n  let v_27 = @simd.i32x4_gt_u(v_26, p_1)\n  let v_28 = @simd.i32x4_le_s(v_27, p_1)\n  let v_29 = @simd.i32x4_le_u(v_28, p_1)\n  let v_30 = @simd.i32x4_ge_s(v_29, p_1)\n  let v_31 = @simd.i32x4_ge_u(v_30, p_1)\n  let v_32 = @simd.i64x2_eq(v_31, p_1)\n  let v_33 = @simd.i64x2_ne(v_32, p_1)\n  let v_34 = @simd.i64x2_lt_s(v_33, p_1)\n  let v_35 = @simd.i64x2_gt_s(v_34, p_1)\n  let v_36 = @simd.i64x2_le_s(v_35, p_1)\n  let v_37 = @simd.i64x2_ge_s(v_36, p_1)\n  return v_37\n}\n"
+  assert_eq(lower_printed(simd_s4c_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s4c_func()), lower_printed(simd_s4c_func()))
+  // 結果は V128 のまま。int 化・再解釈の経路を通らない。
+  assert_false(expected.contains("@rt.b2i"))
+  assert_false(expected.contains("reinterpret"))
+}
+
+///|
+/// SIMD S4c: 比較の引数順は Wasm のスタック順 a → b。左オペランドが先に
+/// 評価され、両方の式がそのまま引数位置に描画される。
+test "lower simd-s4c: operands keep a then b order" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Un(@ssa.I8x16Abs, test_v(2), test_v(3))),
+      test_op(2, @ssa.V128Cmp(@ssa.I16x8LtU, test_v(2), test_v(3), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  let s = lower_printed(f)
+  assert_eq(
+    s, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_3 = @simd.i8x16_abs(v_2)\n  let v_4 = @simd.i16x8_lt_u(v_2, v_3)\n  return v_4\n}\n",
+  )
+  // 呼び出し内で a → b の順に並ぶ。
+  let line = "  let v_4 = @simd.i16x8_lt_u(v_2, v_3)"
+  assert_true(s.contains(line))
+  let a_pos = s.find("@simd.i16x8_lt_u(v_2, v_3)").unwrap()
+  let b_pos = s.find("v_3)").unwrap()
+  assert_true(a_pos < b_pos)
+}
+
+///|
+/// SIMD S4c: 比較の型エラー（a / b / out の 3 箇所）。比較はすべて
+/// `(V128, V128) -> V128` で、結果は V128 のマスク。診断は wasm mnemonic を
+/// 含む。
+test "lower simd-s4c: comparison type errors are LowerError" {
+  let make = fn(
+    kind : @ssa.V128CmpKind,
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> @ssa.Func {
+    test_func(
+      [a_ty, b_ty],
+      [],
+      [a_ty, b_ty, out_ty],
+      [test_op(0, @ssa.V128Cmp(kind, test_v(0), test_v(1), test_v(2)))],
+      @ssa.Return([]),
+    )
+  }
+  // a が V128 でない。
+  assert_eq(
+    lower_error(make(@ssa.I8x16Eq, @ssa.I32, @ssa.V128, @ssa.V128)),
+    "i8x16.eq a v_0 has type i32, expected v128 (in f_0)",
+  )
+  // b が V128 でない（i16x8.lt_u）。
+  assert_eq(
+    lower_error(make(@ssa.I16x8LtU, @ssa.V128, @ssa.I64, @ssa.V128)),
+    "i16x8.lt_u b v_1 has type i64, expected v128 (in f_0)",
+  )
+  // out が V128 でない（i32x4.ge_s は i32 を返さない）。
+  assert_eq(
+    lower_error(make(@ssa.I32x4GeS, @ssa.V128, @ssa.V128, @ssa.I32)),
+    "i32x4.ge_s output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // i64x2 も同じ規則（結果は V128、i64 の真偽値ではない）。
+  assert_eq(
+    lower_error(make(@ssa.I64x2GeS, @ssa.V128, @ssa.F64, @ssa.V128)),
+    "i64x2.ge_s b v_1 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(@ssa.I64x2Ne, @ssa.F32, @ssa.V128, @ssa.V128)),
+    "i64x2.ne a v_0 has type f32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    lower_error(make(@ssa.I64x2LeS, @ssa.V128, @ssa.V128, @ssa.F64)),
+    "i64x2.le_s output v_2 has type f64, expected v128 (in f_0)",
+  )
+  // 正常形は lower できる（a=V128, b=V128, out=V128）。
+  let ok = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.V128Cmp(@ssa.I64x2GeS, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_printed(ok).contains(
+      "  let v_2 = @simd.i64x2_ge_s(p_0, p_1)\n  return v_2",
+    ),
+  )
+}
+
+///|
+/// SIMD S4c: 36 命令は pure。未使用の比較は入力（純粋な計算）ごと DCE され、
+/// 戻り値のパラメータだけが残る。使われている比較は残る。
+test "lower simd-s4c: unused pure comparisons are dropped" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(3))),
+      test_op(1, @ssa.V128Cmp(@ssa.I8x16LtU, test_v(3), test_v(0), test_v(4))),
+      test_op(2, @ssa.V128Cmp(@ssa.I64x2GeS, test_v(0), test_v(1), test_v(5))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている比較は残り、未使用の入力計算は落ちる。
+  let used = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Bin(@ssa.I8x16Sub, test_v(0), test_v(1), test_v(3))),
+      test_op(2, @ssa.V128Cmp(@ssa.I32x4Eq, test_v(2), test_v(0), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_4 = @simd.i32x4_eq(v_2, p_0)\n  return v_4\n}\n",
+  )
+}

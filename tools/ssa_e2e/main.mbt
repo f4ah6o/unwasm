@@ -55,6 +55,16 @@
 /// `i8x16_shl(v, s)` など）と正しい引数個数で、shift に呼び出し側の `& 7` を
 /// 付けないことも静的に検査する（mod 8 は MoonBit simd ライブラリ側の契約）。
 ///
+/// SIMD S4c の E53 は整数比較 36 命令（i8x16/i16x8/i32x4 の 10 演算ずつと
+/// i64x2 の符号付き 6 演算）を data 無しの 1 関数で検証する。結果は V128 の
+/// マスク（真なら lane 全ビット 1、偽なら 0）で、形状ごとの境界
+/// （0x00/0x01、0x7F/0x80、0xFF/0x00、0x7FFF/0x8000、0xFFFF/0x0000、
+/// 0x7FFFFFFF/0x80000000、0xFFFFFFFF/0、0x7FFF.../0x8000...、-1/0）を
+/// s/u の大小差と等値の両方で固定する。全演算・全 lane を通した通し番号の
+/// 重み 131^(位置+1)（mod 2^64）の i64 チェックサムで engine オラクルと
+/// 比較する。生成コードが `@simd.i8x16_eq(a, b)` 等の実 API 名・2 引数で、
+/// 結果を `.reinterpret_as_int()` 等で int 化しないことも静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -450,6 +460,32 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       [
         "i8x16.shr_u", "v128.const", "i32.const", "i8x16.extract_lane_u", "local.set",
         "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    // E53: SIMD S4c の整数比較 36 命令。各形状の全比較とチェックサム畳み込みを
+    // 固定する（i64x2 は符号付き 6 命令のみ）。
+    "E53-i8x16" =>
+      [
+        "i8x16.eq", "i8x16.ne", "i8x16.lt_s", "i8x16.lt_u", "i8x16.gt_s", "i8x16.gt_u",
+        "i8x16.le_s", "i8x16.le_u", "i8x16.ge_s", "i8x16.ge_u", "v128.const", "i8x16.extract_lane_u",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E53-i16x8" =>
+      [
+        "i16x8.eq", "i16x8.ne", "i16x8.lt_s", "i16x8.lt_u", "i16x8.gt_s", "i16x8.gt_u",
+        "i16x8.le_s", "i16x8.le_u", "i16x8.ge_s", "i16x8.ge_u", "v128.const", "i16x8.extract_lane_u",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E53-i32x4" =>
+      [
+        "i32x4.eq", "i32x4.ne", "i32x4.lt_s", "i32x4.lt_u", "i32x4.gt_s", "i32x4.gt_u",
+        "i32x4.le_s", "i32x4.le_u", "i32x4.ge_s", "i32x4.ge_u", "v128.const", "i32x4.extract_lane",
+        "local.set", "local.get", "i64.extend_i32_s", "i64.const", "i64.mul", "i64.add",
+      ]
+    "E53-i64x2" =>
+      [
+        "i64x2.eq", "i64x2.ne", "i64x2.lt_s", "i64x2.gt_s", "i64x2.le_s", "i64x2.ge_s",
+        "v128.const", "i64x2.extract_lane", "local.set", "local.get", "i64.const",
+        "i64.mul", "i64.add",
       ]
     _ => []
   }
@@ -955,6 +991,133 @@ fn e2e_e52_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// E53: S4c 各ケースで生成コードに現れるべき `@simd.<api>` 呼び出し。
+/// 36 命令すべて 2 引数（value, other）。i64x2 は 2 組の入力対を適用するため、
+/// 各 API が 2 回現れる。
+fn e2e_e53_api_calls(id : String) -> Array[(String, Int32)] {
+  match id {
+    "E53-i8x16" =>
+      [
+        ("i8x16_eq", 2),
+        ("i8x16_ne", 2),
+        ("i8x16_lt_s", 2),
+        ("i8x16_lt_u", 2),
+        ("i8x16_gt_s", 2),
+        ("i8x16_gt_u", 2),
+        ("i8x16_le_s", 2),
+        ("i8x16_le_u", 2),
+        ("i8x16_ge_s", 2),
+        ("i8x16_ge_u", 2),
+      ]
+    "E53-i16x8" =>
+      [
+        ("i16x8_eq", 2),
+        ("i16x8_ne", 2),
+        ("i16x8_lt_s", 2),
+        ("i16x8_lt_u", 2),
+        ("i16x8_gt_s", 2),
+        ("i16x8_gt_u", 2),
+        ("i16x8_le_s", 2),
+        ("i16x8_le_u", 2),
+        ("i16x8_ge_s", 2),
+        ("i16x8_ge_u", 2),
+      ]
+    "E53-i32x4" =>
+      [
+        ("i32x4_eq", 2),
+        ("i32x4_ne", 2),
+        ("i32x4_lt_s", 2),
+        ("i32x4_lt_u", 2),
+        ("i32x4_gt_s", 2),
+        ("i32x4_gt_u", 2),
+        ("i32x4_le_s", 2),
+        ("i32x4_le_u", 2),
+        ("i32x4_ge_s", 2),
+        ("i32x4_ge_u", 2),
+      ]
+    "E53-i64x2" =>
+      [
+        ("i64x2_eq", 2),
+        ("i64x2_ne", 2),
+        ("i64x2_lt_s", 2),
+        ("i64x2_gt_s", 2),
+        ("i64x2_le_s", 2),
+        ("i64x2_ge_s", 2),
+      ]
+    _ => []
+  }
+}
+
+///|
+/// E53: 生成コード中の `@simd.<name>(...)` を全出現検査する。
+/// - 各呼び出しの引数個数が `nargs`（2）に一致する
+/// - 出現回数が `expect_count` に一致する
+/// - 呼び出し直後に `.` メソッド（`.reinterpret_as_int()` 等の int 化）が
+///   付いていない（比較結果は V128 のマスクのまま）
+fn e2e_e53_calls_ok(
+  src : String,
+  name : String,
+  nargs : Int32,
+  expect_count : Int32,
+) -> Bool {
+  let key = "@simd." + name + "("
+  let mut rest = src
+  let mut count = 0
+  while true {
+    match rest.find(key) {
+      Some(idx) => {
+        count += 1
+        let after_key = rest.unsafe_substring(
+          start=idx + key.length(),
+          end=rest.length(),
+        )
+        match after_key.find(")") {
+          Some(close) => {
+            let args = after_key.unsafe_substring(start=0, end=close)
+            if e2e_split_args(args).length() != nargs {
+              return false
+            }
+            if close + 1 < after_key.length() {
+              let next = after_key.get_char(close + 1).unwrap()
+              if next == '.' {
+                return false
+              }
+            }
+            rest = after_key.unsafe_substring(
+              start=close + 1,
+              end=after_key.length(),
+            )
+          }
+          None => return false
+        }
+      }
+      None => break
+    }
+  }
+  count == expect_count
+}
+
+///|
+/// E53: S4c 36 命令の生成コード契約の静的検査。
+/// - i8x16/i16x8/i32x4: 10 演算の実 API が各 1 回・2 引数で現れる
+/// - i64x2: 符号付き 6 演算の実 API が各 2 回（入力対 2 組）・2 引数で現れる
+/// - いずれも結果を int 化する `.reinterpret...` が付かない
+fn e2e_e53_generated_ok(id : String, src : String) -> Bool {
+  let calls = e2e_e53_api_calls(id)
+  if calls.length() == 0 {
+    return true
+  }
+  let expect_count = if id == "E53-i64x2" { 2 } else { 1 }
+  for entry in calls {
+    let (name, nargs) = entry
+    if !e2e_e53_calls_ok(src, name, nargs, expect_count) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -1207,6 +1370,18 @@ fn e2e_run_exec(
         o.check(
           e2e_e52_generated_ok(c.id, src),
           "generated @simd calls for " + c.id + " match the S4b contract",
+        )
+      None => o.check(false, "generated chunk_000/funcs.mbt not found")
+    }
+  }
+  // E53: S4c 36 命令の生成コード契約（実 API 名・2 引数・V128 マスクのまま
+  // int 化しない）の静的検査。
+  if c.id.has_prefix("E53-") {
+    match e2e_find_generated(out.files, "chunk_000/funcs.mbt") {
+      Some(src) =>
+        o.check(
+          e2e_e53_generated_ok(c.id, src),
+          "generated @simd calls for " + c.id + " match the S4c contract",
         )
       None => o.check(false, "generated chunk_000/funcs.mbt not found")
     }
@@ -1533,6 +1708,58 @@ fn e2e_self_check(
           if !e2e_e52_generated_ok(
               "E52-shift-shl", "@simd.i8x16_shl(v_0, v_1)\n@simd.i8x16_shl(v_0, v_1)\n@simd.i8x16_shl(v_0, v_1)\n@simd.i8x16_shl(v_0, v_1)\n@simd.i8x16_shl(v_0, v_1)\n@simd.i8x16_shl(v_0, v_1)\n",
             ) {
+            detected += 1
+          }
+        }
+        // (k) SIMD S4c: E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・
+        // 比較結果を int 化しないこと）が改ざんを検出できること。
+        if c.id == "E53-i8x16" {
+          // ge_u の欠落した生成コードは不合格。
+          total += 1
+          if !e2e_e53_generated_ok(
+              "E53-i8x16", "@simd.i8x16_eq(v_0, v_1)\n@simd.i8x16_ne(v_0, v_1)\n@simd.i8x16_lt_s(v_0, v_1)\n@simd.i8x16_lt_u(v_0, v_1)\n@simd.i8x16_gt_s(v_0, v_1)\n@simd.i8x16_gt_u(v_0, v_1)\n@simd.i8x16_le_s(v_0, v_1)\n@simd.i8x16_le_u(v_0, v_1)\n@simd.i8x16_ge_s(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // eq の結果を `.reinterpret_as_int()` で i32 化した生成コードは不合格
+          // （比較結果は V128 マスクのまま）。
+          total += 1
+          if !e2e_e53_generated_ok(
+              "E53-i8x16", "@simd.i8x16_eq(v_0, v_1).reinterpret_as_int()\n@simd.i8x16_ne(v_0, v_1)\n@simd.i8x16_lt_s(v_0, v_1)\n@simd.i8x16_lt_u(v_0, v_1)\n@simd.i8x16_gt_s(v_0, v_1)\n@simd.i8x16_gt_u(v_0, v_1)\n@simd.i8x16_le_s(v_0, v_1)\n@simd.i8x16_le_u(v_0, v_1)\n@simd.i8x16_ge_s(v_0, v_1)\n@simd.i8x16_ge_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E53-i16x8" {
+          // lt_s が lt_u に化けた生成コードは不合格（s/u の取り違え）。
+          total += 1
+          if !e2e_e53_generated_ok(
+              "E53-i16x8", "@simd.i16x8_eq(v_0, v_1)\n@simd.i16x8_ne(v_0, v_1)\n@simd.i16x8_lt_u(v_0, v_1)\n@simd.i16x8_lt_u(v_0, v_1)\n@simd.i16x8_gt_s(v_0, v_1)\n@simd.i16x8_gt_u(v_0, v_1)\n@simd.i16x8_le_s(v_0, v_1)\n@simd.i16x8_le_u(v_0, v_1)\n@simd.i16x8_ge_s(v_0, v_1)\n@simd.i16x8_ge_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E53-i32x4" {
+          // 引数 1 個の i32x4_eq は不合格（2 引数契約）。
+          total += 1
+          if !e2e_e53_generated_ok(
+              "E53-i32x4", "@simd.i32x4_eq(v_0)\n@simd.i32x4_ne(v_0, v_1)\n@simd.i32x4_lt_s(v_0, v_1)\n@simd.i32x4_lt_u(v_0, v_1)\n@simd.i32x4_gt_s(v_0, v_1)\n@simd.i32x4_gt_u(v_0, v_1)\n@simd.i32x4_le_s(v_0, v_1)\n@simd.i32x4_le_u(v_0, v_1)\n@simd.i32x4_ge_s(v_0, v_1)\n@simd.i32x4_ge_u(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E53-i64x2" {
+          // 各 API が 1 回ずつ（等値対が欠落）の生成コードは不合格。
+          total += 1
+          if !e2e_e53_generated_ok(
+              "E53-i64x2", "@simd.i64x2_eq(v_0, v_1)\n@simd.i64x2_ne(v_0, v_1)\n@simd.i64x2_lt_s(v_0, v_1)\n@simd.i64x2_gt_s(v_0, v_1)\n@simd.i64x2_le_s(v_0, v_1)\n@simd.i64x2_ge_s(v_0, v_1)\n",
+            ) {
+            detected += 1
+          }
+          // 2 回目はあるが ge_s の結果を int 化した生成コードは不合格。
+          let with_int_use = "@simd.i64x2_eq(v_0, v_1)\n@simd.i64x2_eq(v_0, v_1)\n@simd.i64x2_ne(v_0, v_1)\n@simd.i64x2_ne(v_0, v_1)\n@simd.i64x2_lt_s(v_0, v_1)\n@simd.i64x2_lt_s(v_0, v_1)\n@simd.i64x2_gt_s(v_0, v_1)\n@simd.i64x2_gt_s(v_0, v_1)\n@simd.i64x2_le_s(v_0, v_1)\n@simd.i64x2_le_s(v_0, v_1)\n@simd.i64x2_ge_s(v_0, v_1)\n@simd.i64x2_ge_s(v_0, v_1).reinterpret_as_int()\n"
+          total += 1
+          if !e2e_e53_generated_ok("E53-i64x2", with_int_use) {
             detected += 1
           }
         }

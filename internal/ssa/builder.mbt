@@ -894,6 +894,25 @@ pub fn Builder::v128_shift(
 }
 
 ///|
+/// SIMD S4c の整数比較（i8x16/i16x8/i32x4 の 10 演算ずつ + i64x2 の
+/// 符号付き 6 演算 = 36）。Wasm のスタックは `[a(v128), b(v128)]`（b が上）
+/// なので b を先に pop し、次に a を pop して `V128Cmp(kind, a, b, out)` を
+/// 発行し、結果の v128 マスク（各 lane が真なら全ビット 1、偽なら 0）を
+/// push する。効果は pure（may_trap=false、副作用なし、movable、DCE 可能）。
+pub fn Builder::v128_cmp(
+  self : Builder,
+  kind : V128CmpKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Cmp(kind, a, b, out))
+  self.stack.push(out)
+}
+
+///|
 /// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）と SIMD S3a の
 /// `v128.load`。
 ///

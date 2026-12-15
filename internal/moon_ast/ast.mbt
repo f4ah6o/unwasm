@@ -287,6 +287,61 @@ pub(all) enum MCmpOp {
 }
 
 ///|
+/// SIMD S4c: v128 の整数比較 36 命令の種別。
+///
+/// 結果は Bool ではなく **V128 の lane マスク**（真なら lane の全ビット 1、
+/// 偽なら 0）で、lane 幅は形状（i8x16 / i16x8 / i32x4 / i64x2）が決める。
+/// そのためスカラー比較の `MCmpOp` とは別の型にする。
+///
+/// variant 名は「形状 + 比較演算子 + 符号」をそのまま持つ。`Eq` / `Ne` は
+/// 符号なし・符号付きの区別が無いため形状 + 演算子だけ、`Lt`/`Gt`/`Le`/`Ge`
+/// は `S` / `U` を付ける（wasm の `_s` / `_u` と一致）。i64x2 は wasm 仕様が
+/// 符号付きの 6 命令（eq/ne/lt_s/gt_s/le_s/ge_s）だけを持つため、`U` 系の
+/// variant は存在しない。
+///
+/// Printer は variant を実 API 名（`@simd.i8x16_eq` / `@simd.i16x8_lt_u` /
+/// `@simd.i64x2_ge_s` 等、`tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に
+/// 写す。文字列の合成で演算を組み立てない（`v128_cmp_api` が唯一の対応表）。
+pub(all) enum MV128CmpKind {
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
+}
+
+///|
 /// SIMD の整数 lane 幅（S2）。`replace_lane` / `splat` / `bitmask` /
 /// `all_true` は signed/unsigned の区別が無いため、この幅だけで形状を持つ。
 /// extract の signed/unsigned は `MLaneExtractKind` で区別する。
@@ -492,6 +547,12 @@ pub(all) enum MExpr {
   // シフト量は i32 のビット表現（MoonBit `Int`）のまま渡し、mod 8 の
   // マスクはライブラリ側（`i8x16_shl` 等の実装内 `shift & 7`）に任せる。
   SimdI8x16Shift(MShiftKind, MExpr, MExpr)
+  // SIMD S4c: v128 の整数比較 36 命令（a: V128, b: V128 -> V128）。
+  // Wasm のスタック順（a が下、b が上）をそのまま a → b の順で保持し、
+  // 描画は `@simd.<api>(a, b)`。結果は V128 の lane マスクであり、Bool や
+  // i32 への変換（`@rt.b2i` 等）は付けない。比較は非結合の呼び出し形なので
+  // 引数は `expr_str(a, 0, false)` / `expr_str(b, 0, false)` で描画する。
+  SimdCmp(MV128CmpKind, MExpr, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -1394,6 +1455,69 @@ fn simd_i8x16_shift_str(
 }
 
 ///|
+/// SIMD S4c: v128 整数比較 36 命令の実 API 名（`@simd.<api>(a, b)` の
+/// `<api>`）。`tools/simd_spec/moonbit_api.tsv` の moonbit_api 列が正で、
+/// wasm mnemonic の `.` を `_` にした名前と一致する。形状・演算子・符号は
+/// variant 名で区別し、API 名は文字列結合で組み立てずこの表から引く。
+fn v128_cmp_api(kind : MV128CmpKind) -> String {
+  match kind {
+    I8x16Eq => "i8x16_eq"
+    I8x16Ne => "i8x16_ne"
+    I8x16LtS => "i8x16_lt_s"
+    I8x16LtU => "i8x16_lt_u"
+    I8x16GtS => "i8x16_gt_s"
+    I8x16GtU => "i8x16_gt_u"
+    I8x16LeS => "i8x16_le_s"
+    I8x16LeU => "i8x16_le_u"
+    I8x16GeS => "i8x16_ge_s"
+    I8x16GeU => "i8x16_ge_u"
+    I16x8Eq => "i16x8_eq"
+    I16x8Ne => "i16x8_ne"
+    I16x8LtS => "i16x8_lt_s"
+    I16x8LtU => "i16x8_lt_u"
+    I16x8GtS => "i16x8_gt_s"
+    I16x8GtU => "i16x8_gt_u"
+    I16x8LeS => "i16x8_le_s"
+    I16x8LeU => "i16x8_le_u"
+    I16x8GeS => "i16x8_ge_s"
+    I16x8GeU => "i16x8_ge_u"
+    I32x4Eq => "i32x4_eq"
+    I32x4Ne => "i32x4_ne"
+    I32x4LtS => "i32x4_lt_s"
+    I32x4LtU => "i32x4_lt_u"
+    I32x4GtS => "i32x4_gt_s"
+    I32x4GtU => "i32x4_gt_u"
+    I32x4LeS => "i32x4_le_s"
+    I32x4LeU => "i32x4_le_u"
+    I32x4GeS => "i32x4_ge_s"
+    I32x4GeU => "i32x4_ge_u"
+    I64x2Eq => "i64x2_eq"
+    I64x2Ne => "i64x2_ne"
+    I64x2LtS => "i64x2_lt_s"
+    I64x2GtS => "i64x2_gt_s"
+    I64x2LeS => "i64x2_le_s"
+    I64x2GeS => "i64x2_ge_s"
+  }
+}
+
+///|
+/// SIMD S4c: v128 整数比較の生成形。
+///
+/// `@simd.i8x16_eq(a, b)` 等の 2 引数呼び出し。実 API はすべて
+/// `(value : V128, other : V128) -> V128` で、結果は lane マスクの V128。
+/// 引数は Wasm のスタック順 a → b のまま評価し、int 化・`reinterpret`・
+/// 括弧の追加はしない（呼び出しは原子式）。
+fn simd_cmp_str(kind : MV128CmpKind, a : MExpr, b : MExpr) -> String {
+  "@simd." +
+  v128_cmp_api(kind) +
+  "(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
 /// 基本 load の Runtime メソッド名（Phase 7-memory-1）。Legacy
 /// `emitter_func.mbt` の `emit_mem_load` に渡す checked method 名と一致させる
 /// （`*_unchecked` は Phase 9/10 まで使わない）。
@@ -1824,6 +1948,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // SIMD S4b: i8x16 シフト。vec → shift の順で描画する（Wasm スタック順）。
     SimdI8x16Shift(kind, value, shift) =>
       simd_i8x16_shift_str(kind, value, shift)
+    // SIMD S4c: v128 整数比較。a → b の順で `@simd.<api>(a, b)` を描画する
+    // （結果は V128 のマスクで、int 化しない）。
+    SimdCmp(kind, a, b) => simd_cmp_str(kind, a, b)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

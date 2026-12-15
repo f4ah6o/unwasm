@@ -165,6 +165,7 @@ pub fn Builder::store(Self, StoreKind, MemArg) -> Unit raise BuildError
 pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
+pub fn Builder::v128_cmp(Self, V128CmpKind) -> Unit raise BuildError
 pub fn Builder::v128_shift(Self, ShiftKind) -> Unit raise BuildError
 
 pub(all) struct BuilderFrame {
@@ -350,6 +351,7 @@ pub(all) enum OpKind {
   V128Bitselect(ValueId, ValueId, ValueId, ValueId)
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
   V128Shift(ShiftKind, ValueId, ValueId, ValueId)
+  V128Cmp(V128CmpKind, ValueId, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
@@ -487,6 +489,49 @@ pub(all) enum UnOp {
   I8x16Popcnt
 }
 pub fn UnOp::may_trap(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128CmpKind {
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
+}
+pub fn V128CmpKind::name(Self) -> String
+pub fn V128CmpKind::op_name(Self) -> String
+pub fn V128CmpKind::shape_name(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) enum V128LaneKind {

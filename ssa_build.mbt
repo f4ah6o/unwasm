@@ -67,6 +67,16 @@
 /// 担い、root は i32 値をそのまま渡す。Legacy では従来どおり明示
 /// TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
 ///
+/// SIMD S4c は整数比較 36 命令（i8x16/i16x8/i32x4 の `eq` / `ne` / `lt_s` /
+/// `lt_u` / `gt_s` / `gt_u` / `le_s` / `le_u` / `ge_s` / `ge_u` と、i64x2 の
+/// 符号付き `eq` / `ne` / `lt_s` / `gt_s` / `le_s` / `ge_s`）をホワイトリストへ
+/// 加える。AST は `Instr::V128Cmp(kind)`（36 variant）、IR は
+/// `OpKind::V128Cmp(kind, a, b, out)`（a/b/out は V128、`Builder::v128_cmp`）に
+/// 写す。結果は V128 のマスク（各 lane が真なら全ビット 1、偽なら 0）で、
+/// スカラー比較の i32 0/1 とは異なる。すべて pure（may_trap=false、DCE 可能）。
+/// Legacy では従来どおり明示 TranspileError にし、SSA で不適格な SIMD 関数も
+/// フォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -297,6 +307,51 @@ fn ssa_shift_kind(kind : ShiftKind) -> @ssa.ShiftKind {
 }
 
 ///|
+/// SIMD S4c: 整数比較 36 命令の種別（AST `V128CmpKind`）を IR の
+/// `V128CmpKind` へ写す唯一の変換点（1:1 の 36 variant）。結果は V128 の
+/// マスクで、スカラー比較の i32 0/1 とは異なる。
+fn ssa_v128_cmp_kind(kind : V128CmpKind) -> @ssa.V128CmpKind {
+  match kind {
+    I8x16Eq => @ssa.I8x16Eq
+    I8x16Ne => @ssa.I8x16Ne
+    I8x16LtS => @ssa.I8x16LtS
+    I8x16LtU => @ssa.I8x16LtU
+    I8x16GtS => @ssa.I8x16GtS
+    I8x16GtU => @ssa.I8x16GtU
+    I8x16LeS => @ssa.I8x16LeS
+    I8x16LeU => @ssa.I8x16LeU
+    I8x16GeS => @ssa.I8x16GeS
+    I8x16GeU => @ssa.I8x16GeU
+    I16x8Eq => @ssa.I16x8Eq
+    I16x8Ne => @ssa.I16x8Ne
+    I16x8LtS => @ssa.I16x8LtS
+    I16x8LtU => @ssa.I16x8LtU
+    I16x8GtS => @ssa.I16x8GtS
+    I16x8GtU => @ssa.I16x8GtU
+    I16x8LeS => @ssa.I16x8LeS
+    I16x8LeU => @ssa.I16x8LeU
+    I16x8GeS => @ssa.I16x8GeS
+    I16x8GeU => @ssa.I16x8GeU
+    I32x4Eq => @ssa.I32x4Eq
+    I32x4Ne => @ssa.I32x4Ne
+    I32x4LtS => @ssa.I32x4LtS
+    I32x4LtU => @ssa.I32x4LtU
+    I32x4GtS => @ssa.I32x4GtS
+    I32x4GtU => @ssa.I32x4GtU
+    I32x4LeS => @ssa.I32x4LeS
+    I32x4LeU => @ssa.I32x4LeU
+    I32x4GeS => @ssa.I32x4GeS
+    I32x4GeU => @ssa.I32x4GeU
+    I64x2Eq => @ssa.I64x2Eq
+    I64x2Ne => @ssa.I64x2Ne
+    I64x2LtS => @ssa.I64x2LtS
+    I64x2GtS => @ssa.I64x2GtS
+    I64x2LeS => @ssa.I64x2LeS
+    I64x2GeS => @ssa.I64x2GeS
+  }
+}
+
+///|
 /// Wasm AST の `MemArg` を SSI の `MemArg` へ写す唯一の変換点（Phase 7）。
 /// `offset` は u32 のビットを Int32 で保持し、`align` は decode の生値
 /// （log2 指数）をそのまま渡す（実行時効果なし。`docs/ssa/memory-effects.md` §1）。
@@ -469,6 +524,9 @@ priv enum SsaLeaf {
   /// SIMD S4b: ベクタ shift（`i8x16.shl` / `shr_s` / `shr_u`）。スタックは
   /// [vec, i32]（i32 が上）で、Builder が shift を先に pop して v128 を push する。
   Shift(@ssa.ShiftKind)
+  /// SIMD S4c: 整数比較（36 命令）。スタックは [a, b]（b が上）で、結果は
+  /// V128 のマスク（各 lane 全ビット 1/0）。Builder の `v128_cmp` へ写す。
+  CmpV128(@ssa.V128CmpKind)
 }
 
 ///|
@@ -633,6 +691,9 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I8x16Unary(op) => Some(Un(ssa_i8x16_unop(op)))
     I8x16Bin(op) => Some(Bin(ssa_i8x16_binop(op)))
     I8x16Shift(kind) => Some(Shift(ssa_shift_kind(kind)))
+    // SIMD S4c（0xFD）: 整数比較 36 命令。結果は V128 のマスクで、既存の
+    // スカラー比較 `Cmp`（i32 0/1）とは別の経路（Builder::v128_cmp）へ写す。
+    V128Cmp(kind) => Some(CmpV128(ssa_v128_cmp_kind(kind)))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -789,8 +850,8 @@ fn ssa_instr_reason(
 /// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
 /// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store`、
 /// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令、
-/// S4b の i8x16 整数演算 17 命令を加えた（`instr_mnemonic` が wasm の命令名と
-/// 1 対 1 の正）。
+/// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令を加えた
+/// （`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -817,7 +878,8 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | I8x16Swizzle
     | I8x16Unary(_)
     | I8x16Bin(_)
-    | I8x16Shift(_) => Some(instr_mnemonic(instr))
+    | I8x16Shift(_)
+    | V128Cmp(_) => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -1482,6 +1544,13 @@ fn ssa_emit_leaf(
     // する。Builder が shift を先に pop し、施す shift 種別は kind で決まる。
     Some(Shift(kind)) => {
       b.v128_shift(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4c: 比較はスタック [a, b]（b が上）を消費し、V128 のマスクを push
+    // する。kind は 36 命令の比較種別（signed/unsigned を含む）。
+    Some(CmpV128(kind)) => {
+      b.v128_cmp(kind)
       stats.record_op(instr_mnemonic(instr))
       true
     }

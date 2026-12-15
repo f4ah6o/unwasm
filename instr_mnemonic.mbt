@@ -88,6 +88,68 @@ fn i8x16_bin_op_name(op : I8x16BinOp) -> String {
 }
 
 ///|
+/// S4c の整数比較の shape 名（wasm 命令の接頭辞 "i8x16"/"i16x8"/"i32x4"/
+/// "i64x2"）。
+fn v128_cmp_shape_name(kind : V128CmpKind) -> String {
+  match kind {
+    I8x16Eq
+    | I8x16Ne
+    | I8x16LtS
+    | I8x16LtU
+    | I8x16GtS
+    | I8x16GtU
+    | I8x16LeS
+    | I8x16LeU
+    | I8x16GeS
+    | I8x16GeU => "i8x16"
+    I16x8Eq
+    | I16x8Ne
+    | I16x8LtS
+    | I16x8LtU
+    | I16x8GtS
+    | I16x8GtU
+    | I16x8LeS
+    | I16x8LeU
+    | I16x8GeS
+    | I16x8GeU => "i16x8"
+    I32x4Eq
+    | I32x4Ne
+    | I32x4LtS
+    | I32x4LtU
+    | I32x4GtS
+    | I32x4GtU
+    | I32x4LeS
+    | I32x4LeU
+    | I32x4GeS
+    | I32x4GeU => "i32x4"
+    I64x2Eq | I64x2Ne | I64x2LtS | I64x2GtS | I64x2LeS | I64x2GeS => "i64x2"
+  }
+}
+
+///|
+/// S4c の整数比較の演算子名（`i8x16.lt_s` の `lt_s` 部分）。
+fn v128_cmp_op_name(kind : V128CmpKind) -> String {
+  match kind {
+    I8x16Eq | I16x8Eq | I32x4Eq | I64x2Eq => "eq"
+    I8x16Ne | I16x8Ne | I32x4Ne | I64x2Ne => "ne"
+    I8x16LtS | I16x8LtS | I32x4LtS | I64x2LtS => "lt_s"
+    I8x16LtU | I16x8LtU | I32x4LtU => "lt_u"
+    I8x16GtS | I16x8GtS | I32x4GtS | I64x2GtS => "gt_s"
+    I8x16GtU | I16x8GtU | I32x4GtU => "gt_u"
+    I8x16LeS | I16x8LeS | I32x4LeS | I64x2LeS => "le_s"
+    I8x16LeU | I16x8LeU | I32x4LeU => "le_u"
+    I8x16GeS | I16x8GeS | I32x4GeS | I64x2GeS => "ge_s"
+    I8x16GeU | I16x8GeU | I32x4GeU => "ge_u"
+  }
+}
+
+///|
+/// S4c の整数比較の wasm mnemonic 全体（`i8x16.eq` 〜 `i64x2.ge_s`）。
+fn v128_cmp_mnemonic(kind : V128CmpKind) -> String {
+  v128_cmp_shape_name(kind) + "." + v128_cmp_op_name(kind)
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
@@ -394,5 +456,7 @@ fn instr_mnemonic(instr : Instr) -> String {
     I8x16Unary(op) => "i8x16." + i8x16_un_op_name(op)
     I8x16Shift(kind) => "i8x16." + shift_kind_suffix(kind)
     I8x16Bin(op) => "i8x16." + i8x16_bin_op_name(op)
+    // SIMD S4c: 整数比較 36 命令。
+    V128Cmp(kind) => v128_cmp_mnemonic(kind)
   }
 }

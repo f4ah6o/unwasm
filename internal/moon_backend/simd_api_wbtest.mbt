@@ -197,3 +197,288 @@ test "simd api: i8x16 integer ops match wasm boundary semantics" {
     assert_eq(simd_s4b_lane(avg_ff, i), 255)
   }
 }
+
+///|
+/// SIMD S4c: 比較結果が lane 全ビット 1 / 0 のマスクであることを確認する
+/// ための lane 抽出ヘルパ（i8x16/i16x8 は符号なし、i32x4 は Int、i64x2 は
+/// Int64 で見る）。
+fn s4c_i8_mask_ok(v : V128, i : Int32, truth : Bool) -> Bool {
+  @simd.i8x16_extract_lane_u(v, i).reinterpret_as_int() ==
+  (if truth { 255 } else { 0 })
+}
+
+///|
+fn s4c_i16_mask_ok(v : V128, i : Int32, truth : Bool) -> Bool {
+  @simd.i16x8_extract_lane_u(v, i).reinterpret_as_int() ==
+  (if truth { 65535 } else { 0 })
+}
+
+///|
+fn s4c_i32_mask_ok(v : V128, i : Int32, truth : Bool) -> Bool {
+  @simd.i32x4_extract_lane(v, i).reinterpret_as_int() ==
+  (if truth { -1 } else { 0 })
+}
+
+///|
+fn s4c_i64_mask_ok(v : V128, i : Int32, truth : Bool) -> Bool {
+  @simd.i64x2_extract_lane(v, i).reinterpret_as_int64() ==
+  (if truth { -1L } else { 0L })
+}
+
+///|
+/// 符号付き 8bit lane の独立モデル（0..255 の Int を -128..127 へ）。
+fn s4c_s8(x : Int32) -> Int32 {
+  if x >= 128 {
+    x - 256
+  } else {
+    x
+  }
+}
+
+///|
+/// 符号付き 16bit lane の独立モデル（0..65535 の Int を -32768..32767 へ）。
+fn s4c_s16(x : Int32) -> Int32 {
+  if x >= 32768 {
+    x - 65536
+  } else {
+    x
+  }
+}
+
+///|
+/// SIMD S4c: v128 整数比較 36 命令の境界検証（全 4 target で実行）。
+///
+/// 境界: i8x16 は -1/0・0x7F/0x80・等値、i16x8 は 0x7FFF/0x8000・-1/0、
+/// i32x4 は 0x7FFFFFFF/0x80000000・-1/0、i64x2 は 0x7FFF.../0x8000...・-1/0。
+/// 期待値はテスト内の独立なスカラー比較（signed/unsigned を Int/Int64 で
+/// 計算）で求め、実 API の出力が各 lane 全ビット 1（真）/ 0（偽）のマスクに
+/// なることを全 lane で照合する。
+test "simd api: v128 integer comparisons produce all-bits masks at s/u boundaries" {
+  // ---- i8x16 (16 lanes) ----
+  // lane 0: -1 vs 0、lane 2: 等値 0x80、lane 4: 0x7F vs 0x80、
+  // lane 8: 1 vs 0、lane 9: 0x80 vs 0x7F、lane 15: 等値 0x55。
+  let a8 : Array[Int32] = [
+    0xFF, 0x00, 0x80, 0x80, 0x7F, 0x00, 0xFF, 0xFE, 0x01, 0x80, 0x7F, 0x00, 0x7F,
+    0x80, 0xFF, 0x55,
+  ]
+  let b8 : Array[Int32] = [
+    0x00, 0x00, 0x80, 0x81, 0x80, 0x01, 0xFF, 0xFF, 0x00, 0x7F, 0x7F, 0x00, 0x80,
+    0x7F, 0x00, 0x55,
+  ]
+  let va8 = @simd.i8x16_const(
+    0xff, 0x00, 0x80, 0x80, 0x7f, 0x00, 0xff, 0xfe, 0x01, 0x80, 0x7f, 0x00, 0x7f,
+    0x80, 0xff, 0x55,
+  )
+  let vb8 = @simd.i8x16_const(
+    0x00, 0x00, 0x80, 0x81, 0x80, 0x01, 0xff, 0xff, 0x00, 0x7f, 0x7f, 0x00, 0x80,
+    0x7f, 0x00, 0x55,
+  )
+  let eq8 = @simd.i8x16_eq(va8, vb8)
+  let ne8 = @simd.i8x16_ne(va8, vb8)
+  let lt_s8 = @simd.i8x16_lt_s(va8, vb8)
+  let lt_u8 = @simd.i8x16_lt_u(va8, vb8)
+  let gt_s8 = @simd.i8x16_gt_s(va8, vb8)
+  let gt_u8 = @simd.i8x16_gt_u(va8, vb8)
+  let le_s8 = @simd.i8x16_le_s(va8, vb8)
+  let le_u8 = @simd.i8x16_le_u(va8, vb8)
+  let ge_s8 = @simd.i8x16_ge_s(va8, vb8)
+  let ge_u8 = @simd.i8x16_ge_u(va8, vb8)
+  for i in 0..<16 {
+    let x = a8[i]
+    let y = b8[i]
+    assert_true(s4c_i8_mask_ok(eq8, i, x == y))
+    assert_true(s4c_i8_mask_ok(ne8, i, x != y))
+    assert_true(s4c_i8_mask_ok(lt_s8, i, s4c_s8(x) < s4c_s8(y)))
+    assert_true(s4c_i8_mask_ok(lt_u8, i, x < y))
+    assert_true(s4c_i8_mask_ok(gt_s8, i, s4c_s8(x) > s4c_s8(y)))
+    assert_true(s4c_i8_mask_ok(gt_u8, i, x > y))
+    assert_true(s4c_i8_mask_ok(le_s8, i, s4c_s8(x) <= s4c_s8(y)))
+    assert_true(s4c_i8_mask_ok(le_u8, i, x <= y))
+    assert_true(s4c_i8_mask_ok(ge_s8, i, s4c_s8(x) >= s4c_s8(y)))
+    assert_true(s4c_i8_mask_ok(ge_u8, i, x >= y))
+  }
+  // 境界の実測値（独立モデルとは別に固定）:
+  // lane0 (-1 vs 0): signed は lt のみ真、unsigned は gt のみ真。
+  assert_true(s4c_i8_mask_ok(lt_s8, 0, true))
+  assert_true(s4c_i8_mask_ok(lt_u8, 0, false))
+  assert_true(s4c_i8_mask_ok(gt_s8, 0, false))
+  assert_true(s4c_i8_mask_ok(gt_u8, 0, true))
+  assert_true(s4c_i8_mask_ok(eq8, 0, false))
+  assert_true(s4c_i8_mask_ok(ne8, 0, true))
+  // lane4 (0x7F vs 0x80): signed は gt、unsigned は lt。
+  assert_true(s4c_i8_mask_ok(lt_s8, 4, false))
+  assert_true(s4c_i8_mask_ok(lt_u8, 4, true))
+  assert_true(s4c_i8_mask_ok(gt_s8, 4, true))
+  assert_true(s4c_i8_mask_ok(gt_u8, 4, false))
+  // lane15 (等値): eq/ne/le/ge のマスク。
+  assert_true(s4c_i8_mask_ok(eq8, 15, true))
+  assert_true(s4c_i8_mask_ok(ne8, 15, false))
+  assert_true(s4c_i8_mask_ok(le_s8, 15, true))
+  assert_true(s4c_i8_mask_ok(ge_u8, 15, true))
+
+  // ---- i16x8 (8 lanes) ----
+  // lane 0: -1 vs 0、lane 1: 0x7FFF vs 0x8000、lane 2: 等値 0x8000、
+  // lane 4: 0x8000 vs 0x7FFF、lane 6: -1 vs 0x8000、lane 7: 等値 0x7FFF。
+  let a16 : Array[Int32] = [
+    0xFFFF, 0x7FFF, 0x8000, 0x0000, 0x8000, 0x0000, 0xFFFF, 0x7FFF,
+  ]
+  let b16 : Array[Int32] = [
+    0x0000, 0x8000, 0x8000, 0x0001, 0x7FFF, 0x8000, 0x8000, 0x7FFF,
+  ]
+  let va16 = @simd.i16x8_const(
+    0xffff, 0x7fff, 0x8000, 0x0000, 0x8000, 0x0000, 0xffff, 0x7fff,
+  )
+  let vb16 = @simd.i16x8_const(
+    0x0000, 0x8000, 0x8000, 0x0001, 0x7fff, 0x8000, 0x8000, 0x7fff,
+  )
+  let eq16 = @simd.i16x8_eq(va16, vb16)
+  let ne16 = @simd.i16x8_ne(va16, vb16)
+  let lt_s16 = @simd.i16x8_lt_s(va16, vb16)
+  let lt_u16 = @simd.i16x8_lt_u(va16, vb16)
+  let gt_s16 = @simd.i16x8_gt_s(va16, vb16)
+  let gt_u16 = @simd.i16x8_gt_u(va16, vb16)
+  let le_s16 = @simd.i16x8_le_s(va16, vb16)
+  let le_u16 = @simd.i16x8_le_u(va16, vb16)
+  let ge_s16 = @simd.i16x8_ge_s(va16, vb16)
+  let ge_u16 = @simd.i16x8_ge_u(va16, vb16)
+  for i in 0..<8 {
+    let x = a16[i]
+    let y = b16[i]
+    assert_true(s4c_i16_mask_ok(eq16, i, x == y))
+    assert_true(s4c_i16_mask_ok(ne16, i, x != y))
+    assert_true(s4c_i16_mask_ok(lt_s16, i, s4c_s16(x) < s4c_s16(y)))
+    assert_true(s4c_i16_mask_ok(lt_u16, i, x < y))
+    assert_true(s4c_i16_mask_ok(gt_s16, i, s4c_s16(x) > s4c_s16(y)))
+    assert_true(s4c_i16_mask_ok(gt_u16, i, x > y))
+    assert_true(s4c_i16_mask_ok(le_s16, i, s4c_s16(x) <= s4c_s16(y)))
+    assert_true(s4c_i16_mask_ok(le_u16, i, x <= y))
+    assert_true(s4c_i16_mask_ok(ge_s16, i, s4c_s16(x) >= s4c_s16(y)))
+    assert_true(s4c_i16_mask_ok(ge_u16, i, x >= y))
+  }
+  // lane1 (0x7FFF vs 0x8000): signed は gt、unsigned は lt。
+  assert_true(s4c_i16_mask_ok(gt_s16, 1, true))
+  assert_true(s4c_i16_mask_ok(lt_u16, 1, true))
+  assert_true(s4c_i16_mask_ok(lt_s16, 1, false))
+  assert_true(s4c_i16_mask_ok(gt_u16, 1, false))
+  // lane0 (-1 vs 0): signed lt、unsigned gt。
+  assert_true(s4c_i16_mask_ok(lt_s16, 0, true))
+  assert_true(s4c_i16_mask_ok(gt_u16, 0, true))
+  assert_true(s4c_i16_mask_ok(eq16, 2, true))
+
+  // ---- i32x4 (4 lanes) ----
+  // lane 0: 0x7FFFFFFF vs 0x80000000、lane 1: -1 vs 0、lane 2: 等値 0x80000000、
+  // lane 3: 0 vs 0x80000000。
+  let a32 : Array[Int32] = [0x7FFFFFFF, -1, -2147483648, 0]
+  let b32 : Array[Int32] = [-2147483648, 0, -2147483648, -2147483648]
+  let va32 = @simd.i32x4_const(0x7fffffff, 0xffffffff, 0x80000000, 0x00000000)
+  let vb32 = @simd.i32x4_const(0x80000000, 0x00000000, 0x80000000, 0x80000000)
+  let eq32 = @simd.i32x4_eq(va32, vb32)
+  let ne32 = @simd.i32x4_ne(va32, vb32)
+  let lt_s32 = @simd.i32x4_lt_s(va32, vb32)
+  let lt_u32 = @simd.i32x4_lt_u(va32, vb32)
+  let gt_s32 = @simd.i32x4_gt_s(va32, vb32)
+  let gt_u32 = @simd.i32x4_gt_u(va32, vb32)
+  let le_s32 = @simd.i32x4_le_s(va32, vb32)
+  let le_u32 = @simd.i32x4_le_u(va32, vb32)
+  let ge_s32 = @simd.i32x4_ge_s(va32, vb32)
+  let ge_u32 = @simd.i32x4_ge_u(va32, vb32)
+  for i in 0..<4 {
+    let x = a32[i]
+    let y = b32[i]
+    assert_true(s4c_i32_mask_ok(eq32, i, x == y))
+    assert_true(s4c_i32_mask_ok(ne32, i, x != y))
+    assert_true(s4c_i32_mask_ok(lt_s32, i, x < y))
+    assert_true(
+      s4c_i32_mask_ok(
+        lt_u32,
+        i,
+        x.reinterpret_as_uint() < y.reinterpret_as_uint(),
+      ),
+    )
+    assert_true(s4c_i32_mask_ok(gt_s32, i, x > y))
+    assert_true(
+      s4c_i32_mask_ok(
+        gt_u32,
+        i,
+        x.reinterpret_as_uint() > y.reinterpret_as_uint(),
+      ),
+    )
+    assert_true(s4c_i32_mask_ok(le_s32, i, x <= y))
+    assert_true(
+      s4c_i32_mask_ok(
+        le_u32,
+        i,
+        x.reinterpret_as_uint() <= y.reinterpret_as_uint(),
+      ),
+    )
+    assert_true(s4c_i32_mask_ok(ge_s32, i, x >= y))
+    assert_true(
+      s4c_i32_mask_ok(
+        ge_u32,
+        i,
+        x.reinterpret_as_uint() >= y.reinterpret_as_uint(),
+      ),
+    )
+  }
+  // lane0 (0x7FFFFFFF vs 0x80000000): signed は gt、unsigned は lt。
+  assert_true(s4c_i32_mask_ok(gt_s32, 0, true))
+  assert_true(s4c_i32_mask_ok(lt_u32, 0, true))
+  assert_true(s4c_i32_mask_ok(lt_s32, 0, false))
+  assert_true(s4c_i32_mask_ok(gt_u32, 0, false))
+  // lane1 (-1 vs 0): signed lt、unsigned gt。
+  assert_true(s4c_i32_mask_ok(lt_s32, 1, true))
+  assert_true(s4c_i32_mask_ok(gt_u32, 1, true))
+  // lane2 (等値) は eq/le/ge が全ビット 1、ne/lt/gt が 0。
+  assert_true(s4c_i32_mask_ok(eq32, 2, true))
+  assert_true(s4c_i32_mask_ok(ne32, 2, false))
+  assert_true(s4c_i32_mask_ok(le_s32, 2, true))
+  assert_true(s4c_i32_mask_ok(ge_u32, 2, true))
+
+  // ---- i64x2 (2 lanes、符号付き 6 命令) ----
+  // lane 0: 0x7FFF... vs 0x8000...、lane 1: -1 vs 0。
+  let va64 = @simd.i64x2_const(
+    0x7fffffffffffffffL.reinterpret_as_uint64(),
+    0xffffffffffffffffL.reinterpret_as_uint64(),
+  )
+  let vb64 = @simd.i64x2_const(
+    0x8000000000000000L.reinterpret_as_uint64(),
+    0x0000000000000000L.reinterpret_as_uint64(),
+  )
+  let a64 : Array[Int64] = [0x7fffffffffffffffL, -1L]
+  let b64 : Array[Int64] = [-9223372036854775808L, 0L]
+  let eq64 = @simd.i64x2_eq(va64, vb64)
+  let ne64 = @simd.i64x2_ne(va64, vb64)
+  let lt_s64 = @simd.i64x2_lt_s(va64, vb64)
+  let gt_s64 = @simd.i64x2_gt_s(va64, vb64)
+  let le_s64 = @simd.i64x2_le_s(va64, vb64)
+  let ge_s64 = @simd.i64x2_ge_s(va64, vb64)
+  for i in 0..<2 {
+    let x = a64[i]
+    let y = b64[i]
+    assert_true(s4c_i64_mask_ok(eq64, i, x == y))
+    assert_true(s4c_i64_mask_ok(ne64, i, x != y))
+    assert_true(s4c_i64_mask_ok(lt_s64, i, x < y))
+    assert_true(s4c_i64_mask_ok(gt_s64, i, x > y))
+    assert_true(s4c_i64_mask_ok(le_s64, i, x <= y))
+    assert_true(s4c_i64_mask_ok(ge_s64, i, x >= y))
+  }
+  // lane0 (0x7FFF... vs 0x8000...): 符号付きなので gt が真・lt が偽。
+  assert_true(s4c_i64_mask_ok(gt_s64, 0, true))
+  assert_true(s4c_i64_mask_ok(lt_s64, 0, false))
+  assert_true(s4c_i64_mask_ok(ne64, 0, true))
+  // lane1 (-1 vs 0): lt が真・gt が偽。
+  assert_true(s4c_i64_mask_ok(lt_s64, 1, true))
+  assert_true(s4c_i64_mask_ok(gt_s64, 1, false))
+  assert_true(s4c_i64_mask_ok(le_s64, 1, true))
+  assert_true(s4c_i64_mask_ok(ge_s64, 1, false))
+  // 等値（自己比較）: マスクは全ビット 1 / 0。
+  let self64 = @simd.i64x2_eq(va64, va64)
+  for i in 0..<2 {
+    assert_true(s4c_i64_mask_ok(self64, i, true))
+    assert_true(s4c_i64_mask_ok(@simd.i64x2_ne(va64, va64), i, false))
+    assert_true(s4c_i64_mask_ok(@simd.i64x2_le_s(va64, va64), i, true))
+    assert_true(s4c_i64_mask_ok(@simd.i64x2_ge_s(va64, va64), i, true))
+    assert_true(s4c_i64_mask_ok(@simd.i64x2_lt_s(va64, va64), i, false))
+    assert_true(s4c_i64_mask_ok(@simd.i64x2_gt_s(va64, va64), i, false))
+  }
+}
