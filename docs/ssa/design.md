@@ -853,6 +853,26 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - 検証: e2e E60（4 cases）、wbtest 追加・既存 golden 更新、S6 再実測（native 24,256/24,281、js 24,255/24,281、
   trap 54/54、8 ファイルの both 実行で target diff 0）。
 
+### 12.20 Phase 7-call（直接呼び出しの SSA 対応）
+
+- IR: `OpKind::Call(func_idx : Int32, sig_id : Int32, slot : Int32, param_types : Array[SType],
+  result_types : Array[SType], args : Array[ValueId], results : Array[ValueId])`。型は I32/I64/F32/F64/V128、
+  結果は 0/1 個（多結果は Verifier が `E_SSA_UNSUPPORTED_SHAPE`、Builder は TypeMismatch）。
+  Builder は `call(func_idx, sig_id, slot, params, results)`（args を右から pop、results を push）。
+- 効果: `calls`・`may_trap`・`reads_memory`・`writes_memory`・`reads_global`・`writes_global`・
+  `reads_table`・`writes_table`・`host_reentry`・`nan` = true（任意の callee の保守的効果。`orders_ops=true`）。
+  DCE 不可、R01-R05 非書換え。dump は `v3 = call 5 : (v128, v128) -> v128` / `call 5 : (i32) -> ()`。
+- Root: 定義関数への直接 `call` を SSA 適格に（sig の型が 5 種・結果 0/1）。`ModulePlan.funcs[callee]` の
+  `sig_id` / `slot_in_sig` を渡す。`call_indirect` は `call_indirect@<idx>`、imported は `call-import`、
+  多値結果は `multi-value-result`、未対応型は `call-param-type:<name>` / `call-result-type:<name>` で不適格。
+  v128 シグネチャの定義関数への直接 call は非 strict でも Legacy フォールバック禁止。
+- Lower: `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。0 結果は式文、未使用 1 結果は `let _ = ...`、
+  1 結果は let 束縛。引数は左から右の順。printer は callee が Var 以外のとき括弧で包む。
+- 検証: e2e E61（9 cases: 5 型、void 順序、global/mem、再帰、引数順、未使用結果、trap 伝播 2 種、v128 call）、
+  wbtest A98-A100。S6 SIMD spec 再実測（main + 本 PR、`--ssa on --target native`）:
+  307 module blocks 中 Transpile/Compile **306/307**、assert_return **24,261/24,281**、trap **54/54**、
+  overall **24,315/24,335**。残り 20 assert は `call_indirect` の 1 module（次 PR）。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
