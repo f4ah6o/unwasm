@@ -1,0 +1,115 @@
+# spec_runner
+
+WebAssembly core spec の `wast2json` 出力（`<name>/<name>.json` と `.wasm`）を
+`wasm2moon` で変換し、生成した MoonBit パッケージを `moon test` で実行して
+`assert_return` / `assert_trap` を検証するランナー。
+
+## 実行例
+
+既存の core spec ratchet（既定は Legacy、`--ssa off`）:
+
+```bash
+moon run tools/spec_runner -- \
+  --spec-json-dir /tmp/spec_json \
+  --target both \
+  --filter i32,i64,conversions,memory,data,block,loop,if,br,br_if,br_table,call,call_indirect,select,local_get,local_set,global,table_copy,table_grow,table_size,return_call \
+  --batch-size 16 \
+  --fail-on-target-diff \
+  --baseline tools/spec_runner/core_baseline.json
+```
+
+SIMD spec（58 ファイル）は Structured SSA 経路で実行する:
+
+```bash
+export PATH="$HOME/.moon/bin:$PATH"
+moon run --target native tools/spec_runner -- \
+  --spec-json-dir /path/to/spec_json \
+  --ssa on \
+  --target native \
+  --batch-size 16 \
+  --check-negative
+```
+
+`--target js` / `--target both` で JS バックエンドも比較できる。
+`--ssa strict` は SSA 非対応関数の Legacy フォールバックを禁止する
+（SIMD 関数は `on` でもフォールバックしない）。
+
+## 主なオプション
+
+| オプション | 説明 |
+|---|---|
+| `--ssa off\|on\|strict` | 変換経路。既定 `off` は従来の Legacy（既存 CI 不変）。`on` / `strict` は `transpile_with_ssa` と `SsaOptions{mode: SsaOn, strict: mode == "strict", simplify: []}` を使う。`prepare_module`・`materialize_batch`・`--check-negative` のすべてで同じ設定を使う。 |
+| `--check-negative` | `assert_invalid`（binary）と `assert_malformed`（binary）のモジュールを `decode` → `transpile_with_ssa` で検査し、`decode` 拒否 / `transpile` 拒否 / 受理（fail）を集計する。 |
+| `--target js\|native\|both` | 生成テストの実行バックエンド。 |
+| `--filter a,b` | `.wast` 名（拡張子なし）で絞り込む。 |
+| `--batch-size N` | 1 つの `moon test` 実行にまとめる module 数。 |
+| `--fail-on-target-diff` | `--target both` で js/native の結果が異なれば exit 1。 |
+| `--baseline FILE` / `--write-baseline FILE` | 既存 core spec のラチェット用。 |
+
+## v128 の扱い
+
+### 引数（`fmt_arg`）
+
+JSON の `{"type":"v128","lane_type":"i8|i16|i32|i64|f32|f64","value":[...]}` を
+`@simd.i32x4_const(w0, w1, w2, w3)` に変換する。16 バイトをリトルエンディアンの
+4 個の `UInt32` ワードへビット保持でパックする（f32/f64 はビットパターン）。
+各ワードは `0x` + 8 桁 16 進 + `U`（例: `0xffffffffU`）。
+
+### 期待値（`fmt_check`）
+
+`@simd.<shape>_extract_lane(_u)` で全 lane を抽出し、1 lane でも不一致なら失敗する。
+
+- 整数 lane（i8/i16/i32/i64）: 符号なし抽出値とのビット一致
+  （i8/i16/i32 は `UInt32`、i64 は `UInt64`）。
+- f32/f64 lane: 通常値はビット一致（`reinterpret_as_uint()` /
+  `reinterpret_as_uint64()`）。
+- `nan:canonical`: 符号を除いたビット列が canonical NaN
+  （f32: `0x7FC00000`、f64: `0x7FF8000000000000`）と一致。
+- `nan:arithmetic`: quiet NaN（f32: `(bits & 0x7FC00000) == 0x7FC00000`、
+  f64: `(bits & 0x7FF8000000000000) == 0x7FF8000000000000`）。
+
+全 lane の比較を `&&` で 1 式にまとめる。未知の lane_type・lane 数不一致・
+不正な pattern は `None` を返し、skip として集計する（合格扱いにしない）。
+
+### 多値結果と skip
+
+複数結果のうち 1 つでも v128 を含む `assert_return` は、多値戻り値の v128 未対応
+（Phase 7）のため `multivalue-v128` として skip し、`ret_total - ret_skip` の
+実行対象から外す。skip 理由は summary の `assert_return skip reasons:` に件数付きで
+表示する。ほかの skip 理由は `arg-v128-unsupported` / `arg-unsupported` /
+`expected-v128-unsupported` / `expected-unsupported` / `export-missing` /
+`action-module` / `module-skipped:imports/linking`。
+
+### 生成テストパッケージの `@simd` 設定
+
+`spec_test.mbt` が `@simd.` を含むときだけ、生成した `boot/moon.pkg` に
+`"moonbitlang/core/simd" @simd` と
+`options("allow-experimental-packages": ["moonbitlang/core/simd"])`、
+警告抑制（chunk と同じ `warnings` に test 専用 import の未使用警告 `-29` を追加）を
+入れる。`@simd` を使わない既存の非 SIMD 生成パッケージはバイト単位で従来と同一。
+
+## `--check-negative` の範囲
+
+- 対象は `assert_invalid`（binary）と `assert_malformed`（binary）。
+  どちらも `decode` を先に試し、成功したものだけ `transpile_with_ssa` する。
+  `decode` 拒否と `transpile` 拒否を分けて集計する（Legacy の SIMD 拒否による
+  誤った pass を避けるため、`--ssa` と同じ設定を使う）。ただし未実装機能による
+  TranspileError も「拒否」に数えられるため、`--ssa on` での実測では
+  `transpile-reject=0` であることを確認してから数字を読む（将来 Phase 7 機能が
+  欠けていると invalid モジュールが誤って pass 扱いになり得る）。
+  `--ssa on` の初回実測は decode-reject=48 / transpile-reject=0 / 受理=621。
+- `assert_malformed` の `module_type: "text"` は `wast2json` が `.wat` を残すだけで
+  バイナリを生成しないため対象外。件数を `assert_malformed (text): N case(s) ignored`
+  として表示する（SIMD spec の malformed 510 件はすべて text）。
+- `assert_invalid` は現状 validation 層を通らないため、型不正なだけのモジュールは
+  `decode` も `transpile` も成功して「受理（fail）」に数えられる。`fail` の内訳は
+  decode / transpile / 受理の 3 区分で出力する。
+
+## 制限
+
+- 複数結果の v128 は skip（未検証）で、合格には数えない。
+- v128 global は SSA で未対応（Phase 7）のため、対象モジュールは
+  `TranspileError: SIMD S2: v128 globals are not supported yet (Phase 7)` で失敗する。
+- 生成テストは `boot/spec_test.mbt` を `moon test` で実行する。`moon check --deny-warn`
+  を生成パッケージへ直接実行すると、既存のテストコード由来の
+  `test_unqualified_package` 警告が出る（ランナーは `moon test` を使う）。

@@ -2,6 +2,7 @@
 struct RunnerArgs {
   spec_json_dir : String
   target : String
+  ssa : String
   filter : Array[String]
   jobs : Int32
   batch_size : Int32
@@ -18,7 +19,7 @@ struct RunnerArgs {
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
+    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--ssa off|on|strict] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
   )
 }
 
@@ -48,6 +49,7 @@ fn split_csv(s : String) -> Array[String] {
 fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   let mut spec_json_dir = "/tmp/spec_json"
   let mut target = "js"
+  let mut ssa = "off"
   let mut filter : Array[String] = []
   let mut jobs = @sys.cpu_count()
   if jobs < 1 {
@@ -82,6 +84,15 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       target = args[i]
       if target != "js" && target != "native" && target != "both" {
         return Err("error: --target must be 'js', 'native', or 'both'")
+      }
+    } else if a == "--ssa" {
+      if i + 1 >= args.length() {
+        return Err("error: --ssa requires a value")
+      }
+      i += 1
+      ssa = args[i]
+      if ssa != "off" && ssa != "on" && ssa != "strict" {
+        return Err("error: --ssa must be 'off', 'on', or 'strict'")
       }
     } else if a == "--filter" {
       if i + 1 >= args.length() {
@@ -149,6 +160,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   Ok({
     spec_json_dir,
     target,
+    ssa,
     filter,
     jobs,
     batch_size,
@@ -161,6 +173,17 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     write_baseline,
     show_help,
   })
+}
+
+///|
+/// `--ssa` の CLI 値を `transpile_with_ssa` の設定へ写す。
+/// `off` は従来の Legacy 経路（既定）、`on` / `strict` は Structured SSA。
+fn ssa_options_for(ssa : String) -> @w2m.SsaOptions {
+  match ssa {
+    "on" => { mode: @w2m.SsaMode::SsaOn, strict: false, simplify: [], }
+    "strict" => { mode: @w2m.SsaMode::SsaOn, strict: true, simplify: [], }
+    _ => { mode: @w2m.SsaMode::Legacy, strict: false, simplify: [], }
+  }
 }
 
 ///|
@@ -329,6 +352,274 @@ fn to_i64_signed(s : String) -> Int64 {
 }
 
 ///|
+fn is_v128_json(j : Json) -> Bool {
+  match j {
+    Object(obj) =>
+      match json_get_string(obj, "type") {
+        Some("v128") => true
+        _ => false
+      }
+    _ => false
+  }
+}
+
+///|
+/// `assert_return` の期待値が複数結果で、そのうち 1 つでも v128 を含むか。
+/// 多値戻り値の v128 は Phase 7 未実装のため検証せず skip する。
+fn command_expected_has_multivalue_v128(c : Map[String, Json]) -> Bool {
+  let expected = json_get_array(c, "expected")
+  if expected.length() <= 1 {
+    return false
+  }
+  for e in expected {
+    if is_v128_json(e) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// v128 の lane 値は wast2json が符号なし 10 進文字列で出力する。
+/// `nan:canonical` / `nan:arithmetic` や範囲外の値は None（skip）。
+fn parse_unsigned_decimal(s : String) -> UInt64? {
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc : UInt64 = 0UL
+  for ch in s {
+    if ch < '0' || ch > '9' {
+      return None
+    }
+    acc = acc * 10UL + (ch.to_int() - '0'.to_int()).to_uint64()
+  }
+  Some(acc)
+}
+
+///|
+fn parse_lane_uint(s : String, max : UInt64) -> UInt64? {
+  match parse_unsigned_decimal(s) {
+    Some(v) => if v <= max { Some(v) } else { None }
+    None => None
+  }
+}
+
+///|
+fn v128_lane_count(lane_type : String) -> Int32 {
+  match lane_type {
+    "i8" => 16
+    "i16" => 8
+    "i32" | "f32" => 4
+    "i64" | "f64" => 2
+    _ => 0
+  }
+}
+
+///|
+fn json_v128_lanes(obj : Map[String, Json]) -> Array[String]? {
+  let arr = json_get_array(obj, "value")
+  let lanes : Array[String] = []
+  for x in arr {
+    match x {
+      String(s) => lanes.push(s)
+      _ => return None
+    }
+  }
+  Some(lanes)
+}
+
+///|
+/// `UInt32` を 16 進 8 桁（小文字・ゼロ埋め）＋ `U` 接尾辞で描画する。
+/// 生成コードは `@simd.i32x4_const(w0, w1, w2, w3)` の 4 ワード表記。
+fn hex32_u32(v : UInt32) -> String {
+  let hex = v.to_string(radix=16)
+  let sb = StringBuilder(capacity=11)
+  sb.write_string("0x")
+  for i = hex.length(); i < 8; i = i + 1 {
+    sb.write_char('0')
+  }
+  sb.write_string(hex)
+  sb.write_char('U')
+  sb.to_string()
+}
+
+///|
+/// lane 配列を 16 バイト（リトルエンディアン）の 4 個の `UInt32` ワードへ
+/// パックする。整数 lane は値をそのまま、f32/f64 はビットパターンとして解釈する。
+fn v128_words(lane_type : String, lanes : Array[String]) -> Array[UInt32]? {
+  if v128_lane_count(lane_type) != lanes.length() {
+    return None
+  }
+  let vals : Array[UInt64] = []
+  for s in lanes {
+    match parse_unsigned_decimal(s) {
+      Some(v) => vals.push(v)
+      None => return None
+    }
+  }
+  let words : Array[UInt32] = []
+  match lane_type {
+    "i8" =>
+      for w = 0; w < 4; w = w + 1 {
+        let mut word : UInt32 = 0U
+        for k = 0; k < 4; k = k + 1 {
+          let v = vals[w * 4 + k]
+          if v > 0xFFUL {
+            return None
+          }
+          word = word | (v.to_uint() << (k * 8))
+        }
+        words.push(word)
+      }
+    "i16" =>
+      for w = 0; w < 4; w = w + 1 {
+        let mut word : UInt32 = 0U
+        for k = 0; k < 2; k = k + 1 {
+          let v = vals[w * 2 + k]
+          if v > 0xFFFFUL {
+            return None
+          }
+          word = word | (v.to_uint() << (k * 16))
+        }
+        words.push(word)
+      }
+    "i32" | "f32" =>
+      for w = 0; w < 4; w = w + 1 {
+        let v = vals[w]
+        if v > 0xFFFFFFFFUL {
+          return None
+        }
+        words.push(v.to_uint())
+      }
+    "i64" | "f64" =>
+      for w = 0; w < 4; w = w + 1 {
+        let v = vals[w / 2]
+        if w % 2 == 0 {
+          words.push(v.to_uint())
+        } else {
+          words.push((v >> 32).to_uint())
+        }
+      }
+    _ => return None
+  }
+  Some(words)
+}
+
+///|
+fn v128_arg_expr(lane_type : String, lanes : Array[String]) -> String? {
+  match v128_words(lane_type, lanes) {
+    Some(words) =>
+      Some(
+        "@simd.i32x4_const(\{hex32_u32(words[0])}, \{hex32_u32(words[1])}, \{hex32_u32(words[2])}, \{hex32_u32(words[3])})",
+      )
+    None => None
+  }
+}
+
+///|
+/// v128 期待値の lane 比較式を生成する。整数 lane は符号なし抽出値のビット一致、
+/// f32/f64 lane は通常値をビット一致、`nan:canonical` / `nan:arithmetic` を
+/// パターン一致で判定する。全 lane の `&&` を 1 つの括弧で包む。
+fn v128_lane_check(
+  var_name : String,
+  lane_type : String,
+  lanes : Array[String],
+) -> String? {
+  if v128_lane_count(lane_type) != lanes.length() {
+    return None
+  }
+  let checks : Array[String] = []
+  match lane_type {
+    "i8" =>
+      for i = 0; i < 16; i = i + 1 {
+        match parse_lane_uint(lanes[i], 0xFFUL) {
+          Some(v) =>
+            checks.push(
+              "@simd.i8x16_extract_lane_u(\{var_name}, \{i}) == \{v.to_string()}U",
+            )
+          None => return None
+        }
+      }
+    "i16" =>
+      for i = 0; i < 8; i = i + 1 {
+        match parse_lane_uint(lanes[i], 0xFFFFUL) {
+          Some(v) =>
+            checks.push(
+              "@simd.i16x8_extract_lane_u(\{var_name}, \{i}) == \{v.to_string()}U",
+            )
+          None => return None
+        }
+      }
+    "i32" =>
+      for i = 0; i < 4; i = i + 1 {
+        match parse_lane_uint(lanes[i], 0xFFFFFFFFUL) {
+          Some(v) =>
+            checks.push(
+              "@simd.i32x4_extract_lane(\{var_name}, \{i}) == \{v.to_string()}U",
+            )
+          None => return None
+        }
+      }
+    "i64" =>
+      for i = 0; i < 2; i = i + 1 {
+        match parse_unsigned_decimal(lanes[i]) {
+          Some(v) =>
+            checks.push(
+              "@simd.i64x2_extract_lane(\{var_name}, \{i}) == \{v.to_string()}UL",
+            )
+          None => return None
+        }
+      }
+    "f32" =>
+      for i = 0; i < 4; i = i + 1 {
+        let lane_expr = "@simd.f32x4_extract_lane(\{var_name}, \{i})"
+        match lanes[i] {
+          "nan:canonical" =>
+            checks.push(
+              "((\{lane_expr}.reinterpret_as_uint() & 0x7FFFFFFFU) == 0x7FC00000U)",
+            )
+          "nan:arithmetic" =>
+            checks.push(
+              "((\{lane_expr}.reinterpret_as_uint() & 0x7FC00000U) == 0x7FC00000U)",
+            )
+          s =>
+            match parse_lane_uint(s, 0xFFFFFFFFUL) {
+              Some(v) =>
+                checks.push(
+                  "\{lane_expr}.reinterpret_as_uint() == \{v.to_string()}U",
+                )
+              None => return None
+            }
+        }
+      }
+    "f64" =>
+      for i = 0; i < 2; i = i + 1 {
+        let lane_expr = "@simd.f64x2_extract_lane(\{var_name}, \{i})"
+        match lanes[i] {
+          "nan:canonical" =>
+            checks.push(
+              "((\{lane_expr}.reinterpret_as_uint64() & 0x7FFFFFFFFFFFFFFFUL) == 0x7FF8000000000000UL)",
+            )
+          "nan:arithmetic" =>
+            checks.push(
+              "((\{lane_expr}.reinterpret_as_uint64() & 0x7FF8000000000000UL) == 0x7FF8000000000000UL)",
+            )
+          s =>
+            match parse_unsigned_decimal(s) {
+              Some(v) =>
+                checks.push(
+                  "\{lane_expr}.reinterpret_as_uint64() == \{v.to_string()}UL",
+                )
+              None => return None
+            }
+        }
+      }
+    _ => return None
+  }
+  Some("(" + @common.join_strings(checks, " && ") + ")")
+}
+
+///|
 fn fmt_arg(arg : Json) -> String? {
   match arg {
     Object(obj) => {
@@ -362,6 +653,15 @@ fn fmt_arg(arg : Json) -> String? {
           match v {
             None | Some("null") => Some("(-1)")
             Some(s) => Some("(\{to_i32_signed(s)})")
+          }
+        "v128" =>
+          match json_get_string(obj, "lane_type") {
+            Some(lane_type) =>
+              match json_v128_lanes(obj) {
+                Some(lanes) => v128_arg_expr(lane_type, lanes)
+                None => None
+              }
+            None => None
           }
         _ => None
       }
@@ -476,6 +776,15 @@ fn fmt_check(
             None => Some("(\{var_name} >= 0)")
             Some(s) => Some("(\{var_name} == \{to_i32_signed(s)})")
           }
+        "v128" =>
+          match json_get_string(obj, "lane_type") {
+            Some(lane_type) =>
+              match json_v128_lanes(obj) {
+                Some(lanes) => v128_lane_check(var_name, lane_type, lanes)
+                None => None
+              }
+            None => None
+          }
         _ => None
       }
     }
@@ -505,6 +814,8 @@ struct ModuleResult {
   mut trap_total : Int32
   mut trap_pass : Int32
   mut trap_skip : Int32
+  ret_skip_reasons : Array[String]
+  trap_skip_reasons : Array[String]
   fail_samples : Array[String]
 }
 
@@ -523,6 +834,8 @@ fn ModuleResult::new(mod_id : String) -> ModuleResult {
     trap_total: 0,
     trap_pass: 0,
     trap_skip: 0,
+    ret_skip_reasons: [],
+    trap_skip_reasons: [],
     fail_samples: [],
   }
 }
@@ -542,8 +855,24 @@ fn ModuleResult::clone_base(self : ModuleResult) -> ModuleResult {
     trap_total: self.trap_total,
     trap_pass: 0,
     trap_skip: self.trap_skip,
+    ret_skip_reasons: self.ret_skip_reasons.copy(),
+    trap_skip_reasons: self.trap_skip_reasons.copy(),
     fail_samples: [],
   }
+}
+
+///|
+/// assert_return 1 件を skip として数える。`ret_total` は呼び出し側で既に
+/// 加算済みの前提（skip は active = total - skip から除かれる）。
+fn ModuleResult::record_ret_skip(self : ModuleResult, reason : String) -> Unit {
+  self.ret_skip += 1
+  self.ret_skip_reasons.push(reason)
+}
+
+///|
+fn ModuleResult::record_trap_skip(self : ModuleResult, reason : String) -> Unit {
+  self.trap_skip += 1
+  self.trap_skip_reasons.push(reason)
 }
 
 ///|
@@ -797,6 +1126,7 @@ fn prepare_module(
   task : ModuleTask,
   external_data_threshold : Int32,
   strict_f32_snan : Bool,
+  ssa : @w2m.SsaOptions,
 ) -> (ModuleResult, PreparedModule?) {
   let mod_id = "\{task.wast_name}_m\{task.mod_idx}"
   let res = ModuleResult::new(mod_id)
@@ -839,11 +1169,11 @@ fn prepare_module(
       match json_get_string(c, "type") {
         Some("assert_return") => {
           res.ret_total += 1
-          res.ret_skip += 1
+          res.record_ret_skip("module-skipped:imports/linking")
         }
         Some("assert_trap") => {
           res.trap_total += 1
-          res.trap_skip += 1
+          res.record_trap_skip("module-skipped:imports/linking")
         }
         _ => ()
       }
@@ -857,14 +1187,18 @@ fn prepare_module(
     ..@w2m.TranspileConfig::default("spec/\{pkg_safe_name(mod_id)}"),
     external_data_threshold,
   }
-  let probe_out = @w2m.transpile(m, probe_cfg) catch {
+  let probe_out = @w2m.transpile_with_ssa(m, probe_cfg, ssa) catch {
     @w2m.TranspileError(msg) => {
       res.error = Some("TranspileError: " + msg)
       for c in task.commands {
         match json_get_string(c, "type") {
           Some("assert_return") => {
             res.ret_total += 1
-            res.ret_fail += 1
+            if command_expected_has_multivalue_v128(c) {
+              res.record_ret_skip("multivalue-v128")
+            } else {
+              res.ret_fail += 1
+            }
           }
           Some("assert_trap") => res.trap_total += 1
           _ => ()
@@ -926,10 +1260,10 @@ fn prepare_module(
     if json_get_string(act, "module") is Some(_) {
       if ctype == "assert_return" {
         res.ret_total += 1
-        res.ret_skip += 1
+        res.record_ret_skip("action-module")
       } else if ctype == "assert_trap" {
         res.trap_total += 1
-        res.trap_skip += 1
+        res.record_trap_skip("action-module")
       }
       continue
     }
@@ -942,10 +1276,10 @@ fn prepare_module(
       None => {
         if ctype == "assert_return" {
           res.ret_total += 1
-          res.ret_skip += 1
+          res.record_ret_skip("export-missing")
         } else if ctype == "assert_trap" {
           res.trap_total += 1
-          res.trap_skip += 1
+          res.record_trap_skip("export-missing")
         }
         continue
       }
@@ -963,11 +1297,17 @@ fn prepare_module(
     let call_expr = if atype == "invoke" {
       let fmt_args : Array[String] = []
       let mut bad_arg = false
+      let mut bad_arg_reason = "arg-unsupported"
       for a in raw_args {
         match fmt_arg(a) {
           Some(s) => fmt_args.push(s)
           None => {
             bad_arg = true
+            bad_arg_reason = if is_v128_json(a) {
+              "arg-v128-unsupported"
+            } else {
+              "arg-unsupported"
+            }
             break
           }
         }
@@ -975,10 +1315,10 @@ fn prepare_module(
       if bad_arg {
         if ctype == "assert_return" {
           res.ret_total += 1
-          res.ret_skip += 1
+          res.record_ret_skip(bad_arg_reason)
         } else if ctype == "assert_trap" {
           res.trap_total += 1
-          res.trap_skip += 1
+          res.record_trap_skip(bad_arg_reason)
         }
         continue
       }
@@ -1007,8 +1347,13 @@ fn prepare_module(
         let vname = "_r\{ret_idx}"
         match fmt_check(vname, expected[0], raw_args, strict_f32_snan) {
           None => {
-            res.ret_skip += 1
-            res.ret_total -= 1
+            res.record_ret_skip(
+              if is_v128_json(expected[0]) {
+                "expected-v128-unsupported"
+              } else {
+                "expected-unsupported"
+              },
+            )
             continue
           }
           Some(chk) => {
@@ -1020,6 +1365,12 @@ fn prepare_module(
           }
         }
       } else {
+        if command_expected_has_multivalue_v128(c) {
+          // Phase 7 の多値戻り値対応までは v128 を含む多値結果を検証しない。
+          // 合格扱いにせず skip として理由付きで集計する。
+          res.record_ret_skip("multivalue-v128")
+          continue
+        }
         let vnames : Array[String] = []
         let chks : Array[String] = []
         let mut bad_chk = false
@@ -1035,8 +1386,7 @@ fn prepare_module(
           }
         }
         if bad_chk {
-          res.ret_skip += 1
-          res.ret_total -= 1
+          res.record_ret_skip("expected-unsupported")
           continue
         }
         let v_csv = @common.join_strings(vnames, ", ")
@@ -1090,12 +1440,44 @@ fn prepare_module(
 }
 
 ///|
+fn test_code_uses_simd(test_code : String) -> Bool {
+  test_code.contains("@simd.")
+}
+
+///|
+/// 生成した spec テストが `@simd` を参照する場合だけ、テストを置くパッケージ
+/// （`boot/moon.pkg`）へ import と実験的パッケージの許可・warnings 設定を足す。
+/// 生成 chunk の `moon.pkg` と同じ設定（docs/simd/constraints.md §2.4）。
+/// `@simd` を使わないテストでは入力をそのまま返す（既存の非 SIMD 生成物は不変）。
+fn boot_pkg_with_simd_test(pkg : String) -> String {
+  let out = StringBuilder(capacity=pkg.length() + 160)
+  let mut inserted = false
+  let mut found_brace = false
+  for ch in pkg {
+    if !inserted && ch == '}' {
+      out.write_string("  \"moonbitlang/core/simd\" @simd,\n")
+      inserted = true
+      found_brace = true
+    }
+    out.write_char(ch)
+  }
+  if !found_brace {
+    return pkg
+  }
+  out.write_string(
+    "\noptions(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\nwarnings = \"-1-2-10-14-15-29-37\"\n",
+  )
+  out.to_string()
+}
+
+///|
 fn materialize_batch(
   work_root : String,
   batch_id : Int32,
   items : Array[PreparedModule],
   external_data_threshold : Int32,
   is_fallback : Bool,
+  ssa : @w2m.SsaOptions,
 ) -> BatchJob {
   let prefix = if is_fallback { "solo" } else { "batch" }
   let batch_mod = "spec/\{prefix}_\{batch_id}"
@@ -1110,15 +1492,23 @@ fn materialize_batch(
       ..@w2m.TranspileConfig::default(sub_mod_name),
       external_data_threshold,
     }
-    let out = @w2m.transpile(item.wasm_mod, cfg) catch { _ => continue }
+    let out = @w2m.transpile_with_ssa(item.wasm_mod, cfg, ssa) catch {
+      _ => continue
+    }
+    let needs_simd_test = test_code_uses_simd(item.test_code)
     let sub_dir = @common.path_join(batch_dir, item.pkg_name)
     let _ = @sys.mkdir_p(sub_dir)
     for f in out.files {
       if f.path == "moon.mod" {
         continue
       }
+      let content = if f.path == "boot/moon.pkg" && needs_simd_test {
+        boot_pkg_with_simd_test(f.content)
+      } else {
+        f.content
+      }
       let fpath = @common.path_join(sub_dir, f.path)
-      let _ = @sys.write_text(fpath, f.content)
+      let _ = @sys.write_text(fpath, content)
     }
     let test_path = @common.path_join(sub_dir, "boot/spec_test.mbt")
     let _ = @sys.write_text(test_path, item.test_code)
@@ -1136,6 +1526,7 @@ fn run_batches_for_target(
   log_dir : String,
   jobs : Int32,
   external_data_threshold : Int32,
+  ssa : @w2m.SsaOptions,
 ) -> TargetReport {
   let t0 = @sys.now_ms()
   let all_results : Array[ModuleResult] = []
@@ -1213,6 +1604,7 @@ fn run_batches_for_target(
                   [item],
                   external_data_threshold,
                   true,
+                  ssa,
                 )
                 queue.push((solo, [mr]))
               }
@@ -1236,29 +1628,42 @@ fn run_batches_for_target(
 }
 
 ///|
-fn check_negative_modules(paths : Array[String]) -> (Int32, Int32) {
-  let mut passed = 0
-  let mut failed = 0
+/// 負例モジュール 1 件を検査し、`0` = decode 拒否、`1` = transpile 拒否、
+/// `2` = 受理（負例として失敗）を返す。decode と transpile を分けるのは、
+/// SSA モードでの拒否理由（Legacy の SIMD 拒否など）の取り違えを避けるため。
+fn classify_negative_module(
+  path : String,
+  index : Int32,
+  ssa : @w2m.SsaOptions,
+) -> Int32 {
+  let raw = @sys.read_file(path)
+  let m = @w2m.decode(raw) catch { _ => return 0 }
+  let cfg : @w2m.TranspileConfig = {
+    ..@w2m.TranspileConfig::default("spec/neg_\{index}"),
+    external_data_threshold: 2147483647,
+  }
+  let _ = @w2m.transpile_with_ssa(m, cfg, ssa) catch { _ => return 1 }
+  2
+}
+
+///|
+/// 負例の集計 `(decode 拒否, transpile 拒否, 受理)`。`--ssa` と同じ設定で
+/// `decode` → `transpile_with_ssa` を実行する。
+fn check_negative_modules(
+  paths : Array[String],
+  ssa : @w2m.SsaOptions,
+) -> (Int32, Int32, Int32) {
+  let mut decode_rejected = 0
+  let mut transpile_rejected = 0
+  let mut accepted = 0
   for i = 0; i < paths.length(); i = i + 1 {
-    let raw = @sys.read_file(paths[i])
-    let ok = try {
-      let m = @w2m.decode(raw)
-      let cfg : @w2m.TranspileConfig = {
-        ..@w2m.TranspileConfig::default("spec/neg_\{i}"),
-        external_data_threshold: 2147483647,
-      }
-      let _ = @w2m.transpile(m, cfg)
-      true
-    } catch {
-      _ => false
-    }
-    if !ok {
-      passed += 1
-    } else {
-      failed += 1
+    match classify_negative_module(paths[i], i, ssa) {
+      0 => decode_rejected += 1
+      1 => transpile_rejected += 1
+      _ => accepted += 1
     }
   }
-  (passed, failed)
+  (decode_rejected, transpile_rejected, accepted)
 }
 
 ///|
@@ -1307,6 +1712,8 @@ struct TargetStats {
   trap_total : Int32
   trap_pass : Int32
   trap_skip : Int32
+  ret_skip_reasons : Array[(String, Int32)]
+  trap_skip_reasons : Array[(String, Int32)]
   errors : Array[(String, Int32)]
 }
 
@@ -1323,6 +1730,8 @@ fn aggregate_report(rep : TargetReport) -> TargetStats {
   let mut trap_pass = 0
   let mut trap_skip = 0
   let error_counts : Map[String, Int32] = Map([])
+  let ret_reason_counts : Map[String, Int32] = Map([])
+  let trap_reason_counts : Map[String, Int32] = Map([])
 
   for r in rep.results {
     mods_total += 1
@@ -1341,6 +1750,20 @@ fn aggregate_report(rep : TargetReport) -> TargetStats {
     trap_total += r.trap_total
     trap_pass += r.trap_pass
     trap_skip += r.trap_skip
+    for reason in r.ret_skip_reasons {
+      let prev = match ret_reason_counts.get(reason) {
+        Some(c) => c
+        None => 0
+      }
+      ret_reason_counts[reason] = prev + 1
+    }
+    for reason in r.trap_skip_reasons {
+      let prev = match trap_reason_counts.get(reason) {
+        Some(c) => c
+        None => 0
+      }
+      trap_reason_counts[reason] = prev + 1
+    }
     match r.error {
       Some(err) => {
         let prev = match error_counts.get(err) {
@@ -1356,6 +1779,24 @@ fn aggregate_report(rep : TargetReport) -> TargetStats {
   let err_list : Array[(String, Int32)] = []
   error_counts.each(fn(k, v) { err_list.push((k, v)) })
   err_list.sort_by(fn(a, b) { b.1.compare(a.1) })
+  let ret_reason_list : Array[(String, Int32)] = []
+  ret_reason_counts.each(fn(k, v) { ret_reason_list.push((k, v)) })
+  ret_reason_list.sort_by(fn(a, b) {
+    if a.1 != b.1 {
+      b.1.compare(a.1)
+    } else {
+      a.0.compare(b.0)
+    }
+  })
+  let trap_reason_list : Array[(String, Int32)] = []
+  trap_reason_counts.each(fn(k, v) { trap_reason_list.push((k, v)) })
+  trap_reason_list.sort_by(fn(a, b) {
+    if a.1 != b.1 {
+      b.1.compare(a.1)
+    } else {
+      a.0.compare(b.0)
+    }
+  })
 
   {
     mods_total,
@@ -1368,6 +1809,8 @@ fn aggregate_report(rep : TargetReport) -> TargetStats {
     trap_total,
     trap_pass,
     trap_skip,
+    ret_skip_reasons: ret_reason_list,
+    trap_skip_reasons: trap_reason_list,
     errors: err_list,
   }
 }
@@ -1394,15 +1837,39 @@ fn print_target_summary(rep : TargetReport, st : TargetStats) -> Unit {
       "  Compile OK:   \{st.mods_compile_ok}/\{runnable} (\{format_pct(st.mods_compile_ok, runnable)})",
     )
   }
-  if active_ret > 0 {
+  if st.ret_total > 0 {
     println(
       "assert_return: \{st.ret_pass}/\{active_ret} (\{format_pct(st.ret_pass, active_ret)}) [skipped: \{st.ret_skip}]",
     )
+    if st.ret_skip_reasons.length() > 0 {
+      let sb = StringBuilder()
+      for i = 0; i < st.ret_skip_reasons.length(); i = i + 1 {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_string(
+          "\{st.ret_skip_reasons[i].0}=\{st.ret_skip_reasons[i].1}",
+        )
+      }
+      println("  assert_return skip reasons: \{sb.to_string()}")
+    }
   }
-  if active_trap > 0 {
+  if st.trap_total > 0 {
     println(
       "assert_trap:   \{st.trap_pass}/\{active_trap} (\{format_pct(st.trap_pass, active_trap)}) [skipped: \{st.trap_skip}]",
     )
+    if st.trap_skip_reasons.length() > 0 {
+      let sb = StringBuilder()
+      for i = 0; i < st.trap_skip_reasons.length(); i = i + 1 {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_string(
+          "\{st.trap_skip_reasons[i].0}=\{st.trap_skip_reasons[i].1}",
+        )
+      }
+      println("  assert_trap skip reasons: \{sb.to_string()}")
+    }
   }
   if active_all > 0 {
     println(
@@ -1599,6 +2066,7 @@ fn main {
     return
   }
 
+  let ssa_opts = ssa_options_for(args.ssa)
   let t0 = @sys.now_ms()
   let filter_set : Map[String, Bool] = Map([])
   for f in args.filter {
@@ -1628,6 +2096,7 @@ fn main {
   let tasks : Array[ModuleTask] = []
   let neg_malformed : Array[String] = []
   let neg_invalid : Array[String] = []
+  let mut neg_malformed_text = 0
 
   for entry in json_entries {
     let (wast_name, jdir, jpath) = entry
@@ -1699,6 +2168,10 @@ fn main {
               neg_malformed.push(@common.path_join(jdir, fn_name))
             None => ()
           }
+        } else {
+          // text 形式は wast2json が .wat を残すだけで binary 化されないため
+          // --check-negative の対象外。件数だけ数えて注記する。
+          neg_malformed_text += 1
         }
       } else if ct == "assert_invalid" {
         let mtype = match json_get_string(c, "module_type") {
@@ -1723,7 +2196,7 @@ fn main {
   }
 
   println(
-    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, jobs=\{args.jobs}, batch_size=\{args.batch_size})...",
+    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, ssa=\{args.ssa}, jobs=\{args.jobs}, batch_size=\{args.batch_size})...",
   )
 
   let work_root = @sys.mkdtemp("w2m_spec_")
@@ -1738,6 +2211,7 @@ fn main {
       task,
       args.external_data_threshold,
       args.strict_f32_snan,
+      ssa_opts,
     )
     match prep_opt {
       Some(p) => prepared.push(p)
@@ -1764,6 +2238,7 @@ fn main {
         chunk,
         args.external_data_threshold,
         false,
+        ssa_opts,
       ),
     )
     b_idx += 1
@@ -1786,6 +2261,7 @@ fn main {
       log_dir,
       args.jobs,
       args.external_data_threshold,
+      ssa_opts,
     )
     let st = aggregate_report(rep)
     print_target_summary(rep, st)
@@ -1798,23 +2274,32 @@ fn main {
   let mut neg_i_pass = 0
   let mut neg_i_fail = 0
   if args.check_negative {
-    let (mp, mf) = check_negative_modules(neg_malformed)
-    let (ip, inf) = check_negative_modules(neg_invalid)
-    neg_m_pass = mp
-    neg_m_fail = mf
-    neg_i_pass = ip
-    neg_i_fail = inf
+    let (m_decode, m_transpile, m_accepted) = check_negative_modules(
+      neg_malformed, ssa_opts,
+    )
+    let (i_decode, i_transpile, i_accepted) = check_negative_modules(
+      neg_invalid, ssa_opts,
+    )
+    neg_m_pass = m_decode + m_transpile
+    neg_m_fail = m_accepted
+    neg_i_pass = i_decode + i_transpile
+    neg_i_fail = i_accepted
     let mt = neg_m_pass + neg_m_fail
     let it = neg_i_pass + neg_i_fail
     println("")
-    if mt > 0 {
+    if mt > 0 || neg_malformed_text > 0 {
       println(
-        "assert_malformed (bin): \{neg_m_pass}/\{mt} (\{format_pct(neg_m_pass, mt)})",
+        "assert_malformed (bin, ssa=\{args.ssa}): \{neg_m_pass}/\{mt} (\{format_pct(neg_m_pass, mt)}) [decode-reject=\{m_decode}, transpile-reject=\{m_transpile}, fail=\{neg_m_fail}]",
+      )
+    }
+    if neg_malformed_text > 0 {
+      println(
+        "assert_malformed (text): \{neg_malformed_text} case(s) ignored (out of scope: wast2json emits .wat; only binary malformed modules are checked)",
       )
     }
     if it > 0 {
       println(
-        "assert_invalid:         \{neg_i_pass}/\{it} (\{format_pct(neg_i_pass, it)})",
+        "assert_invalid (ssa=\{args.ssa}): \{neg_i_pass}/\{it} (\{format_pct(neg_i_pass, it)}) [decode-reject=\{i_decode}, transpile-reject=\{i_transpile}, fail=\{neg_i_fail}]",
       )
     }
   }
