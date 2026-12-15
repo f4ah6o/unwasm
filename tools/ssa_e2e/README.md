@@ -387,7 +387,9 @@ ssa_e2e: cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284
   `moon check --deny-warn` と Node engine 比較（非 trap 7 ケース、trap 2 種は trap 一致）を実測済み。
 - Phase 7-indirect 追加後: `cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284`、
   `self_check=1084/1084`。E62 系 9 ケース（call_indirect: 正常 5・trap 4）を追加（既存 235 ケースの入力・
-  期待値は不変。cells 2212 → 2284、self-check +49）。
+  期待値は不変。cells 2212 → 2284、self-check +49）。E62 生成パッケージ 9 ケースは 4 target の
+  `moon check --deny-warn` と Node engine 比較を実測済み（非 trap 5 ケースは全一致、trap 4 種は全 target で
+  非ゼロ終了し種別一致）。
 - 内訳: E01-E62（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect、計 217 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する

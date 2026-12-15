@@ -897,7 +897,7 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - Root: table が `m.tables` の範囲・non-imported・funcref、typeidx が `m.types` の範囲、
   `plan.type_to_sig[typeidx]` の canonical sig が 5 型・結果 0/1 のとき SSA 適格。理由キーは
   `call_indirect@<idx>`、`call_indirect-table-import`、`call_indirect-table-type:<name>`、
-  `call-indirect-param-type:<name>`、`call_indirect-result-type:<name>`、`multi-value-result`。
+  `call_indirect-param-type:<name>`、`call_indirect-result-type:<name>`、`multi-value-result`。
   v128 シグネチャの間接呼び出しは SSA 適格（別理由で不適格時は非 strict も Legacy フォールバック禁止）。
 - Lower: 明示 bounds check（`index.reinterpret_as_uint() >= rt.tables[tidx].length()` なら
   `abort("wasm trap: out of bounds table access")`）→ `rt.table_get` → 未初期化 `-1` なら

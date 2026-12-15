@@ -77,7 +77,8 @@
   ホストへ再入しうるため、`reads_memory`/`writes_memory`/`reads_global`/`writes_global`/`reads_table`/
   `writes_table`/`host_reentry`/`nan` をすべて true とする保守的モデル。`orders_ops=true`。
 - DCE は呼び出しを削除しない（結果未使用でも `let _ =` または式文で残す）。R01-R05 は Call を書き換えない。
-- 直接 call の対象は定義関数（5 型・0/1 結果）。call_indirect・imported call・多値結果は root で不適格。
+- 直接 call の対象は定義関数（5 型・0/1 結果）。imported call・多値結果は root で不適格。call_indirect は §8 のとおり
+  Phase 7-indirect で対応（対象は defined funcref table・5 型・0/1 結果）。
 
 
 ## 8. call_indirect の効果（Phase 7-indirect）

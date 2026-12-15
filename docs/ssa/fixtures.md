@@ -228,7 +228,7 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A97 | Phase 7-global 不適格・拒否 | 特殊 | 特殊 | imported global `global-import`、immutable set 拒否、Legacy エラー | A97 | 11 |
 | A98 | Phase 7-call 直接 call golden（5 型・0/1 結果・再帰） | 特殊 | 特殊 | `(rt.fn_sig_K[S])(rt, args...)`、dump、strict/非 strict/SsaOff | A98 | 12 |
 | A99 | Phase 7-call 効果・順序・DCE 非削除 | 特殊 | 特殊 | 引数評価順、未使用結果保持、R01-R05 非書換え | A99 | 12 |
-| A100 | Phase 7-call 不適格・拒否 | 特殊 | 特殊 | call_indirect/call-import/多値/ref 型、v128 no-fallback、Legacy 不変 | A100 | 12 |
+| A100 | Phase 7-call 不適格・拒否 | 特殊 | 特殊 | table.get/call-import/多値/ref 型、v128 no-fallback、Legacy 不変（call_indirect は A101-A103 で適格化） | A100 | 12 |
 | A101 | Phase 7-indirect call_indirect golden | 特殊 | 特殊 | 5 型・0/1 結果・v128、dump/生成 golden、table+elem 宣言 | A101 | 14 |
 | A102 | Phase 7-indirect 効果・順序・DCE 非削除 | 特殊 | 特殊 | index/args 順序、未使用結果保持、R01-R05 非書換え | A102 | 14 |
 | A103 | Phase 7-indirect 不適格・拒否 | 特殊 | 特殊 | 範囲外 table/type、table 無し/import/型、多値、ref 型、Legacy 不変 | A103 | 14 |
@@ -545,7 +545,8 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `type:<name>`/`multi-value-result`/`mutable-local`、
    および Phase 7 で追加した `global-import` / `global-type:<name>` / `global-immutable-set:<gidx>` /
    `call-import` / `call-param-type:<name>` / `call-result-type:<name>`（Phase 7-call で A47 の `call@0` 期待を
-   `call-import` に更新）。
+   `call-import` に更新）、`call_indirect@<idx>` / `call_indirect-table-import` / `call_indirect-table-type:<name>` /
+   `call-indirect-param-type:<name>` / `call_indirect-result-type:<name>`。
    mnemonic は全 265 命令の表（root `instr_mnemonic.mbt`）に従う（§15-5、§15-16）。
 6. dump v1 を design §7.4 の形式で凍結（§15-6、§15-18）。SSI 生成関数のみ・関数索引昇順。
 7. e2e は `tools/ssa_e2e` 局所実装。roundtrip は変更しない（§15-7）。
