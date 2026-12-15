@@ -1220,6 +1220,37 @@ fn lower_op(
       )
       true
     }
+    // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。calls /
+    // may_trap の効果を持つため、結果が未使用でも削除せず ops 配列順のまま
+    // 出力する（DCE しない）。引数は Wasm の引数順（左から右）のまま渡し、
+    // `rt` を第 1 引数に付ける。
+    // - 1 結果: 使用時は `let v_N = ...`、未使用時は `let _ = ...`
+    // - 0 結果: 式文 `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`
+    @ssa.Call(_, sig_id, slot, _, _, args, results) => {
+      let arg_exprs : Array[@moon_ast.MExpr] = []
+      for i, arg in args {
+        arg_exprs.push(use_expr(ctx, arg, "call argument \{i}"))
+      }
+      let expr = lower_call_expr(sig_id, slot, arg_exprs)
+      match results.length() {
+        0 => out_stmts.push(@moon_ast.Expr(expr))
+        1 => {
+          let out = results[0]
+          if ctx.needed[out.index] {
+            emit_let(ctx, out_stmts, out, expr)
+          } else {
+            // 未使用結果でも trap・副作用を残す。未使用値の警告を出さないため
+            // `let _ =`（Load の未使用時と同じ）。
+            out_stmts.push(@moon_ast.Let("_", expr))
+          }
+        }
+        n =>
+          raise LowerError(
+            "call: multi-value results (\{n}) are not lowerable (in \{ctx.fname})",
+          )
+      }
+      true
+    }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,
@@ -1321,6 +1352,8 @@ fn lower_body_region(
 ///   命令（二項 14・単項 14・比較 12・変換 22。trunc は trap を保持）/
 ///   Phase 7-memory-1 の基本 load/store 23 命令（memory 0。checked wrapper、
 ///   全種 may_trap のため未使用でも文を残す）/
+///   Phase 7-call の定義関数への直接 `call`（`(rt.fn_sig_<sig_id>[<slot>])`、
+///   0/1 結果。未使用でも呼び出しを残す）/
 ///   `local.get/set/tee` / `select` / `drop` /
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable` /

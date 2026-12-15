@@ -53,6 +53,25 @@
 /// - imported global / immutable global への set の可否は root の適格性・検証の
 ///   責務で、lower は Index・型だけを見る（Func 単体に global 表は無い）。
 ///
+/// Phase 7-call の範囲（同一モジュール内の定義関数への直接 `call`）:
+/// - IR の `Call(func_idx, sig_id, slot, param_types, result_types, args,
+///   results)` を `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)` へ lower する。
+///   callee は `@moon_ast.Call(@moon_ast.Index(@moon_ast.Field(Var("rt"),
+///   "fn_sig_<sig_id>"), Lit(MI32(slot))), ...)` で組み立て、Printer が callee を
+///   括弧で包んで Legacy `emit_call_expr` / boot の関数登録テーブルと同じ表記に
+///   する。`rt` は関数第 1 引数。
+/// - 結果は 0 個または 1 個（多値結果は対象外で LowerError）。1 結果は使用時に
+///   `let v_N = ...`、未使用時も呼び出しを消さないため `let _ = ...`。0 結果は
+///   式文 `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`。
+/// - 引数は IR の `args` 順（Wasm 引数順、左から右）のまま渡し、評価順を
+///   入れ替えない（SSA では各引数は先行 op の値で、lower は 1 op = 1 文を保つ）。
+/// - 型検証: args 数と型が `param_types` に、results 数と型が `result_types` に
+///   一致し、全型が i32/i64/f32/f64/v128 であること。`func_idx` / `sig_id` /
+///   `slot` は非負（表の総数は Func 単体では分からないため上限は見ない）。
+///   不正は LowerError。
+/// - 効果と DCE: call は calls / may_trap の効果を持つため、結果が未使用でも
+///   削除しない。ops 配列順のまま出力し、引数式も無条件に実体化する。
+///
 /// Phase 7-memory-1 の範囲（memory 0 の基本 load/store 23 命令）:
 /// - IR の `Load` / `Store` を `@moon_ast.MemLoad` / `@moon_ast.MemStore` へ
 ///   1 対 1 で写す。生成形は Legacy `emitter_func.mbt` の
@@ -1053,6 +1072,29 @@ fn rt_call(name : String, args : Array[@moon_ast.MExpr]) -> @moon_ast.MExpr {
 }
 
 ///|
+/// Phase 7-call: 同一モジュール内の定義関数への直接呼び出しの式を組み立てる。
+/// 生成形は `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。
+/// callee は `Runtime` の関数テーブル `fn_sig_<sig_id>` の `<slot>` 要素で、
+/// Legacy `emit_call_expr` / boot の関数登録テーブルと同じ経路を引く。
+/// `args` は Wasm の引数順（左から右）のまま渡し、`rt` を第 1 引数として
+/// 先頭に付ける。Printer は callee が `Var` 以外のとき括弧で包む。
+fn lower_call_expr(
+  sig_id : Int32,
+  slot : Int32,
+  args : Array[@moon_ast.MExpr],
+) -> @moon_ast.MExpr {
+  let callee : @moon_ast.MExpr = @moon_ast.Index(
+    @moon_ast.Field(@moon_ast.Var("rt"), "fn_sig_" + sig_id.to_string()),
+    @moon_ast.Lit(@moon_ast.MI32(slot)),
+  )
+  let call_args : Array[@moon_ast.MExpr] = [@moon_ast.Var("rt")]
+  for arg in args {
+    call_args.push(arg)
+  }
+  @moon_ast.Call(callee, call_args)
+}
+
+///|
 /// 二項演算を構造化 AST へ lower する（Legacy `emitter_func.mbt` の各 arm と
 /// 同意味・同ヘルパ名）:
 /// - `add/sub/mul/and/or/xor` は MoonBit の二項演算子（Legacy と同じ式形）
@@ -1932,6 +1974,65 @@ fn validate_global_op(
     )
   }
   let _ = lower_type(ctx.fname, "\{what} (global #\{gidx})", ty)
+}
+
+///|
+/// Phase 7-call: `@ssa.Call` の検証。
+/// - `func_idx` / `sig_id` / `slot` は非負（関数表・Runtime のシグネチャ表の
+///   総数は Func 単体では持たないため、上限は root / Verifier 側の責務）。
+/// - args 数 == param_types 数、results 数 == result_types 数。
+/// - results は 0 個または 1 個（多値結果は lower 対象外）。
+/// - param_types / result_types は lower 可能な型（i32/i64/f32/f64/v128）。
+///   ref 型の引数・結果は lower しない。
+/// - 各 arg / result の ValueId が範囲内で、その値型が宣言型に一致する。
+fn validate_call_op(
+  ctx : LowerCtx,
+  func_idx : Int32,
+  sig_id : Int32,
+  slot : Int32,
+  param_types : Array[@ssa.SType],
+  result_types : Array[@ssa.SType],
+  args : Array[@ssa.ValueId],
+  results : Array[@ssa.ValueId],
+) -> Unit raise LowerError {
+  if func_idx < 0 {
+    raise LowerError(
+      "call function index \{func_idx} is out of range (in \{ctx.fname})",
+    )
+  }
+  if sig_id < 0 {
+    raise LowerError(
+      "call signature index \{sig_id} is out of range (in \{ctx.fname})",
+    )
+  }
+  if slot < 0 {
+    raise LowerError("call slot \{slot} is out of range (in \{ctx.fname})")
+  }
+  if args.length() != param_types.length() {
+    raise LowerError(
+      "call: \{args.length()} argument(s), expected \{param_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  if results.length() != result_types.length() {
+    raise LowerError(
+      "call: \{results.length()} result(s), expected \{result_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  if results.length() > 1 {
+    raise LowerError(
+      "call: multi-value results (\{results.length()}) are not lowerable (in \{ctx.fname})",
+    )
+  }
+  for i, ty in param_types {
+    check_value_id(args[i], ctx.n_values, "call argument in \{ctx.fname}")
+    check_value_type(ctx.fname, ctx.f, args[i], ty, "call argument \{i}")
+    let _ = lower_type(ctx.fname, "call parameter \{i}", ty)
+  }
+  for i, ty in result_types {
+    check_value_id(results[i], ctx.n_values, "call result in \{ctx.fname}")
+    check_value_type(ctx.fname, ctx.f, results[i], ty, "call result \{i}")
+    let _ = lower_type(ctx.fname, "call result \{i}", ty)
+  }
 }
 
 ///|

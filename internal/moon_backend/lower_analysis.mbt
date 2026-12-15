@@ -929,6 +929,13 @@ fn validate_op(
         )
       }
     }
+    // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。args と
+    // param_types、results と result_types の型・arity、値 ID の範囲、型の
+    // lower 可能性、結果数 0/1、func_idx/sig_id/slot の非負を検証する。
+    @ssa.Call(func_idx, sig_id, slot, param_types, result_types, args, results) =>
+      validate_call_op(
+        ctx, func_idx, sig_id, slot, param_types, result_types, args, results,
+      )
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
       check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
@@ -1491,6 +1498,15 @@ fn analyze_op(
       ctx.mark_needed(addr, "store lane address")
       ctx.mark_needed(vec, "store lane value")
     }
+    // Phase 7-call: call は calls / may_trap の効果を持ち、任意の callee が
+    // memory・global・table・host に触れ得る。結果が未使用でも呼び出しを残し、
+    // 引数式は評価順（左から右）のまま無条件に実体化する（DCE しない）。
+    // 結果を使う場合は後続の op が needed を立てるので、ここでは結果を
+    // needed にしない（未使用時は codegen が `let _ =` で呼び出しを残す）。
+    @ssa.Call(_, _, _, _, _, args, _) =>
+      for i, arg in args {
+        ctx.mark_needed(arg, "call argument \{i}")
+      }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")
       analyze_branch_args(ctx, target, args, stack)

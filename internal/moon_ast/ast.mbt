@@ -827,6 +827,11 @@ pub(all) enum MMemLaneKind {
 ///   （`mem` は関数引数 `rt : @rt.Runtime` のフィールド、`mem_addr` は
 ///   `@rt` パッケージの自由関数。Legacy `emit_mem_load` と同じ形）。
 ///   store はアドレス → 値の順（Wasm のスタック順）に引数を並べる。
+/// - Phase 7-call: 同一モジュール内の定義関数への直接呼び出しは、既存の
+///   `Call` / `Field` / `Index` / `Var` を組み合わせて
+///   `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)` として描画する
+///   （callee が `Var` 以外のとき Printer が括弧で包む）。新しい variant は
+///   追加しない。
 pub(all) enum MExpr {
   Lit(MLit)
   Var(String)
@@ -834,7 +839,10 @@ pub(all) enum MExpr {
   Un(MUnOp, MExpr)
   Cmp(MCmpOp, MExpr, MExpr)
   Abort(MExpr)
-  Call(MExpr, Array[MExpr]) // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数）
+  // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数 / Runtime の
+  // 関数テーブル要素）。callee が `Var` 以外なら Printer が括弧で包む
+  // （例: `(rt.fn_sig_0[1])(rt, p_0)`）。
+  Call(MExpr, Array[MExpr])
   If(MExpr, MExpr, MExpr) // 値返し if: 条件, then, else
   MethodCall(MExpr, String, Array[MExpr]) // レシーバ, メソッド名, 引数
   Tuple(Array[MExpr]) // 多値（2 個以上）。0 個は `()`、1 個は描画不可
@@ -2924,9 +2932,19 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // 自由関数呼び出し（`@rt.i32_div_s(a, b)` 等）。callee は識別子パス
     // （`Var("@rt.i32_div_s")`）を渡す。演算文字列の組み立ては行わない。
     // 呼び出しは原子的な式として描画し、外側の括弧は付けない。
+    // Phase 7-call: callee が識別子以外（`Index(Field(Var("rt"), "fn_sig_0"),
+    // slot)` 等の関数値）のときは括弧で包む。Legacy の直接呼び出しと同じ
+    // `(rt.fn_sig_0[1])(rt, ...)` 表記になる。
     Call(callee, args) => {
       let sb = StringBuilder()
-      sb.write_string(expr_str(callee, PREC_ATOM, false))
+      match callee {
+        Var(_) => sb.write_string(expr_str(callee, PREC_ATOM, false))
+        _ => {
+          sb.write_string("(")
+          sb.write_string(expr_str(callee, 0, false))
+          sb.write_string(")")
+        }
+      }
       sb.write_char('(')
       for i, arg in args {
         if i > 0 {

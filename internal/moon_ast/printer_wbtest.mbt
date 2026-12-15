@@ -3414,3 +3414,31 @@ test "printer: global get/set function golden" {
     "// wasm func #0: globals\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_0 = rt.g_0\n  rt.g_1 = v_0 + p_0\n  let v_1 = rt.g_2\n  rt.g_3 = @simd.v128_bitselect(v_1, rt.g_2, v_1)\n  rt.g_0 = 7\n  return rt.g_4\n}\n",
   )
 }
+
+///|
+/// Phase 7-call: Runtime の関数テーブル要素を callee にする直接呼び出しは
+/// `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)` と描画する（callee が `Var`
+/// 以外なので括弧で包む）。通常の識別子 callee（`@rt.*` / 同一パッケージ
+/// 関数）は従来どおり括弧なし。
+test "printer: runtime function table call is parenthesized" {
+  let callee : MExpr = Index(Field(Var("rt"), "fn_sig_2"), Lit(MI32(1)))
+  assert_eq(
+    render_expr(Call(callee, [Var("rt"), Var("p_0"), Var("p_1")])),
+    "  (rt.fn_sig_2[1])(rt, p_0, p_1)",
+  )
+  assert_eq(
+    render_stmt(Expr(Call(callee, [Var("rt")]))),
+    "  (rt.fn_sig_2[1])(rt)",
+  )
+  assert_eq(render_expr(Call(Var("f"), [Var("p_0")])), "  f(p_0)")
+  // 1 結果の let 束縛と 0 結果の式文の golden。
+  assert_eq(
+    render_stmt(Let("v_3", Call(callee, [Var("rt"), Var("p_0")]))),
+    "  let v_3 = (rt.fn_sig_2[1])(rt, p_0)",
+  )
+  assert_eq(
+    render_stmt(Let("_", Call(callee, [Var("rt"), Var("p_0")]))),
+    "  let _ = (rt.fn_sig_2[1])(rt, p_0)",
+  )
+  assert_eq(render_expr(Call(callee, [Var("rt")])), "  (rt.fn_sig_2[1])(rt)")
+}
