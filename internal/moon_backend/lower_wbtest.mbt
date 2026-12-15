@@ -4949,9 +4949,18 @@ fn simd_s4b_func() -> @ssa.Func {
       test_op(0, @ssa.Un(@ssa.I8x16Abs, test_v(0), test_v(3))),
       test_op(1, @ssa.Un(@ssa.I8x16Neg, test_v(3), test_v(4))),
       test_op(2, @ssa.Un(@ssa.I8x16Popcnt, test_v(4), test_v(5))),
-      test_op(3, @ssa.V128Shift(@ssa.Shl, test_v(2), test_v(5), test_v(6))),
-      test_op(4, @ssa.V128Shift(@ssa.ShrS, test_v(2), test_v(6), test_v(7))),
-      test_op(5, @ssa.V128Shift(@ssa.ShrU, test_v(2), test_v(7), test_v(8))),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, test_v(2), test_v(5), test_v(6)),
+      ),
+      test_op(
+        4,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.ShrS, test_v(2), test_v(6), test_v(7)),
+      ),
+      test_op(
+        5,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.ShrU, test_v(2), test_v(7), test_v(8)),
+      ),
       test_op(6, @ssa.Bin(@ssa.I8x16Add, test_v(8), test_v(1), test_v(9))),
       test_op(7, @ssa.Bin(@ssa.I8x16AddSatS, test_v(9), test_v(1), test_v(10))),
       test_op(8, @ssa.Bin(@ssa.I8x16AddSatU, test_v(10), test_v(1), test_v(11))),
@@ -4997,7 +5006,10 @@ test "lower simd-s4b: shift keeps vec then i32 count without extra mask" {
     [@ssa.V128, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.V128],
     [
       test_op(0, @ssa.Bin(@ssa.I32Add, test_v(1), test_v(2), test_v(3))),
-      test_op(1, @ssa.V128Shift(@ssa.Shl, test_v(3), test_v(0), test_v(4))),
+      test_op(
+        1,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, test_v(3), test_v(0), test_v(4)),
+      ),
     ],
     @ssa.Return([test_v(4)]),
   )
@@ -5034,7 +5046,10 @@ test "lower simd-s4b: unused pure i8x16 ops are dropped" {
       test_op(0, @ssa.Bin(@ssa.I32Add, test_v(2), test_v(2), test_v(3))),
       test_op(1, @ssa.Un(@ssa.I8x16Abs, test_v(0), test_v(4))),
       test_op(2, @ssa.Bin(@ssa.I8x16Add, test_v(0), test_v(1), test_v(5))),
-      test_op(3, @ssa.V128Shift(@ssa.Shl, test_v(3), test_v(0), test_v(6))),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, test_v(3), test_v(0), test_v(6)),
+      ),
       test_op(4, @ssa.Un(@ssa.I8x16Popcnt, test_v(5), test_v(7))),
     ],
     @ssa.Return([test_v(0)]),
@@ -5124,7 +5139,12 @@ test "lower simd-s4b: shift type errors are LowerError" {
       [vec_ty, shift_ty],
       [],
       [vec_ty, shift_ty, out_ty],
-      [test_op(0, @ssa.V128Shift(kind, test_v(1), test_v(0), test_v(2)))],
+      [
+        test_op(
+          0,
+          @ssa.V128Shift(@ssa.I8x16, kind, test_v(1), test_v(0), test_v(2)),
+        ),
+      ],
       @ssa.Return([]),
     )
   }
@@ -5148,7 +5168,12 @@ test "lower simd-s4b: shift type errors are LowerError" {
     [@ssa.V128, @ssa.I32],
     [@ssa.V128],
     [@ssa.V128, @ssa.I32, @ssa.V128],
-    [test_op(0, @ssa.V128Shift(@ssa.ShrS, test_v(1), test_v(0), test_v(2)))],
+    [
+      test_op(
+        0,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.ShrS, test_v(1), test_v(0), test_v(2)),
+      ),
+    ],
     @ssa.Return([test_v(2)]),
   )
   assert_true(
@@ -5445,5 +5470,330 @@ test "lower simd-s4c: unused pure comparisons are dropped" {
   assert_eq(
     lower_printed(used),
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_4 = @simd.i32x4_eq(v_2, p_0)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S4d: 18 命令（i16x8 の単項 2・shift 3・二項 13）を含む関数。
+/// 各結果を次の入力へ連ねて、全 18 命令が実際に使われる形にする。
+/// p_0 = v128, p_1 = v128, p_2 = i32（shift count）。
+fn simd_s4d_func() -> @ssa.Func {
+  test_func(
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Un(@ssa.I16x8Abs, test_v(0), test_v(3))),
+      test_op(1, @ssa.Un(@ssa.I16x8Neg, test_v(3), test_v(4))),
+      test_op(
+        2,
+        @ssa.Bin(@ssa.I16x8Q15MulrSatS, test_v(4), test_v(1), test_v(5)),
+      ),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.Shl, test_v(2), test_v(5), test_v(6)),
+      ),
+      test_op(
+        4,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.ShrS, test_v(2), test_v(6), test_v(7)),
+      ),
+      test_op(
+        5,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.ShrU, test_v(2), test_v(7), test_v(8)),
+      ),
+      test_op(6, @ssa.Bin(@ssa.I16x8Add, test_v(8), test_v(1), test_v(9))),
+      test_op(7, @ssa.Bin(@ssa.I16x8AddSatS, test_v(9), test_v(1), test_v(10))),
+      test_op(8, @ssa.Bin(@ssa.I16x8AddSatU, test_v(10), test_v(1), test_v(11))),
+      test_op(9, @ssa.Bin(@ssa.I16x8Sub, test_v(11), test_v(1), test_v(12))),
+      test_op(
+        10,
+        @ssa.Bin(@ssa.I16x8SubSatS, test_v(12), test_v(1), test_v(13)),
+      ),
+      test_op(
+        11,
+        @ssa.Bin(@ssa.I16x8SubSatU, test_v(13), test_v(1), test_v(14)),
+      ),
+      test_op(12, @ssa.Bin(@ssa.I16x8Mul, test_v(14), test_v(1), test_v(15))),
+      test_op(13, @ssa.Bin(@ssa.I16x8MinS, test_v(15), test_v(1), test_v(16))),
+      test_op(14, @ssa.Bin(@ssa.I16x8MinU, test_v(16), test_v(1), test_v(17))),
+      test_op(15, @ssa.Bin(@ssa.I16x8MaxS, test_v(17), test_v(1), test_v(18))),
+      test_op(16, @ssa.Bin(@ssa.I16x8MaxU, test_v(18), test_v(1), test_v(19))),
+      test_op(17, @ssa.Bin(@ssa.I16x8AvgrU, test_v(19), test_v(1), test_v(20))),
+    ],
+    @ssa.Return([test_v(20)]),
+  )
+}
+
+///|
+/// SIMD S4d: 18 命令の lower golden。単項は `@simd.i16x8_abs/neg(v)`、
+/// 二項は `@simd.i16x8_<op>(a, b)`、shift は `@simd.i16x8_shl/shr_s/shr_u(v, s)`。
+/// シフト量はライブラリが `shift & 15` を行うため、呼び出し側のマスクなしで
+/// i32 値 p_2 をそのまま渡す。
+test "lower simd-s4d: 18 i16x8 ops golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  let v_3 = @simd.i16x8_abs(p_0)\n  let v_4 = @simd.i16x8_neg(v_3)\n  let v_5 = @simd.i16x8_q15mulr_sat_s(v_4, p_1)\n  let v_6 = @simd.i16x8_shl(v_5, p_2)\n  let v_7 = @simd.i16x8_shr_s(v_6, p_2)\n  let v_8 = @simd.i16x8_shr_u(v_7, p_2)\n  let v_9 = @simd.i16x8_add(v_8, p_1)\n  let v_10 = @simd.i16x8_add_sat_s(v_9, p_1)\n  let v_11 = @simd.i16x8_add_sat_u(v_10, p_1)\n  let v_12 = @simd.i16x8_sub(v_11, p_1)\n  let v_13 = @simd.i16x8_sub_sat_s(v_12, p_1)\n  let v_14 = @simd.i16x8_sub_sat_u(v_13, p_1)\n  let v_15 = @simd.i16x8_mul(v_14, p_1)\n  let v_16 = @simd.i16x8_min_s(v_15, p_1)\n  let v_17 = @simd.i16x8_min_u(v_16, p_1)\n  let v_18 = @simd.i16x8_max_s(v_17, p_1)\n  let v_19 = @simd.i16x8_max_u(v_18, p_1)\n  let v_20 = @simd.i16x8_avgr_u(v_19, p_1)\n  return v_20\n}\n"
+  assert_eq(lower_printed(simd_s4d_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s4d_func()), lower_printed(simd_s4d_func()))
+}
+
+///|
+/// SIMD S4d: shift の形状は IR の `ShiftShape` が決める。同じ入力・同じ
+/// `ShiftKind` でも i8x16 は `@simd.i8x16_shl`、i16x8 は `@simd.i16x8_shl`
+/// へ分かれる。Wasm のスタック順 vec → shift のまま生成し、count は i32 の
+/// 計算結果をそのまま渡す（呼び出し側の `& 7` / `& 15` マスクは付けない）。
+test "lower simd-s4d: shift shape selects i16x8 API without extra mask" {
+  let f = test_func(
+    [@ssa.V128, @ssa.I32, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I32Add, test_v(1), test_v(2), test_v(3))),
+      test_op(
+        1,
+        @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, test_v(3), test_v(0), test_v(4)),
+      ),
+      test_op(
+        2,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.Shl, test_v(3), test_v(0), test_v(5)),
+      ),
+      test_op(3, @ssa.Bin(@ssa.I16x8Add, test_v(4), test_v(5), test_v(6))),
+    ],
+    @ssa.Return([test_v(6)]),
+  )
+  let s = lower_printed(f)
+  assert_eq(
+    s, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int, p_2 : Int) -> V128 {\n  let v_3 = p_1 + p_2\n  let v_4 = @simd.i8x16_shl(p_0, v_3)\n  let v_5 = @simd.i16x8_shl(p_0, v_3)\n  let v_6 = @simd.i16x8_add(v_4, v_5)\n  return v_6\n}\n",
+  )
+  // 呼び出し側マスクを付けない（API 側が mod 16）。
+  assert_true(s.contains("@simd.i16x8_shl(p_0, v_3)"))
+  assert_true(s.contains("@simd.i8x16_shl(p_0, v_3)"))
+  assert_false(s.contains("& 15"))
+  assert_false(s.contains("& 7"))
+  // i16x8 の 3 種すべてが i16x8 API へ写る。
+  let g = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.Shl, test_v(1), test_v(0), test_v(2)),
+      ),
+      test_op(
+        1,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.ShrS, test_v(1), test_v(2), test_v(3)),
+      ),
+      test_op(
+        2,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.ShrU, test_v(1), test_v(3), test_v(4)),
+      ),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(g),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  let v_2 = @simd.i16x8_shl(p_0, p_1)\n  let v_3 = @simd.i16x8_shr_s(v_2, p_1)\n  let v_4 = @simd.i16x8_shr_u(v_3, p_1)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S4d: 18 命令は pure。未使用の値は入力（i32 count の計算も含む）ごと
+/// DCE され、戻り値のパラメータだけが残る。使われている命令は残り、使われて
+/// いない兄弟の計算だけが落ちる。
+test "lower simd-s4d: unused pure i16x8 ops are dropped" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Bin(@ssa.I32Add, test_v(2), test_v(2), test_v(3))),
+      test_op(1, @ssa.Un(@ssa.I16x8Abs, test_v(0), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.I16x8Add, test_v(0), test_v(1), test_v(5))),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.Shl, test_v(3), test_v(0), test_v(6)),
+      ),
+      test_op(4, @ssa.Un(@ssa.I16x8Neg, test_v(5), test_v(7))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている命令は残り、未使用の兄弟計算は落ちる。
+  let used = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I16x8Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Bin(@ssa.I16x8Sub, test_v(0), test_v(1), test_v(3))),
+      test_op(2, @ssa.Bin(@ssa.I16x8Mul, test_v(2), test_v(0), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i16x8_add(p_0, p_1)\n  let v_4 = @simd.i16x8_mul(v_2, p_0)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S4d: 単項・二項の型エラー（v128 入力・出力）。
+test "lower simd-s4d: unary and binary type errors are LowerError" {
+  // abs の入力が v128 でない。
+  let bad_un_input = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [test_op(0, @ssa.Un(@ssa.I16x8Abs, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_un_input),
+    "un input v_0 has type i32, expected v128 (in f_0)",
+  )
+  // neg の出力が v128 でない。
+  let bad_un_output = test_func(
+    [@ssa.V128],
+    [],
+    [@ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Un(@ssa.I16x8Neg, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_un_output),
+    "un result v_1 has type i32, expected v128 (in f_0)",
+  )
+  // q15mulr_sat_s の lhs が v128 でない。
+  let bad_bin_lhs = test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.Bin(@ssa.I16x8Q15MulrSatS, test_v(0), test_v(1), test_v(2)),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_lhs),
+    "bin lhs v_0 has type i32, expected v128 (in f_0)",
+  )
+  // avgr_u の rhs が v128 でない。
+  let bad_bin_rhs = test_func(
+    [@ssa.V128, @ssa.F64],
+    [],
+    [@ssa.V128, @ssa.F64, @ssa.V128],
+    [test_op(0, @ssa.Bin(@ssa.I16x8AvgrU, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_rhs),
+    "bin rhs v_1 has type f64, expected v128 (in f_0)",
+  )
+  // mul の出力が v128 でない。
+  let bad_bin_output = test_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Bin(@ssa.I16x8Mul, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_output),
+    "bin result v_2 has type i32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S4d: i16x8 shift の型エラー。vec=V128・shift=I32・out=V128 の 3 箇所を
+/// Shl / ShrS / ShrU でそれぞれ検査する。診断は i16x8 mnemonic を含む。
+test "lower simd-s4d: i16x8 shift type errors are LowerError" {
+  let make = fn(
+    kind : @ssa.ShiftKind,
+    vec_ty : @ssa.SType,
+    shift_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> @ssa.Func {
+    test_func(
+      [vec_ty, shift_ty],
+      [],
+      [vec_ty, shift_ty, out_ty],
+      [
+        test_op(
+          0,
+          @ssa.V128Shift(@ssa.I16x8, kind, test_v(1), test_v(0), test_v(2)),
+        ),
+      ],
+      @ssa.Return([]),
+    )
+  }
+  // shift が i32 でない。
+  assert_eq(
+    lower_error(make(@ssa.Shl, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "i16x8.shl shift v_1 has type v128, expected i32 (in f_0)",
+  )
+  // vec が v128 でない。
+  assert_eq(
+    lower_error(make(@ssa.ShrS, @ssa.I32, @ssa.I32, @ssa.V128)),
+    "i16x8.shr_s vector v_0 has type i32, expected v128 (in f_0)",
+  )
+  // out が v128 でない。
+  assert_eq(
+    lower_error(make(@ssa.ShrU, @ssa.V128, @ssa.I32, @ssa.I32)),
+    "i16x8.shr_u output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // 正常形（vec=V128, shift=I32, out=V128）は lower できる。
+  let ok = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.V128Shift(@ssa.I16x8, @ssa.ShrS, test_v(1), test_v(0), test_v(2)),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_printed(ok).contains(
+      "  let v_2 = @simd.i16x8_shr_s(p_0, p_1)\n  return v_2",
+    ),
   )
 }

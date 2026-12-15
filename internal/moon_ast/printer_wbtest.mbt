@@ -2243,3 +2243,150 @@ test "printer: simd-s4c function golden" {
     "// wasm func #0: simdcmp\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_eq(p_0, p_1)\n  let v_3 = @simd.i8x16_ne(p_0, p_1)\n  let v_4 = @simd.i8x16_lt_s(p_0, p_1)\n  let v_5 = @simd.i8x16_lt_u(p_0, p_1)\n  let v_6 = @simd.i8x16_gt_s(p_0, p_1)\n  let v_7 = @simd.i8x16_gt_u(p_0, p_1)\n  let v_8 = @simd.i8x16_le_s(p_0, p_1)\n  let v_9 = @simd.i8x16_le_u(p_0, p_1)\n  let v_10 = @simd.i8x16_ge_s(p_0, p_1)\n  let v_11 = @simd.i8x16_ge_u(p_0, p_1)\n  let v_12 = @simd.i16x8_eq(p_0, p_1)\n  let v_13 = @simd.i16x8_ne(p_0, p_1)\n  let v_14 = @simd.i16x8_lt_s(p_0, p_1)\n  let v_15 = @simd.i16x8_lt_u(p_0, p_1)\n  let v_16 = @simd.i16x8_gt_s(p_0, p_1)\n  let v_17 = @simd.i16x8_gt_u(p_0, p_1)\n  let v_18 = @simd.i16x8_le_s(p_0, p_1)\n  let v_19 = @simd.i16x8_le_u(p_0, p_1)\n  let v_20 = @simd.i16x8_ge_s(p_0, p_1)\n  let v_21 = @simd.i16x8_ge_u(p_0, p_1)\n  let v_22 = @simd.i32x4_eq(p_0, p_1)\n  let v_23 = @simd.i32x4_ne(p_0, p_1)\n  let v_24 = @simd.i32x4_lt_s(p_0, p_1)\n  let v_25 = @simd.i32x4_lt_u(p_0, p_1)\n  let v_26 = @simd.i32x4_gt_s(p_0, p_1)\n  let v_27 = @simd.i32x4_gt_u(p_0, p_1)\n  let v_28 = @simd.i32x4_le_s(p_0, p_1)\n  let v_29 = @simd.i32x4_le_u(p_0, p_1)\n  let v_30 = @simd.i32x4_ge_s(p_0, p_1)\n  let v_31 = @simd.i32x4_ge_u(p_0, p_1)\n  let v_32 = @simd.i64x2_eq(p_0, p_1)\n  let v_33 = @simd.i64x2_ne(p_0, p_1)\n  let v_34 = @simd.i64x2_lt_s(p_0, p_1)\n  let v_35 = @simd.i64x2_gt_s(p_0, p_1)\n  let v_36 = @simd.i64x2_le_s(p_0, p_1)\n  let v_37 = @simd.i64x2_ge_s(p_0, p_1)\n  return v_37\n}\n",
   )
 }
+
+///|
+/// SIMD S4d: i16x8 の単項 2 命令・二項 13 命令は、中置演算子を持たないため
+/// 実 API 名そのままの `@simd.i16x8_*` 呼び出しとして描画する。18 命令の
+/// API 名は `tools/simd_spec/moonbit_api.tsv` の moonbit_api 列と一致する。
+test "printer: simd-s4d i16x8 unary and binary forms" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  let unary : Array[(MUnOp, String)] = [
+    (I16x8Abs, "i16x8_abs"),
+    (I16x8Neg, "i16x8_neg"),
+  ]
+  for entry in unary {
+    let (op, api) = entry
+    assert_eq(render_expr(Un(op, a)), "  @simd." + api + "(v_0)")
+  }
+  let binary : Array[(MBinOp, String)] = [
+    (I16x8Q15MulrSatS, "i16x8_q15mulr_sat_s"),
+    (I16x8Add, "i16x8_add"),
+    (I16x8AddSatS, "i16x8_add_sat_s"),
+    (I16x8AddSatU, "i16x8_add_sat_u"),
+    (I16x8Sub, "i16x8_sub"),
+    (I16x8SubSatS, "i16x8_sub_sat_s"),
+    (I16x8SubSatU, "i16x8_sub_sat_u"),
+    (I16x8Mul, "i16x8_mul"),
+    (I16x8MinS, "i16x8_min_s"),
+    (I16x8MinU, "i16x8_min_u"),
+    (I16x8MaxS, "i16x8_max_s"),
+    (I16x8MaxU, "i16x8_max_u"),
+    (I16x8AvgrU, "i16x8_avgr_u"),
+  ]
+  for entry in binary {
+    let (op, api) = entry
+    assert_eq(render_expr(Bin(op, a, b)), "  @simd." + api + "(v_0, v_1)")
+  }
+  // 呼び出しは原子式。入れ子でも外側括弧は付かず、引数順は lhs → rhs。
+  assert_eq(
+    render_expr(Un(I16x8Abs, Bin(I16x8Add, a, b))),
+    "  @simd.i16x8_abs(@simd.i16x8_add(v_0, v_1))",
+  )
+  assert_eq(
+    render_expr(Bin(I16x8Q15MulrSatS, Un(I16x8Neg, a), Bin(I16x8Mul, a, b))),
+    "  @simd.i16x8_q15mulr_sat_s(@simd.i16x8_neg(v_0), @simd.i16x8_mul(v_0, v_1))",
+  )
+  // 飽和・符号なし・wrap の区別は variant 名と API 名で保たれる。
+  assert_eq(
+    render_expr(Bin(I16x8AddSatU, a, b)),
+    "  @simd.i16x8_add_sat_u(v_0, v_1)",
+  )
+  assert_eq(render_expr(Bin(I16x8Add, a, b)), "  @simd.i16x8_add(v_0, v_1)")
+  // 決定性。
+  let e : MExpr = Bin(I16x8AvgrU, Un(I16x8Neg, a), b)
+  assert_eq(render_expr(e), render_expr(e))
+}
+
+///|
+/// SIMD S4d: i16x8 シフト 3 命令は `(v128, i32) -> v128`。生成形は実 API
+/// `@simd.i16x8_shl(vec, shift)` / `i16x8_shr_s` / `i16x8_shr_u` で、シフト量の
+/// mod 16 マスクはライブラリ実装（`shift & 15`）が行うため、呼び出し側の
+/// マスクを付けず i32 値をそのまま第 2 引数に描画する。引数順は vec → shift。
+test "printer: simd-s4d i16x8 shift forms and count expression" {
+  let v : MExpr = Var("v_0")
+  let s : MExpr = Var("v_1")
+  assert_eq(
+    render_expr(SimdI16x8Shift(Shl, v, s)),
+    "  @simd.i16x8_shl(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(SimdI16x8Shift(ShrS, v, s)),
+    "  @simd.i16x8_shr_s(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(SimdI16x8Shift(ShrU, v, s)),
+    "  @simd.i16x8_shr_u(v_0, v_1)",
+  )
+  // shift 量は i32 の「式」として描画できる（ここでは `& 15` を明示した場合の
+  // 記法確認。lower の通常形は変数 `v_1` をそのまま渡す）。
+  assert_eq(
+    render_expr(SimdI16x8Shift(Shl, v, Bin(And, s, Lit(MI32(15))))),
+    "  @simd.i16x8_shl(v_0, v_1 & 15)",
+  )
+  assert_eq(
+    render_expr(
+      SimdI16x8Shift(ShrU, Bin(I16x8Add, v, v), Bin(Add, s, Lit(MI32(-1)))),
+    ),
+    "  @simd.i16x8_shr_u(@simd.i16x8_add(v_0, v_0), v_1 + (-1))",
+  )
+  // 呼び出しは原子式。入れ子でも外側括弧は付かない。
+  assert_eq(
+    render_expr(SimdI16x8Shift(ShrS, SimdI16x8Shift(Shl, v, s), s)),
+    "  @simd.i16x8_shr_s(@simd.i16x8_shl(v_0, v_1), v_1)",
+  )
+  // 文字列上の出現順が vec → shift であることを固定する。
+  let text = render_expr(
+    SimdI16x8Shift(Shl, Bin(I16x8Add, v, v), Bin(And, s, Lit(MI32(15)))),
+  )
+  let vec_pos = text.find("@simd.i16x8_add(v_0, v_0)").unwrap()
+  let shift_pos = text.find("v_1 & 15").unwrap()
+  assert_true(vec_pos < shift_pos)
+  // i8x16 と i16x8 で同じ ShiftKind でも API 名はノードの形状で決まる。
+  assert_eq(
+    render_expr(SimdI8x16Shift(Shl, v, s)),
+    "  @simd.i8x16_shl(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(SimdI16x8Shift(Shl, v, s)),
+    "  @simd.i16x8_shl(v_0, v_1)",
+  )
+}
+
+///|
+/// SIMD S4d: 18 命令（単項 2・shift 3・二項 13）を含む関数全体の golden。
+/// 1 命令 1 行の `let` 束縛で、shift は count 変数 p_2 をそのまま第 2 引数に
+/// 渡す（呼び出し側の `& 15` は付けない）。
+test "printer: simd-s4d function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simdi16arith"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128), ("p_2", Int)],
+    result: V128,
+    body: [
+      Let("v_3", Un(I16x8Abs, Var("p_0"))),
+      Let("v_4", Un(I16x8Neg, Var("p_0"))),
+      Let("v_5", Bin(I16x8Q15MulrSatS, Var("p_0"), Var("p_1"))),
+      Let("v_6", SimdI16x8Shift(Shl, Var("p_0"), Var("p_2"))),
+      Let("v_7", SimdI16x8Shift(ShrS, Var("p_0"), Var("p_2"))),
+      Let("v_8", SimdI16x8Shift(ShrU, Var("p_0"), Var("p_2"))),
+      Let("v_9", Bin(I16x8Add, Var("p_0"), Var("p_1"))),
+      Let("v_10", Bin(I16x8AddSatS, Var("p_0"), Var("p_1"))),
+      Let("v_11", Bin(I16x8AddSatU, Var("p_0"), Var("p_1"))),
+      Let("v_12", Bin(I16x8Sub, Var("p_0"), Var("p_1"))),
+      Let("v_13", Bin(I16x8SubSatS, Var("p_0"), Var("p_1"))),
+      Let("v_14", Bin(I16x8SubSatU, Var("p_0"), Var("p_1"))),
+      Let("v_15", Bin(I16x8Mul, Var("p_0"), Var("p_1"))),
+      Let("v_16", Bin(I16x8MinS, Var("p_0"), Var("p_1"))),
+      Let("v_17", Bin(I16x8MinU, Var("p_0"), Var("p_1"))),
+      Let("v_18", Bin(I16x8MaxS, Var("p_0"), Var("p_1"))),
+      Let("v_19", Bin(I16x8MaxU, Var("p_0"), Var("p_1"))),
+      Let("v_20", Bin(I16x8AvgrU, Var("p_0"), Var("p_1"))),
+      Return(Some(Bin(I16x8Add, Var("v_9"), Var("v_20")))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simdi16arith\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  let v_3 = @simd.i16x8_abs(p_0)\n  let v_4 = @simd.i16x8_neg(p_0)\n  let v_5 = @simd.i16x8_q15mulr_sat_s(p_0, p_1)\n  let v_6 = @simd.i16x8_shl(p_0, p_2)\n  let v_7 = @simd.i16x8_shr_s(p_0, p_2)\n  let v_8 = @simd.i16x8_shr_u(p_0, p_2)\n  let v_9 = @simd.i16x8_add(p_0, p_1)\n  let v_10 = @simd.i16x8_add_sat_s(p_0, p_1)\n  let v_11 = @simd.i16x8_add_sat_u(p_0, p_1)\n  let v_12 = @simd.i16x8_sub(p_0, p_1)\n  let v_13 = @simd.i16x8_sub_sat_s(p_0, p_1)\n  let v_14 = @simd.i16x8_sub_sat_u(p_0, p_1)\n  let v_15 = @simd.i16x8_mul(p_0, p_1)\n  let v_16 = @simd.i16x8_min_s(p_0, p_1)\n  let v_17 = @simd.i16x8_min_u(p_0, p_1)\n  let v_18 = @simd.i16x8_max_s(p_0, p_1)\n  let v_19 = @simd.i16x8_max_u(p_0, p_1)\n  let v_20 = @simd.i16x8_avgr_u(p_0, p_1)\n  return @simd.i16x8_add(v_9, v_20)\n}\n",
+  )
+}
