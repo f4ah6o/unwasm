@@ -179,6 +179,19 @@
 /// abort → `rt.func_packed` → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`
 /// の順に現れ、table/sig 別の呼び出し回数・guard 順序・引数順を静的に検査する。
 ///
+/// SIMD S7b の E63 は v128 メモリのデータ配列束縛（`_w2m_mem_data`）と
+/// memory.grow 後の再読込を検証する。SSA IR に MemGrow op は無く memory.grow は
+/// SSA 不適格なので、grow は Legacy フォールバックする callee 側に置く。
+/// E63-callfree-loop-v128 は call を含まない v128.load/v128.store ループで、
+/// immutable な `let _w2m_mem_data = rt.mem.data`（再読込なし）の生成コード契約と
+/// チェックサムを engine オラクルで比較する。E63-grow-call-v128 /
+/// E63-grow-callee-v128 / E63-indirect-grow-v128 は callee が memory.grow した後に
+/// caller が v128.store/v128.load で新メモリを読み書きし、call/call_indirect 直後の
+/// `_w2m_mem_data = rt.mem.data` 再読込を値で検証する（旧 data を掴んだままだと
+/// 旧ページの値が見えて不一致になる）。生成コードは immutable/mutable 束縛の行数、
+/// call 直後の再読込位置、v128 メモリ式が `_w2m_mem_data` を参照することを静的に
+/// 検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -966,6 +979,31 @@ fn e2e_expected_ops(id : String) -> Array[String] {
     | "E62-indirect-trap-oob-neg"
     | "E62-indirect-trap-uninitialized" => ["call_indirect", "local.get"]
     "E62-indirect-trap-mismatch" => ["call_indirect", "local.get"]
+    // E63: SIMD S7b の v128 メモリデータ束縛と memory.grow 後の再読込。
+    // call-free ループは v128.load/store + 畳み込み、grow 系は call/call_indirect と
+    // v128.load/store + 畳み込みを固定する（grow callee は Legacy のため op 統計は
+    // SSA caller 側のみに載る）。
+    "E63-callfree-loop-v128" =>
+      [
+        "v128.load", "v128.store", "i32x4.extract_lane", "i64.extend_i32_u", "i64.mul",
+        "i64.add", "i64.const", "i32.ge_s", "br_if", "br", "i32.shl", "i32.add",
+        "i32.wrap_i64",
+      ]
+    "E63-grow-call-v128" =>
+      [
+        "call", "v128.const", "v128.store", "v128.load", "i32x4.extract_lane", "i64.extend_i32_u",
+        "i64.mul", "i64.add",
+      ]
+    "E63-grow-callee-v128" =>
+      [
+        "call", "v128.const", "v128.store", "v128.load", "i32x4.extract_lane", "i64.extend_i32_u",
+        "i64.mul", "i64.add",
+      ]
+    "E63-indirect-grow-v128" =>
+      [
+        "call_indirect", "v128.const", "v128.store", "v128.load", "i32x4.extract_lane",
+        "i64.extend_i32_u", "i64.mul", "i64.add",
+      ]
     _ => []
   }
 }
@@ -1121,11 +1159,13 @@ fn e2e_e48_partial_expected_mem() -> String {
 /// E48: 生成された chunk の v128.load / v128.store が `check_v128` を経由して
 /// いることの静的検査。`@simd.*` の実アクセスは境界検査を持たないため、
 /// 16B 幅の検査（`Memory::check_v128`）を通してから呼ぶ契約を固定する。
+/// S7b: v128 メモリ式のデータ配列は関数先頭で束縛された `_w2m_mem_data` を
+/// 参照する（呼び出しを含まない E48 は immutable 束縛、再読込なし）。
 fn e2e_v128_mem_checked_ok(src : String, store : Bool) -> Bool {
   if store {
-    src.contains("@simd.v128_store(rt.mem.data, rt.mem.check_v128(")
+    src.contains("@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(")
   } else {
-    src.contains("@simd.v128_load(rt.mem.data, rt.mem.check_v128(")
+    src.contains("@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(")
   }
 }
 
@@ -1159,18 +1199,20 @@ fn e2e_check_v128_guard_ok(rt_src : String) -> Bool {
 }
 
 ///|
-/// E49: 生成された chunk の `@simd.<call>(rt.mem.data, rt.mem.check_bytes(`
+/// E49: 生成された chunk の `@simd.<call>(_w2m_mem_data, rt.mem.check_bytes(`
 /// 呼び出しが正しいアクセス幅を渡していることの静的検査。`lane` が true なら
 /// lane 命令（`check_bytes(@rt.mem_addr(...), <width>), vec, lane)`）の形、
 /// false なら幅付き load（`check_bytes(@rt.mem_addr(...), <width>))`）の形を
 /// 要求する。
+/// S7b: v128 メモリ式のデータ配列は関数先頭で束縛された `_w2m_mem_data` を
+/// 参照する（呼び出しを含まない E49 は immutable 束縛、再読込なし）。
 fn e2e_e49_call_checked(
   src : String,
   call : String,
   width : Int32,
   lane : Bool,
 ) -> Bool {
-  let key = "@simd." + call + "(rt.mem.data, rt.mem.check_bytes("
+  let key = "@simd." + call + "(_w2m_mem_data, rt.mem.check_bytes("
   match src.find(key) {
     Some(start) => {
       let tail = src.unsafe_substring(
@@ -3154,6 +3196,111 @@ fn e2e_e62_generated_ok(id : String, funcs : String) -> Bool {
 }
 
 ///|
+/// E63: trim 後の行が `target` と完全一致する行数（S7b のデータ束縛契約検査用）。
+fn e2e_e63_exact_line_count(src : String, target : String) -> Int32 {
+  let mut n = 0
+  for line in @common.split_lines(src) {
+    if @common.trim_ascii(line) == target {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// E63: `needle` を含む行数。
+fn e2e_e63_line_count(src : String, needle : String) -> Int32 {
+  let mut n = 0
+  for line in @common.split_lines(src) {
+    if line.contains(needle) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// E63: `needle` を含む行の直後の行（trim 後）が `_w2m_mem_data = rt.mem.data`
+/// であるかを数える。`(call を含む行数, 直後が再読込の行数)` を返す。
+fn e2e_e63_call_reload_count(src : String, needle : String) -> (Int32, Int32) {
+  let lines = @common.split_lines(src)
+  let mut calls = 0
+  let mut followed = 0
+  for i = 0; i < lines.length(); i = i + 1 {
+    if lines[i].contains(needle) {
+      calls += 1
+      if i + 1 < lines.length() &&
+        @common.trim_ascii(lines[i + 1]) == "_w2m_mem_data = rt.mem.data" {
+        followed += 1
+      }
+    }
+  }
+  (calls, followed)
+}
+
+///|
+/// E63: SIMD S7b の v128 メモリデータ束縛の生成コード契約。
+/// - E63-callfree-loop-v128（call なし）: immutable な
+///   `let _w2m_mem_data = rt.mem.data` が 1 行だけ、`let mut` 束縛なし、再読込
+///   なし。v128.load / v128.store は `_w2m_mem_data` を参照し、`rt.mem.data` は
+///   束縛の右辺 1 行だけに現れる。
+/// - grow 系（call/call_indirect あり）: `let mut _w2m_mem_data : FixedArray[Byte] =
+///   rt.mem.data` が 1 行、call/call_indirect 行の直後に
+///   `_w2m_mem_data = rt.mem.data` が 1 行、v128.load/v128.store は
+///   `_w2m_mem_data` を参照する。Legacy の grow callee は `rt.mem.grow(` を持つ。
+fn e2e_e63_generated_ok(id : String, src : String) -> Bool {
+  let uses_load = e2e_e63_line_count(
+    src, "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(",
+  )
+  let uses_store = e2e_e63_line_count(
+    src, "@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(",
+  )
+  if uses_load < 1 || uses_store < 1 {
+    return false
+  }
+  if src.contains("@simd.v128_load(rt.mem.data") ||
+    src.contains("@simd.v128_store(rt.mem.data") {
+    return false
+  }
+  if id == "E63-callfree-loop-v128" {
+    return e2e_e63_exact_line_count(src, "let _w2m_mem_data = rt.mem.data") == 1 &&
+      e2e_e63_exact_line_count(
+        src, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+      ) ==
+      0 &&
+      e2e_e63_exact_line_count(src, "_w2m_mem_data = rt.mem.data") == 0 &&
+      e2e_e63_line_count(src, "rt.mem.data") == 1 &&
+      src.contains("while true")
+  }
+  let (calls, followed) = e2e_e63_call_reload_count(src, "(rt.fn_sig_")
+  if calls != 1 || followed != 1 {
+    return false
+  }
+  if e2e_e63_exact_line_count(
+      src, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ) !=
+    1 {
+    return false
+  }
+  if e2e_e63_exact_line_count(src, "let _w2m_mem_data = rt.mem.data") != 0 {
+    return false
+  }
+  if e2e_e63_exact_line_count(src, "_w2m_mem_data = rt.mem.data") != 1 {
+    return false
+  }
+  if e2e_e63_line_count(src, "rt.mem.data") != 2 {
+    return false
+  }
+  if !src.contains("rt.mem.grow(") {
+    return false
+  }
+  if id == "E63-indirect-grow-v128" && !src.contains("rt.table_get(0,") {
+    return false
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -3541,6 +3688,17 @@ fn e2e_run_exec(
       " matches the Phase 7-indirect contract",
     )
   }
+  // E63: SIMD S7b の v128 メモリデータ束縛（call-free は immutable 束縛のみ、
+  // call/grow は mutable 束縛 + call 直後の再読込）の生成コード契約。
+  if c.id.has_prefix("E63-") {
+    o.check(
+      e2e_e63_generated_ok(
+        c.id,
+        e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
+      ),
+      "generated memory data binding for " + c.id + " matches the S7b contract",
+    )
+  }
 }
 
 ///|
@@ -3711,7 +3869,16 @@ fn e2e_self_check(
           // 境界検査を経由しない v128.store（plain mem_addr）は不合格になる。
           total += 1
           if !e2e_v128_mem_checked_ok(
-              "@simd.v128_store(rt.mem.data, @rt.mem_addr(v_0, 0), v_1)", true,
+              "@simd.v128_store(_w2m_mem_data, @rt.mem_addr(v_0, 0), v_1)", true,
+            ) {
+            detected += 1
+          }
+          // S7b: 束縛を使わず `rt.mem.data` を直接埋め込む旧形は不合格になる
+          // （境界検査があってもデータ束縛の契約を満たさない）。
+          total += 1
+          if !e2e_v128_mem_checked_ok(
+              "@simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)), v_1)",
+              true,
             ) {
             detected += 1
           }
@@ -3739,7 +3906,15 @@ fn e2e_self_check(
           // check_bytes を経由しない store64_lane（plain mem_addr）は不合格。
           total += 1
           if !e2e_e49_call_checked(
-              "@simd.v128_store64_lane(rt.mem.data, @rt.mem_addr(v_0, 0), v_1, 1)",
+              "@simd.v128_store64_lane(_w2m_mem_data, @rt.mem_addr(v_0, 0), v_1, 1)",
+              "v128_store64_lane", 8, true,
+            ) {
+            detected += 1
+          }
+          // S7b: 束縛を使わず `rt.mem.data` を直接埋め込む旧形は不合格になる。
+          total += 1
+          if !e2e_e49_call_checked(
+              "@simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 8), v_1, 1)",
               "v128_store64_lane", 8, true,
             ) {
             detected += 1
@@ -3747,7 +3922,7 @@ fn e2e_self_check(
           // 幅違い（8B のはずが 16B）を渡す生成コードは不合格。
           total += 1
           if !e2e_e49_call_checked(
-              "@simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16), v_1, 1)",
+              "@simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16), v_1, 1)",
               "v128_store64_lane", 8, true,
             ) {
             detected += 1
@@ -3755,7 +3930,7 @@ fn e2e_self_check(
           // 拡張 load の幅取り違え（8B のはずが 16B）も不合格。
           total += 1
           if !e2e_e49_call_checked(
-              "@simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16))",
+              "@simd.v128_load8x8_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 16))",
               "v128_load8x8_s", 8, false,
             ) {
             detected += 1
@@ -5066,6 +5241,114 @@ fn e2e_self_check(
             "  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n" +
             "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n"
           if !e2e_e62_generated_ok("E62-indirect-trap-oob", bad_packed) {
+            detected += 1
+          }
+        }
+        // (t) SIMD S7b: E63 の v128 メモリデータ束縛契約（call-free は immutable
+        // 束縛のみ、call/grow は mutable 束縛 + call 直後の再読込）が改ざんを
+        // 検出できること。
+        if c.id == "E63-callfree-loop-v128" {
+          let good_loop = "  let _w2m_mem_data = rt.mem.data\n" +
+            "  let v_0 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_1, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)), v_3)\n" +
+            "  while true {\n"
+          total += 1
+          if e2e_e63_generated_ok("E63-callfree-loop-v128", good_loop) {
+            detected += 1
+          }
+          // mutable 束縛に化けた call-free ループは不合格。
+          total += 1
+          let bad_mut_loop = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_0 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_1, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)), v_3)\n" +
+            "  while true {\n"
+          if !e2e_e63_generated_ok("E63-callfree-loop-v128", bad_mut_loop) {
+            detected += 1
+          }
+          // call-free なのに再読込を出したループは不合格。
+          total += 1
+          let bad_reload_loop = good_loop + "  _w2m_mem_data = rt.mem.data\n"
+          if !e2e_e63_generated_ok("E63-callfree-loop-v128", bad_reload_loop) {
+            detected += 1
+          }
+          // 束縛を使わず `rt.mem.data` を直接埋め込む v128.load は不合格。
+          total += 1
+          let bad_direct_loop = "  let _w2m_mem_data = rt.mem.data\n" +
+            "  let v_0 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_1, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)), v_3)\n" +
+            "  while true {\n"
+          if !e2e_e63_generated_ok("E63-callfree-loop-v128", bad_direct_loop) {
+            detected += 1
+          }
+        }
+        if c.id == "E63-grow-call-v128" {
+          let good_grow = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_1 = (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          total += 1
+          if e2e_e63_generated_ok("E63-grow-call-v128", good_grow) {
+            detected += 1
+          }
+          // call 直後の再読込を消した生成コードは不合格。
+          total += 1
+          let bad_no_reload = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_1 = (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          if !e2e_e63_generated_ok("E63-grow-call-v128", bad_no_reload) {
+            detected += 1
+          }
+          // mutable 束縛（`let mut`）の欠落は不合格。
+          total += 1
+          let bad_no_mut = "  let _w2m_mem_data = rt.mem.data\n" +
+            "  let v_1 = (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          if !e2e_e63_generated_ok("E63-grow-call-v128", bad_no_mut) {
+            detected += 1
+          }
+          // v128.store が `rt.mem.data` を直接参照する生成コードは不合格。
+          total += 1
+          let bad_direct_grow = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_1 = (rt.fn_sig_0[0])(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)))\n" +
+            "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          if !e2e_e63_generated_ok("E63-grow-call-v128", bad_direct_grow) {
+            detected += 1
+          }
+        }
+        if c.id == "E63-indirect-grow-v128" {
+          let good_indirect = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let _ci_fidx = rt.table_get(0, v_0)\n" +
+            "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+            "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          total += 1
+          if e2e_e63_generated_ok("E63-indirect-grow-v128", good_indirect) {
+            detected += 1
+          }
+          // call_indirect の table_get 欠落は不合格。
+          total += 1
+          let bad_indirect = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let _ci_fidx = 0\n" +
+            "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+            "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
+            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  rt.mem.grow(v_0)\n"
+          if !e2e_e63_generated_ok("E63-indirect-grow-v128", bad_indirect) {
             detected += 1
           }
         }

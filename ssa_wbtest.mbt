@@ -5272,8 +5272,12 @@ fn ssa_test_a64_body() -> Array[Int32] {
 
 ///|
 /// A64: v128.load / v128.store の IR/dump/生成コード golden。
-/// - load は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
-/// - store は `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)`
+/// - S7b: v128 メモリ式を含む関数は本体先頭で `let _w2m_mem_data = rt.mem.data`
+///   に束縛し、v128 メモリ式は `_w2m_mem_data` を参照する（この関数は
+///   call/call_indirect を含まないため immutable、再読込なし。`rt.mem.check_v128`
+///   と `@rt.mem_addr` は従来どおり残る）
+/// - load は `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// - store は `@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(...), value)`
 /// - 未使用 load は `let _ =`（trap 保持）、未使用 store は文として保持
 /// - 16B の v128.const は LE の i32x4 レーンとして描画される
 /// を固定する。S3a の `@simd` import 自動付与（chunk pkg）も確認する。
@@ -5314,17 +5318,18 @@ test "ssa: A64 v128.load/store golden (dump, checked address, unused retention)"
     ssa_test_find(out.files, "chunk_000/funcs.mbt"),
     "///|\n" +
     "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let _w2m_mem_data = rt.mem.data\n" +
     "  let v_0 = 0\n" +
-    "  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))\n" +
+    "  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))\n" +
     "  let v_2 = 16\n" +
-    "  let v_3 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)))\n" +
+    "  let v_3 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_2, 0)))\n" +
     "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
     "  let v_5 = 32\n" +
     "  let v_6 = @simd.i32x4_const(0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c)\n" +
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_5, 0)), v_6)\n" +
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_5, 0)), v_6)\n" +
     "  let v_7 = 48\n" +
     "  let v_8 = @simd.i32x4_const(0x23222120, 0x27262524, 0x2b2a2928, 0x2f2e2d2c)\n" +
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_7, 2)), v_8)\n" +
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_7, 2)), v_8)\n" +
     "  return v_4\n" +
     "}\n",
   )
@@ -5440,9 +5445,11 @@ test "ssa: A65 v128.load with imported memory 0 is eligible" {
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("v128.load offset=0 align=4"))
+  // S7b: v128 メモリ式は関数先頭の `let _w2m_mem_data = rt.mem.data` を参照する
+  // （call/call_indirect を含まないため immutable、再読込なし）。
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
-      "@simd.v128_load(rt.mem.data, rt.mem.check_v128(",
+      "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(",
     ),
   )
 }
@@ -5540,6 +5547,8 @@ fn ssa_test_a67_order_body() -> Array[Int32] {
 /// A66: 拡張 load 6 + splat 4 + zero 2 の IR/dump/生成コード/統計/rt golden。
 /// - 拡張 load 6 はすべて 8B 幅の check_bytes、splat は 1/2/4/8B、zero は 4/8B
 /// - 未使用 load は `let _ =`（trap 保持）、使用 load は結果を抽出して返す
+/// - S7b: 先頭の `let _w2m_mem_data = rt.mem.data` を全 v128 メモリ式が参照する
+///   （call/call_indirect なし → immutable、再読込なし）
 /// - 生成 rt に `Memory::check_bytes`（`byte_len - width`）が入り、S3a の
 ///   `Memory::check_v128` も残る（既存 golden 不変）
 /// - chunk pkg に `@simd` import と experimental 許可が付く
@@ -5612,31 +5621,32 @@ test "ssa: A66 v128 widen/splat/zero load golden (dump, code, rt, stats)" {
     ssa_test_find(out.files, "chunk_000/funcs.mbt"),
     "///|\n" +
     "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let _w2m_mem_data = rt.mem.data\n" +
     "  let v_0 = 0\n" +
-    "  let _ = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), 8))\n" +
+    "  let _ = @simd.v128_load8x8_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), 8))\n" +
     "  let v_2 = 8\n" +
-    "  let v_3 = @simd.v128_load8x8_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 8))\n" +
+    "  let v_3 = @simd.v128_load8x8_u(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 8))\n" +
     "  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n" +
     "  let v_5 = 16\n" +
-    "  let _ = @simd.v128_load16x4_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_5, 1), 8))\n" +
+    "  let _ = @simd.v128_load16x4_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_5, 1), 8))\n" +
     "  let v_7 = 24\n" +
-    "  let _ = @simd.v128_load16x4_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 2), 8))\n" +
+    "  let _ = @simd.v128_load16x4_u(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_7, 2), 8))\n" +
     "  let v_9 = 32\n" +
-    "  let _ = @simd.v128_load32x2_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_9, 3), 8))\n" +
+    "  let _ = @simd.v128_load32x2_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_9, 3), 8))\n" +
     "  let v_11 = 40\n" +
-    "  let _ = @simd.v128_load32x2_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_11, 4), 8))\n" +
+    "  let _ = @simd.v128_load32x2_u(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_11, 4), 8))\n" +
     "  let v_13 = 0\n" +
-    "  let _ = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_13, 5), 1))\n" +
+    "  let _ = @simd.v128_load8_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_13, 5), 1))\n" +
     "  let v_15 = 2\n" +
-    "  let _ = @simd.v128_load16_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_15, 6), 2))\n" +
+    "  let _ = @simd.v128_load16_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_15, 6), 2))\n" +
     "  let v_17 = 4\n" +
-    "  let _ = @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_17, 7), 4))\n" +
+    "  let _ = @simd.v128_load32_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_17, 7), 4))\n" +
     "  let v_19 = 8\n" +
-    "  let _ = @simd.v128_load64_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_19, 8), 8))\n" +
+    "  let _ = @simd.v128_load64_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_19, 8), 8))\n" +
     "  let v_21 = 12\n" +
-    "  let _ = @simd.v128_load32_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_21, 9), 4))\n" +
+    "  let _ = @simd.v128_load32_zero(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_21, 9), 4))\n" +
     "  let v_23 = 20\n" +
-    "  let _ = @simd.v128_load64_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_23, 10), 8))\n" +
+    "  let _ = @simd.v128_load64_zero(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_23, 10), 8))\n" +
     "  return v_4\n" +
     "}\n",
   )
@@ -5674,6 +5684,8 @@ test "ssa: A66 v128 widen/splat/zero load golden (dump, code, rt, stats)" {
 /// 文として残る。lane load の dump は
 /// `v = v128.loadN_lane <lane> offset=.. align=.. addr=v, v : v128`、
 /// store は `store v128.storeN_lane <lane> value=v addr=v offset=.. align=..`。
+/// S7b: 先頭の `let _w2m_mem_data = rt.mem.data` を全 lane load/store が参照する
+/// （call/call_indirect なし → immutable、再読込なし）。
 test "ssa: A67 v128 lane load/store golden (dump, code, unused retention)" {
   let bytes = ssa_test_wasm_mem([0x7B], [0x7F], [0], ssa_test_a67_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
@@ -5724,22 +5736,23 @@ test "ssa: A67 v128 lane load/store golden (dump, code, unused retention)" {
     ssa_test_find(out.files, "chunk_000/funcs.mbt"),
     "///|\n" +
     "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n" +
+    "  let _w2m_mem_data = rt.mem.data\n" +
     "  let v_1 = 0\n" +
-    "  let _ = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_1, 1), 1), p_0, 3)\n" +
+    "  let _ = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_1, 1), 1), p_0, 3)\n" +
     "  let v_3 = 4\n" +
-    "  let _ = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_3, 2), 2), p_0, 7)\n" +
+    "  let _ = @simd.v128_load16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_3, 2), 2), p_0, 7)\n" +
     "  let v_5 = 8\n" +
-    "  let _ = @simd.v128_load32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_5, 4), 4), p_0, 3)\n" +
+    "  let _ = @simd.v128_load32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_5, 4), 4), p_0, 3)\n" +
     "  let v_7 = 16\n" +
-    "  @simd.v128_store8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 5), 1), p_0, 0)\n" +
+    "  @simd.v128_store8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_7, 5), 1), p_0, 0)\n" +
     "  let v_8 = 20\n" +
-    "  @simd.v128_store16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_8, 6), 2), p_0, 7)\n" +
+    "  @simd.v128_store16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_8, 6), 2), p_0, 7)\n" +
     "  let v_9 = 24\n" +
-    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_9, 7), 4), p_0, 3)\n" +
+    "  @simd.v128_store32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_9, 7), 4), p_0, 3)\n" +
     "  let v_10 = 28\n" +
-    "  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_10, 8), 8), p_0, 1)\n" +
+    "  @simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_10, 8), 8), p_0, 1)\n" +
     "  let v_11 = 32\n" +
-    "  let v_12 = @simd.v128_load64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_11, 9), 8), p_0, 1)\n" +
+    "  let v_12 = @simd.v128_load64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_11, 9), 8), p_0, 1)\n" +
     "  let v_13 = @simd.i32x4_extract_lane(v_12, 0).reinterpret_as_int()\n" +
     "  return v_13\n" +
     "}\n",
@@ -5758,8 +5771,10 @@ test "ssa: A67 v128 lane load/store golden (dump, code, unused retention)" {
 ///|
 /// A67: lane load/store の評価順（addr → vec）。addr が trap する除算、
 /// vec が load8_splat のとき、生成コードは addr の定義 → vec の定義 →
-/// `@simd.v128_storeN_lane(rt.mem.data, check_bytes(@rt.mem_addr(addr, ..), w), vec, lane)`
+/// `@simd.v128_storeN_lane(_w2m_mem_data, check_bytes(@rt.mem_addr(addr, ..), w), vec, lane)`
 /// の順に並ぶ（MoonBit は引数を左から評価するため addr が先に trap する）。
+/// S7b: v128 メモリ式は先頭の `let _w2m_mem_data = rt.mem.data`（immutable、再読込なし）
+/// を参照する。addr の定義がデータ参照や境界検査より先である順序は不変。
 test "ssa: A67 v128 lane load/store evaluates address before vector" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a67_order_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
@@ -5788,18 +5803,19 @@ test "ssa: A67 v128 lane load/store evaluates address before vector" {
     ssa_test_find(out.files, "chunk_000/funcs.mbt"),
     "///|\n" +
     "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let _w2m_mem_data = rt.mem.data\n" +
     "  let v_0 = 1\n" +
     "  let v_1 = 0\n" +
     "  let v_2 = @rt.i32_div_s(v_0, v_1)\n" +
     "  let v_3 = 8\n" +
-    "  let v_4 = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_3, 0), 1))\n" +
-    "  @simd.v128_store8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 1), v_4, 5)\n" +
+    "  let v_4 = @simd.v128_load8_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_3, 0), 1))\n" +
+    "  @simd.v128_store8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_2, 0), 1), v_4, 5)\n" +
     "  let v_5 = 1\n" +
     "  let v_6 = 0\n" +
     "  let v_7 = @rt.i32_div_s(v_5, v_6)\n" +
     "  let v_8 = 16\n" +
-    "  let v_9 = @simd.v128_load8_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_8, 0), 1))\n" +
-    "  let v_10 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_7, 0), 1), v_9, 5)\n" +
+    "  let v_9 = @simd.v128_load8_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_8, 0), 1))\n" +
+    "  let v_10 = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_7, 0), 1), v_9, 5)\n" +
     "  let v_11 = @simd.i32x4_extract_lane(v_10, 0).reinterpret_as_int()\n" +
     "  return v_11\n" +
     "}\n",
@@ -6001,9 +6017,11 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("v128.load8_lane 0 offset=0 align=0"))
+  // S7b: lane load も関数先頭の `let _w2m_mem_data = rt.mem.data` を参照する
+  // （call/call_indirect なし → immutable、再読込なし）。
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
-      "@simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(",
+      "@simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(",
     ),
   )
 }
@@ -17539,4 +17557,627 @@ test "ssa: A103 legacy call_indirect output is unchanged and SSA adds bounds che
     simplify: [],
   })
   assert_true(ssa_test_files_equal(off.files, out.files))
+}
+
+// ---------------------------------------------------------------------------
+// SIMD S7b: v128 メモリ式の `_w2m_mem_data` 束縛（A108）。
+//
+// |S7b の生成コード契約:
+// - v128 系メモリ op（v128.load/store・widen/splat/zero load・lane load/store）を
+//   関数内（Block/Loop/If の再帰を含む）に 1 つ以上含む関数は、関数本体先頭
+//   （mutable local の `let mut l_*` の直後、ops 出力前）にデータ配列を束縛する。
+// - Call / CallIndirect を含まない関数: `let _w2m_mem_data = rt.mem.data`
+//   （immutable、再読込なし）。
+// - Call / CallIndirect を含む関数: `let mut _w2m_mem_data : FixedArray[Byte] =
+//   rt.mem.data` とし、各 Call / CallIndirect を lower した文の直後に
+//   `_w2m_mem_data = rt.mem.data` を出力する（結果の使用/未使用、式文、
+//   if/block 内でも同じ位置）。
+// - Printer は v128 メモリ式の第 1 引数だけを `_w2m_mem_data` にし、
+//   `rt.mem.check_v128` / `check_bytes` / `@rt.mem_addr` は従来どおり残す。
+// - v128 メモリ op の無い関数（call のみ・スカラー load/store のみ）は束縛も
+//   再読込も出さず、従来の生成コードとバイト同一。
+// - SSA IR に MemGrow op は無く、`memory.grow` は SSA 不適格。よって再読込の
+//   トリガは Call / CallIndirect のみで、callee 側の memory.grow は非 strict の
+//   Legacy フォールバックとして呼び出し後の再読込で意味を保存する（動的検証は
+//   tools/ssa_e2e の E63、この A108 では Legacy callee の生成と統計も固定する）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A108: 行の前後空白（空白・タブ・CR）を除く。
+fn ssa_test_a108_trim(s : String) -> String {
+  let n = s.length()
+  let mut start = 0
+  while start < n {
+    let c = s.get_char(start).unwrap()
+    if c == ' ' || c == '\t' || c == '\r' {
+      start += 1
+    } else {
+      break
+    }
+  }
+  let mut end = n
+  while end > start {
+    let c = s.get_char(end - 1).unwrap()
+    if c == ' ' || c == '\t' || c == '\r' {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  s.unsafe_substring(start~, end~)
+}
+
+///|
+/// A108: trim 後の行が `target` と完全一致する行数。
+fn ssa_test_a108_exact_line_count(code : String, target : String) -> Int32 {
+  let mut n = 0
+  for line in ssa_test_lines(code) {
+    if ssa_test_a108_trim(line) == target {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// A108: `needle` を含む行数。
+fn ssa_test_a108_line_count(code : String, needle : String) -> Int32 {
+  let mut n = 0
+  for line in ssa_test_lines(code) {
+    if line.contains(needle) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// A108: `needle` を含む行の直後の行（trim 後）が `_w2m_mem_data = rt.mem.data`
+/// の再読込であるかを数える。`(call を含む行数, 直後が再読込の行数)` を返す。
+fn ssa_test_a108_call_reload_count(
+  code : String,
+  needle : String,
+) -> (Int32, Int32) {
+  let lines = ssa_test_lines(code)
+  let mut calls = 0
+  let mut followed = 0
+  for i = 0; i < lines.length(); i = i + 1 {
+    if lines[i].contains(needle) {
+      calls += 1
+      if i + 1 < lines.length() &&
+        ssa_test_a108_trim(lines[i + 1]) == "_w2m_mem_data = rt.mem.data" {
+        followed += 1
+      }
+    }
+  }
+  (calls, followed)
+}
+
+///|
+/// A108: call-free の v128 メモリループ（k1 相当の簡易版）。
+/// f(n, addr) = i = 0..n-1 で v128.load(addr + i*16) の lane 0 を
+/// acc = acc*3 + lane0 に畳み、i32.wrap_i64 で返す。
+/// mutable local（i: i32, acc: i64）を持つので、束縛が `let mut l_*` の直後に
+/// 置かれることも同時に固定する。
+fn ssa_test_a108_loop_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // acc(i64 local 3) = 0; i(i32 local 2) = 0
+  b.append([0x42, 0x00, 0x21, 0x03, 0x41, 0x00, 0x21, 0x02])
+  // block { loop { if i >= n { br 1 }
+  b.append([0x02, 0x40, 0x03, 0x40])
+  b.append([0x20, 0x02, 0x20, 0x00, 0x4E, 0x0D, 0x01]) // local.get 2; local.get 0; i32.ge_s; br_if 1
+  // acc = acc*3 + i64.extend_i32_u(extract_lane 0 (v128.load(addr + (i<<4))))
+  b.append([0x20, 0x03, 0x42, 0x03, 0x7E]) // acc * 3
+  b.append([0x20, 0x01, 0x20, 0x02, 0x41, 0x04, 0x74, 0x6A]) // addr + (i << 4)
+  b.append([0xFD, 0x00, 0x00, 0x00]) // v128.load align=0 offset=0
+  b.append([0xFD, 0x1B, 0x00]) // i32x4.extract_lane 0
+  b.append([0xAD, 0x7C, 0x21, 0x03]) // i64.extend_i32_u; i64.add; local.set 3
+  // i += 1; br 0
+  b.append([0x20, 0x02, 0x41, 0x01, 0x6A, 0x21, 0x02, 0x0C, 0x00])
+  b.append([0x0B, 0x0B]) // end loop; end block
+  b.append([0x20, 0x03, 0xA7]) // local.get 3; i32.wrap_i64
+  b
+}
+
+///|
+/// A108: v128 メモリ op + 直接 call を含むモジュール（memory 1 page）。
+/// - func 0 bump(x) = x+1（(i32)->i32）
+/// - func 1 nop(x)（(i32)->()、0 結果）
+/// - func 2 f_used: v128.load → local.set 1 → bump(x) の結果使用 → v128.load
+/// - func 3 f_drop: bump(x) の結果を drop → v128.load
+/// - func 4 f_void: nop(x) を式文で呼ぶ（0 結果）→ v128.load
+/// - func 5 f_if: if (x != 0) { bump(5); drop } の中に call → v128.load
+/// - func 6 f_block: block { if x == 0 { br 0 }; bump(5); drop } の中に call → v128.load
+/// - func 7 f_call_only: call のみ（v128 メモリ op なし）→ 束縛なし
+fn ssa_test_a108_calls_bytes() -> Bytes {
+  let bump : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let nop : Array[Int32] = []
+  let f_used : Array[Int32] = [
+    0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x21, 0x01, // v128.load(0) lane0 → l_1
+     0x20, 0x01, 0x20, 0x00, 0x10, 0x00, 0x6A, 0x21, 0x01, // l_1 += bump(x)
+     0x41, 0x10, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x20, 0x01, 0x6A, // + v128.load(16) lane0
+  ]
+  let f_drop : Array[Int32] = [
+    0x20, 0x00, 0x10, 0x00, 0x1A, // bump(x); drop
+     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, // v128.load(0) lane0
+  ]
+  let f_void : Array[Int32] = [
+    0x41, 0x07, 0x10, 0x01, // nop(7)（0 結果の式文 call）
+     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, // v128.load(0) lane0
+  ]
+  let f_if : Array[Int32] = [
+    0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x21, 0x01, // l_1 = v128.load(0) lane0
+     0x20, 0x00, 0x04, 0x40, // local.get 0; if (void)
+     0x41, 0x05, 0x10, 0x00, 0x1A, // bump(5); drop
+     0x0B, // end if
+     0x41, 0x10, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x20, 0x01, 0x6A, // v128.load(16) lane0 + l_1
+  ]
+  let f_block : Array[Int32] = [
+    0x02, 0x40, // block (void)
+     0x20, 0x00, 0x45, 0x0D, 0x00, // local.get 0; i32.eqz; br_if 0
+     0x41, 0x05, 0x10, 0x00, 0x1A, // bump(5); drop
+     0x0B, // end block
+     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, // v128.load(0) lane0
+  ]
+  let f_call_only : Array[Int32] = [0x20, 0x00, 0x10, 0x00] // bump(x)
+  ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F]), ([0x7F], []), ([], [0x7F])],
+    [0, 1, 0, 0, 2, 0, 0, 0],
+    [
+      ("f_used", 2),
+      ("f_drop", 3),
+      ("f_void", 4),
+      ("f_if", 5),
+      ("f_block", 6),
+      ("f_call_only", 7),
+    ],
+    [
+      ([0], bump),
+      ([0], nop),
+      ([1, 1, 0x7F], f_used),
+      ([0], f_drop),
+      ([0], f_void),
+      ([1, 1, 0x7F], f_if),
+      ([0], f_block),
+      ([0], f_call_only),
+    ],
+    Some([1, 0x00, 1]),
+  )
+}
+
+///|
+/// A108: v128 メモリ + call_indirect のモジュール（memory 1 page、table 0）。
+/// func 0 = bump(x)=x+1（(i32)->i32、table 0 index 0）、
+/// func 1 f(x) = v128.load(0) lane0 + call_indirect type=0 table=0(x) +
+/// v128.load(16) lane0。
+fn ssa_test_a108_wasm_indirect(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  memory_payload : Array[Int32],
+  table_payload : Array[Int32],
+  elem_payload : Array[Int32],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (params, results) = entry
+    type_sec.append(ssa_test_ci_type_entry(params, results))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(ssa_test_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, func_sec),
+    (4, table_payload),
+    (5, memory_payload),
+    (7, exp_sec),
+    (9, elem_payload),
+    (10, code_sec),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A108: v128 メモリ + call_indirect 用モジュール。
+fn ssa_test_a108_indirect_bytes() -> Bytes {
+  let bump : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let f : Array[Int32] = [
+    0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x21, 0x01, // v128.load(0) lane0 → l_1
+     0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, // call_indirect type=0 table=0(x)
+     0x20, 0x01, 0x6A, 0x21, 0x01, // l_1 = l_1 + result
+     0x41, 0x10, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x20, 0x01, 0x6A, // v128.load(16) lane0 + l_1
+  ]
+  ssa_test_a108_wasm_indirect(
+    [([0x7F], [0x7F])],
+    [0, 0],
+    [("f", 1)],
+    [([0], bump), ([1, 1, 0x7F], f)],
+    [1, 0x00, 1],
+    ssa_test_ci_tables([1]),
+    ssa_test_ci_elem0([0]),
+  )
+}
+
+///|
+/// A108: v128 メモリ op を持たない関数だけのモジュール（memory 1 page）。
+/// func 0 bump(x)=x+1、func 1 call_only(x)=bump(x)、func 2 scalar_load(x)=
+/// i32.load(x)、func 3 scalar_store(x)=i32.store(x, 7)、func 4 scalar_call(x)=
+/// i32.load(x)+bump(x)。すべて bundle なし・再読込なしが契約。
+fn ssa_test_a108_no_v128_bytes() -> Bytes {
+  let bump : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let call_only : Array[Int32] = [0x20, 0x00, 0x10, 0x00]
+  let scalar_load : Array[Int32] = [0x20, 0x00, 0x28, 0x02, 0x00]
+  let scalar_store : Array[Int32] = [0x20, 0x00, 0x41, 0x07, 0x36, 0x02, 0x00]
+  let scalar_call : Array[Int32] = [
+    0x20, 0x00, 0x28, 0x02, 0x00, // i32.load(x)
+     0x20, 0x00, 0x10, 0x00, 0x6A, // + bump(x)
+  ]
+  ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F]), ([0x7F], [])],
+    [0, 0, 0, 1, 0],
+    [
+      ("f_call_only", 1),
+      ("f_scalar_load", 2),
+      ("f_scalar_store", 3),
+      ("f_scalar_call", 4),
+    ],
+    [
+      ([0], bump),
+      ([0], call_only),
+      ([0], scalar_load),
+      ([0], scalar_store),
+      ([0], scalar_call),
+    ],
+    Some([1, 0x00, 1]),
+  )
+}
+
+///|
+/// A108: callee が memory.grow するモジュール（memory 1 page、max なし）。
+/// func 0 grow(delta) = memory.grow(delta)（(i32)->i32、SSA 不適格なので
+/// 非 strict では Legacy フォールバック）、func 1 f() = grow(1); drop;
+/// v128.load(0) lane0（SSA、call 直後に再読込）。
+fn ssa_test_a108_grow_callee_bytes() -> Bytes {
+  let grow : Array[Int32] = [0x20, 0x00, 0x40, 0x00] // local.get 0; memory.grow 0
+  let f : Array[Int32] = [
+    0x41, 0x01, 0x10, 0x00, 0x1A, // grow(1); drop
+     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, // v128.load(0) lane0
+  ]
+  ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F]), ([], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], grow), ([0], f)],
+    Some([1, 0x00, 1]),
+  )
+}
+
+///|
+/// A108: call を含まない v128 メモリ関数は immutable 束縛のみ（再読込なし）。
+/// 束縛は mutable local の `let mut l_*` の直後・ops 出力前に置かれ、
+/// v128.load は `_w2m_mem_data` を参照する。
+test "ssa: A108 call-free v128 memory loop uses immutable data binding without reload" {
+  let bytes = ssa_test_wasm_mem(
+    [0x7F, 0x7F],
+    [0x7F],
+    [2, 1, 0x7F, 1, 0x7E],
+    ssa_test_a108_loop_body(),
+    1,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 0)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // immutable 束縛がちょうど 1 行、mutable 束縛なし、再読込 0 行。
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "let _w2m_mem_data = rt.mem.data"),
+    1,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(
+      code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ),
+    0,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+    0,
+  )
+  // 束縛位置: `let mut l_*` の後、かつ最初の v128.load より前。
+  let bind_pos = code.find("  let _w2m_mem_data = rt.mem.data\n").unwrap()
+  let local_pos = code.find("  let mut l_2 : Int = 0\n").unwrap()
+  let load_pos = code.find("@simd.v128_load(_w2m_mem_data").unwrap()
+  assert_true(local_pos < bind_pos)
+  assert_true(bind_pos < load_pos)
+  // v128.load は `_w2m_mem_data` を参照し、`rt.mem.data` を直接埋め込まない。
+  // check_v128 と @rt.mem_addr は従来どおり残る。
+  assert_true(
+    code.contains(
+      "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(",
+    ),
+  )
+  assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
+  assert_true(!code.contains("rt.mem.data, rt.mem.check_v128"))
+  // スカラー命令・SIMD 演算・ループは従来どおり。
+  assert_true(code.contains("@simd.i32x4_extract_lane"))
+  assert_true(code.contains("while true"))
+  assert_true(!code.contains("let mut _w2m_mem_data"))
+  // 束縛は 1 回だけ読まれ、ループ内で再読込されない（`rt.mem.data` の出現は
+  // 束縛の右辺 1 回のみ）。
+  assert_eq(ssa_test_a108_line_count(code, "rt.mem.data"), 1)
+}
+
+///|
+/// A108: 直接 call の直後に `_w2m_mem_data = rt.mem.data` が出力される
+/// （結果使用・結果未使用/式文・0 結果 call・if 内・block 内）。
+/// v128 メモリ op の無い call 専用関数は束縛も再読込も出さない。
+test "ssa: A108 direct calls reload memory data immediately after each call" {
+  let bytes = ssa_test_a108_calls_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 8)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 6)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 7)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // v128 メモリ + call の 5 関数が mutable 束縛、immutable 束縛は 0 行。
+  assert_eq(
+    ssa_test_a108_exact_line_count(
+      code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ),
+    5,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "let _w2m_mem_data = rt.mem.data"),
+    0,
+  )
+  // 6 個の call のうち、v128 メモリ付き 5 関数の 5 call だけが直後に再読込を持つ。
+  // f_call_only の call は直後に再読込を持たない（束縛なし）。
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  assert_eq(calls, 6)
+  assert_eq(followed, 5)
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+    5,
+  )
+  // v128.load はすべて `_w2m_mem_data` 参照、直接埋め込みなし。
+  assert_eq(
+    ssa_test_a108_line_count(
+      code, "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(",
+    ),
+    7,
+  )
+  assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
+  // if 内・block 内の call でも、その位置（インデントされた行）の直後に再読込が出る。
+  assert_true(code.contains("\n    _w2m_mem_data = rt.mem.data\n"))
+  // call 結果使用（f_used）: call の結果を let v_N で受け、直後に再読込、その後
+  // の v128.load より前に再読込がある。
+  let call_pos = code.find("(rt.fn_sig_0[0])(rt, p_0)").unwrap()
+  let reload_pos = code.find("_w2m_mem_data = rt.mem.data").unwrap()
+  assert_true(call_pos < reload_pos)
+  // call 結果未使用（f_drop）: `let _ =` で呼び出しを残す。
+  assert_true(code.contains("let _ = (rt.fn_sig_0[0])(rt, p_0)"))
+  // 0 結果 call（f_void）: 式文 call。
+  assert_true(code.contains("  (rt.fn_sig_1[0])(rt,"))
+  // call のみの関数（f_7）は v128 メモリ op 無しなので束縛も再読込も無い。
+  assert_true(
+    code.contains(
+      "///|\n" +
+      "pub fn f_7(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+      "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+      "  return v_1\n" +
+      "}\n",
+    ),
+  )
+  // 束縛は 5 関数の先頭（ops 出力前）に 1 回ずつ。
+  assert_eq(ssa_test_a108_line_count(code, "  let mut _w2m_mem_data"), 5)
+}
+
+///|
+/// A108: call_indirect の直後にも `_w2m_mem_data = rt.mem.data` が出力され、
+/// 前後の v128.load は束縛を参照する。
+test "ssa: A108 call_indirect reloads memory data after the indirect call" {
+  let bytes = ssa_test_a108_indirect_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 2)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 2)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // caller だけが mutable 束縛を持つ。
+  assert_eq(
+    ssa_test_a108_exact_line_count(
+      code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ),
+    1,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "let _w2m_mem_data = rt.mem.data"),
+    0,
+  )
+  // call_indirect の呼び出し行の直後が再読込。
+  let (calls, followed) = ssa_test_a108_call_reload_count(
+    code, "(rt.fn_sig_0[_ci_p & 1048575])(rt,",
+  )
+  assert_eq(calls, 1)
+  assert_eq(followed, 1)
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+    1,
+  )
+  // 明示 bounds check・table_get・func_packed の契約は従来どおり残る。
+  assert_true(code.contains("rt.table_get(0,"))
+  assert_true(code.contains("rt.func_packed["))
+  assert_true(code.contains("wasm trap: out of bounds table access"))
+  // v128.load は束縛参照、直接埋め込みなし。
+  assert_eq(
+    ssa_test_a108_line_count(
+      code, "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(",
+    ),
+    2,
+  )
+  assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
+  // 再読込は call_indirect の後、2 番目の v128.load（16B）より前に出る:
+  // 再読込より前にも後にも `_w2m_mem_data` 参照の v128.load がある。
+  let reload_pos = code.find("  _w2m_mem_data = rt.mem.data\n").unwrap()
+  let before = code.unsafe_substring(start=0, end=reload_pos)
+  let after = code.unsafe_substring(start=reload_pos, end=code.length())
+  assert_true(before.contains("@simd.v128_load(_w2m_mem_data"))
+  assert_true(after.contains("@simd.v128_load(_w2m_mem_data"))
+}
+
+///|
+/// A108: v128 メモリ op を含まない関数（call のみ・スカラー load/store のみ・
+/// call + スカラー load）は束縛 `_w2m_mem_data` を出さず、スカラー生成形は
+/// 従来と同一（`rt.mem.load_i32(@rt.mem_addr(...))` 等）。
+test "ssa: A108 functions without v128 memory ops emit no data binding" {
+  let bytes = ssa_test_a108_no_v128_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 5)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 2)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // 束縛・再読込・`rt.mem.data` 参照が一切ない。
+  assert_true(!code.contains("_w2m_mem_data"))
+  assert_true(!code.contains("rt.mem.data"))
+  assert_eq(
+    ssa_test_a108_exact_line_count(
+      code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ),
+    0,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+    0,
+  )
+  // call 専用関数（f_1）は従来の SSA 直接呼び出し形とバイト同一。
+  assert_true(
+    code.contains(
+      "///|\n" +
+      "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+      "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+      "  return v_1\n" +
+      "}\n",
+    ),
+  )
+  // スカラー load/store は従来の checked 形（`rt.mem.load_i32` / `store_i32`）
+  // のままで、`_w2m_mem_data` を参照しない。
+  assert_true(
+    code.contains("rt.mem.load_i32(@rt.mem_addr(p_0, 0))") ||
+    code.contains("rt.mem.load_i32(@rt.mem_addr(v_"),
+  )
+  assert_true(code.contains("rt.mem.store_i32(@rt.mem_addr("))
+  // call + スカラー load の関数でも call 後に再読込は出ない。
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  assert_eq(calls, 2)
+  assert_eq(followed, 0)
+}
+
+///|
+/// A108: callee（Legacy フォールバック）が memory.grow する呼び出しでも、caller
+/// が v128 メモリ op を持てば `let mut _w2m_mem_data` と call 直後の再読込が
+/// 出力される。SSA IR に MemGrow op は無いため、grow する関数は SSA 不適格
+/// （`memory.grow@1`）で非 strict の Legacy フォールバックになる。strict では
+/// TranspileError になることも固定する。
+test "ssa: A108 grow callee falls back and caller reloads memory data after call" {
+  let bytes = ssa_test_a108_grow_callee_bytes()
+  let strict_msg = ssa_test_ssa_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("not eligible"))
+  assert_true(strict_msg.contains("memory.grow@1"))
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory.grow@1", 1)])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 1)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  // callee は Legacy 生成で `rt.mem.grow(` を呼ぶ。
+  assert_true(code.contains("rt.mem.grow("))
+  // caller は mutable 束縛 1 行、call 直後に再読込 1 行、v128.load は束縛参照。
+  assert_eq(
+    ssa_test_a108_exact_line_count(
+      code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+    ),
+    1,
+  )
+  assert_eq(
+    ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+    1,
+  )
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  assert_eq(calls, 1)
+  assert_eq(followed, 1)
+  assert_eq(
+    ssa_test_a108_line_count(
+      code, "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(",
+    ),
+    1,
+  )
+  assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
+  // 再読込は call の後、v128.load より前。
+  let call_pos = code.find("(rt.fn_sig_").unwrap()
+  let reload_pos = code.find("  _w2m_mem_data = rt.mem.data\n").unwrap()
+  let load_pos = code.find("@simd.v128_load(_w2m_mem_data").unwrap()
+  assert_true(call_pos < reload_pos)
+  assert_true(reload_pos < load_pos)
+}
+
+///|
+/// A108: v128 メモリ op と memory.grow を同一関数に持つ関数は、SSA に MemGrow
+/// op が無いため不適格になる（strict は `memory.grow@` 理由付き、非 strict も
+/// SIMD 関数のため Legacy フォールバックせず明示エラー）。再読込トリガが
+/// Call/CallIndirect のみであることの境界を固定する。
+test "ssa: A108 v128 memory function with memory.grow is ineligible in SSA" {
+  let body : Array[Int32] = [
+    0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x1A, // v128.load(0) lane0; drop
+     0x41, 0x01, 0x40, 0x00, 0x1A, // i32.const 1; memory.grow 0; drop
+     0x41, 0x00, // i32.const 0（結果）
+  ]
+  let bytes = ssa_test_wasm_mem([], [0x7F], [0], body, 1, [])
+  let strict_msg = ssa_test_ssa_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("not eligible"))
+  assert_true(strict_msg.contains("memory.grow@5"))
+  let fallback_msg = ssa_test_ssa_error(bytes, false)
+  assert_true(
+    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
+  )
+  assert_true(fallback_msg.contains("memory.grow@5"))
 }

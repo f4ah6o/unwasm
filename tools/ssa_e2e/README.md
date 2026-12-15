@@ -239,6 +239,21 @@ Phase 7-indirect は `call_indirect` の E62 系 9 ケースを追加する。�
 `rt.func_packed` → 型不一致 abort → `(rt.fn_sig_<sid>[_ci_p & 1048575])(rt, args...)` の順序、table/sig 別の回数、
 引数順を静的に検査する。
 
+SIMD S7b は v128 メモリのデータ配列束縛（`_w2m_mem_data`）と memory.grow 後の
+再読込を検証する E63 系 4 ケースを追加する。SSA IR に MemGrow op は無く
+`memory.grow` は SSA 不適格なので、grow は Legacy フォールバックする callee 側に置く。
+`E63-callfree-loop-v128` は call を含まない v128.load/v128.store ループで、immutable な
+`let _w2m_mem_data = rt.mem.data`（再読込なし）を静的に検査し、チェックサムを engine
+オラクルと比較する。`E63-grow-call-v128`（直接 call の grow callee 後に新ページへ
+v128.store と v128.load、旧ページの v128.load）、`E63-grow-callee-v128`（grow+scalar
+store callee 後の caller v128.load(0)）、`E63-indirect-grow-v128`（同じ callee を
+call_indirect 経由）は、call/call_indirect 直後の `_w2m_mem_data = rt.mem.data`
+再読込を値で検証する（旧 data を掴んだままだと旧ページの値が見えて決定的に不一致）。
+生成コードは immutable/mutable 束縛の行数、call 直後の再読込位置、v128 メモリ式が
+`_w2m_mem_data` を参照すること、Legacy grow callee の `rt.mem.grow(` / call_indirect の
+`rt.table_get` を静的に検査する。E48/E49 の既存生成コード契約もデータ参照先を
+`_w2m_mem_data` へ更新する（期待値・意味は不変）。
+
 ## 実行
 
 ```bash
@@ -251,7 +266,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）、E62 の生成コード検査（bounds check/abort 欠落・sig/table 取違え・引数入替・`func_packed` 化け）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E48/E49 の旧 `rt.mem.data` 直書き形の拒否、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）、E62 の生成コード検査（bounds check/abort 欠落・sig/table 取違え・引数入替・`func_packed` 化け）、E63 の生成コード検査（call-free の immutable/mutable 束縛取り違え・再読込の追加/欠落・`let mut` 欠落・直接 `rt.mem.data` 参照・table_get 欠落）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -289,8 +304,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1084/1084 tampered cases detected
-ssa_e2e: cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284
+self_check: 1112/1112 tampered cases detected
+ssa_e2e: cases=248 fixtures=69 passed=248 failed=0 cells=2316/2316
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -390,7 +405,20 @@ ssa_e2e: cases=244 fixtures=68 passed=244 failed=0 cells=2284/2284
   期待値は不変。cells 2212 → 2284、self-check +49）。E62 生成パッケージ 9 ケースは 4 target の
   `moon check --deny-warn` と Node engine 比較を実測済み（非 trap 5 ケースは全一致、trap 4 種は全 target で
   非ゼロ終了し種別一致）。
-- 内訳: E01-E62（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect、計 217 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S7b 追加後: `cases=248 fixtures=69 passed=248 failed=0 cells=2316/2316`、
+  `self_check=1112/1112`。E63 系 4 ケース（call-free v128 メモリループの immutable
+  束縛、直接 call の grow callee → caller の新メモリ v128.store/load、grow+scalar store
+  callee → caller の v128.load(0)、call_indirect 版）を追加。SSA IR に MemGrow op が
+  無いため grow は Legacy フォールバックする callee 側に置き、call/call_indirect 直後の
+  `_w2m_mem_data = rt.mem.data` 再読込を Node engine オラクルとの値比較で固定する
+  （既存ケースの入力・期待値は不変。E63 は各 8 cells で cells 2284 → 2316、self-check +28 =
+  新ケースの汎用改ざん検出 +16、E48/E49 の旧 `rt.mem.data` 直書き形拒否 +2、E63 契約の
+  改ざん検出 +10）。E48/E49 の生成コード契約はデータ配列の参照先を `_w2m_mem_data` へ
+  更新（期待値・意味は不変）。E63 生成パッケージ 4 ケースは native/js/wasm/wasm-gc の
+  全 4 target で `moon check --deny-warn` exit 0、実行結果も全 target 一致を実測済み。
+  E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
+  partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
+- 内訳: E01-E63（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + SIMD S7b、計 221 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
