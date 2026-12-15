@@ -107,7 +107,20 @@ fn bin_types(op : BinOp) -> (SType, SType) {
     | I8x16MinU
     | I8x16MaxS
     | I8x16MaxU
-    | I8x16AvgrU => (V128, V128)
+    | I8x16AvgrU
+    | I16x8Q15MulrSatS
+    | I16x8Add
+    | I16x8AddSatS
+    | I16x8AddSatU
+    | I16x8Sub
+    | I16x8SubSatS
+    | I16x8SubSatU
+    | I16x8Mul
+    | I16x8MinS
+    | I16x8MinU
+    | I16x8MaxS
+    | I16x8MaxU
+    | I16x8AvgrU => (V128, V128)
   }
 }
 
@@ -149,7 +162,8 @@ fn un_types(op : UnOp) -> (SType, SType) {
     I64ReinterpretF64 => (F64, I64)
     F32ReinterpretI32 => (I32, F32)
     F64ReinterpretI64 => (I64, F64)
-    V128Not | I8x16Abs | I8x16Neg | I8x16Popcnt => (V128, V128)
+    V128Not | I8x16Abs | I8x16Neg | I8x16Popcnt | I16x8Abs | I16x8Neg =>
+      (V128, V128)
   }
 }
 
@@ -874,14 +888,26 @@ pub fn Builder::shuffle(
 }
 
 ///|
-/// SIMD S4b のベクタ shift（`i8x16.shl` / `i8x16.shr_s` / `i8x16.shr_u`）。
-/// Wasm のスタックは `[vec(v128), shift(i32)]`（shift が上）なので、shift を
-/// 先に pop し、次に vec を pop して `V128Shift(kind, shift, vec, out)` を
-/// 発行し、結果の v128 を push する。シフト量のマスク（`count & 7`）は
-/// lower が呼ぶ core simd library（`@simd.i8x16_shl/shr_s/shr_u`）が実装内で
-/// 行うため、lower は i32 をそのまま渡す（IR でも i32 のまま保持する）。
+/// SIMD S4b の `i8x16` ベクタ shift（`i8x16.shl` / `i8x16.shr_s` / `i8x16.shr_u`）。
+/// 既存 API の互換維持のため shape は i8x16 固定で、`v128_shift_w(I8x16, kind)`
+/// へ委譲する。
 pub fn Builder::v128_shift(
   self : Builder,
+  kind : ShiftKind,
+) -> Unit raise BuildError {
+  self.v128_shift_w(I8x16, kind)
+}
+
+///|
+/// SIMD S4d の形状付きベクタ shift。Wasm のスタックは `[vec(v128), shift(i32)]`
+/// （shift が上）なので、shift を先に pop し、次に vec を pop して
+/// `V128Shift(shape, kind, shift, vec, out)` を発行し、結果の v128 を push する。
+/// シフト量のマスク（i8x16 は `count & 7`、i16x8 は `count & 15`）は lower が
+/// 呼ぶ core simd library（`@simd.i8x16_shl` / `@simd.i16x8_shl` 等）が実装内で
+/// 行うため、lower は i32 をそのまま渡す（IR でも i32 のまま保持する）。
+pub fn Builder::v128_shift_w(
+  self : Builder,
+  shape : ShiftShape,
   kind : ShiftKind,
 ) -> Unit raise BuildError {
   self.check_open()
@@ -889,7 +915,7 @@ pub fn Builder::v128_shift(
   let shift = self.pop_typed(I32)
   let vec = self.pop_typed(V128)
   let out = self.fresh(V128)
-  self.push_op(pos, V128Shift(kind, shift, vec, out))
+  self.push_op(pos, V128Shift(shape, kind, shift, vec, out))
   self.stack.push(out)
 }
 

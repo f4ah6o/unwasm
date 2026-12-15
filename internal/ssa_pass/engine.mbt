@@ -78,8 +78,8 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S4a: bitselect / shuffle は単一出力。
     @ssa.V128Bitselect(_, _, _, out) => Some(out)
     @ssa.I8x16Shuffle(_, _, _, out) => Some(out)
-    // SIMD S4b: shift は単一出力。
-    @ssa.V128Shift(_, _, _, out) => Some(out)
+    // SIMD S4b/S4d: shift は単一出力。
+    @ssa.V128Shift(_, _, _, _, out) => Some(out)
     // SIMD S4c: 整数比較は単一出力（v128 のマスク）。
     @ssa.V128Cmp(_, _, _, out) => Some(out)
     _ => None
@@ -102,8 +102,8 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // SIMD S4a: bitselect は a, b, mask、shuffle は a, b を入力として辿る。
     @ssa.V128Bitselect(a, b, mask, _) => [a, b, mask]
     @ssa.I8x16Shuffle(_, a, b, _) => [a, b]
-    // SIMD S4b: shift は vec（v128）と shift（i32）を入力として辿る。
-    @ssa.V128Shift(_, shift, vec, _) => [vec, shift]
+    // SIMD S4b/S4d: shift は vec（v128）と shift（i32）を入力として辿る。
+    @ssa.V128Shift(_, _, shift, vec, _) => [vec, shift]
     // SIMD S4c: 整数比較は a, b（ともに v128）を入力として辿る。
     @ssa.V128Cmp(_, a, b, _) => [a, b]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
@@ -153,8 +153,8 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     // SIMD S4a: 論理・bitselect・shuffle/swizzle は pure（may_trap=false、
     // 副作用なし）なので movable として DCE で削除できる。
     @ssa.V128Bitselect(_, _, _, _) | @ssa.I8x16Shuffle(_, _, _, _) => true
-    // SIMD S4b: shift も pure（may_trap=false、副作用なし）なので DCE 可能。
-    @ssa.V128Shift(_, _, _, _) => true
+    // SIMD S4b/S4d: shift も pure（may_trap=false、副作用なし）なので DCE 可能。
+    @ssa.V128Shift(_, _, _, _, _) => true
     // SIMD S4c: 整数比較も pure（may_trap=false、副作用なし）なので DCE 可能。
     @ssa.V128Cmp(_, _, _, _) => true
     _ => false
@@ -430,10 +430,10 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       )
     @ssa.I8x16Shuffle(lanes, a, b, out) =>
       @ssa.I8x16Shuffle(lanes, self.resolve(a), self.resolve(b), out)
-    // SIMD S4b: shift は入力（shift, vec）だけを置換写像で解決する
-    // （kind と入出力の形は変えない）。
-    @ssa.V128Shift(kind, shift, vec, out) =>
-      @ssa.V128Shift(kind, self.resolve(shift), self.resolve(vec), out)
+    // SIMD S4b/S4d: shift は入力（shift, vec）だけを置換写像で解決する
+    // （shape/kind と入出力の形は変えない）。
+    @ssa.V128Shift(shape, kind, shift, vec, out) =>
+      @ssa.V128Shift(shape, kind, self.resolve(shift), self.resolve(vec), out)
     // SIMD S4c: 比較は入力（a, b）だけを置換写像で解決する
     // （kind と入出力の形は変えない）。
     @ssa.V128Cmp(kind, a, b, out) =>

@@ -175,9 +175,11 @@ pub(all) enum I8x16UnOp {
 }
 
 ///|
-/// SIMD S4b: ベクタ shift の種別（`i8x16.shl` / `i8x16.shr_s` /
-/// `i8x16.shr_u`）。シフト量は i32 で、Wasm 仕様どおり `count & 7` に
-/// マスクされる（core simd library の `i8x16_shl` 等が実装内で行う）。
+/// SIMD S4b/S4d: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
+/// lane 幅は variant（`I8x16Shift` / `I16x8Shift`）が表す。シフト量は i32 で、
+/// Wasm 仕様どおり lane 幅でマスクされる（i8x16 は `count & 7`、i16x8 は
+/// `count & 15`。core simd library の `i8x16_shl` / `i16x8_shl` 等が実装内で
+/// 行う）。
 #derive(Eq, Debug)
 pub(all) enum ShiftKind {
   Shl
@@ -196,6 +198,35 @@ pub(all) enum I8x16BinOp {
   Sub
   SubSatS
   SubSatU
+  MinS
+  MinU
+  MaxS
+  MaxU
+  AvgrU
+}
+
+///|
+/// SIMD S4d: i16x8 単項演算の種別（`i16x8.abs` / `i16x8.neg`）。
+/// 入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I16x8UnOp {
+  Abs
+  Neg
+}
+
+///|
+/// SIMD S4d: i16x8 二項整数演算の種別（`i16x8.q15mulr_sat_s` 〜
+/// `i16x8.avgr_u` の 13 命令）。入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I16x8BinOp {
+  Q15MulrSatS
+  Add
+  AddSatS
+  AddSatU
+  Sub
+  SubSatS
+  SubSatU
+  Mul
   MinS
   MinU
   MaxS
@@ -614,6 +645,15 @@ pub(all) enum Instr {
   // は eq/ne/lt_s/gt_s/le_s/ge_s の符号付き 6。入力 v128, v128 ->
   // 結果は v128 のマスク。既存 variant は不変。
   V128Cmp(V128CmpKind)
+
+  // SIMD (0xFD) S4d: i16x8 整数演算 18 命令（比較 10 命令は S4c で実装済み）。
+  // 単項 2（abs/neg）、shift 3（shl/shr_s/shr_u。`ShiftKind` は S4b と共通で
+  // lane 幅は variant が表す）、二項 13（q15mulr_sat_s / add / add_sat_s /
+  // add_sat_u / sub / sub_sat_s / sub_sat_u / mul / min_s / min_u / max_s /
+  // max_u / avgr_u）。既存 variant は不変。
+  I16x8Unary(I16x8UnOp)
+  I16x8Shift(ShiftKind)
+  I16x8Bin(I16x8BinOp)
 }
 
 ///|

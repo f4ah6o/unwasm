@@ -3390,6 +3390,12 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
+    // SIMD S4d: i16x8 整数演算 18 命令も Legacy は v128 を生成できないため、
+    // 命令ごとに明示エラーにする（黙って値を落とさない）。
+    I16x8Unary(_) | I16x8Shift(_) | I16x8Bin(_) =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
+      )
   }
 }
 

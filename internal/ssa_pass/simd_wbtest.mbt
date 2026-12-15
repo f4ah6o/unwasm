@@ -135,8 +135,8 @@ test "simd s4a pass: used bitselect/shuffle ops survive DCE" {
 
 ///|
 test "simd s4b pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new ops" {
-  // V128Shift(kind, shift, vec, out)。op_inputs は [vec, shift]（スタック順）。
-  let sh = @ssa.V128Shift(@ssa.Shl, t_v(2), t_v(0), t_v(3))
+  // V128Shift(shape, kind, shift, vec, out)。op_inputs は [vec, shift]（スタック順）。
+  let sh = @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, t_v(2), t_v(0), t_v(3))
   assert_eq(op_output(sh), Some(t_v(3)))
   let sh_inputs = op_inputs(sh)
   assert_eq(sh_inputs.length(), 2)
@@ -166,7 +166,33 @@ test "simd s4b pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new 
     assert_true(op_is_removable(@ssa.Un(op, t_v(0), t_v(1))))
   }
 
-  // rebuild_kind は shift と vec を置換写像で解決し、kind と入出力の形は保つ。
+  // S4d: i16x8 の bin/un と shape 付き shift も removable。
+  let bins16 : Array[@ssa.BinOp] = [
+    @ssa.I16x8Q15MulrSatS,
+    @ssa.I16x8Add,
+    @ssa.I16x8AddSatS,
+    @ssa.I16x8AddSatU,
+    @ssa.I16x8Sub,
+    @ssa.I16x8SubSatS,
+    @ssa.I16x8SubSatU,
+    @ssa.I16x8Mul,
+    @ssa.I16x8MinS,
+    @ssa.I16x8MinU,
+    @ssa.I16x8MaxS,
+    @ssa.I16x8MaxU,
+    @ssa.I16x8AvgrU,
+  ]
+  for op in bins16 {
+    assert_true(op_is_removable(@ssa.Bin(op, t_v(0), t_v(1), t_v(2))))
+  }
+  let uns16 : Array[@ssa.UnOp] = [@ssa.I16x8Abs, @ssa.I16x8Neg]
+  for op in uns16 {
+    assert_true(op_is_removable(@ssa.Un(op, t_v(0), t_v(1))))
+  }
+  let sh16 = @ssa.V128Shift(@ssa.I16x8, @ssa.ShrS, t_v(2), t_v(0), t_v(3))
+  assert_true(op_is_removable(sh16))
+
+  // rebuild_kind は shift と vec を置換写像で解決し、shape/kind と入出力の形は保つ。
   let f = t_func(
     [@ssa.V128, @ssa.V128, @ssa.I32],
     [],
@@ -178,13 +204,24 @@ test "simd s4b pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new 
   ctx.substitute(t_v(0), t_v(1))
   let rebuilt = ctx.rebuild_kind(sh)
   match rebuilt {
-    @ssa.V128Shift(kind, shift, vec, out) => {
+    @ssa.V128Shift(shape, kind, shift, vec, out) => {
+      assert_eq(shape, @ssa.I8x16)
       assert_eq(kind, @ssa.Shl)
       assert_eq(shift.index, 2)
       assert_eq(vec.index, 1)
       assert_eq(out.index, 3)
     }
     _ => abort("simd-s4b-rebuild-shift: expected V128Shift")
+  }
+  match ctx.rebuild_kind(sh16) {
+    @ssa.V128Shift(shape, kind, shift, vec, out) => {
+      assert_eq(shape, @ssa.I16x8)
+      assert_eq(kind, @ssa.ShrS)
+      assert_eq(shift.index, 2)
+      assert_eq(vec.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s4d-rebuild-shift: expected V128Shift")
   }
 }
 
@@ -199,7 +236,7 @@ test "simd s4b pass: unused i8x16 ops and shifts are removed by DCE" {
     [
       t_op(0, @ssa.Bin(@ssa.I8x16Add, t_v(0), t_v(1), t_v(3))),
       t_op(1, @ssa.Un(@ssa.I8x16Popcnt, t_v(3), t_v(4))),
-      t_op(2, @ssa.V128Shift(@ssa.Shl, t_v(2), t_v(4), t_v(5))),
+      t_op(2, @ssa.V128Shift(@ssa.I8x16, @ssa.Shl, t_v(2), t_v(4), t_v(5))),
       t_op(3, @ssa.Bin(@ssa.I8x16AvgrU, t_v(0), t_v(1), t_v(6))),
     ],
     @ssa.Yield([]),
@@ -233,7 +270,7 @@ test "simd s4b pass: used i8x16 ops and shifts survive DCE" {
     [
       t_op(0, @ssa.Un(@ssa.I8x16Abs, t_v(0), t_v(3))),
       t_op(1, @ssa.Bin(@ssa.I8x16Add, t_v(3), t_v(1), t_v(4))),
-      t_op(2, @ssa.V128Shift(@ssa.ShrU, t_v(2), t_v(4), t_v(5))),
+      t_op(2, @ssa.V128Shift(@ssa.I8x16, @ssa.ShrU, t_v(2), t_v(4), t_v(5))),
       t_op(3, @ssa.Un(@ssa.I8x16Neg, t_v(0), t_v(6))),
       t_op(4, @ssa.Bin(@ssa.I8x16SubSatS, t_v(0), t_v(1), t_v(7))),
     ],
