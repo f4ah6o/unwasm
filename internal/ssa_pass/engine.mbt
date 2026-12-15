@@ -78,6 +78,15 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S3b: lane load は単一出力、lane store は出力なし。
     @ssa.LoadLane(_, _, _, _, _, out) => Some(out)
     @ssa.StoreLane(_, _, _, _, _) => None
+    // Phase 7-call: 呼び出しは 1 結果なら単一出力、0 結果は出力なし。
+    // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
+    // 防御的に None（規則の対象にもしない）。
+    @ssa.Call(_, _, _, _, _, _, results) =>
+      if results.length() == 1 {
+        Some(results[0])
+      } else {
+        None
+      }
     // SIMD S4a: bitselect / shuffle は単一出力。
     @ssa.V128Bitselect(_, _, _, out) => Some(out)
     @ssa.I8x16Shuffle(_, _, _, out) => Some(out)
@@ -174,6 +183,8 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // SIMD S3b: lane load/store も移動不可。addr と vec を入力として辿る。
     @ssa.LoadLane(_, _, _, addr, vec, _) => [addr, vec]
     @ssa.StoreLane(_, _, _, addr, vec) => [addr, vec]
+    // Phase 7-call: 引数はすべて使用として辿る（呼び出し自体は効果 op）。
+    @ssa.Call(_, _, _, _, _, args, _) => args.copy()
     @ssa.Const(_, _) | @ssa.LocalGet(_, _) => []
   }
 }
@@ -197,6 +208,9 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
     @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => false
+    // Phase 7-call: 呼び出しは calls/may_trap 等の効果を持ち、結果が未使用でも
+    // 呼び出し自体と引数評価を保持する（DCE 不可）。
+    @ssa.Call(_, _, _, _, _, _, _) => false
     // SIMD S4a: 論理・bitselect・shuffle/swizzle は pure（may_trap=false、
     // 副作用なし）なので movable として DCE で削除できる。
     @ssa.V128Bitselect(_, _, _, _) | @ssa.I8x16Shuffle(_, _, _, _) => true
@@ -565,6 +579,18 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       )
     @ssa.StoreLane(kind, memarg, lane, addr, vec) =>
       @ssa.StoreLane(kind, memarg, lane, self.resolve(addr), self.resolve(vec))
+    // Phase 7-call: 引数だけを置換写像で解決する（func_idx/sig_id/slot/型列/
+    // 出力 ValueId は不変）。
+    @ssa.Call(func_idx, sig_id, slot, param_types, result_types, args, results) =>
+      @ssa.Call(
+        func_idx,
+        sig_id,
+        slot,
+        param_types,
+        result_types,
+        self.resolve_array(args),
+        results,
+      )
     @ssa.LocalGet(idx, out) => @ssa.LocalGet(idx, self.resolve(out))
     @ssa.LocalSet(idx, v) => @ssa.LocalSet(idx, self.resolve(v))
     @ssa.LocalTee(idx, v, out) => @ssa.LocalTee(idx, self.resolve(v), out)

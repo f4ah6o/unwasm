@@ -615,6 +615,11 @@ fn collect_defs(
       LoadLane(_, _, _, _, _, out) =>
         record_def(ctx, out, path, op_index, "load_lane output")
       StoreLane(_, _, _, _, _) => ()
+      // Phase 7-call: 結果は 0/1 個。各結果が新しい値の定義点。
+      Call(_, _, _, _, _, _, results) =>
+        for v in results {
+          record_def(ctx, v, path, op_index, "call output")
+        }
       BrIf(_, _, _) => ()
       Block(_, child, out) => {
         for v in out {
@@ -2170,6 +2175,93 @@ fn verify_global_set(
 }
 
 ///|
+/// `Call(func_idx, sig_id, slot, param_types, result_types, args, results)`:
+/// 直接呼び出しの型検査（Phase 7-call）。
+///
+/// - `param_types` / `result_types` は i32/i64/f32/f64/v128 のみ許可する
+///   （参照型は TypeMismatch）。
+/// - 現行の Lower/engine は 0/1 結果のみ対応するため、`result_types.length() > 1`
+///   は E_SSA_UNSUPPORTED_SHAPE で拒否する（将来の多値対応で解除する）。
+/// - 引数は arity・型・可視性を `check_args` で検査する（arity/型違反は
+///   TypeMismatch、未定義・スコープ違反は use_value のコード）。
+/// - 結果は `results.length() == result_types.length()` を要求し（違反は
+///   TypeMismatch）、各結果 ValueId の定義（範囲・型・二重定義）を
+///   `define_value` で検査する。
+fn verify_call(
+  ctx : VerifyCtx,
+  func_idx : Int32,
+  param_types : Array[SType],
+  result_types : Array[SType],
+  args : Array[ValueId],
+  results : Array[ValueId],
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "call \{func_idx}"
+  for i, ty in param_types {
+    if !is_call_type(ty) {
+      ctx.add(
+        TypeMismatch,
+        path,
+        op_index,
+        "\{what}: unsupported parameter type \{type_name(ty)} at param \{i} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  for i, ty in result_types {
+    if !is_call_type(ty) {
+      ctx.add(
+        TypeMismatch,
+        path,
+        op_index,
+        "\{what}: unsupported result type \{type_name(ty)} at result \{i} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  if result_types.length() > 1 {
+    ctx.add(
+      UnsupportedShape,
+      path,
+      op_index,
+      "\{what}: multi-value results are not supported (got \{result_types.length()} result types; 0 or 1 only)",
+    )
+  }
+  check_args(
+    ctx,
+    args,
+    param_types,
+    path,
+    op_index,
+    what,
+    TypeMismatch,
+    TypeMismatch,
+  )
+  if results.length() != result_types.length() {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: result count \{results.length()} != result_types length \{result_types.length()}",
+    )
+  }
+  for i, v in results {
+    if i < result_types.length() {
+      define_value(
+        ctx,
+        v,
+        Some(result_types[i]),
+        TypeMismatch,
+        path,
+        op_index,
+        "\{what} result",
+      )
+    } else {
+      define_value(ctx, v, None, TypeMismatch, path, op_index, "\{what} result")
+    }
+  }
+}
+
+///|
 fn verify_op(
   ctx : VerifyCtx,
   op : Op,
@@ -2380,6 +2472,10 @@ fn verify_op(
       verify_load_lane(ctx, kind, lane, addr, vec, out, path, op_index)
     StoreLane(kind, _, lane, addr, vec) =>
       verify_store_lane(ctx, kind, lane, addr, vec, path, op_index)
+    Call(func_idx, _, _, param_types, result_types, args, results) =>
+      verify_call(
+        ctx, func_idx, param_types, result_types, args, results, path, op_index,
+      )
     BrIf(cond, target, args) => {
       use_value(
         ctx,

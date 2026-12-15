@@ -151,6 +151,7 @@ pub fn Builder::block(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::br(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
+pub fn Builder::call(Self, Int32, Int32, Int32, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::cmp(Self, CmpOp) -> Unit raise BuildError
 pub fn Builder::const_f32_bits(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_f64_bits(Self, Int64) -> Unit raise BuildError
@@ -483,6 +484,7 @@ pub(all) enum OpKind {
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
   StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
+  Call(Int32, Int32, Int32, Array[SType], Array[SType], Array[ValueId], Array[ValueId])
   Block(Array[ValueId], Region, Array[ValueId])
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
