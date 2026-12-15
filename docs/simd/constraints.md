@@ -262,12 +262,25 @@ S1 の推奨:
 
 - 環境: `moon 0.1.20261207 (454d7df 2026-12-07)`、`moonc v1.0.0-rc2+ca74ebe6d (2026-12-04)`。
 - 事象: 同じ関数内で **定数 `V128`** を `@simd.i32x4_trunc_sat_f64x2_s_zero` 等
-  （`_s` 系一般。f32x4 でも発現）へ複数回渡すと、native `--release` のみ 2 回目以降が飽和せず
-  `0x80000000`（`-2147483648`）を返すことがある。debug native・js・wasm・wasm-gc は正しい。
-  単一呼び出し・同じ定数の反復・実行時値（引数/メモリ由来）は release でも正しい。
-- 最小再現と実測: `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`（git 管理外）。
-  例: `w6 = i32x4.const(...); w7 = i32x4.const(...); r6 = trunc_sat_f64x2_s_zero(w6); r7 = trunc_sat_f64x2_s_zero(w7)`
-  → debug/js は `2147483647,2147483647`、release は `r7 = -2147483648,-2147483648`。
+  （`_s` 系一般。f32x4 でも発現）へ渡す呼び出しを複数含むと、native `--release` のみ
+  条件に応じて一部の呼び出しが飽和せず `0x80000000`（`-2147483648`）を返すことがある
+  （実測では f64x2 2 回連続の 2 回目、f32x4 混在時の 1 回目など）。debug native・js・wasm・wasm-gc は正しい。
+  単一呼び出し・実行時値（引数/メモリ由来）は release でも正しいことを確認した。
+  同じ定数の反復は個別に未確認（再現手順は下記のとおり最小化したもの）。
+- 最小再現と実測: `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`（git 管理外）と
+  `docs/simd/constraints.md` 本節。再現コード（MoonBit、core/simd 使用）:
+  ```moonbit
+  fn main {
+    let w6 = @simd.i32x4_const(0x00000000, 0x41e00000, 0xfff00000, 0x41efffff)
+    let w7 = @simd.i32x4_const(0x00000000, 0x41f00000, 0x39a08cea, 0x46293e59)
+    let r6 = @simd.i32x4_trunc_sat_f64x2_s_zero(w6)
+    let r7 = @simd.i32x4_trunc_sat_f64x2_s_zero(w7)
+    println(@simd.i32x4_extract_lane(r6, 0).reinterpret_as_int().to_string())
+    println(@simd.i32x4_extract_lane(r7, 0).reinterpret_as_int().to_string())
+  }
+  ```
+  → debug/js/wasm/wasm-gc は `2147483647` と `2147483647`、native release は `2147483647` と `-2147483648`。
+  環境は `moon 0.1.20261207` / `moonc v1.0.0-rc2+ca74ebe6d`。
 - 影響: wasm2moon の lower は 1 命令 = 1 実 API 呼び出しで仕様どおりだが、`v128.const` を直接
   `i32x4.trunc_sat_*` へ渡すモジュールを native `--release` で実行すると影響を受け得る。
 - 回避: E58 の trunc_sat 2 ケースは入力に i32 引数 0 を `i32x4.splat` + `v128.xor` で混ぜて実行時値化した

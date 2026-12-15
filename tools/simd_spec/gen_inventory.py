@@ -668,7 +668,7 @@ def main() -> int:
 > **現在の実装状態は冒頭の S3 注記と命令表・§4/§6.3 を正とする。**
 > **S5b 完了時点: 236 命令のうち {implemented} 命令を実装済み（236/236、未実装 0）**。
 > S6（公式テスト適合）・S7（実測高速化）・S8（対象環境検証）は別途判定する。
-> 残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
+> {("残り " + str(len(rows) - implemented) + " 命令は未実装である。") if len(rows) > implemented else "未実装の命令は 0 件（236/236 実装済み）。"}「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
 
@@ -746,7 +746,7 @@ tools/simd_spec/probe_current_state.sh
 
 - **V128 値型**: 関数型 `(v128) -> (v128)` のモジュールは `Decoded:` まで到達する（読み取り可能）。
 - **0xFD 命令（S0 時点の実測）**: `v128.const` を含むモジュールは `error: unsupported opcode 0x253 at 24` で拒否された。
-  現在は 0xFD の LEB128 分岐と S1/S2/S3 の 47 命令を実装済み（下表・§6/§6.2）。
+  現在は 0xFD の LEB128 分岐と S1〜S5b の 236 命令すべてを実装済み（下表・§6）。
   （メッセージの `0x253` は opcode 253 = 0xFD を 10 進 Int として保持した値の表示。）
   0xFD は prefix の段階で拒否され、subopcode の LEB128 は読まれない。
 - **LEB128 経路**: 符号なし LEB128 の読み取りは `Reader::read_u32`（decoder.mbt:37）。
@@ -761,7 +761,7 @@ tools/simd_spec/probe_current_state.sh
 
 **S0 時点の事実と現在の実装状態**:
 - S0 時点: V128 値型は decode 可能、0xFD 命令は decode 不能、SSA の `SType::V128` はあるが op/constant/lower は未対応だった。
-- 現在（S1/S2/S3）: 0xFD の 47 命令を SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6/§6.2）。
+- 現在（S1〜S5b）: 0xFD の 236 命令すべてを SSA strict 経路で実装し、decode/検証/SSA/lower/native 実行を確認済み（§6）。
   Legacy 経路は v128 型・SIMD 命令を明示エラーにする。
 
 ## 3. 表の生成方法と機械検査
@@ -819,7 +819,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
   shuffle 1 は 16 個の lane index）
 - 実装状態: S1〜S5b で {implemented} 命令（整数 SIMD 178 + float 演算・丸め・splat/lane 36 + float 比較 12 + 変換 10）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
-- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 47 命令は E41/E42/E43/E48/E49 で実行比較し、
+- テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 236 命令は E41〜E58 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
 
 ### 4.1 分類内訳

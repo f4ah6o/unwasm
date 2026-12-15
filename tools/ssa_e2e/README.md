@@ -233,8 +233,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 663/663 tampered cases detected
-ssa_e2e: cases=168 fixtures=59 passed=168 failed=0 cells=1668/1668
+self_check: 928/928 tampered cases detected
+ssa_e2e: cases=216 fixtures=64 passed=216 failed=0 cells=2052/2052
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
