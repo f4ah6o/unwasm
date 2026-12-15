@@ -204,6 +204,54 @@ pub(all) enum I8x16BinOp {
 }
 
 ///|
+/// SIMD S4c: 整数比較の種別（i8x16/i16x8/i32x4 の 10 演算ずつ + i64x2 の
+/// 符号付き 6 演算 = 36）。入力 2 つは v128、結果は v128 のマスク（lane
+/// ごとに全ビット 1/0）。i64x2 は unsigned 比較を持たない。
+#derive(Eq, Debug)
+pub(all) enum V128CmpKind {
+  // i8x16（10）
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  // i16x8（10）
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  // i32x4（10）
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  // i64x2（6、符号付きのみ）
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -559,6 +607,13 @@ pub(all) enum Instr {
   I8x16Unary(I8x16UnOp)
   I8x16Shift(ShiftKind)
   I8x16Bin(I8x16BinOp)
+
+  // SIMD (0xFD) S4c: 整数比較 36 命令。
+  // i8x16（0x23-0x2C）/ i16x8（0x2D-0x36）/ i32x4（0x37-0x40）は
+  // eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u の 10、i64x2（0xD6-0xDB）
+  // は eq/ne/lt_s/gt_s/le_s/ge_s の符号付き 6。入力 v128, v128 ->
+  // 結果は v128 のマスク。既存 variant は不変。
+  V128Cmp(V128CmpKind)
 }
 
 ///|

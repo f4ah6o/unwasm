@@ -444,6 +444,7 @@ pub(all) enum Instr {
   I8x16Unary(I8x16UnOp)
   I8x16Shift(ShiftKind)
   I8x16Bin(I8x16BinOp)
+  V128Cmp(V128CmpKind)
 }
 
 #derive(Eq, @debug.Debug)
@@ -554,6 +555,46 @@ pub(all) struct TranspileStats {
   ssa_op_counts : Array[(String, Int32)]
   ssa_simplify_applied : Array[(String, Int32)]
   ssa_simplify_rejected : Array[(String, Int32)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128CmpKind {
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
 }
 
 #derive(Eq, Hash, @debug.Debug)

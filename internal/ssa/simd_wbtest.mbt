@@ -1954,3 +1954,314 @@ test "ssa simd S4b: verifier treats i8x16 arithmetic and shift as pure movable a
   )
   expect_verify_ok(f, "simd-s4b-pure-movable")
 }
+
+///|
+/// S4c の 36 kind（i8x16 10 / i16x8 10 / i32x4 10 / i64x2 6）を dump の並び順で
+/// 返す。36 値の網羅は `test "ssa simd S4c: V128CmpKind has 36 distinct kinds
+/// with shape/op/name"` と各テストのループで固定する。
+fn simd_s4c_kinds() -> Array[V128CmpKind] {
+  [
+    I8x16Eq,
+    I8x16Ne,
+    I8x16LtS,
+    I8x16LtU,
+    I8x16GtS,
+    I8x16GtU,
+    I8x16LeS,
+    I8x16LeU,
+    I8x16GeS,
+    I8x16GeU,
+    I16x8Eq,
+    I16x8Ne,
+    I16x8LtS,
+    I16x8LtU,
+    I16x8GtS,
+    I16x8GtU,
+    I16x8LeS,
+    I16x8LeU,
+    I16x8GeS,
+    I16x8GeU,
+    I32x4Eq,
+    I32x4Ne,
+    I32x4LtS,
+    I32x4LtU,
+    I32x4GtS,
+    I32x4GtU,
+    I32x4LeS,
+    I32x4LeU,
+    I32x4GeS,
+    I32x4GeU,
+    I64x2Eq,
+    I64x2Ne,
+    I64x2LtS,
+    I64x2GtS,
+    I64x2LeS,
+    I64x2GeS,
+  ]
+}
+
+///|
+/// S4c の wasm mnemonic 36 個（`name()` と dump の表記の正）。
+fn simd_s4c_names() -> Array[String] {
+  [
+    "i8x16.eq", "i8x16.ne", "i8x16.lt_s", "i8x16.lt_u", "i8x16.gt_s", "i8x16.gt_u",
+    "i8x16.le_s", "i8x16.le_u", "i8x16.ge_s", "i8x16.ge_u", "i16x8.eq", "i16x8.ne",
+    "i16x8.lt_s", "i16x8.lt_u", "i16x8.gt_s", "i16x8.gt_u", "i16x8.le_s", "i16x8.le_u",
+    "i16x8.ge_s", "i16x8.ge_u", "i32x4.eq", "i32x4.ne", "i32x4.lt_s", "i32x4.lt_u",
+    "i32x4.gt_s", "i32x4.gt_u", "i32x4.le_s", "i32x4.le_u", "i32x4.ge_s", "i32x4.ge_u",
+    "i64x2.eq", "i64x2.ne", "i64x2.lt_s", "i64x2.gt_s", "i64x2.le_s", "i64x2.ge_s",
+  ]
+}
+
+///|
+test "ssa simd S4c: V128CmpKind has 36 distinct kinds with shape/op/name" {
+  let kinds = simd_s4c_kinds()
+  let names = simd_s4c_names()
+  assert_eq(kinds.length(), 36)
+  assert_eq(names.length(), 36)
+  for i = 0; i < 36; i = i + 1 {
+    let kind = kinds[i]
+    let name = names[i]
+    assert_eq(kind.name(), name)
+    // name = shape + "." + op。shape と op の単独表記も name から復元できる。
+    let shape = kind.shape_name()
+    let op = kind.op_name()
+    assert_eq(shape + "." + op, name)
+    assert_eq(name, kind.name())
+    assert_true(
+      shape == "i8x16" ||
+      shape == "i16x8" ||
+      shape == "i32x4" ||
+      shape == "i64x2",
+    )
+    assert_eq(name.length(), shape.length() + 1 + op.length())
+  }
+  // i64x2 は signed のみ（unsigned 比較は kind に存在しない）。
+  let signed : Array[V128CmpKind] = [
+    I64x2Eq,
+    I64x2Ne,
+    I64x2LtS,
+    I64x2GtS,
+    I64x2LeS,
+    I64x2GeS,
+  ]
+  for kind in signed {
+    assert_eq(kind.shape_name(), "i64x2")
+    assert_true(!kind.op_name().has_suffix("_u"))
+  }
+}
+
+///|
+/// S4c の 36 命令（v128, v128 -> v128）の dump golden。`v3 = i8x16.lt_s v0, v1
+/// : v128` の形式で、i64x2 までを 1 関数に並べる。
+test "ssa simd S4c: builder integer compares dump golden" {
+  let b = Builder::new([V128, V128], [V128], [])
+  for kind in simd_s4c_kinds() {
+    b.local_get(0)
+    b.local_get(1)
+    b.v128_cmp(kind)
+  }
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4c-golden")
+  let names = simd_s4c_names()
+  let sb = StringBuilder()
+  sb.write_string("func params=[v128, v128] results=[v128] locals=[]\n")
+  sb.write_string("  v0: param : v128\n")
+  sb.write_string("  v1: param : v128\n")
+  for i = 0; i < 36; i = i + 1 {
+    sb.write_string("  v\{i + 2} = \{names[i]} v0, v1 : v128\n")
+  }
+  sb.write_string("  yield v37\n")
+  assert_eq(dump(f), sb.to_string())
+}
+
+///|
+test "ssa simd S4c: dump rows match the contract examples" {
+  let b = Builder::new([V128, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_cmp(I8x16LtS)
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_cmp(I16x8LeU)
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_cmp(I32x4GeS)
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_cmp(I64x2GtS)
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4c-contract-rows")
+  let d = dump(f)
+  assert_true(d.contains("v2 = i8x16.lt_s v0, v1 : v128\n"))
+  assert_true(d.contains("v3 = i16x8.le_u v0, v1 : v128\n"))
+  assert_true(d.contains("v4 = i32x4.ge_s v0, v1 : v128\n"))
+  assert_true(d.contains("v5 = i64x2.gt_s v0, v1 : v128\n"))
+}
+
+///|
+test "ssa simd S4c: builder rejects integer compare operand type mismatches and underflow" {
+  // a が i32。
+  let a_i32 = Builder::new([I32, V128], [V128], [])
+  a_i32.local_get(0)
+  a_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4c-a-i32", fn() raise BuildError {
+    a_i32.v128_cmp(I8x16Eq)
+  })
+
+  // b が i32。
+  let b_i32 = Builder::new([V128, I32], [V128], [])
+  b_i32.local_get(0)
+  b_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4c-b-i32", fn() raise BuildError {
+    b_i32.v128_cmp(I64x2GeS)
+  })
+
+  // オペランド 0 個・1 個はスタック不足（1 個は b だけ揃っている状態）。
+  let empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4c-empty", fn() raise BuildError {
+    empty.v128_cmp(I32x4LtU)
+  })
+  let one = Builder::new([V128], [V128], [])
+  one.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s4c-one", fn() raise BuildError {
+    one.v128_cmp(I16x8Ne)
+  })
+}
+
+///|
+test "ssa simd S4c: verifier rejects integer compare operand and result type mismatches" {
+  let kinds = simd_s4c_kinds()
+  for i, kind in kinds {
+    // a が i32。
+    let bad_a = t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Cmp(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_a, TypeMismatch, "simd-s4c-bad-a-\{i}")
+    // b が i32。
+    let bad_b = t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Cmp(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_b, TypeMismatch, "simd-s4c-bad-b-\{i}")
+    // 出力が i32（v128 マスクでない）。
+    let bad_out = t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Cmp(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_out, TypeMismatch, "simd-s4c-bad-out-\{i}")
+  }
+
+  // エラー文言は wasm mnemonic と a/b/out の区別を含む。
+  let msg_a = verify(
+    t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Cmp(I8x16LtS, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(msg_a.length() > 0)
+  assert_true(
+    msg_a[0].message.contains(
+      "i8x16.lt_s a: value 0 has type i32, expected v128",
+    ),
+  )
+  let msg_b = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Cmp(I64x2GeS, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(msg_b.length() > 0)
+  assert_true(
+    msg_b[0].message.contains(
+      "i64x2.ge_s b: value 1 has type i32, expected v128",
+    ),
+  )
+  let msg_out = verify(
+    t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Cmp(I32x4GtU, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(msg_out.length() > 0)
+  assert_true(
+    msg_out[0].message.contains(
+      "i32x4.gt_u: output value 2 has type i32, expected v128",
+    ),
+  )
+}
+
+///|
+test "ssa simd S4c: op_effect is pure and movable for integer compares" {
+  for kind in simd_s4c_kinds() {
+    // S4b で追加した純粋性ヘルパ（may_trap/副作用なし、orders_ops=false）を再利用。
+    simd_s4b_expect_pure(op_effect(V128Cmp(kind, t_v(0), t_v(1), t_v(2))))
+  }
+}
+
+///|
+/// 純粋 op は movable。子領域内の S4c 36 命令（pos=1..36）は親の制御 op
+/// （Block, pos=37）の後でも効果順序違反にならない。いずれかが orders_ops なら
+/// E_SSA_EFFECT_ORDER になる。
+test "ssa simd S4c: verifier treats integer compares as pure movable across regions" {
+  let kinds = simd_s4c_kinds()
+  let child_ops : Array[Op] = []
+  let mut pos : Int32 = 1
+  let mut out_idx : Int32 = 2
+  for kind in kinds {
+    child_ops.push(t_op(pos, V128Cmp(kind, t_v(0), t_v(1), t_v(out_idx))))
+    pos = pos + 1
+    out_idx = out_idx + 1
+  }
+  let child = t_region(Some(t_l(0)), [], [], [], 0, 0, child_ops, Yield([]))
+  let values : Array[SType] = [V128, V128]
+  for _i = 0; _i < 36; _i = _i + 1 {
+    values.push(V128)
+  }
+  let f = t_func(
+    [V128, V128],
+    [],
+    values,
+    t_body([], [t_op(37, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s4c-pure-movable")
+}

@@ -252,3 +252,138 @@ test "simd s4b pass: used i8x16 ops and shifts survive DCE" {
   assert_true(t_dump(out).contains("v4 = i8x16.add v3, v1 : v128"))
   assert_true(t_dump(out).contains("v5 = i8x16.shr_u v4, v2 : v128"))
 }
+
+///|
+/// S4c の 36 kind（i8x16/i16x8/i32x4 各 10 + i64x2 6）。
+fn simd_s4c_pass_kinds() -> Array[@ssa.V128CmpKind] {
+  [
+    @ssa.I8x16Eq,
+    @ssa.I8x16Ne,
+    @ssa.I8x16LtS,
+    @ssa.I8x16LtU,
+    @ssa.I8x16GtS,
+    @ssa.I8x16GtU,
+    @ssa.I8x16LeS,
+    @ssa.I8x16LeU,
+    @ssa.I8x16GeS,
+    @ssa.I8x16GeU,
+    @ssa.I16x8Eq,
+    @ssa.I16x8Ne,
+    @ssa.I16x8LtS,
+    @ssa.I16x8LtU,
+    @ssa.I16x8GtS,
+    @ssa.I16x8GtU,
+    @ssa.I16x8LeS,
+    @ssa.I16x8LeU,
+    @ssa.I16x8GeS,
+    @ssa.I16x8GeU,
+    @ssa.I32x4Eq,
+    @ssa.I32x4Ne,
+    @ssa.I32x4LtS,
+    @ssa.I32x4LtU,
+    @ssa.I32x4GtS,
+    @ssa.I32x4GtU,
+    @ssa.I32x4LeS,
+    @ssa.I32x4LeU,
+    @ssa.I32x4GeS,
+    @ssa.I32x4GeU,
+    @ssa.I64x2Eq,
+    @ssa.I64x2Ne,
+    @ssa.I64x2LtS,
+    @ssa.I64x2GtS,
+    @ssa.I64x2LeS,
+    @ssa.I64x2GeS,
+  ]
+}
+
+///|
+test "simd s4c pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new ops" {
+  // V128Cmp(kind, a, b, out)。op_inputs は [a, b]（スタック順）。
+  let cmp = @ssa.V128Cmp(@ssa.I8x16LtS, t_v(0), t_v(1), t_v(3))
+  assert_eq(op_output(cmp), Some(t_v(3)))
+  let inputs = op_inputs(cmp)
+  assert_eq(inputs.length(), 2)
+  assert_eq(inputs[0].index, 0)
+  assert_eq(inputs[1].index, 1)
+  assert_true(op_is_removable(cmp))
+
+  // 36 kind すべて pure なので removable。
+  let kinds = simd_s4c_pass_kinds()
+  assert_eq(kinds.length(), 36)
+  for kind in kinds {
+    assert_true(op_is_removable(@ssa.V128Cmp(kind, t_v(0), t_v(1), t_v(2))))
+  }
+
+  // rebuild_kind は a と b を置換写像で解決し、kind と入出力の形は保つ。
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [],
+    @ssa.Yield([]),
+  )
+  let ctx = RuleCtx::new(f)
+  ctx.substitute(t_v(0), t_v(1))
+  let rebuilt = ctx.rebuild_kind(cmp)
+  match rebuilt {
+    @ssa.V128Cmp(kind, a, b, out) => {
+      assert_eq(kind, @ssa.I8x16LtS)
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s4c-rebuild-cmp: expected V128Cmp")
+  }
+}
+
+///|
+/// 未使用の S4c 演算（整数比較）は pure なので DCE で削除され、依存方向
+/// （cmp → cmp の入力）も `op_inputs` 経由で連鎖削除される。
+test "simd s4c pass: unused integer compares are removed by DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.V128Cmp(@ssa.I8x16LtS, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.V128Cmp(@ssa.I16x8Eq, t_v(2), t_v(1), t_v(3))),
+      t_op(2, @ssa.V128Cmp(@ssa.I64x2GeS, t_v(0), t_v(1), t_v(4))),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 0)
+  assert_eq(t_error_codes(out), "")
+}
+
+///|
+/// 使用中の S4c 演算は DCE で残る（整数比較の入力使用が `op_inputs` に
+/// 計上され、seed しても使用回数 > 0 で削除されない）。
+test "simd s4c pass: used integer compares survive DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.V128Cmp(@ssa.I8x16LtS, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.V128Cmp(@ssa.I64x2Eq, t_v(2), t_v(1), t_v(3))),
+      t_op(2, @ssa.V128Cmp(@ssa.I32x4Ne, t_v(0), t_v(1), t_v(4))),
+    ],
+    @ssa.Yield([t_v(3)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  // v3 は Yield が使う。v2 は v3 の入力、v4 は未使用なので削除。
+  ctx.seed(t_v(2))
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 2)
+  assert_eq(t_error_codes(out), "")
+  assert_true(t_dump(out).contains("v2 = i8x16.lt_s v0, v1 : v128"))
+  assert_true(t_dump(out).contains("v3 = i64x2.eq v2, v1 : v128"))
+}
