@@ -155,8 +155,43 @@ S4E_EXPECTED_MNEMONICS = {
     "i64x2.sub",
     "i64x2.mul",
 }
-S4_EXPECTED_MNEMONICS = S3_EXPECTED_MNEMONICS | S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS
-S4_EXPECTED = {m: {"decode": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "verify": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "ssa": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "scalar": "未実装", "native": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))} for m in S4_EXPECTED_MNEMONICS}
+S4F_EXPECTED_MNEMONICS = {
+    "i8x16.narrow_i16x8_s",
+    "i8x16.narrow_i16x8_u",
+    "i16x8.extadd_pairwise_i8x16_s",
+    "i16x8.extadd_pairwise_i8x16_u",
+    "i32x4.extadd_pairwise_i16x8_s",
+    "i32x4.extadd_pairwise_i16x8_u",
+    "i16x8.narrow_i32x4_s",
+    "i16x8.narrow_i32x4_u",
+    "i16x8.extend_low_i8x16_s",
+    "i16x8.extend_high_i8x16_s",
+    "i16x8.extend_low_i8x16_u",
+    "i16x8.extend_high_i8x16_u",
+    "i16x8.extmul_low_i8x16_s",
+    "i16x8.extmul_high_i8x16_s",
+    "i16x8.extmul_low_i8x16_u",
+    "i16x8.extmul_high_i8x16_u",
+    "i32x4.extend_low_i16x8_s",
+    "i32x4.extend_high_i16x8_s",
+    "i32x4.extend_low_i16x8_u",
+    "i32x4.extend_high_i16x8_u",
+    "i32x4.dot_i16x8_s",
+    "i32x4.extmul_low_i16x8_s",
+    "i32x4.extmul_high_i16x8_s",
+    "i32x4.extmul_low_i16x8_u",
+    "i32x4.extmul_high_i16x8_u",
+    "i64x2.extend_low_i32x4_s",
+    "i64x2.extend_high_i32x4_s",
+    "i64x2.extend_low_i32x4_u",
+    "i64x2.extend_high_i32x4_u",
+    "i64x2.extmul_low_i32x4_s",
+    "i64x2.extmul_high_i32x4_s",
+    "i64x2.extmul_low_i32x4_u",
+    "i64x2.extmul_high_i32x4_u",
+}
+S4_EXPECTED_MNEMONICS = S3_EXPECTED_MNEMONICS | S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS
+S4_EXPECTED = {m: {"decode": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "verify": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "ssa": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))), "scalar": "未実装", "native": ("S4" if m in (S4A_EXPECTED_MNEMONICS | S4B_EXPECTED_MNEMONICS | S4C_EXPECTED_MNEMONICS | S4D_EXPECTED_MNEMONICS | S4E_EXPECTED_MNEMONICS | S4F_EXPECTED_MNEMONICS) else ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")))} for m in S4_EXPECTED_MNEMONICS}
 S3_EXPECTED = {m: {"decode": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "verify": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "ssa": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")), "scalar": "未実装", "native": ("S3" if m in (S3A_EXPECTED_MNEMONICS | S3B_EXPECTED_MNEMONICS) else ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"))} for m in S3_EXPECTED_MNEMONICS}
 S2_EXPECTED = {m: {"decode": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "verify": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "ssa": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2"), "scalar": "未実装", "native": ("S1" if m in S1_EXPECTED_MNEMONICS else "S2")} for m in S2_EXPECTED_MNEMONICS}
 S1_EXPECTED = {m: {"decode": "S1", "verify": "S1", "ssa": "S1", "scalar": "未実装", "native": "S1"} for m in S1_EXPECTED_MNEMONICS}
@@ -263,6 +298,9 @@ def main() -> int:
         elif r["mnemonic"] in S4E_EXPECTED_MNEMONICS:
             if "E55" not in r["test_id"]:
                 fail(f"{r['mnemonic']}: S4e test_id must reference E55, got {r['test_id']}")
+        elif r["mnemonic"] in S4F_EXPECTED_MNEMONICS:
+            if "E56" not in r["test_id"]:
+                fail(f"{r['mnemonic']}: S4f test_id must reference E56, got {r['test_id']}")
         elif "(未作成)" not in r["test_id"]:
             fail(f"{r['mnemonic']}: test_id must be marked 未作成")
         if not r["moonbit_api"]:

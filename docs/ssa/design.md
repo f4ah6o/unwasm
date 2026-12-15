@@ -780,6 +780,17 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `@simd.i64x2_abs/neg/shl/shr_s/shr_u/add/sub/mul`。Legacy は 20 命令を明示エラー。
 - 検証: e2e E55（13 cases、trap なし、engine 一致）、wbtest A83-A85。inventory 145/236。
 
+### 12.16 S4f（narrow / extend / extmul / extadd_pairwise / dot 33 命令）
+
+- narrow 4（i8x16.narrow_i16x8_s/u、i16x8.narrow_i32x4_s/u）、extend 12、extmul 12、extadd_pairwise 4、
+  i32x4.dot_i16x8_s 1。narrow の `_u` は入力を符号付きとして 0..max に飽和する（core simd 実装で確認）。
+- IR: `V128NarrowKind`(4) / `V128ExtendKind`(12) / `V128ExtMulKind`(12) / `V128ExtAddKind`(4)、
+  `OpKind::V128Narrow(kind, a, b, out)` / `V128Extend(kind, v, out)` / `V128ExtMul(kind, a, b, out)` /
+  `V128ExtAddPairwise(kind, v, out)` / `V128Dot(a, b, out)`。入出力 V128、pure（movable、DCE 可能）。
+- lower: `@simd.<mnemonic の . を _ に>`（2 入力 `(a, b)`、1 入力 `(v)`）。Legacy は 33 命令を明示エラー。
+- 検証: e2e E56（11 cases、trap なし、engine 一致）、wbtest A86-A88。inventory 178/236。
+- 残り 58 命令は S5（f32x4/f64x2 の演算・比較・丸め・変換、i32x4.trunc_sat_* 4 を含む）。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
