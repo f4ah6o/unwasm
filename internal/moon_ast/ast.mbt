@@ -485,6 +485,104 @@ pub(all) enum MV128ExtAddKind {
 }
 
 ///|
+/// SIMD S5a: 浮動小数点 SIMD の形状（f32x4 / f64x2）。
+///
+/// f32x4 は 32bit float lane 4 本（MoonBit の `Float`）、f64x2 は 64bit
+/// float lane 2 本（MoonBit の `Double`）を持つ。splat / extract_lane /
+/// replace_lane は lane 型が形状で決まる（スカラー型 F32 / F64 と lane 数
+/// 4 / 2 は形状が一意に決める）ため、この 2 値の形状で区別する。
+pub(all) enum MV128FloatShape {
+  F32x4
+  F64x2
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の単項演算 14 命令の種別
+/// （abs / neg / sqrt / ceil / floor / trunc / nearest × 2 形状）。
+///
+/// variant 名は「形状 + 演算」をそのまま持ち、Printer は variant を実 API 名
+/// （`@simd.f32x4_abs` / `@simd.f32x4_nearest` / `@simd.f64x2_sqrt` 等、
+/// `tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に写す
+/// （`v128_float_un_api` が唯一の対応表）。文字列の合成で演算を組み立てない。
+///
+/// 意味論は core simd library の実装（`~/.moon/lib/core/simd/simd_float.mbt`）
+/// が Wasm 仕様と一致する:
+/// - `abs`: 符号ビットを 0 にする（`-0` → `+0`、NaN は payload を保ったまま
+///   符号を落とす `x.abs()`）。
+/// - `neg`: 符号ビットを反転する（`+0` → `-0`、`x.neg` ではなく `-x`）。
+/// - `sqrt`: `x.sqrt()`。`sqrt(-0) = -0`、負数は NaN、`-inf` は NaN。
+/// - `ceil` / `floor` / `trunc`: それぞれ `x.ceil()` / `x.floor()` /
+///   `x.trunc()`。`-0` を保存し、整数値はそのまま（NaN / ±inf もそのまま）。
+/// - `nearest`: ties-to-even（core の `f32_nearest_even` / `f64_nearest_even`
+///   は floor/ceil との距離比較で偶数側を選ぶ。±0 と非有限値はそのまま返す）。
+///
+/// すべて pure（may_trap=false、movable）で、未使用なら lower が式ごと落とす。
+/// NaN・丸めのため定数畳み込み・代数簡約はしない。
+pub(all) enum MV128FloatUnKind {
+  F32x4Abs
+  F32x4Neg
+  F32x4Sqrt
+  F32x4Ceil
+  F32x4Floor
+  F32x4Trunc
+  F32x4Nearest
+  F64x2Abs
+  F64x2Neg
+  F64x2Sqrt
+  F64x2Ceil
+  F64x2Floor
+  F64x2Trunc
+  F64x2Nearest
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の二項演算 16 命令の種別
+/// （add / sub / mul / div / min / max / pmin / pmax × 2 形状）。
+///
+/// variant 名は「形状 + 演算」をそのまま持ち、Printer は variant を実 API 名
+/// （`@simd.f32x4_add` / `@simd.f32x4_pmin` / `@simd.f64x2_pmax` 等、
+/// `tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に写す
+/// （`v128_float_bin_api` が唯一の対応表）。文字列の合成で演算を
+/// 組み立てない。
+///
+/// 意味論は core simd library の実装（`~/.moon/lib/core/simd/simd_float.mbt`）
+/// が Wasm 仕様と一致する:
+/// - `add` / `sub` / `mul` / `div`: lane ごとの IEEE 754 算術。0 除算は trap
+///   せず ±inf / NaN を返す（`x / y` 等を lane ごとに適用）。
+/// - `min` / `max`: **NaN を伝播**する。どちらかの lane が NaN なら NaN
+///   （先に NaN だったオペランドの値）を返す。符号付きゼロは
+///   `min(-0, +0) = -0`、`max(-0, +0) = +0`（core の `f32_min` / `f32_max` は
+///   `value == other` のときビット OR / AND で符号を決め、Wasm 仕様の
+///   `min` / `max` と一致する）。
+/// - `pmin` / `pmax`: 疑似 min/max。core の `f32_pmin(value, other)` は
+///   `if other < value { other } else { value }`、`f32_pmax(value, other)` は
+///   `if value < other { other } else { value }` で、Wasm 仕様の
+///   `pmin(a, b) = b < a ? b : a`、`pmax(a, b) = a < b ? b : a` と一致する。
+///   比較が偽になる NaN や ±0 の ties では **第 1 オペランド（a）が勝つ**。
+///   これが `min` / `max` の NaN 伝播・±0 規則との挙動差になる。
+///
+/// すべて pure（may_trap=false、movable）で、未使用なら lower が式ごと落とす。
+/// NaN・丸めのため定数畳み込み・代数簡約はしない。
+pub(all) enum MV128FloatBinKind {
+  F32x4Add
+  F32x4Sub
+  F32x4Mul
+  F32x4Div
+  F32x4Min
+  F32x4Max
+  F32x4Pmin
+  F32x4Pmax
+  F64x2Add
+  F64x2Sub
+  F64x2Mul
+  F64x2Div
+  F64x2Min
+  F64x2Max
+  F64x2Pmin
+  F64x2Pmax
+}
+
+///|
 /// SIMD の整数 lane 幅（S2）。`replace_lane` / `splat` / `bitmask` /
 /// `all_true` は signed/unsigned の区別が無いため、この幅だけで形状を持つ。
 /// extract の signed/unsigned は `MLaneExtractKind` で区別する。
@@ -734,6 +832,36 @@ pub(all) enum MExpr {
   // i16 lane の隣接ペア積和を i32 lane へ入れる（飽和なし、2 の補数 wrap）。
   // 描画は `@simd.i32x4_dot_i16x8_s(a, b)` の 2 引数呼び出し。
   SimdDot(MExpr, MExpr)
+  // SIMD S5a: 浮動小数点 SIMD の splat（1 命令 × 2 形状）。
+  // スカラー（F32 は `Float`、F64 は `Double`）を全 lane へ複製する。
+  // 描画は `@simd.f32x4_splat(x)` / `@simd.f64x2_splat(x)` の 1 引数
+  // 呼び出し。整数 splat の `SimdSplat` とはスカラー型も変換も異なる
+  // （浮動小数点 splat は値を再解釈・切り詰めせずそのまま渡す）ため別ノード。
+  SimdFloatSplat(MV128FloatShape, MExpr)
+  // SIMD S5a: 浮動小数点 SIMD の extract_lane（2 命令）。
+  // 入力 v128 と lane 即値を保持し、描画は
+  // `@simd.f32x4_extract_lane(v, lane)` / `@simd.f64x2_extract_lane(v, lane)`。
+  // 戻り値は `@float.Float`（MoonBit `Float`）/ `Double` そのもので、
+  // 整数 lane の extract と違い `.reinterpret_as_int()` 等の再解釈は付けない。
+  SimdFloatExtractLane(MV128FloatShape, MExpr, Int32)
+  // SIMD S5a: 浮動小数点 SIMD の replace_lane（2 命令）。
+  // 子は (v128, スカラー, lane 即値) の順に保持する。実 API は
+  // `(value, replacement, lane)` の順で、Wasm のスタック順（value が下、
+  // replacement が上）と同じ v → x → lane の順に描画する:
+  // `@simd.f32x4_replace_lane(v, x, lane)` / `f64x2_replace_lane(v, x, lane)`。
+  SimdFloatReplaceLane(MV128FloatShape, MExpr, MExpr, Int32)
+  // SIMD S5a: 浮動小数点 SIMD の単項演算 14 命令
+  // （abs / neg / sqrt / ceil / floor / trunc / nearest）。
+  // 描画は `@simd.f32x4_abs(v)` 等の 1 引数呼び出し。
+  // 意味論の詳細（nearest の ties-to-even、abs/neg の符号）は
+  // `MV128FloatUnKind` の doc を参照。
+  SimdFloatUn(MV128FloatUnKind, MExpr)
+  // SIMD S5a: 浮動小数点 SIMD の二項演算 16 命令
+  // （add / sub / mul / div / min / max / pmin / pmax）。
+  // 描画は `@simd.f32x4_add(a, b)` 等の 2 引数呼び出しで、引数は Wasm の
+  // スタック順 a → b。min/max の NaN 伝播と pmin/pmax の擬似 min/max の
+  // 挙動差は `MV128FloatBinKind` の doc を参照。
+  SimdFloatBin(MV128FloatBinKind, MExpr, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -2081,6 +2209,191 @@ fn simd_dot_str(a : MExpr, b : MExpr) -> String {
 }
 
 ///|
+/// SIMD S5a: 浮動小数点 SIMD の形状名（wasm 命令接頭辞）。実 API 名の
+/// `<shape>_*` 部分と一致する（`f32x4` / `f64x2`）。
+fn v128_float_shape_str(shape : MV128FloatShape) -> String {
+  match shape {
+    F32x4 => "f32x4"
+    F64x2 => "f64x2"
+  }
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の形状ごとの lane 数（f32x4 は 4、f64x2 は 2）。
+/// extract_lane / replace_lane の lane 範囲検査の唯一の情報源。
+fn v128_float_shape_lane_count(shape : MV128FloatShape) -> Int32 {
+  match shape {
+    F32x4 => 4
+    F64x2 => 2
+  }
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の単項演算の実 API 名
+/// （`@simd.<api>(v)` の `<api>`）。`tools/simd_spec/moonbit_api.tsv` の
+/// moonbit_api 列が正で、wasm mnemonic の `.` を `_` にした名前と一致する。
+/// 形状と演算は variant 名で区別し、API 名は文字列結合で組み立てずこの表から
+/// 引く。
+fn v128_float_un_api(kind : MV128FloatUnKind) -> String {
+  match kind {
+    F32x4Abs => "f32x4_abs"
+    F32x4Neg => "f32x4_neg"
+    F32x4Sqrt => "f32x4_sqrt"
+    F32x4Ceil => "f32x4_ceil"
+    F32x4Floor => "f32x4_floor"
+    F32x4Trunc => "f32x4_trunc"
+    F32x4Nearest => "f32x4_nearest"
+    F64x2Abs => "f64x2_abs"
+    F64x2Neg => "f64x2_neg"
+    F64x2Sqrt => "f64x2_sqrt"
+    F64x2Ceil => "f64x2_ceil"
+    F64x2Floor => "f64x2_floor"
+    F64x2Trunc => "f64x2_trunc"
+    F64x2Nearest => "f64x2_nearest"
+  }
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の二項演算の実 API 名
+/// （`@simd.<api>(a, b)` の `<api>`）。`tools/simd_spec/moonbit_api.tsv` の
+/// moonbit_api 列が正で、wasm mnemonic の `.` を `_` にした名前と一致する
+/// （`pmin` / `pmax` はアンダースコア無しの `f32x4_pmin` 等）。
+fn v128_float_bin_api(kind : MV128FloatBinKind) -> String {
+  match kind {
+    F32x4Add => "f32x4_add"
+    F32x4Sub => "f32x4_sub"
+    F32x4Mul => "f32x4_mul"
+    F32x4Div => "f32x4_div"
+    F32x4Min => "f32x4_min"
+    F32x4Max => "f32x4_max"
+    F32x4Pmin => "f32x4_pmin"
+    F32x4Pmax => "f32x4_pmax"
+    F64x2Add => "f64x2_add"
+    F64x2Sub => "f64x2_sub"
+    F64x2Mul => "f64x2_mul"
+    F64x2Div => "f64x2_div"
+    F64x2Min => "f64x2_min"
+    F64x2Max => "f64x2_max"
+    F64x2Pmin => "f64x2_pmin"
+    F64x2Pmax => "f64x2_pmax"
+  }
+}
+
+///|
+/// SIMD S5a: 浮動小数点 splat の生成形。
+///
+/// `@simd.f32x4_splat(x)` / `@simd.f64x2_splat(x)` の 1 引数呼び出し。実 API は
+/// `f32x4_splat(value : @float.Float) -> V128` / `f64x2_splat(value : Double) ->
+/// V128` で、スカラーを全 lane へ複製する。整数 splat と違い再解釈・切り詰め
+/// は不要なので、F32 式 / F64 式をそのまま渡す。式の描画は Phase 6 の規則
+/// （F32 リテラルは `Float::reinterpret_from_int(<bits>)`、F64 リテラルは
+/// `(<bits>L).reinterpret_as_double()`、加減乗除は外側括弧付きの中置式）に
+/// 従い、スカラー側の型は F32 → `Float`、F64 → `Double` で lower が検証する。
+fn simd_float_splat_str(shape : MV128FloatShape, value : MExpr) -> String {
+  "@simd." +
+  v128_float_shape_str(shape) +
+  "_splat(" +
+  expr_str(value, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S5a: 浮動小数点 extract_lane の生成形。
+///
+/// `@simd.f32x4_extract_lane(v, lane)` / `@simd.f64x2_extract_lane(v, lane)` の
+/// 2 引数呼び出し。実 API は `(value : V128, lane : Int32) -> @float.Float`
+/// （f64x2 は `Double`）で、lane 即値は Int リテラルとして渡す。戻り値は
+/// `Float` / `Double` そのものなので、整数 lane の extract と違い
+/// `.reinterpret_as_int()` は付けない。lane 範囲（f32x4 は 0..3、f64x2 は
+/// 0..1）は lower が LowerError で保証するが、AST を直接組み立てるテスト・
+/// 将来経路が不正なコードを黙って出さないよう Printer でも `check_lane_range`
+/// で abort する（S2 の整数 lane と同じ方針）。
+fn simd_float_extract_str(
+  shape : MV128FloatShape,
+  value : MExpr,
+  lane : Int32,
+) -> String {
+  let shape_name = v128_float_shape_str(shape)
+  check_lane_range(
+    lane,
+    v128_float_shape_lane_count(shape),
+    shape_name + ".extract_lane",
+  )
+  "@simd." +
+  shape_name +
+  "_extract_lane(" +
+  expr_str(value, 0, false) +
+  ", " +
+  lane.to_string() +
+  ")"
+}
+
+///|
+/// SIMD S5a: 浮動小数点 replace_lane の生成形。
+///
+/// **`@simd.f32x4_replace_lane(v, x, lane)` / `@simd.f64x2_replace_lane(v, x,
+/// lane)` の順**で描画する。実 API のシグネチャは
+/// `replace_lane(value : V128, replacement : @float.Float, lane : Int32) -> V128`
+/// （f64x2 は `Double`）で、Wasm のスタック順（value が下、replacement が上）と
+/// 同じ v → x の順のあとに lane 即値が来る。AST の子も `(v, x, lane)` の順で
+/// 保持するため、`value → replacement → lane` の評価順を入れ替えない。
+/// スカラーは浮動小数点なので再解釈・切り詰めは付けず、そのまま渡す
+/// （整数 replace の `.reinterpret_as_uint()` とは異なる）。lane 範囲は
+/// lower が LowerError で検証し、Printer でも `check_lane_range` で abort する。
+fn simd_float_replace_str(
+  shape : MV128FloatShape,
+  value : MExpr,
+  replacement : MExpr,
+  lane : Int32,
+) -> String {
+  let shape_name = v128_float_shape_str(shape)
+  check_lane_range(
+    lane,
+    v128_float_shape_lane_count(shape),
+    shape_name + ".replace_lane",
+  )
+  "@simd." +
+  shape_name +
+  "_replace_lane(" +
+  expr_str(value, 0, false) +
+  ", " +
+  expr_str(replacement, 0, false) +
+  ", " +
+  lane.to_string() +
+  ")"
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の単項演算の生成形。
+///
+/// `@simd.f32x4_abs(v)` / `@simd.f32x4_nearest(v)` / `@simd.f64x2_sqrt(v)` 等の
+/// 1 引数呼び出し。実 API はすべて `(value : V128) -> V128`。V128 をそのまま
+/// 渡し、再解釈・括弧・ラッパは付けない（呼び出しは原子式）。NaN・丸めの
+/// 意味論は core 実装側（`MV128FloatUnKind` の doc 参照）が担う。
+fn simd_float_un_str(kind : MV128FloatUnKind, value : MExpr) -> String {
+  "@simd." + v128_float_un_api(kind) + "(" + expr_str(value, 0, false) + ")"
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の二項演算の生成形。
+///
+/// `@simd.f32x4_add(a, b)` / `@simd.f32x4_pmin(a, b)` / `@simd.f64x2_max(a, b)`
+/// 等の 2 引数呼び出し。実 API はすべて `(value : V128, other : V128) -> V128`
+/// で、引数は Wasm のスタック順 a → b をそのまま評価する（pmin/pmax は
+/// 非対称で、NaN や ±0 の ties では a が勝つ。`MV128FloatBinKind` の doc
+/// 参照）。NaN・符号付きゼロの意味論は core 実装側が担い、rt ヘルパや
+/// スカラー演算への分解はしない（1 命令 = 1 呼び出し）。
+fn simd_float_bin_str(kind : MV128FloatBinKind, a : MExpr, b : MExpr) -> String {
+  "@simd." +
+  v128_float_bin_api(kind) +
+  "(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
 /// 基本 load の Runtime メソッド名（Phase 7-memory-1）。Legacy
 /// `emitter_func.mbt` の `emit_mem_load` に渡す checked method 名と一致させる
 /// （`*_unchecked` は Phase 9/10 まで使わない）。
@@ -2532,6 +2845,22 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     SimdExtMul(kind, a, b) => simd_extmul_str(kind, a, b)
     SimdExtAddPairwise(kind, value) => simd_extadd_pairwise_str(kind, value)
     SimdDot(a, b) => simd_dot_str(a, b)
+    // SIMD S5a: 浮動小数点 SIMD の splat / lane / 単項 / 二項。
+    // すべて `@simd.*` の原子的な呼び出しとして描画する。
+    // - splat: スカラー F32/F64 をそのまま渡す（`Float::reinterpret_from_int`
+    //   等の Phase 6 リテラル描画は子の `expr_str` が行う）。
+    // - extract_lane: `(v, lane)`、戻り値は Float / Double そのまま。
+    // - replace_lane: 実 API の `(value, replacement, lane)` 順で
+    //   `(v, x, lane)` をそのまま描画する。
+    // - un / bin: `@simd.<shape>_<op>(...)`。min/max と pmin/pmax の差は
+    //   core 実装が持ち、Printer は 1 命令 1 呼び出しを確定させるだけ。
+    SimdFloatSplat(shape, value) => simd_float_splat_str(shape, value)
+    SimdFloatExtractLane(shape, value, lane) =>
+      simd_float_extract_str(shape, value, lane)
+    SimdFloatReplaceLane(shape, value, replacement, lane) =>
+      simd_float_replace_str(shape, value, replacement, lane)
+    SimdFloatUn(kind, value) => simd_float_un_str(kind, value)
+    SimdFloatBin(kind, a, b) => simd_float_bin_str(kind, a, b)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

@@ -2803,3 +2803,302 @@ test "printer: simd-s4f function golden" {
     "// wasm func #0: simds4f\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i16x8_extend_low_i8x16_s(p_0)\n  let v_3 = @simd.i16x8_extend_high_i8x16_s(v_2)\n  let v_4 = @simd.i16x8_extend_low_i8x16_u(v_3)\n  let v_5 = @simd.i16x8_extend_high_i8x16_u(v_4)\n  let v_6 = @simd.i32x4_extend_low_i16x8_s(v_5)\n  let v_7 = @simd.i32x4_extend_high_i16x8_s(v_6)\n  let v_8 = @simd.i32x4_extend_low_i16x8_u(v_7)\n  let v_9 = @simd.i32x4_extend_high_i16x8_u(v_8)\n  let v_10 = @simd.i64x2_extend_low_i32x4_s(v_9)\n  let v_11 = @simd.i64x2_extend_high_i32x4_s(v_10)\n  let v_12 = @simd.i64x2_extend_low_i32x4_u(v_11)\n  let v_13 = @simd.i64x2_extend_high_i32x4_u(v_12)\n  let v_14 = @simd.i16x8_extmul_low_i8x16_s(v_13, p_1)\n  let v_15 = @simd.i16x8_extmul_high_i8x16_s(v_14, p_1)\n  let v_16 = @simd.i16x8_extmul_low_i8x16_u(v_15, p_1)\n  let v_17 = @simd.i16x8_extmul_high_i8x16_u(v_16, p_1)\n  let v_18 = @simd.i32x4_extmul_low_i16x8_s(v_17, p_1)\n  let v_19 = @simd.i32x4_extmul_high_i16x8_s(v_18, p_1)\n  let v_20 = @simd.i32x4_extmul_low_i16x8_u(v_19, p_1)\n  let v_21 = @simd.i32x4_extmul_high_i16x8_u(v_20, p_1)\n  let v_22 = @simd.i64x2_extmul_low_i32x4_s(v_21, p_1)\n  let v_23 = @simd.i64x2_extmul_high_i32x4_s(v_22, p_1)\n  let v_24 = @simd.i64x2_extmul_low_i32x4_u(v_23, p_1)\n  let v_25 = @simd.i64x2_extmul_high_i32x4_u(v_24, p_1)\n  let v_26 = @simd.i16x8_extadd_pairwise_i8x16_s(v_25)\n  let v_27 = @simd.i16x8_extadd_pairwise_i8x16_u(v_26)\n  let v_28 = @simd.i32x4_extadd_pairwise_i16x8_s(v_27)\n  let v_29 = @simd.i32x4_extadd_pairwise_i16x8_u(v_28)\n  let v_30 = @simd.i8x16_narrow_i16x8_s(v_29, p_1)\n  let v_31 = @simd.i8x16_narrow_i16x8_u(v_30, p_1)\n  let v_32 = @simd.i16x8_narrow_i32x4_s(v_31, p_1)\n  let v_33 = @simd.i16x8_narrow_i32x4_u(v_32, p_1)\n  let v_34 = @simd.i32x4_dot_i16x8_s(v_33, p_1)\n  return v_34\n}\n",
   )
 }
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の単項演算 14 命令の実 API 名
+/// （`tools/simd_spec/moonbit_api.tsv` の moonbit_api 列と一致）。形状と演算が
+/// variant 名で区別される。
+fn s5a_float_un_table() -> Array[(MV128FloatUnKind, String)] {
+  [
+    (F32x4Abs, "f32x4_abs"),
+    (F32x4Neg, "f32x4_neg"),
+    (F32x4Sqrt, "f32x4_sqrt"),
+    (F32x4Ceil, "f32x4_ceil"),
+    (F32x4Floor, "f32x4_floor"),
+    (F32x4Trunc, "f32x4_trunc"),
+    (F32x4Nearest, "f32x4_nearest"),
+    (F64x2Abs, "f64x2_abs"),
+    (F64x2Neg, "f64x2_neg"),
+    (F64x2Sqrt, "f64x2_sqrt"),
+    (F64x2Ceil, "f64x2_ceil"),
+    (F64x2Floor, "f64x2_floor"),
+    (F64x2Trunc, "f64x2_trunc"),
+    (F64x2Nearest, "f64x2_nearest"),
+  ]
+}
+
+///|
+/// SIMD S5a: 浮動小数点 SIMD の二項演算 16 命令の実 API 名
+/// （`tools/simd_spec/moonbit_api.tsv` の moonbit_api 列と一致）。add/sub/
+/// mul/div/min/max/pmin/pmax × f32x4/f64x2。
+fn s5a_float_bin_table() -> Array[(MV128FloatBinKind, String)] {
+  [
+    (F32x4Add, "f32x4_add"),
+    (F32x4Sub, "f32x4_sub"),
+    (F32x4Mul, "f32x4_mul"),
+    (F32x4Div, "f32x4_div"),
+    (F32x4Min, "f32x4_min"),
+    (F32x4Max, "f32x4_max"),
+    (F32x4Pmin, "f32x4_pmin"),
+    (F32x4Pmax, "f32x4_pmax"),
+    (F64x2Add, "f64x2_add"),
+    (F64x2Sub, "f64x2_sub"),
+    (F64x2Mul, "f64x2_mul"),
+    (F64x2Div, "f64x2_div"),
+    (F64x2Min, "f64x2_min"),
+    (F64x2Max, "f64x2_max"),
+    (F64x2Pmin, "f64x2_pmin"),
+    (F64x2Pmax, "f64x2_pmax"),
+  ]
+}
+
+///|
+/// SIMD S5a: 36 命令（splat 2・extract_lane 2・replace_lane 2・単項 14・
+/// 二項 16）はすべて `@simd.<api>` 呼び出しとして描画する。36 件すべての
+/// API 名・引数数・引数順を固定する。extract/replace は全 lane（f32x4 は
+/// 0..3、f64x2 は 0..1）を、splat は 1 引数、un は 1 引数、bin は 2 引数
+/// （a → b）である。
+test "printer: simd-s5a all 36 float forms" {
+  let a : MExpr = Var("a")
+  let b : MExpr = Var("b")
+  let x : MExpr = Var("x")
+  let seen : Map[String, Bool] = Map([])
+  let mut count = 0
+  // splat 2 命令（f32x4_splat / f64x2_splat）。
+  let splat_entries : Array[(MV128FloatShape, String)] = [
+    (F32x4, "f32x4_splat"),
+    (F64x2, "f64x2_splat"),
+  ]
+  for entry in splat_entries {
+    let (shape, api) = entry
+    let text = render_expr(SimdFloatSplat(shape, x))
+    assert_eq(text, "  @simd." + api + "(x)")
+    // 1 引数（カンマ無し）。
+    assert_false(text.contains(", "))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // extract_lane 2 命令。全 lane について `(v, lane)` の順と lane 即値を固定。
+  let extract_entries : Array[(MV128FloatShape, String, Int32)] = [
+    (F32x4, "f32x4_extract_lane", 4),
+    (F64x2, "f64x2_extract_lane", 2),
+  ]
+  for entry in extract_entries {
+    let (shape, api, lane_count) = entry
+    for lane in 0..<lane_count {
+      let text = render_expr(SimdFloatExtractLane(shape, a, lane))
+      assert_eq(text, "  @simd." + api + "(a, " + lane.to_string() + ")")
+      // 戻り値は Float / Double そのまま。整数 extract の再解釈は付けない。
+      assert_false(text.contains("reinterpret"))
+    }
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // replace_lane 2 命令。全 lane について実 API の `(value, replacement, lane)`
+  // 順、すなわち `(v, x, lane)` を固定する。
+  let replace_entries : Array[(MV128FloatShape, String, Int32)] = [
+    (F32x4, "f32x4_replace_lane", 4),
+    (F64x2, "f64x2_replace_lane", 2),
+  ]
+  for entry in replace_entries {
+    let (shape, api, lane_count) = entry
+    for lane in 0..<lane_count {
+      let text = render_expr(SimdFloatReplaceLane(shape, a, x, lane))
+      assert_eq(text, "  @simd." + api + "(a, x, " + lane.to_string() + ")")
+      // 引数順: value → replacement → lane。lane は末尾の即値。
+      let v_pos = text.find("(a,").unwrap()
+      let x_pos = text.find(" x,").unwrap()
+      let lane_pos = text.find(", " + lane.to_string() + ")").unwrap()
+      assert_true(v_pos < x_pos)
+      assert_true(x_pos < lane_pos)
+      // 浮動小数点なので `.reinterpret_as_uint()` 等の再解釈は付けない。
+      assert_false(text.contains("reinterpret"))
+    }
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // 単項 14 命令（abs/neg/sqrt/ceil/floor/trunc/nearest × 2 形状）。
+  let un_entries = s5a_float_un_table()
+  assert_eq(un_entries.length(), 14)
+  for entry in un_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdFloatUn(kind, a))
+    assert_eq(text, "  @simd." + api + "(a)")
+    assert_false(text.contains(", "))
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // 二項 16 命令（add/sub/mul/div/min/max/pmin/pmax × 2 形状）。
+  let bin_entries = s5a_float_bin_table()
+  assert_eq(bin_entries.length(), 16)
+  for entry in bin_entries {
+    let (kind, api) = entry
+    let text = render_expr(SimdFloatBin(kind, a, b))
+    assert_eq(text, "  @simd." + api + "(a, b)")
+    let a_pos = text.find("(a, b)").unwrap()
+    assert_true(a_pos > 0)
+    assert_false(seen.contains(api))
+    seen[api] = true
+    count = count + 1
+  }
+  // 合計 36 命令、API 名は重複しない。
+  assert_eq(count, 36)
+  assert_eq(seen.length(), 36)
+  // 実 API 名の代表をピンポイントで固定する（取り違え防止）。
+  for
+    api in [
+      "f32x4_splat", "f64x2_splat", "f32x4_extract_lane", "f64x2_extract_lane", "f32x4_replace_lane",
+      "f64x2_replace_lane", "f32x4_ceil", "f64x2_nearest", "f32x4_abs", "f64x2_sqrt",
+      "f32x4_pmin", "f64x2_pmax", "f32x4_div",
+    ] {
+    assert_true(seen.contains(api))
+  }
+}
+
+///|
+/// SIMD S5a: replace_lane の引数順（value → replacement → lane）、float
+/// リテラルのビット保持描画（Phase 6 の規則）、Float / Double の式の描画、
+/// 入れ子の呼び出し（括弧無し）を固定する。
+test "printer: simd-s5a argument order and float operands" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  // replace_lane は実 API の `(value, replacement, lane)` 順。
+  let repl = render_expr(SimdFloatReplaceLane(F32x4, a, b, 2))
+  assert_eq(repl, "  @simd.f32x4_replace_lane(v_0, v_1, 2)")
+  assert_true(repl.find("(v_0, v_1, 2)") is Some(_))
+  assert_eq(
+    render_expr(SimdFloatReplaceLane(F64x2, a, b, 1)),
+    "  @simd.f64x2_replace_lane(v_0, v_1, 1)",
+  )
+  // f32x4.splat は F32 リテラルを `Float::reinterpret_from_int(<bits>)` で渡す。
+  assert_eq(
+    render_expr(SimdFloatSplat(F32x4, Lit(MF32Bits(1065353216)))),
+    "  @simd.f32x4_splat(Float::reinterpret_from_int(1065353216))",
+  )
+  assert_eq(
+    render_expr(SimdFloatSplat(F32x4, Lit(MF32Bits(-2147483648)))),
+    "  @simd.f32x4_splat(Float::reinterpret_from_int(-2147483648))",
+  )
+  // f64x2.splat は F64 リテラルを `(<bits>L).reinterpret_as_double()` で渡す。
+  assert_eq(
+    render_expr(SimdFloatSplat(F64x2, Lit(MF64Bits(0L)))),
+    "  @simd.f64x2_splat((0L).reinterpret_as_double())",
+  )
+  assert_eq(
+    render_expr(SimdFloatSplat(F64x2, Lit(MF64Bits(-9223372036854775808L)))),
+    "  @simd.f64x2_splat((-9223372036854775808L).reinterpret_as_double())",
+  )
+  // replace_lane の replacement も float リテラルをそのまま描画する。
+  assert_eq(
+    render_expr(SimdFloatReplaceLane(F32x4, a, Lit(MF32Bits(2143289345)), 3)),
+    "  @simd.f32x4_replace_lane(v_0, Float::reinterpret_from_int(2143289345), 3)",
+  )
+  assert_eq(
+    render_expr(SimdFloatReplaceLane(F64x2, a, Lit(MF64Bits(0L)), 1)),
+    "  @simd.f64x2_replace_lane(v_0, (0L).reinterpret_as_double(), 1)",
+  )
+  // F32 の二項式（外側括弧付きの中置式）を splat の引数に渡す。
+  assert_eq(
+    render_expr(
+      SimdFloatSplat(F32x4, Bin(F32Add, Lit(MF32Bits(1065353216)), Var("p_0"))),
+    ),
+    "  @simd.f32x4_splat((Float::reinterpret_from_int(1065353216) + p_0))",
+  )
+  // 入れ子の呼び出しは原子的な式として括弧を付けない。
+  assert_eq(
+    render_expr(
+      SimdFloatReplaceLane(F64x2, a, SimdFloatExtractLane(F64x2, b, 0), 1),
+    ),
+    "  @simd.f64x2_replace_lane(v_0, @simd.f64x2_extract_lane(v_1, 0), 1)",
+  )
+  assert_eq(
+    render_expr(
+      SimdFloatBin(
+        F32x4Pmin,
+        SimdFloatBin(F32x4Add, a, b),
+        SimdFloatUn(F32x4Abs, a),
+      ),
+    ),
+    "  @simd.f32x4_pmin(@simd.f32x4_add(v_0, v_1), @simd.f32x4_abs(v_0))",
+  )
+  assert_eq(
+    render_expr(SimdFloatUn(F64x2Nearest, SimdFloatBin(F64x2Div, a, b))),
+    "  @simd.f64x2_nearest(@simd.f64x2_div(v_0, v_1))",
+  )
+  // f64x2.pmin / f64x2.pmax は 2 引数 a → b の順。
+  assert_eq(
+    render_expr(SimdFloatBin(F64x2Pmin, a, b)),
+    "  @simd.f64x2_pmin(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(SimdFloatBin(F64x2Pmax, b, a)),
+    "  @simd.f64x2_pmax(v_1, v_0)",
+  )
+  // 決定性。
+  let e : MExpr = SimdFloatBin(
+    F32x4Max,
+    SimdFloatSplat(F32x4, Lit(MF32Bits(0))),
+    SimdFloatUn(F32x4Neg, a),
+  )
+  assert_eq(render_expr(e), render_expr(e))
+}
+
+///|
+/// SIMD S5a: 36 命令を含む関数全体の golden。シグネチャの F32/F64 は
+/// `Float` / `Double` で描画される。splat 2 → extract 2 → replace 2 →
+/// f32x4 単項 7 → f64x2 単項 7 → f32x4 二項 8 → f64x2 二項 8 の順に並べる。
+test "printer: simd-s5a function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: simds5a"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128), ("p_2", Float), ("p_3", Double)],
+    result: V128,
+    body: [
+      Let("v_4", SimdFloatSplat(F32x4, Var("p_2"))),
+      Let("v_5", SimdFloatSplat(F64x2, Var("p_3"))),
+      Let("v_6", SimdFloatExtractLane(F32x4, Var("p_0"), 3)),
+      Let("v_7", SimdFloatExtractLane(F64x2, Var("p_1"), 1)),
+      Let("v_8", SimdFloatReplaceLane(F32x4, Var("v_4"), Var("v_6"), 2)),
+      Let("v_9", SimdFloatReplaceLane(F64x2, Var("v_5"), Var("v_7"), 0)),
+      Let("v_10", SimdFloatUn(F32x4Abs, Var("v_8"))),
+      Let("v_11", SimdFloatUn(F32x4Neg, Var("v_10"))),
+      Let("v_12", SimdFloatUn(F32x4Sqrt, Var("v_11"))),
+      Let("v_13", SimdFloatUn(F32x4Ceil, Var("v_12"))),
+      Let("v_14", SimdFloatUn(F32x4Floor, Var("v_13"))),
+      Let("v_15", SimdFloatUn(F32x4Trunc, Var("v_14"))),
+      Let("v_16", SimdFloatUn(F32x4Nearest, Var("v_15"))),
+      Let("v_17", SimdFloatUn(F64x2Abs, Var("v_9"))),
+      Let("v_18", SimdFloatUn(F64x2Neg, Var("v_17"))),
+      Let("v_19", SimdFloatUn(F64x2Sqrt, Var("v_18"))),
+      Let("v_20", SimdFloatUn(F64x2Ceil, Var("v_19"))),
+      Let("v_21", SimdFloatUn(F64x2Floor, Var("v_20"))),
+      Let("v_22", SimdFloatUn(F64x2Trunc, Var("v_21"))),
+      Let("v_23", SimdFloatUn(F64x2Nearest, Var("v_22"))),
+      Let("v_24", SimdFloatBin(F32x4Add, Var("v_16"), Var("p_0"))),
+      Let("v_25", SimdFloatBin(F32x4Sub, Var("v_24"), Var("p_0"))),
+      Let("v_26", SimdFloatBin(F32x4Mul, Var("v_25"), Var("p_0"))),
+      Let("v_27", SimdFloatBin(F32x4Div, Var("v_26"), Var("p_0"))),
+      Let("v_28", SimdFloatBin(F32x4Min, Var("v_27"), Var("p_0"))),
+      Let("v_29", SimdFloatBin(F32x4Max, Var("v_28"), Var("p_0"))),
+      Let("v_30", SimdFloatBin(F32x4Pmin, Var("v_29"), Var("p_0"))),
+      Let("v_31", SimdFloatBin(F32x4Pmax, Var("v_30"), Var("p_0"))),
+      Let("v_32", SimdFloatBin(F64x2Add, Var("v_23"), Var("p_1"))),
+      Let("v_33", SimdFloatBin(F64x2Sub, Var("v_32"), Var("p_1"))),
+      Let("v_34", SimdFloatBin(F64x2Mul, Var("v_33"), Var("p_1"))),
+      Let("v_35", SimdFloatBin(F64x2Div, Var("v_34"), Var("p_1"))),
+      Let("v_36", SimdFloatBin(F64x2Min, Var("v_35"), Var("p_1"))),
+      Let("v_37", SimdFloatBin(F64x2Max, Var("v_36"), Var("p_1"))),
+      Let("v_38", SimdFloatBin(F64x2Pmin, Var("v_37"), Var("p_1"))),
+      Let("v_39", SimdFloatBin(F64x2Pmax, Var("v_38"), Var("p_1"))),
+      Return(Some(Var("v_39"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simds5a\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = @simd.f32x4_splat(p_2)\n  let v_5 = @simd.f64x2_splat(p_3)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f64x2_extract_lane(p_1, 1)\n  let v_8 = @simd.f32x4_replace_lane(v_4, v_6, 2)\n  let v_9 = @simd.f64x2_replace_lane(v_5, v_7, 0)\n  let v_10 = @simd.f32x4_abs(v_8)\n  let v_11 = @simd.f32x4_neg(v_10)\n  let v_12 = @simd.f32x4_sqrt(v_11)\n  let v_13 = @simd.f32x4_ceil(v_12)\n  let v_14 = @simd.f32x4_floor(v_13)\n  let v_15 = @simd.f32x4_trunc(v_14)\n  let v_16 = @simd.f32x4_nearest(v_15)\n  let v_17 = @simd.f64x2_abs(v_9)\n  let v_18 = @simd.f64x2_neg(v_17)\n  let v_19 = @simd.f64x2_sqrt(v_18)\n  let v_20 = @simd.f64x2_ceil(v_19)\n  let v_21 = @simd.f64x2_floor(v_20)\n  let v_22 = @simd.f64x2_trunc(v_21)\n  let v_23 = @simd.f64x2_nearest(v_22)\n  let v_24 = @simd.f32x4_add(v_16, p_0)\n  let v_25 = @simd.f32x4_sub(v_24, p_0)\n  let v_26 = @simd.f32x4_mul(v_25, p_0)\n  let v_27 = @simd.f32x4_div(v_26, p_0)\n  let v_28 = @simd.f32x4_min(v_27, p_0)\n  let v_29 = @simd.f32x4_max(v_28, p_0)\n  let v_30 = @simd.f32x4_pmin(v_29, p_0)\n  let v_31 = @simd.f32x4_pmax(v_30, p_0)\n  let v_32 = @simd.f64x2_add(v_23, p_1)\n  let v_33 = @simd.f64x2_sub(v_32, p_1)\n  let v_34 = @simd.f64x2_mul(v_33, p_1)\n  let v_35 = @simd.f64x2_div(v_34, p_1)\n  let v_36 = @simd.f64x2_min(v_35, p_1)\n  let v_37 = @simd.f64x2_max(v_36, p_1)\n  let v_38 = @simd.f64x2_pmin(v_37, p_1)\n  let v_39 = @simd.f64x2_pmax(v_38, p_1)\n  return v_39\n}\n",
+  )
+}

@@ -6577,3 +6577,639 @@ test "lower simd-s4f: unused pure ops are dropped" {
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_add(p_0, p_1)\n  let v_4 = @simd.i16x8_extend_low_i8x16_s(v_2)\n  let v_5 = @simd.i32x4_dot_i16x8_s(v_4, p_0)\n  return v_5\n}\n",
   )
 }
+
+///|
+/// SIMD S5a: 36 命令の lower golden 用の手組み Func。params は p_0/p_1 が
+/// V128、p_2 が F32（Float）、p_3 が F64（Double）。splat 2 → extract 2 →
+/// replace 2 → f32x4 単項 7 → f64x2 単項 7 → f32x4 二項 8 → f64x2 二項 8 の
+/// 順に 36 op を並べ、最後の結果 v_39 を返す。
+fn simd_s5a_func() -> @ssa.Func {
+  let values : Array[@ssa.SType] = [
+    @ssa.V128,
+    @ssa.V128,
+    @ssa.F32,
+    @ssa.F64,
+    @ssa.V128,
+    @ssa.V128,
+    @ssa.F32,
+    @ssa.F64,
+    @ssa.V128,
+    @ssa.V128,
+  ]
+  for _ in 0..<30 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Splat(test_v(2), test_v(4))),
+    test_op(1, @ssa.F64x2Splat(test_v(3), test_v(5))),
+    test_op(2, @ssa.F32x4ExtractLane(3, test_v(0), test_v(6))),
+    test_op(3, @ssa.F64x2ExtractLane(1, test_v(1), test_v(7))),
+    test_op(4, @ssa.F32x4ReplaceLane(2, test_v(4), test_v(6), test_v(8))),
+    test_op(5, @ssa.F64x2ReplaceLane(0, test_v(5), test_v(7), test_v(9))),
+    test_op(6, @ssa.F32x4Un(@ssa.Abs, test_v(8), test_v(10))),
+    test_op(7, @ssa.F32x4Un(@ssa.Neg, test_v(10), test_v(11))),
+    test_op(8, @ssa.F32x4Un(@ssa.Sqrt, test_v(11), test_v(12))),
+    test_op(9, @ssa.F32x4Un(@ssa.Ceil, test_v(12), test_v(13))),
+    test_op(10, @ssa.F32x4Un(@ssa.Floor, test_v(13), test_v(14))),
+    test_op(11, @ssa.F32x4Un(@ssa.Trunc, test_v(14), test_v(15))),
+    test_op(12, @ssa.F32x4Un(@ssa.Nearest, test_v(15), test_v(16))),
+    test_op(13, @ssa.F64x2Un(@ssa.Abs, test_v(9), test_v(17))),
+    test_op(14, @ssa.F64x2Un(@ssa.Neg, test_v(17), test_v(18))),
+    test_op(15, @ssa.F64x2Un(@ssa.Sqrt, test_v(18), test_v(19))),
+    test_op(16, @ssa.F64x2Un(@ssa.Ceil, test_v(19), test_v(20))),
+    test_op(17, @ssa.F64x2Un(@ssa.Floor, test_v(20), test_v(21))),
+    test_op(18, @ssa.F64x2Un(@ssa.Trunc, test_v(21), test_v(22))),
+    test_op(19, @ssa.F64x2Un(@ssa.Nearest, test_v(22), test_v(23))),
+    test_op(20, @ssa.F32x4Bin(@ssa.Add, test_v(16), test_v(0), test_v(24))),
+    test_op(21, @ssa.F32x4Bin(@ssa.Sub, test_v(24), test_v(0), test_v(25))),
+    test_op(22, @ssa.F32x4Bin(@ssa.Mul, test_v(25), test_v(0), test_v(26))),
+    test_op(23, @ssa.F32x4Bin(@ssa.Div, test_v(26), test_v(0), test_v(27))),
+    test_op(24, @ssa.F32x4Bin(@ssa.Min, test_v(27), test_v(0), test_v(28))),
+    test_op(25, @ssa.F32x4Bin(@ssa.Max, test_v(28), test_v(0), test_v(29))),
+    test_op(26, @ssa.F32x4Bin(@ssa.Pmin, test_v(29), test_v(0), test_v(30))),
+    test_op(27, @ssa.F32x4Bin(@ssa.Pmax, test_v(30), test_v(0), test_v(31))),
+    test_op(28, @ssa.F64x2Bin(@ssa.Add, test_v(31), test_v(23), test_v(32))),
+    test_op(29, @ssa.F64x2Bin(@ssa.Sub, test_v(32), test_v(1), test_v(33))),
+    test_op(30, @ssa.F64x2Bin(@ssa.Mul, test_v(33), test_v(1), test_v(34))),
+    test_op(31, @ssa.F64x2Bin(@ssa.Div, test_v(34), test_v(1), test_v(35))),
+    test_op(32, @ssa.F64x2Bin(@ssa.Min, test_v(35), test_v(1), test_v(36))),
+    test_op(33, @ssa.F64x2Bin(@ssa.Max, test_v(36), test_v(1), test_v(37))),
+    test_op(34, @ssa.F64x2Bin(@ssa.Pmin, test_v(37), test_v(1), test_v(38))),
+    test_op(35, @ssa.F64x2Bin(@ssa.Pmax, test_v(38), test_v(1), test_v(39))),
+  ]
+  test_func(
+    [@ssa.V128, @ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(39)]),
+  )
+}
+
+///|
+/// SIMD S5a: 36 命令の lower golden。すべて `@simd.<api>` の実 API 呼び出し
+/// 1 個で、splat は scalar（F32/F64）、extract_lane は `(v, lane)` で戻り値
+/// は Float/Double そのまま、replace_lane は `(v, x, lane)`（実 API の
+/// `(value, replacement, lane)` 順）、un は 1 引数、bin は 2 引数 a → b。
+/// 関数シグネチャの F32/F64 は `Float` / `Double` で描画される。
+test "lower simd-s5a: 36 splat/extract/replace/rounding/arith golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = @simd.f32x4_splat(p_2)\n  let v_5 = @simd.f64x2_splat(p_3)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f64x2_extract_lane(p_1, 1)\n  let v_8 = @simd.f32x4_replace_lane(v_4, v_6, 2)\n  let v_9 = @simd.f64x2_replace_lane(v_5, v_7, 0)\n  let v_10 = @simd.f32x4_abs(v_8)\n  let v_11 = @simd.f32x4_neg(v_10)\n  let v_12 = @simd.f32x4_sqrt(v_11)\n  let v_13 = @simd.f32x4_ceil(v_12)\n  let v_14 = @simd.f32x4_floor(v_13)\n  let v_15 = @simd.f32x4_trunc(v_14)\n  let v_16 = @simd.f32x4_nearest(v_15)\n  let v_17 = @simd.f64x2_abs(v_9)\n  let v_18 = @simd.f64x2_neg(v_17)\n  let v_19 = @simd.f64x2_sqrt(v_18)\n  let v_20 = @simd.f64x2_ceil(v_19)\n  let v_21 = @simd.f64x2_floor(v_20)\n  let v_22 = @simd.f64x2_trunc(v_21)\n  let v_23 = @simd.f64x2_nearest(v_22)\n  let v_24 = @simd.f32x4_add(v_16, p_0)\n  let v_25 = @simd.f32x4_sub(v_24, p_0)\n  let v_26 = @simd.f32x4_mul(v_25, p_0)\n  let v_27 = @simd.f32x4_div(v_26, p_0)\n  let v_28 = @simd.f32x4_min(v_27, p_0)\n  let v_29 = @simd.f32x4_max(v_28, p_0)\n  let v_30 = @simd.f32x4_pmin(v_29, p_0)\n  let v_31 = @simd.f32x4_pmax(v_30, p_0)\n  let v_32 = @simd.f64x2_add(v_31, v_23)\n  let v_33 = @simd.f64x2_sub(v_32, p_1)\n  let v_34 = @simd.f64x2_mul(v_33, p_1)\n  let v_35 = @simd.f64x2_div(v_34, p_1)\n  let v_36 = @simd.f64x2_min(v_35, p_1)\n  let v_37 = @simd.f64x2_max(v_36, p_1)\n  let v_38 = @simd.f64x2_pmin(v_37, p_1)\n  let v_39 = @simd.f64x2_pmax(v_38, p_1)\n  return v_39\n}\n"
+  assert_eq(lower_printed(simd_s5a_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s5a_func()), lower_printed(simd_s5a_func()))
+  // 整数 lane の reinterpret / @rt.b2i は付かない（Float/Double そのまま）。
+  assert_false(expected.contains("@rt.b2i"))
+  assert_false(expected.contains("reinterpret_as_int"))
+  assert_false(expected.contains("reinterpret_as_uint"))
+}
+
+///|
+/// SIMD S5a: f32.const / f64.const を splat / replace_lane に通したとき、
+/// Phase 6 のビット保持リテラル（`Float::reinterpret_from_int(<bits>)` /
+/// `(<bits>L).reinterpret_as_double()`）がそのまま引数に描画される。
+/// replace_lane の子は `(v, scalar, lane)` の順で、float スカラーは再解釈せず
+/// 渡す。F32/F64 の関数引数・戻り値型も確認する。
+test "lower simd-s5a: float literals and scalar arguments keep bits" {
+  let f = test_func(
+    [@ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Const(@ssa.F32Bits(1065353216), test_v(3))),
+      test_op(1, @ssa.Const(@ssa.F64Bits(-9223372036854775808L), test_v(4))),
+      test_op(2, @ssa.F32x4Splat(test_v(3), test_v(5))),
+      test_op(3, @ssa.F64x2Splat(test_v(4), test_v(6))),
+      test_op(4, @ssa.F32x4ReplaceLane(1, test_v(5), test_v(3), test_v(7))),
+      test_op(5, @ssa.F64x2ReplaceLane(0, test_v(6), test_v(2), test_v(8))),
+      test_op(6, @ssa.F32x4Bin(@ssa.Add, test_v(7), test_v(8), test_v(9))),
+      test_op(7, @ssa.F64x2Bin(@ssa.Pmax, test_v(9), test_v(8), test_v(10))),
+    ],
+    @ssa.Return([test_v(10)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> V128 {\n  let v_3 = Float::reinterpret_from_int(1065353216)\n  let v_4 = (-9223372036854775808L).reinterpret_as_double()\n  let v_5 = @simd.f32x4_splat(v_3)\n  let v_6 = @simd.f64x2_splat(v_4)\n  let v_7 = @simd.f32x4_replace_lane(v_5, v_3, 1)\n  let v_8 = @simd.f64x2_replace_lane(v_6, p_2, 0)\n  let v_9 = @simd.f32x4_add(v_7, v_8)\n  let v_10 = @simd.f64x2_pmax(v_9, v_8)\n  return v_10\n}\n",
+  )
+}
+
+///|
+/// SIMD S5a: replace_lane の子と生成引数は実 API の `(value, replacement, lane)`
+/// 順。Wasm のスタック順（value が下、replacement が上）をそのまま v → x →
+/// lane に並べ、lane は末尾の即値 Int リテラルになる。
+test "lower simd-s5a: replace_lane keeps value -> scalar -> lane order" {
+  let f = test_func(
+    [@ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.F32, @ssa.F64, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.F32x4ReplaceLane(3, test_v(0), test_v(1), test_v(3))),
+      test_op(1, @ssa.F64x2ReplaceLane(1, test_v(3), test_v(2), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> V128 {\n  let v_3 = @simd.f32x4_replace_lane(p_0, p_1, 3)\n  let v_4 = @simd.f64x2_replace_lane(v_3, p_2, 1)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S5a: lane の境界（f32x4 は 0 と 3、f64x2 は 0 と 1）が lower できる
+/// ことを固定する。extract_lane の戻り値は Float / Double で、そのまま
+/// replace_lane のスカラーへ渡せる。
+test "lower simd-s5a: extract/replace lane boundaries are accepted" {
+  let f = test_func(
+    [@ssa.V128],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.F64,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.F32x4ExtractLane(0, test_v(0), test_v(1))),
+      test_op(1, @ssa.F32x4ExtractLane(3, test_v(0), test_v(2))),
+      test_op(2, @ssa.F64x2ExtractLane(0, test_v(0), test_v(3))),
+      test_op(3, @ssa.F64x2ExtractLane(1, test_v(0), test_v(4))),
+      test_op(4, @ssa.F32x4ReplaceLane(0, test_v(0), test_v(1), test_v(5))),
+      test_op(5, @ssa.F32x4ReplaceLane(3, test_v(5), test_v(2), test_v(6))),
+      test_op(6, @ssa.F64x2ReplaceLane(0, test_v(6), test_v(3), test_v(7))),
+      test_op(7, @ssa.F64x2ReplaceLane(1, test_v(7), test_v(4), test_v(8))),
+    ],
+    @ssa.Return([test_v(8)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n  let v_1 = @simd.f32x4_extract_lane(p_0, 0)\n  let v_2 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_3 = @simd.f64x2_extract_lane(p_0, 0)\n  let v_4 = @simd.f64x2_extract_lane(p_0, 1)\n  let v_5 = @simd.f32x4_replace_lane(p_0, v_1, 0)\n  let v_6 = @simd.f32x4_replace_lane(v_5, v_2, 3)\n  let v_7 = @simd.f64x2_replace_lane(v_6, v_3, 0)\n  let v_8 = @simd.f64x2_replace_lane(v_7, v_4, 1)\n  return v_8\n}\n",
+  )
+}
+
+///|
+/// SIMD S5a: 型エラー（V128 / F32 / F64 の取り違え）が LowerError になり、
+/// 診断には wasm mnemonic が入る。正常形は lower できる。
+test "lower simd-s5a: type errors are LowerError" {
+  // splat: scalar（F32/F64）-> out（V128）。
+  let f32_splat = fn(scalar_ty : @ssa.SType, out_ty : @ssa.SType) -> String {
+    lower_error(
+      test_func(
+        [scalar_ty],
+        [],
+        [scalar_ty, out_ty],
+        [test_op(0, @ssa.F32x4Splat(test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_splat(@ssa.I32, @ssa.V128),
+    "f32x4.splat scalar v_0 has type i32, expected f32 (in f_0)",
+  )
+  assert_eq(
+    f32_splat(@ssa.F64, @ssa.V128),
+    "f32x4.splat scalar v_0 has type f64, expected f32 (in f_0)",
+  )
+  assert_eq(
+    f32_splat(@ssa.F32, @ssa.I32),
+    "f32x4.splat output v_1 has type i32, expected v128 (in f_0)",
+  )
+  let f64_splat = fn(scalar_ty : @ssa.SType, out_ty : @ssa.SType) -> String {
+    lower_error(
+      test_func(
+        [scalar_ty],
+        [],
+        [scalar_ty, out_ty],
+        [test_op(0, @ssa.F64x2Splat(test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_splat(@ssa.I32, @ssa.V128),
+    "f64x2.splat scalar v_0 has type i32, expected f64 (in f_0)",
+  )
+  assert_eq(
+    f64_splat(@ssa.F32, @ssa.V128),
+    "f64x2.splat scalar v_0 has type f32, expected f64 (in f_0)",
+  )
+  assert_eq(
+    f64_splat(@ssa.F64, @ssa.I32),
+    "f64x2.splat output v_1 has type i32, expected v128 (in f_0)",
+  )
+  // extract_lane: input（V128）-> out（F32/F64）。
+  let f32_extract = fn(in_ty : @ssa.SType, out_ty : @ssa.SType) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.F32x4ExtractLane(0, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_extract(@ssa.I32, @ssa.F32),
+    "f32x4.extract_lane input v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_extract(@ssa.V128, @ssa.F64),
+    "f32x4.extract_lane output v_1 has type f64, expected f32 (in f_0)",
+  )
+  let f64_extract = fn(in_ty : @ssa.SType, out_ty : @ssa.SType) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.F64x2ExtractLane(0, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_extract(@ssa.F64, @ssa.F64),
+    "f64x2.extract_lane input v_0 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f64_extract(@ssa.V128, @ssa.F32),
+    "f64x2.extract_lane output v_1 has type f32, expected f64 (in f_0)",
+  )
+  // replace_lane: vector（V128）・scalar（F32/F64）・out（V128）。
+  let f32_replace = fn(
+    vec_ty : @ssa.SType,
+    scalar_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [vec_ty, scalar_ty],
+        [],
+        [vec_ty, scalar_ty, out_ty],
+        [test_op(0, @ssa.F32x4ReplaceLane(0, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_replace(@ssa.I32, @ssa.F32, @ssa.V128),
+    "f32x4.replace_lane vector v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_replace(@ssa.V128, @ssa.I32, @ssa.V128),
+    "f32x4.replace_lane scalar v_1 has type i32, expected f32 (in f_0)",
+  )
+  assert_eq(
+    f32_replace(@ssa.V128, @ssa.F32, @ssa.I32),
+    "f32x4.replace_lane output v_2 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_replace(@ssa.V128, @ssa.F64, @ssa.V128),
+    "f32x4.replace_lane scalar v_1 has type f64, expected f32 (in f_0)",
+  )
+  let f64_replace = fn(
+    vec_ty : @ssa.SType,
+    scalar_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [vec_ty, scalar_ty],
+        [],
+        [vec_ty, scalar_ty, out_ty],
+        [test_op(0, @ssa.F64x2ReplaceLane(0, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_replace(@ssa.F64, @ssa.F64, @ssa.V128),
+    "f64x2.replace_lane vector v_0 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f64_replace(@ssa.V128, @ssa.F32, @ssa.V128),
+    "f64x2.replace_lane scalar v_1 has type f32, expected f64 (in f_0)",
+  )
+  assert_eq(
+    f64_replace(@ssa.V128, @ssa.F64, @ssa.F32),
+    "f64x2.replace_lane output v_2 has type f32, expected v128 (in f_0)",
+  )
+  // 単項: input / out が V128。
+  let f32_un = fn(
+    op : @ssa.F32UnOp,
+    in_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.F32x4Un(op, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_un(@ssa.Nearest, @ssa.I32, @ssa.V128),
+    "f32x4.nearest input v_0 has type i32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_un(@ssa.Sqrt, @ssa.V128, @ssa.I32),
+    "f32x4.sqrt output v_1 has type i32, expected v128 (in f_0)",
+  )
+  let f64_un = fn(
+    op : @ssa.F64UnOp,
+    in_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [in_ty],
+        [],
+        [in_ty, out_ty],
+        [test_op(0, @ssa.F64x2Un(op, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_un(@ssa.Trunc, @ssa.F64, @ssa.V128),
+    "f64x2.trunc input v_0 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f64_un(@ssa.Abs, @ssa.V128, @ssa.I32),
+    "f64x2.abs output v_1 has type i32, expected v128 (in f_0)",
+  )
+  // 二項: a / b / out が V128。
+  let f32_bin = fn(
+    op : @ssa.F32BinOp,
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [a_ty, b_ty],
+        [],
+        [a_ty, b_ty, out_ty],
+        [test_op(0, @ssa.F32x4Bin(op, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_bin(@ssa.Pmin, @ssa.F32, @ssa.V128, @ssa.V128),
+    "f32x4.pmin a v_0 has type f32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_bin(@ssa.Add, @ssa.V128, @ssa.F32, @ssa.V128),
+    "f32x4.add b v_1 has type f32, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f32_bin(@ssa.Max, @ssa.V128, @ssa.V128, @ssa.F32),
+    "f32x4.max output v_2 has type f32, expected v128 (in f_0)",
+  )
+  let f64_bin = fn(
+    op : @ssa.F64BinOp,
+    a_ty : @ssa.SType,
+    b_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> String {
+    lower_error(
+      test_func(
+        [a_ty, b_ty],
+        [],
+        [a_ty, b_ty, out_ty],
+        [test_op(0, @ssa.F64x2Bin(op, test_v(0), test_v(1), test_v(2)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_bin(@ssa.Pmax, @ssa.F64, @ssa.V128, @ssa.V128),
+    "f64x2.pmax a v_0 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f64_bin(@ssa.Div, @ssa.V128, @ssa.F64, @ssa.V128),
+    "f64x2.div b v_1 has type f64, expected v128 (in f_0)",
+  )
+  assert_eq(
+    f64_bin(@ssa.Min, @ssa.V128, @ssa.V128, @ssa.F64),
+    "f64x2.min output v_2 has type f64, expected v128 (in f_0)",
+  )
+  // 正常形は lower できる（splat → extract → replace → un → bin の連鎖）。
+  let ok = test_func(
+    [@ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.F32, @ssa.F64, @ssa.V128, @ssa.V128, @ssa.F32, @ssa.V128],
+    [
+      test_op(0, @ssa.F32x4Splat(test_v(1), test_v(3))),
+      test_op(1, @ssa.F64x2Splat(test_v(2), test_v(4))),
+      test_op(2, @ssa.F32x4ExtractLane(2, test_v(0), test_v(5))),
+      test_op(3, @ssa.F32x4ReplaceLane(1, test_v(3), test_v(5), test_v(6))),
+    ],
+    @ssa.Return([test_v(6)]),
+  )
+  assert_eq(
+    lower_printed(ok),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> V128 {\n  let v_3 = @simd.f32x4_splat(p_1)\n  let v_5 = @simd.f32x4_extract_lane(p_0, 2)\n  let v_6 = @simd.f32x4_replace_lane(v_3, v_5, 1)\n  return v_6\n}\n",
+  )
+}
+
+///|
+/// SIMD S5a: lane 範囲外（f32x4 は 0..3、f64x2 は 0..1）が LowerError に
+/// なる。extract_lane / replace_lane の両方で境界外の正負を検査する。
+test "lower simd-s5a: lane out of range is LowerError" {
+  let f32_extract = fn(lane : Int32) -> String {
+    lower_error(
+      test_func(
+        [@ssa.V128],
+        [],
+        [@ssa.V128, @ssa.F32],
+        [test_op(0, @ssa.F32x4ExtractLane(lane, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_extract(4),
+    "f32x4.extract_lane lane 4 is out of range 0..3 (in f_0)",
+  )
+  assert_eq(
+    f32_extract(-1),
+    "f32x4.extract_lane lane -1 is out of range 0..3 (in f_0)",
+  )
+  let f64_extract = fn(lane : Int32) -> String {
+    lower_error(
+      test_func(
+        [@ssa.V128],
+        [],
+        [@ssa.V128, @ssa.F64],
+        [test_op(0, @ssa.F64x2ExtractLane(lane, test_v(0), test_v(1)))],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_extract(2),
+    "f64x2.extract_lane lane 2 is out of range 0..1 (in f_0)",
+  )
+  assert_eq(
+    f64_extract(-1),
+    "f64x2.extract_lane lane -1 is out of range 0..1 (in f_0)",
+  )
+  let f32_replace = fn(lane : Int32) -> String {
+    lower_error(
+      test_func(
+        [@ssa.V128, @ssa.F32],
+        [],
+        [@ssa.V128, @ssa.F32, @ssa.V128],
+        [
+          test_op(
+            0,
+            @ssa.F32x4ReplaceLane(lane, test_v(0), test_v(1), test_v(2)),
+          ),
+        ],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f32_replace(4),
+    "f32x4.replace_lane lane 4 is out of range 0..3 (in f_0)",
+  )
+  assert_eq(
+    f32_replace(-1),
+    "f32x4.replace_lane lane -1 is out of range 0..3 (in f_0)",
+  )
+  let f64_replace = fn(lane : Int32) -> String {
+    lower_error(
+      test_func(
+        [@ssa.V128, @ssa.F64],
+        [],
+        [@ssa.V128, @ssa.F64, @ssa.V128],
+        [
+          test_op(
+            0,
+            @ssa.F64x2ReplaceLane(lane, test_v(0), test_v(1), test_v(2)),
+          ),
+        ],
+        @ssa.Return([]),
+      ),
+    )
+  }
+  assert_eq(
+    f64_replace(2),
+    "f64x2.replace_lane lane 2 is out of range 0..1 (in f_0)",
+  )
+  assert_eq(
+    f64_replace(-1),
+    "f64x2.replace_lane lane -1 is out of range 0..1 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S5a: 36 命令はすべて pure。未使用の splat / extract_lane /
+/// replace_lane / un / bin は、入力の計算（f32.const 等）ごと DCE され、
+/// 使われている演算とその入力だけが残る。
+test "lower simd-s5a: unused pure ops are dropped" {
+  // すべての 36 命令を未使用のまま並べる（return は p_0）。
+  let all_unused = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Const(@ssa.F32Bits(0), test_v(14))),
+      test_op(1, @ssa.F32x4Splat(test_v(14), test_v(15))),
+      test_op(2, @ssa.F32x4Splat(test_v(2), test_v(4))),
+      test_op(3, @ssa.F64x2Splat(test_v(3), test_v(5))),
+      test_op(4, @ssa.F32x4ExtractLane(0, test_v(0), test_v(6))),
+      test_op(5, @ssa.F64x2ExtractLane(0, test_v(1), test_v(7))),
+      test_op(6, @ssa.F32x4ReplaceLane(0, test_v(0), test_v(2), test_v(8))),
+      test_op(7, @ssa.F64x2ReplaceLane(0, test_v(1), test_v(3), test_v(9))),
+      test_op(8, @ssa.F32x4Un(@ssa.Abs, test_v(0), test_v(10))),
+      test_op(9, @ssa.F64x2Un(@ssa.Nearest, test_v(1), test_v(11))),
+      test_op(10, @ssa.F32x4Bin(@ssa.Pmin, test_v(0), test_v(1), test_v(12))),
+      test_op(11, @ssa.F64x2Bin(@ssa.Pmax, test_v(0), test_v(1), test_v(13))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(all_unused),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている連鎖だけが残り、未使用の f64x2.splat とその入力の
+  // f32.const 計算は落ちる。
+  let used = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.F32, @ssa.F64],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.F64,
+      @ssa.F32,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Const(@ssa.F32Bits(1065353216), test_v(4))),
+      test_op(1, @ssa.F32x4Splat(test_v(4), test_v(5))),
+      test_op(2, @ssa.F32x4ExtractLane(3, test_v(0), test_v(6))),
+      test_op(3, @ssa.F32x4Un(@ssa.Nearest, test_v(5), test_v(7))),
+      test_op(4, @ssa.F32x4Bin(@ssa.Pmin, test_v(7), test_v(1), test_v(8))),
+      test_op(5, @ssa.F32x4ReplaceLane(2, test_v(8), test_v(6), test_v(9))),
+      // 未使用（入力の f32.const と splat も落ちる）。
+      test_op(6, @ssa.Const(@ssa.F32Bits(0), test_v(11))),
+      test_op(7, @ssa.F32x4Splat(test_v(11), test_v(12))),
+      // 未使用の f64x2.splat。
+      test_op(8, @ssa.F64x2Splat(test_v(3), test_v(10))),
+    ],
+    @ssa.Return([test_v(9)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = Float::reinterpret_from_int(1065353216)\n  let v_5 = @simd.f32x4_splat(v_4)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f32x4_nearest(v_5)\n  let v_8 = @simd.f32x4_pmin(v_7, p_1)\n  let v_9 = @simd.f32x4_replace_lane(v_8, v_6, 2)\n  return v_9\n}\n",
+  )
+}

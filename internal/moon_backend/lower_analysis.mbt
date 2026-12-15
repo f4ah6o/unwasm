@@ -708,6 +708,122 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
       let _ = lower_type(ctx.fname, "\{name} output", V128)
     }
+    // SIMD S5a: 浮動小数点 SIMD 36 命令。splat は scalar（F32/F64）-> V128、
+    // extract_lane は V128 -> F32/F64、replace_lane は (V128, F32/F64) -> V128、
+    // 単項・二項は V128 入出力。lane 範囲は f32x4 0..3 / f64x2 0..1 で、
+    // 範囲外は LowerError（診断には wasm mnemonic `f32x4.add` 等を使う）。
+    @ssa.F32x4Splat(scalar, out) => {
+      let name = "f32x4.splat"
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, scalar, F32, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} scalar", F32)
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F64x2Splat(scalar, out) => {
+      let name = "f64x2.splat"
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, scalar, F64, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} scalar", F64)
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F32x4ExtractLane(lane, v, out) => {
+      let name = "f32x4.extract_lane"
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, F32, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", F32)
+      if lane < 0 || lane >= 4 {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..3 (in \{ctx.fname})",
+        )
+      }
+    }
+    @ssa.F64x2ExtractLane(lane, v, out) => {
+      let name = "f64x2.extract_lane"
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, F64, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", F64)
+      if lane < 0 || lane >= 2 {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..1 (in \{ctx.fname})",
+        )
+      }
+    }
+    @ssa.F32x4ReplaceLane(lane, v, scalar, out) => {
+      let name = "f32x4.replace_lane"
+      check_value_id(v, ctx.n_values, "\{name} vector in \{ctx.fname}")
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} vector")
+      check_value_type(ctx.fname, ctx.f, scalar, F32, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} scalar", F32)
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+      if lane < 0 || lane >= 4 {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..3 (in \{ctx.fname})",
+        )
+      }
+    }
+    @ssa.F64x2ReplaceLane(lane, v, scalar, out) => {
+      let name = "f64x2.replace_lane"
+      check_value_id(v, ctx.n_values, "\{name} vector in \{ctx.fname}")
+      check_value_id(scalar, ctx.n_values, "\{name} scalar in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} vector")
+      check_value_type(ctx.fname, ctx.f, scalar, F64, "\{name} scalar")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} scalar", F64)
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+      if lane < 0 || lane >= 2 {
+        raise LowerError(
+          "\{name} lane \{lane} is out of range 0..1 (in \{ctx.fname})",
+        )
+      }
+    }
+    @ssa.F32x4Un(op, v, out) => {
+      let name = op.mnemonic()
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F64x2Un(op, v, out) => {
+      let name = op.mnemonic()
+      check_value_id(v, ctx.n_values, "\{name} input in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, v, V128, "\{name} input")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F32x4Bin(op, a, b, out) => {
+      let name = op.mnemonic()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
+    @ssa.F64x2Bin(op, a, b, out) => {
+      let name = op.mnemonic()
+      check_value_id(a, ctx.n_values, "\{name} a in \{ctx.fname}")
+      check_value_id(b, ctx.n_values, "\{name} b in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, a, V128, "\{name} a")
+      check_value_type(ctx.fname, ctx.f, b, V128, "\{name} b")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1234,6 +1350,56 @@ fn analyze_op(
       if ctx.needed[out.index] {
         ctx.mark_needed(a, "i32x4.dot_i16x8_s a")
         ctx.mark_needed(b, "i32x4.dot_i16x8_s b")
+      }
+    // SIMD S5a: 浮動小数点 SIMD 36 命令はすべて pure（may_trap=false、
+    // 副作用なし）。結果が使われる場合だけ入力を実体化する（未使用なら
+    // 入力の計算ごと式を落とす）。splat は scalar、extract_lane は v、
+    // replace_lane は v → scalar、単項は v、二項は a → b。
+    @ssa.F32x4Splat(scalar, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(scalar, "f32x4.splat scalar")
+      }
+    @ssa.F64x2Splat(scalar, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(scalar, "f64x2.splat scalar")
+      }
+    @ssa.F32x4ExtractLane(_, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "f32x4.extract_lane input")
+      }
+    @ssa.F64x2ExtractLane(_, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "f64x2.extract_lane input")
+      }
+    @ssa.F32x4ReplaceLane(_, v, scalar, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "f32x4.replace_lane vector")
+        ctx.mark_needed(scalar, "f32x4.replace_lane scalar")
+      }
+    @ssa.F64x2ReplaceLane(_, v, scalar, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "f64x2.replace_lane vector")
+        ctx.mark_needed(scalar, "f64x2.replace_lane scalar")
+      }
+    @ssa.F32x4Un(op, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "\{op.mnemonic()} input")
+      }
+    @ssa.F64x2Un(op, v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "\{op.mnemonic()} input")
+      }
+    @ssa.F32x4Bin(op, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = op.mnemonic()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
+      }
+    @ssa.F64x2Bin(op, a, b, out) =>
+      if ctx.needed[out.index] {
+        let name = op.mnemonic()
+        ctx.mark_needed(a, "\{name} a")
+        ctx.mark_needed(b, "\{name} b")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で

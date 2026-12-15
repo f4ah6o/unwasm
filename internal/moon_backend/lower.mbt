@@ -209,6 +209,45 @@
 ///   extadd_pairwise は input・out が V128。不正は LowerError（診断には wasm
 ///   mnemonic `i8x16.narrow_i16x8_s` 等を使う）。
 ///
+/// SIMD S5a の範囲（f32x4 / f64x2 の浮動小数点 SIMD 36 命令）:
+/// - IR の 10 種の OpKind（`F32x4Splat` / `F64x2Splat` / `F32x4ExtractLane` /
+///   `F64x2ExtractLane` / `F32x4ReplaceLane` / `F64x2ReplaceLane` / `F32x4Un` /
+///   `F64x2Un` / `F32x4Bin` / `F64x2Bin`）を、AST の
+///   `SimdFloatSplat` / `SimdFloatExtractLane` / `SimdFloatReplaceLane` /
+///   `SimdFloatUn` / `SimdFloatBin` へ 1 対 1 で写す。`@ssa.F32UnOp` /
+///   `F64UnOp`（7 演算）→ `@moon_ast.MV128FloatUnKind`（14 値）、
+///   `@ssa.F32BinOp` / `F64BinOp`（8 演算）→
+///   `@moon_ast.MV128FloatBinKind`（16 値）の写像は
+///   `lower_f32_un_kind` / `lower_f64_un_kind` / `lower_f32_bin_kind` /
+///   `lower_f64_bin_kind` が唯一の表（形状は `MV128FloatShape` で分ける）。
+///   文字列は合成しない。
+/// - 生成形は `@simd.f32x4_splat(x)` / `@simd.f64x2_splat(x)`、
+///   `@simd.f32x4_extract_lane(v, lane)` / `@simd.f64x2_extract_lane(v, lane)`、
+///   **`@simd.f32x4_replace_lane(v, x, lane)`**（実 API は
+///   `(value, replacement, lane)` 順）/ `@simd.f64x2_replace_lane(v, x, lane)`、
+///   `@simd.f32x4_abs/neg/sqrt/ceil/floor/trunc/nearest(v)`、
+///   `@simd.f32x4_add/sub/mul/div/min/max/pmin/pmax(a, b)`（f64x2 も同様）。
+///   スカラーは F32 → `Float`、F64 → `Double` で、float リテラルは Phase 6 の
+///   ビット保持描画（`Float::reinterpret_from_int(<bits>)` /
+///   `(<bits>L).reinterpret_as_double()`）をそのまま通す。
+/// - extract_lane の戻り値は `Float` / `Double` そのものなので、整数 lane の
+///   extract と違う `.reinterpret_as_int()` は付けない。splat / replace_lane
+///   のスカラーも再解釈・切り詰めを付けずそのまま渡す。replace_lane の子は
+///   Wasm スタック順 `(v, scalar, lane)` の順に保持し、評価順も v → scalar。
+/// - min/max の NaN 伝播・符号付きゼロ、pmin/pmax の擬似 min/max（NaN・ties
+///   で第 1 オペランドが勝つ）、nearest の ties-to-even は core simd library
+///   （`~/.moon/lib/core/simd/simd_float.mbt` の `f32_min` / `f32_max` /
+///   `f32_pmin` / `f32_pmax` / `f32_nearest_even` 等）が Wasm 仕様どおりに
+///   実装しているため、lower は 1 命令 = 1 実 API 呼び出しを確定させるだけで
+///   スカラー演算へ分解したり rt ヘルパを挟んだりしない。NaN・丸めのため
+///   定数畳み込み・代数簡約はしない。
+/// - 36 命令はすべて pure（may_trap=false、memory 効果なし、movable）なので、
+///   結果が未使用なら入力の計算ごと式を落とす（DCE 対象）。
+/// - Verifier: splat は scalar=F32/F64・out=V128、extract_lane は v=V128・
+///   out=F32/F64、replace_lane は v=V128・scalar=F32/F64・out=V128、un/bin は
+///   V128 入出力。lane 範囲（f32x4 0..3、f64x2 0..1）は LowerError。不正は
+///   LowerError（診断には wasm mnemonic `f32x4.add` 等を使う）。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -1368,6 +1407,175 @@ fn lower_v128_dot_expr(
   b : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
   @moon_ast.SimdDot(a, b)
+}
+
+///|
+/// SIMD S5a: `@ssa.F32UnOp` → `@moon_ast.MV128FloatUnKind` の 1 対 1 写像。
+/// 形状は f32x4 に固定で、演算（abs/neg/sqrt/ceil/floor/trunc/nearest）を
+/// variant 名のまま写す（実 API 名は Printer の `v128_float_un_api` が唯一の
+/// 対応表）。
+fn lower_f32_un_kind(op : @ssa.F32UnOp) -> @moon_ast.MV128FloatUnKind {
+  match op {
+    Abs => @moon_ast.F32x4Abs
+    Neg => @moon_ast.F32x4Neg
+    Sqrt => @moon_ast.F32x4Sqrt
+    Ceil => @moon_ast.F32x4Ceil
+    Floor => @moon_ast.F32x4Floor
+    Trunc => @moon_ast.F32x4Trunc
+    Nearest => @moon_ast.F32x4Nearest
+  }
+}
+
+///|
+/// SIMD S5a: `@ssa.F64UnOp` → `@moon_ast.MV128FloatUnKind` の 1 対 1 写像。
+/// 形状は f64x2 に固定。
+fn lower_f64_un_kind(op : @ssa.F64UnOp) -> @moon_ast.MV128FloatUnKind {
+  match op {
+    Abs => @moon_ast.F64x2Abs
+    Neg => @moon_ast.F64x2Neg
+    Sqrt => @moon_ast.F64x2Sqrt
+    Ceil => @moon_ast.F64x2Ceil
+    Floor => @moon_ast.F64x2Floor
+    Trunc => @moon_ast.F64x2Trunc
+    Nearest => @moon_ast.F64x2Nearest
+  }
+}
+
+///|
+/// SIMD S5a: `@ssa.F32BinOp` → `@moon_ast.MV128FloatBinKind` の 1 対 1 写像。
+/// 形状は f32x4 に固定で、演算（add/sub/mul/div/min/max/pmin/pmax）を
+/// variant 名のまま写す（実 API 名は Printer の `v128_float_bin_api` が唯一の
+/// 対応表）。
+fn lower_f32_bin_kind(op : @ssa.F32BinOp) -> @moon_ast.MV128FloatBinKind {
+  match op {
+    Add => @moon_ast.F32x4Add
+    Sub => @moon_ast.F32x4Sub
+    Mul => @moon_ast.F32x4Mul
+    Div => @moon_ast.F32x4Div
+    Min => @moon_ast.F32x4Min
+    Max => @moon_ast.F32x4Max
+    Pmin => @moon_ast.F32x4Pmin
+    Pmax => @moon_ast.F32x4Pmax
+  }
+}
+
+///|
+/// SIMD S5a: `@ssa.F64BinOp` → `@moon_ast.MV128FloatBinKind` の 1 対 1 写像。
+/// 形状は f64x2 に固定。
+fn lower_f64_bin_kind(op : @ssa.F64BinOp) -> @moon_ast.MV128FloatBinKind {
+  match op {
+    Add => @moon_ast.F64x2Add
+    Sub => @moon_ast.F64x2Sub
+    Mul => @moon_ast.F64x2Mul
+    Div => @moon_ast.F64x2Div
+    Min => @moon_ast.F64x2Min
+    Max => @moon_ast.F64x2Max
+    Pmin => @moon_ast.F64x2Pmin
+    Pmax => @moon_ast.F64x2Pmax
+  }
+}
+
+///|
+/// SIMD S5a: `f32x4.splat` を AST の `SimdFloatSplat(F32x4, scalar)` へ lower
+/// する。スカラーは F32 式（`Float`）で、再解釈・切り詰めは付けず実 API に
+/// そのまま渡す。
+fn lower_f32x4_splat_expr(scalar : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatSplat(@moon_ast.F32x4, scalar)
+}
+
+///|
+/// SIMD S5a: `f64x2.splat` を AST の `SimdFloatSplat(F64x2, scalar)` へ lower
+/// する。スカラーは F64 式（`Double`）で、そのまま渡す。
+fn lower_f64x2_splat_expr(scalar : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatSplat(@moon_ast.F64x2, scalar)
+}
+
+///|
+/// SIMD S5a: `f32x4.extract_lane` を AST の
+/// `SimdFloatExtractLane(F32x4, v, lane)` へ lower する。結果は `Float`
+/// そのまま（整数 extract のような reinterpret は付けない）。
+fn lower_f32x4_extract_expr(
+  v : @moon_ast.MExpr,
+  lane : Int32,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatExtractLane(@moon_ast.F32x4, v, lane)
+}
+
+///|
+/// SIMD S5a: `f64x2.extract_lane` を AST の
+/// `SimdFloatExtractLane(F64x2, v, lane)` へ lower する。結果は `Double`
+/// そのまま。
+fn lower_f64x2_extract_expr(
+  v : @moon_ast.MExpr,
+  lane : Int32,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatExtractLane(@moon_ast.F64x2, v, lane)
+}
+
+///|
+/// SIMD S5a: `f32x4.replace_lane` を AST の
+/// `SimdFloatReplaceLane(F32x4, v, scalar, lane)` へ lower する。子は実 API の
+/// `(value, replacement, lane)` 順と同じ v → scalar → lane で保持する。
+fn lower_f32x4_replace_expr(
+  v : @moon_ast.MExpr,
+  scalar : @moon_ast.MExpr,
+  lane : Int32,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatReplaceLane(@moon_ast.F32x4, v, scalar, lane)
+}
+
+///|
+/// SIMD S5a: `f64x2.replace_lane` を AST の
+/// `SimdFloatReplaceLane(F64x2, v, scalar, lane)` へ lower する。
+fn lower_f64x2_replace_expr(
+  v : @moon_ast.MExpr,
+  scalar : @moon_ast.MExpr,
+  lane : Int32,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatReplaceLane(@moon_ast.F64x2, v, scalar, lane)
+}
+
+///|
+/// SIMD S5a: f32x4 の単項演算（abs/neg/sqrt/ceil/floor/trunc/nearest）を
+/// AST の `SimdFloatUn` へ lower する。`@simd.f32x4_*` の 1 呼び出し。
+fn lower_f32x4_un_expr(
+  op : @ssa.F32UnOp,
+  v : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatUn(lower_f32_un_kind(op), v)
+}
+
+///|
+/// SIMD S5a: f64x2 の単項演算を AST の `SimdFloatUn` へ lower する。
+/// `@simd.f64x2_*` の 1 呼び出し。
+fn lower_f64x2_un_expr(
+  op : @ssa.F64UnOp,
+  v : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatUn(lower_f64_un_kind(op), v)
+}
+
+///|
+/// SIMD S5a: f32x4 の二項演算（add/sub/mul/div/min/max/pmin/pmax）を AST の
+/// `SimdFloatBin` へ lower する。引数は Wasm のスタック順 a → b のまま保持し、
+/// `@simd.f32x4_*` の 2 引数呼び出しになる。
+fn lower_f32x4_bin_expr(
+  op : @ssa.F32BinOp,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatBin(lower_f32_bin_kind(op), a, b)
+}
+
+///|
+/// SIMD S5a: f64x2 の二項演算を AST の `SimdFloatBin` へ lower する。
+/// 引数は a → b のまま保持し、`@simd.f64x2_*` の 2 引数呼び出しになる。
+fn lower_f64x2_bin_expr(
+  op : @ssa.F64BinOp,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdFloatBin(lower_f64_bin_kind(op), a, b)
 }
 
 ///|

@@ -1299,3 +1299,279 @@ test "simd api: s4f dot_i16x8_s wraps and handles negatives" {
   // lane3: (32767 * 32767) + (-32768 * 1) = 1073643521 → 0x3ffe8001。
   assert_eq(s4f_lane_u32(r, 3), 0x3ffe8001UL)
 }
+
+///|
+/// SIMD S5a: f32x4 lane のビット列を UInt64（下位 32bit）で取り出す。
+fn s5a_f32_bits_at(v : V128, i : Int32) -> UInt64 {
+  @simd.i32x4_extract_lane(v, i).to_uint64()
+}
+
+///|
+/// SIMD S5a: f64x2 lane のビット列を UInt64 で取り出す。
+fn s5a_f64_bits_at(v : V128, i : Int32) -> UInt64 {
+  @simd.i64x2_extract_lane(v, i)
+}
+
+///|
+/// SIMD S5a: splat / extract_lane / replace_lane が浮動小数点のビット列を
+/// 1 lane も失わないこと（±0、subnormal、±inf を含む）を全 lane で固定する。
+/// 実 API の引数順は splat(x) / extract_lane(v, lane) /
+/// replace_lane(v, x, lane)（value → replacement → lane）。
+test "simd api: s5a splat/extract/replace keep float bits on all lanes" {
+  // f32x4.splat はスカラーを 4 lane へ複製する。
+  let f32_s = @simd.f32x4_splat(Float::reinterpret_from_int(0xbfc00000))
+  for i in 0..<4 {
+    assert_eq(s5a_f32_bits_at(f32_s, i), 0xbfc00000UL)
+    assert_eq(
+      @simd.f32x4_extract_lane(f32_s, i).reinterpret_as_int(),
+      -1077936128,
+    )
+  }
+  // f64x2.splat はスカラーを 2 lane へ複製する。
+  let f64_s = @simd.f64x2_splat(-1.5)
+  for i in 0..<2 {
+    assert_eq(s5a_f64_bits_at(f64_s, i), 0xbff8000000000000UL)
+    assert_eq(@simd.f64x2_extract_lane(f64_s, i), -1.5)
+  }
+  // extract_lane: 全 lane のビット列（+0 / -0 / 1.5 / +inf）を固定する。
+  let f32_v = @simd.f32x4_const(
+    Float::reinterpret_from_int(0x00000000),
+    Float::reinterpret_from_int(0x80000000),
+    Float::reinterpret_from_int(0x3fc00000),
+    Float::reinterpret_from_int(0x7f800000),
+  )
+  let f32_in : Array[UInt64] = [
+    0x00000000UL, 0x80000000UL, 0x3fc00000UL, 0x7f800000UL,
+  ]
+  for i in 0..<4 {
+    assert_eq(s5a_f32_bits_at(f32_v, i), f32_in[i])
+    assert_eq(
+      @simd.f32x4_extract_lane(f32_v, i).reinterpret_as_uint().to_uint64(),
+      f32_in[i],
+    )
+  }
+  let f64_v = @simd.f64x2_const(
+    (-9223372036854775808L).reinterpret_as_double(),
+    1.5,
+  )
+  let f64_in : Array[UInt64] = [0x8000000000000000UL, 0x3ff8000000000000UL]
+  for i in 0..<2 {
+    assert_eq(s5a_f64_bits_at(f64_v, i), f64_in[i])
+    assert_eq(
+      @simd.f64x2_extract_lane(f64_v, i).reinterpret_as_uint64(),
+      f64_in[i],
+    )
+  }
+  // replace_lane: 全 lane について置換値が入り、他の lane が不変であること。
+  let repl32 = Float::reinterpret_from_int(0x40200000) // 2.5f
+  for lane in 0..<4 {
+    let r = @simd.f32x4_replace_lane(f32_v, repl32, lane)
+    for i in 0..<4 {
+      let exp = if i == lane { 0x40200000UL } else { f32_in[i] }
+      assert_eq(s5a_f32_bits_at(r, i), exp)
+    }
+    assert_eq(@simd.f32x4_extract_lane(r, lane), 2.5)
+  }
+  let repl64 = 2.5
+  for lane in 0..<2 {
+    let r = @simd.f64x2_replace_lane(f64_v, repl64, lane)
+    for i in 0..<2 {
+      let exp = if i == lane { 0x4004000000000000UL } else { f64_in[i] }
+      assert_eq(s5a_f64_bits_at(r, i), exp)
+    }
+    assert_eq(@simd.f64x2_extract_lane(r, lane), 2.5)
+  }
+}
+
+///|
+/// SIMD S5a: min/max は NaN を伝播し ±0 の符号を wasm 仕様（min(-0,+0)=-0、
+/// max(-0,+0)=+0）で返す。pmin/pmax は疑似 min/max で、NaN や ties では
+/// 第 1 オペランド（a）が勝つ（pmin(a,b) = b < a ? b : a、pmax(a,b) =
+/// a < b ? b : a）。両者の挙動差を f32x4 / f64x2 で固定する。
+test "simd api: s5a min/max NaN propagation vs pmin/pmax first operand" {
+  // f32x4: a = [1.0, NaN, +0, -0], b = [NaN, 1.0, -0, +0]
+  let nan32 = Float::reinterpret_from_int(0x7fc00001)
+  let a32 = @simd.f32x4_const(
+    1.0,
+    nan32,
+    Float::reinterpret_from_int(0x00000000),
+    Float::reinterpret_from_int(0x80000000),
+  )
+  let b32 = @simd.f32x4_const(
+    nan32,
+    1.0,
+    Float::reinterpret_from_int(0x80000000),
+    Float::reinterpret_from_int(0x00000000),
+  )
+  let mn = @simd.f32x4_min(a32, b32)
+  let mx = @simd.f32x4_max(a32, b32)
+  let pmn = @simd.f32x4_pmin(a32, b32)
+  let pmx = @simd.f32x4_pmax(a32, b32)
+  // min/max は NaN を含む lane が NaN（lane0: a=1.0, b=NaN / lane1: a=NaN）。
+  assert_true(@simd.f32x4_extract_lane(mn, 0).is_nan())
+  assert_true(@simd.f32x4_extract_lane(mn, 1).is_nan())
+  assert_true(@simd.f32x4_extract_lane(mx, 0).is_nan())
+  assert_true(@simd.f32x4_extract_lane(mx, 1).is_nan())
+  // ±0: min は -0、max は +0（どちらの順でも）。
+  assert_eq(s5a_f32_bits_at(mn, 2), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(mn, 3), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(mx, 2), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(mx, 3), 0x00000000UL)
+  // pmin/pmax: b が NaN の lane0 は a=1.0、a が NaN の lane1 は a=NaN。
+  assert_eq(s5a_f32_bits_at(pmn, 0), 0x3f800000UL)
+  assert_eq(s5a_f32_bits_at(pmx, 0), 0x3f800000UL)
+  assert_true(@simd.f32x4_extract_lane(pmn, 1).is_nan())
+  assert_true(@simd.f32x4_extract_lane(pmx, 1).is_nan())
+  // pmin/pmax の ±0 ties は第 1 オペランド: lane2 a=+0、lane3 a=-0。
+  assert_eq(s5a_f32_bits_at(pmn, 2), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(pmx, 2), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(pmn, 3), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(pmx, 3), 0x80000000UL)
+
+  // f64x2: NaN 伝播と pmin/pmax の第 1 オペランド勝ち。
+  let nan64 = 0x7ff8000000000001L.reinterpret_as_double()
+  let a64 = @simd.f64x2_const(nan64, 1.5)
+  let b64 = @simd.f64x2_const(1.5, nan64)
+  let mn64 = @simd.f64x2_min(a64, b64)
+  let mx64 = @simd.f64x2_max(a64, b64)
+  let pmn64 = @simd.f64x2_pmin(a64, b64)
+  let pmx64 = @simd.f64x2_pmax(a64, b64)
+  assert_true(@simd.f64x2_extract_lane(mn64, 0).is_nan())
+  assert_true(@simd.f64x2_extract_lane(mn64, 1).is_nan())
+  assert_true(@simd.f64x2_extract_lane(mx64, 0).is_nan())
+  assert_true(@simd.f64x2_extract_lane(mx64, 1).is_nan())
+  // pmin/pmax: lane0 は a=NaN なので NaN、lane1 は b=NaN なので a=1.5 が勝つ。
+  assert_true(@simd.f64x2_extract_lane(pmn64, 0).is_nan())
+  assert_true(@simd.f64x2_extract_lane(pmx64, 0).is_nan())
+  assert_eq(@simd.f64x2_extract_lane(pmn64, 1), 1.5)
+  assert_eq(@simd.f64x2_extract_lane(pmx64, 1), 1.5)
+  // f64x2 の ±0: min(-0,+0)=-0、max(-0,+0)=+0、pmin/pmax は a の符号。
+  let neg_zero64 = (-9223372036854775808L).reinterpret_as_double()
+  let z64 = @simd.f64x2_const(neg_zero64, 0.0)
+  let z64b = @simd.f64x2_const(0.0, neg_zero64)
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_min(z64, z64b), 0),
+    0x8000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_min(z64, z64b), 1),
+    0x8000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_max(z64, z64b), 0),
+    0x0000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_max(z64, z64b), 1),
+    0x0000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_pmin(z64, z64b), 0),
+    0x8000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_pmax(z64, z64b), 0),
+    0x8000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_pmin(z64, z64b), 1),
+    0x0000000000000000UL,
+  )
+  assert_eq(
+    s5a_f64_bits_at(@simd.f64x2_pmax(z64, z64b), 1),
+    0x0000000000000000UL,
+  )
+}
+
+///|
+/// SIMD S5a: rounding（nearest の ties-to-even、ceil/floor/trunc の負値・±0）、
+/// abs/neg の符号、sqrt（-0 と負数）、除算の ±inf / NaN（trap なし）を固定する。
+test "simd api: s5a rounding ties-to-even, abs/neg signs, sqrt and div" {
+  // nearest: ties to even。0.5→+0、-0.5→-0、1.5→2、2.5→2、-1.5→-2、-2.5→-2。
+  let n1 = @simd.f32x4_nearest(@simd.f32x4_const(0.5, -0.5, 1.5, 2.5))
+  assert_eq(s5a_f32_bits_at(n1, 0), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(n1, 1), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(n1, 2), 0x40000000UL)
+  assert_eq(s5a_f32_bits_at(n1, 3), 0x40000000UL)
+  let n2 = @simd.f32x4_nearest(@simd.f32x4_const(-1.5, -2.5, 3.5, 0.0))
+  assert_eq(@simd.f32x4_extract_lane(n2, 0), -2.0)
+  assert_eq(@simd.f32x4_extract_lane(n2, 1), -2.0)
+  assert_eq(@simd.f32x4_extract_lane(n2, 2), 4.0)
+  assert_eq(s5a_f32_bits_at(n2, 3), 0x00000000UL)
+  // f64x2 nearest: 2.5→2、-2.5→-2、0.5→0、-0.5→-0。
+  let n64 = @simd.f64x2_nearest(@simd.f64x2_const(2.5, -2.5))
+  assert_eq(s5a_f64_bits_at(n64, 0), 0x4000000000000000UL)
+  assert_eq(s5a_f64_bits_at(n64, 1), 0xc000000000000000UL)
+  let n64b = @simd.f64x2_nearest(@simd.f64x2_const(0.5, -0.5))
+  assert_eq(s5a_f64_bits_at(n64b, 0), 0x0000000000000000UL)
+  assert_eq(s5a_f64_bits_at(n64b, 1), 0x8000000000000000UL)
+  // ceil / floor / trunc: 負値と正値。
+  let src = @simd.f32x4_const(-1.5, -2.5, 1.5, 2.5)
+  let ce = @simd.f32x4_ceil(src)
+  let fl = @simd.f32x4_floor(src)
+  let tr = @simd.f32x4_trunc(src)
+  assert_eq(@simd.f32x4_extract_lane(ce, 0), -1.0)
+  assert_eq(@simd.f32x4_extract_lane(ce, 1), -2.0)
+  assert_eq(@simd.f32x4_extract_lane(ce, 2), 2.0)
+  assert_eq(@simd.f32x4_extract_lane(ce, 3), 3.0)
+  assert_eq(@simd.f32x4_extract_lane(fl, 0), -2.0)
+  assert_eq(@simd.f32x4_extract_lane(fl, 1), -3.0)
+  assert_eq(@simd.f32x4_extract_lane(fl, 2), 1.0)
+  assert_eq(@simd.f32x4_extract_lane(fl, 3), 2.0)
+  assert_eq(@simd.f32x4_extract_lane(tr, 0), -1.0)
+  assert_eq(@simd.f32x4_extract_lane(tr, 1), -2.0)
+  assert_eq(@simd.f32x4_extract_lane(tr, 2), 1.0)
+  assert_eq(@simd.f32x4_extract_lane(tr, 3), 2.0)
+  // abs/neg の符号: abs(-0)=+0、neg(+0)=-0。
+  let sign_src = @simd.f32x4_const(
+    Float::reinterpret_from_int(0x80000000),
+    -2.5,
+    Float::reinterpret_from_int(0x00000000),
+    -1.5,
+  )
+  let ab = @simd.f32x4_abs(sign_src)
+  let ng = @simd.f32x4_neg(sign_src)
+  assert_eq(s5a_f32_bits_at(ab, 0), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(ab, 1), 0x40200000UL)
+  assert_eq(s5a_f32_bits_at(ab, 2), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(ab, 3), 0x3fc00000UL)
+  assert_eq(s5a_f32_bits_at(ng, 0), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(ng, 1), 0x40200000UL)
+  assert_eq(s5a_f32_bits_at(ng, 2), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(ng, 3), 0x3fc00000UL)
+  // sqrt(-0) = -0、sqrt(4)=2、sqrt(2.25)=1.5、sqrt(1)=1。
+  let sq = @simd.f32x4_sqrt(
+    @simd.f32x4_const(Float::reinterpret_from_int(0x80000000), 4.0, 2.25, 1.0),
+  )
+  assert_eq(s5a_f32_bits_at(sq, 0), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(sq, 1), 0x40000000UL)
+  assert_eq(s5a_f32_bits_at(sq, 2), 0x3fc00000UL)
+  assert_eq(s5a_f32_bits_at(sq, 3), 0x3f800000UL)
+  // f64x2 abs/neg の ±0 と sqrt(-0)。
+  let sign64 = @simd.f64x2_const(
+    (-9223372036854775808L).reinterpret_as_double(),
+    0.0,
+  )
+  assert_eq(s5a_f64_bits_at(@simd.f64x2_abs(sign64), 0), 0x0000000000000000UL)
+  assert_eq(s5a_f64_bits_at(@simd.f64x2_neg(sign64), 1), 0x8000000000000000UL)
+  assert_eq(s5a_f64_bits_at(@simd.f64x2_sqrt(sign64), 0), 0x8000000000000000UL)
+  // 除算は 0 除算で trap せず ±inf / NaN を返す。
+  let num = @simd.f32x4_const(1.0, 1.0, -1.0, 0.0)
+  let den = @simd.f32x4_const(
+    Float::reinterpret_from_int(0x00000000),
+    Float::reinterpret_from_int(0x80000000),
+    Float::reinterpret_from_int(0x00000000),
+    Float::reinterpret_from_int(0x00000000),
+  )
+  let dv = @simd.f32x4_div(num, den)
+  assert_eq(s5a_f32_bits_at(dv, 0), 0x7f800000UL)
+  assert_eq(s5a_f32_bits_at(dv, 1), 0xff800000UL)
+  assert_eq(s5a_f32_bits_at(dv, 2), 0xff800000UL)
+  assert_true(@simd.f32x4_extract_lane(dv, 3).is_nan())
+  let dv64 = @simd.f64x2_div(
+    @simd.f64x2_const(1.0, 0.0),
+    @simd.f64x2_const(0.0, 0.0),
+  )
+  assert_eq(s5a_f64_bits_at(dv64, 0), 0x7ff0000000000000UL)
+  assert_true(@simd.f64x2_extract_lane(dv64, 1).is_nan())
+}
