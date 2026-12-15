@@ -548,6 +548,48 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
     }
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot。
+    // wasm mnemonic 形式で、2 入力は `a, b`、1 入力は `v` の順に描画する。
+    V128Narrow(kind, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    V128Extend(kind, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    V128ExtMul(kind, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    V128ExtAddPairwise(kind, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    V128Dot(a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = i32x4.dot_i16x8_s \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
     // Phase 7-memory-1: 行追加のみ（design §7.4）。pos は表示せず、memarg は
     // wasm テキストと同じ `offset=`/`align=`（u32 10進）で描画する。
     Load(kind, memarg, addr, out) => {

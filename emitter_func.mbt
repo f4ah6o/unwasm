@@ -3407,6 +3407,17 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot の 33 命令も
+    // Legacy は v128 を生成できないため、命令ごとに明示エラーにする
+    // （黙って値を落とさない）。
+    V128Narrow(_)
+    | V128Extend(_)
+    | V128ExtMul(_)
+    | V128ExtAddPairwise(_)
+    | V128DotI16x8S =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
+      )
   }
 }
 

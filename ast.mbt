@@ -326,6 +326,72 @@ pub(all) enum V128CmpKind {
 }
 
 ///|
+/// SIMD S4f: narrow（飽和変換）の種別（4 命令）。入力 2 つは v128、結果は
+/// v128。`i8x16.narrow_i16x8_s/u` と `i16x8.narrow_i32x4_s/u`。
+/// 符号付き（S）は符号付きレンジへ、符号なし（U）は入力を符号付きとして
+/// 0..最大値へ飽和する。
+#derive(Eq, Debug)
+pub(all) enum V128NarrowKind {
+  I8x16I16x8S
+  I8x16I16x8U
+  I16x8I32x4S
+  I16x8I32x4U
+}
+
+///|
+/// SIMD S4f: extend（整数幅拡張）の種別（12 命令）。入力 1 つ・出力 1 つとも
+/// v128。入力の下位（Low）または上位（High）半分の lane を符号拡張（S）/
+/// ゼロ拡張（U）する。root に既存の `ExtendKind`（S3b widen load 用）が
+/// あるため、衝突を避けて `V128ExtendKind` とする。
+#derive(Eq, Debug)
+pub(all) enum V128ExtendKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// SIMD S4f: extmul（拡張乗算）の種別（12 命令）。入力 2 つ・出力 1 つとも
+/// v128。2 入力の下位（Low）または上位（High）半分の lane を符号拡張（S）/
+/// ゼロ拡張（U）してから乗算する。
+#derive(Eq, Debug)
+pub(all) enum V128ExtMulKind {
+  I16x8LowI8x16S
+  I16x8HighI8x16S
+  I16x8LowI8x16U
+  I16x8HighI8x16U
+  I32x4LowI16x8S
+  I32x4HighI16x8S
+  I32x4LowI16x8U
+  I32x4HighI16x8U
+  I64x2LowI32x4S
+  I64x2HighI32x4S
+  I64x2LowI32x4U
+  I64x2HighI32x4U
+}
+
+///|
+/// SIMD S4f: extadd_pairwise（隣接ペアの拡張加算）の種別（4 命令）。入力 1 つ・
+/// 出力 1 つとも v128。入力の隣接 2 lane を符号拡張（S）/ゼロ拡張（U）して
+/// 加算し、幅を倍にした lane に配置する。
+#derive(Eq, Debug)
+pub(all) enum V128ExtAddKind {
+  I16x8I8x16S
+  I16x8I8x16U
+  I32x4I16x8S
+  I32x4I16x8U
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -709,6 +775,25 @@ pub(all) enum Instr {
   I64x2Unary(I64x2UnOp)
   I64x2Shift(ShiftKind)
   I64x2Bin(I64x2BinOp)
+
+  // SIMD (0xFD) S4f: narrow / extend / extmul / extadd_pairwise / dot の
+  // 33 命令（S4 の最後の整数 SIMD）。既存 variant は不変。
+  // narrow（4）: i8x16.narrow_i16x8_s/u（0x65/0x66）、
+  // i16x8.narrow_i32x4_s/u（0x85/0x86）。2 入力 v128 -> v128。
+  // extend（12）: i16x8.extend_{low,high}_i8x16_{s,u}（0x87-0x8A）、
+  // i32x4.extend_{low,high}_i16x8_{s,u}（0xA7-0xAA）、
+  // i64x2.extend_{low,high}_i32x4_{s,u}（0xC7-0xCA）。1 入力 v128 -> v128。
+  // extmul（12）: i16x8.extmul_{low,high}_i8x16_{s,u}（0x9C-0x9F）、
+  // i32x4.extmul_{low,high}_i16x8_{s,u}（0xBC-0xBF）、
+  // i64x2.extmul_{low,high}_i32x4_{s,u}（0xDC-0xDF）。2 入力 v128 -> v128。
+  // extadd_pairwise（4）: i16x8.extadd_pairwise_i8x16_{s,u}（0x7C/0x7D）、
+  // i32x4.extadd_pairwise_i16x8_{s,u}（0x7E/0x7F）。1 入力 v128 -> v128。
+  // dot（1）: i32x4.dot_i16x8_s（0xBA）。2 入力 v128 -> v128。
+  V128Narrow(V128NarrowKind)
+  V128Extend(V128ExtendKind)
+  V128ExtMul(V128ExtMulKind)
+  V128ExtAddPairwise(V128ExtAddKind)
+  V128DotI16x8S
 }
 
 ///|

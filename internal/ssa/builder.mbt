@@ -959,6 +959,90 @@ pub fn Builder::v128_cmp(
 }
 
 ///|
+/// SIMD S4f の narrow（飽和変換、4 命令）。Wasm のスタックは [a(v128), b(v128)]
+/// （b が上）なので b を先に pop し、次に a を pop して
+/// `V128Narrow(kind, a, b, out)` を発行し、結果の v128 を push する。
+/// 飽和の意味論は lower が呼ぶ core simd library が担う。効果は pure。
+pub fn Builder::v128_narrow(
+  self : Builder,
+  kind : V128NarrowKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Narrow(kind, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S4f の extend（整数幅拡張、12 命令）。入力 v128 を 1 つ pop して
+/// `V128Extend(kind, v, out)` を発行し、結果の v128 を push する。
+/// 下位/上位半分の選択と符号/ゼロ拡張は kind が表す。効果は pure。
+pub fn Builder::v128_extend(
+  self : Builder,
+  kind : V128ExtendKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Extend(kind, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S4f の extmul（拡張乗算、12 命令）。Wasm のスタックは [a(v128), b(v128)]
+/// （b が上）なので b を先に pop し、次に a を pop して
+/// `V128ExtMul(kind, a, b, out)` を発行し、結果の v128 を push する。
+/// 拡張と乗算の意味論は lower が呼ぶ core simd library が担う。効果は pure。
+pub fn Builder::v128_extmul(
+  self : Builder,
+  kind : V128ExtMulKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128ExtMul(kind, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S4f の extadd_pairwise（隣接ペアの拡張加算、4 命令）。入力 v128 を
+/// 1 つ pop して `V128ExtAddPairwise(kind, v, out)` を発行し、結果の v128 を
+/// push する。効果は pure。
+pub fn Builder::v128_extadd_pairwise(
+  self : Builder,
+  kind : V128ExtAddKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128ExtAddPairwise(kind, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S4f の `i32x4.dot_i16x8_s`（i16x8 の隣接ペア積和を i32x4 へ）。
+/// Wasm のスタックは [a(v128), b(v128)]（b が上）なので b を先に pop し、
+/// 次に a を pop して `V128Dot(a, b, out)` を発行し、結果の v128 を push する。
+/// 積和は飽和なしの wrap で、意味論は lower が呼ぶ core simd library が担う。
+/// 効果は pure。
+pub fn Builder::v128_dot(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Dot(a, b, out))
+  self.stack.push(out)
+}
+
+///|
 /// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）と SIMD S3a の
 /// `v128.load`。
 ///

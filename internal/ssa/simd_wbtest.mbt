@@ -3162,3 +3162,763 @@ test "ssa simd S4e: verifier treats i32x4/i64x2 arithmetic and shift as pure mov
   )
   expect_verify_ok(f, "simd-s4e-pure-movable")
 }
+
+// ---------------------------------------------------------------------------
+// S4f: narrow / extend / extmul / extadd_pairwise / dot の 33 命令。
+// ---------------------------------------------------------------------------
+
+///|
+/// S4f の narrow 4 kind（i8x16_s/u → i16x8_s/u）。
+fn simd_s4f_narrow_kinds() -> Array[V128NarrowKind] {
+  [I8x16I16x8S, I8x16I16x8U, I16x8I32x4S, I16x8I32x4U]
+}
+
+///|
+/// S4f の extadd_pairwise 4 kind（i16x8_s/u → i32x4_s/u）。
+fn simd_s4f_extadd_kinds() -> Array[V128ExtAddKind] {
+  [I16x8I8x16S, I16x8I8x16U, I32x4I16x8S, I32x4I16x8U]
+}
+
+///|
+/// S4f の extend 12 kind（i16x8 / i32x4 / i64x2 の low_s/high_s/low_u/high_u）。
+fn simd_s4f_extend_kinds() -> Array[V128ExtendKind] {
+  [
+    I16x8LowI8x16S,
+    I16x8HighI8x16S,
+    I16x8LowI8x16U,
+    I16x8HighI8x16U,
+    I32x4LowI16x8S,
+    I32x4HighI16x8S,
+    I32x4LowI16x8U,
+    I32x4HighI16x8U,
+    I64x2LowI32x4S,
+    I64x2HighI32x4S,
+    I64x2LowI32x4U,
+    I64x2HighI32x4U,
+  ]
+}
+
+///|
+/// S4f の extmul 12 kind（extend と同じ 12 variant 名）。
+fn simd_s4f_extmul_kinds() -> Array[V128ExtMulKind] {
+  [
+    I16x8LowI8x16S,
+    I16x8HighI8x16S,
+    I16x8LowI8x16U,
+    I16x8HighI8x16U,
+    I32x4LowI16x8S,
+    I32x4HighI16x8S,
+    I32x4LowI16x8U,
+    I32x4HighI16x8U,
+    I64x2LowI32x4S,
+    I64x2HighI32x4S,
+    I64x2LowI32x4U,
+    I64x2HighI32x4U,
+  ]
+}
+
+///|
+/// S4f の wasm mnemonic 33 個（dump の表記の正。narrow 4 → extadd_pairwise 4
+/// → extend 12 → extmul 12 → dot 1 の順）。
+fn simd_s4f_names() -> Array[String] {
+  [
+    "i8x16.narrow_i16x8_s", "i8x16.narrow_i16x8_u", "i16x8.narrow_i32x4_s", "i16x8.narrow_i32x4_u",
+    "i16x8.extadd_pairwise_i8x16_s", "i16x8.extadd_pairwise_i8x16_u", "i32x4.extadd_pairwise_i16x8_s",
+    "i32x4.extadd_pairwise_i16x8_u", "i16x8.extend_low_i8x16_s", "i16x8.extend_high_i8x16_s",
+    "i16x8.extend_low_i8x16_u", "i16x8.extend_high_i8x16_u", "i32x4.extend_low_i16x8_s",
+    "i32x4.extend_high_i16x8_s", "i32x4.extend_low_i16x8_u", "i32x4.extend_high_i16x8_u",
+    "i64x2.extend_low_i32x4_s", "i64x2.extend_high_i32x4_s", "i64x2.extend_low_i32x4_u",
+    "i64x2.extend_high_i32x4_u", "i16x8.extmul_low_i8x16_s", "i16x8.extmul_high_i8x16_s",
+    "i16x8.extmul_low_i8x16_u", "i16x8.extmul_high_i8x16_u", "i32x4.extmul_low_i16x8_s",
+    "i32x4.extmul_high_i16x8_s", "i32x4.extmul_low_i16x8_u", "i32x4.extmul_high_i16x8_u",
+    "i64x2.extmul_low_i32x4_s", "i64x2.extmul_high_i32x4_s", "i64x2.extmul_low_i32x4_u",
+    "i64x2.extmul_high_i32x4_u", "i32x4.dot_i16x8_s",
+  ]
+}
+
+///|
+test "ssa simd S4f: kind enums have 33 distinct wasm mnemonics with name()" {
+  let names = simd_s4f_names()
+  assert_eq(names.length(), 33)
+  let actual : Array[String] = []
+  for kind in simd_s4f_narrow_kinds() {
+    actual.push(kind.name())
+  }
+  for kind in simd_s4f_extadd_kinds() {
+    actual.push(kind.name())
+  }
+  for kind in simd_s4f_extend_kinds() {
+    actual.push(kind.name())
+  }
+  for kind in simd_s4f_extmul_kinds() {
+    actual.push(kind.name())
+  }
+  actual.push("i32x4.dot_i16x8_s")
+  assert_eq(actual.length(), 33)
+  for i, name in names {
+    assert_eq(actual[i], name)
+    assert_true(name.contains("."))
+  }
+  // 33 個が互いに異なる。
+  for i = 0; i < 33; i = i + 1 {
+    for j = i + 1; j < 33; j = j + 1 {
+      assert_true(names[i] != names[j])
+    }
+  }
+  // narrow/extmul の S/U と extend の low/high が variant ごとに区別される。
+  assert_eq(simd_s4f_narrow_kinds()[0].name(), "i8x16.narrow_i16x8_s")
+  assert_eq(simd_s4f_narrow_kinds()[3].name(), "i16x8.narrow_i32x4_u")
+  assert_eq(simd_s4f_extend_kinds()[5].name(), "i32x4.extend_high_i16x8_s")
+  assert_eq(simd_s4f_extend_kinds()[11].name(), "i64x2.extend_high_i32x4_u")
+  assert_eq(simd_s4f_extmul_kinds()[8].name(), "i64x2.extmul_low_i32x4_s")
+  assert_eq(simd_s4f_extmul_kinds()[9].name(), "i64x2.extmul_high_i32x4_s")
+  assert_eq(simd_s4f_extadd_kinds()[2].name(), "i32x4.extadd_pairwise_i16x8_s")
+}
+
+///|
+/// S4f の 33 命令の dump golden。2 入力は `vN = <mnemonic> v0, v1 : v128`、
+/// 1 入力は `vN = <mnemonic> v0 : v128` で、33 命令を 1 関数に並べる。
+test "ssa simd S4f: builder narrow/extend/extmul/extadd_pairwise/dot dump golden" {
+  let b = Builder::new([V128, V128], [V128], [])
+  for kind in simd_s4f_narrow_kinds() {
+    b.local_get(0)
+    b.local_get(1)
+    b.v128_narrow(kind)
+  }
+  for kind in simd_s4f_extadd_kinds() {
+    b.local_get(0)
+    b.v128_extadd_pairwise(kind)
+  }
+  for kind in simd_s4f_extend_kinds() {
+    b.local_get(0)
+    b.v128_extend(kind)
+  }
+  for kind in simd_s4f_extmul_kinds() {
+    b.local_get(0)
+    b.local_get(1)
+    b.v128_extmul(kind)
+  }
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_dot()
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4f-golden")
+  let names = simd_s4f_names()
+  let sb = StringBuilder()
+  sb.write_string("func params=[v128, v128] results=[v128] locals=[]\n")
+  sb.write_string("  v0: param : v128\n")
+  sb.write_string("  v1: param : v128\n")
+  // narrow 4（v2..v5、2 入力）。
+  for i = 0; i < 4; i = i + 1 {
+    sb.write_string("  v\{i + 2} = \{names[i]} v0, v1 : v128\n")
+  }
+  // extadd_pairwise 4（v6..v9、1 入力）。
+  for i = 4; i < 8; i = i + 1 {
+    sb.write_string("  v\{i + 2} = \{names[i]} v0 : v128\n")
+  }
+  // extend 12（v10..v21、1 入力）。
+  for i = 8; i < 20; i = i + 1 {
+    sb.write_string("  v\{i + 2} = \{names[i]} v0 : v128\n")
+  }
+  // extmul 12（v22..v33、2 入力）。
+  for i = 20; i < 32; i = i + 1 {
+    sb.write_string("  v\{i + 2} = \{names[i]} v0, v1 : v128\n")
+  }
+  // dot 1（v34、2 入力）。
+  sb.write_string("  v34 = i32x4.dot_i16x8_s v0, v1 : v128\n")
+  sb.write_string("  yield v34\n")
+  assert_eq(dump(f), sb.to_string())
+}
+
+///|
+test "ssa simd S4f: dump rows match the contract examples" {
+  let b = Builder::new([V128, V128], [V128], [])
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_narrow(I8x16I16x8S)
+  b.local_get(0)
+  b.v128_extend(I16x8HighI8x16U)
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_extmul(I32x4LowI16x8U)
+  b.local_get(0)
+  b.v128_extadd_pairwise(I32x4I16x8S)
+  b.local_get(0)
+  b.local_get(1)
+  b.v128_dot()
+  b.fallthrough()
+  let f = b.finish()
+  expect_verify_ok(f, "simd-s4f-contract-rows")
+  let d = dump(f)
+  assert_true(d.contains("v2 = i8x16.narrow_i16x8_s v0, v1 : v128\n"))
+  assert_true(d.contains("v3 = i16x8.extend_high_i8x16_u v0 : v128\n"))
+  assert_true(d.contains("v4 = i32x4.extmul_low_i16x8_u v0, v1 : v128\n"))
+  assert_true(d.contains("v5 = i32x4.extadd_pairwise_i16x8_s v0 : v128\n"))
+  assert_true(d.contains("v6 = i32x4.dot_i16x8_s v0, v1 : v128\n"))
+}
+
+///|
+test "ssa simd S4f: builder rejects operand type mismatches and underflow" {
+  // narrow: a が i32 / b が i32 / オペランド不足。
+  for kind in simd_s4f_narrow_kinds() {
+    let a_i32 = Builder::new([I32, V128], [V128], [])
+    a_i32.local_get(0)
+    a_i32.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s4f-narrow-a-i32", fn() raise BuildError {
+      a_i32.v128_narrow(kind)
+    })
+    let b_i32 = Builder::new([V128, I32], [V128], [])
+    b_i32.local_get(0)
+    b_i32.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s4f-narrow-b-i32", fn() raise BuildError {
+      b_i32.v128_narrow(kind)
+    })
+  }
+  let narrow_empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4f-narrow-empty", fn() raise BuildError {
+    narrow_empty.v128_narrow(I8x16I16x8S)
+  })
+  let narrow_one = Builder::new([V128], [V128], [])
+  narrow_one.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s4f-narrow-one", fn() raise BuildError {
+    narrow_one.v128_narrow(I16x8I32x4U)
+  })
+
+  // extend: v が i32 / 入力なし。
+  for kind in simd_s4f_extend_kinds() {
+    let v_i32 = Builder::new([I32], [V128], [])
+    v_i32.local_get(0)
+    expect_build_error(TypeMismatch, "simd-s4f-extend-v-i32", fn() raise BuildError {
+      v_i32.v128_extend(kind)
+    })
+  }
+  let extend_empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4f-extend-empty", fn() raise BuildError {
+    extend_empty.v128_extend(I16x8LowI8x16S)
+  })
+
+  // extmul: a が i32 / b が i32 / オペランド不足。
+  for kind in simd_s4f_extmul_kinds() {
+    let a_i32 = Builder::new([I32, V128], [V128], [])
+    a_i32.local_get(0)
+    a_i32.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s4f-extmul-a-i32", fn() raise BuildError {
+      a_i32.v128_extmul(kind)
+    })
+    let b_i32 = Builder::new([V128, I32], [V128], [])
+    b_i32.local_get(0)
+    b_i32.local_get(1)
+    expect_build_error(TypeMismatch, "simd-s4f-extmul-b-i32", fn() raise BuildError {
+      b_i32.v128_extmul(kind)
+    })
+  }
+  let extmul_empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4f-extmul-empty", fn() raise BuildError {
+    extmul_empty.v128_extmul(I32x4LowI16x8S)
+  })
+  let extmul_one = Builder::new([V128], [V128], [])
+  extmul_one.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s4f-extmul-one", fn() raise BuildError {
+    extmul_one.v128_extmul(I64x2HighI32x4U)
+  })
+
+  // extadd_pairwise: v が i32 / 入力なし。
+  for kind in simd_s4f_extadd_kinds() {
+    let v_i32 = Builder::new([I32], [V128], [])
+    v_i32.local_get(0)
+    expect_build_error(TypeMismatch, "simd-s4f-extadd-v-i32", fn() raise BuildError {
+      v_i32.v128_extadd_pairwise(kind)
+    })
+  }
+  let extadd_empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4f-extadd-empty", fn() raise BuildError {
+    extadd_empty.v128_extadd_pairwise(I16x8I8x16U)
+  })
+
+  // dot: a が i32 / b が i32 / オペランド不足。
+  let dot_a_i32 = Builder::new([I32, V128], [V128], [])
+  dot_a_i32.local_get(0)
+  dot_a_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4f-dot-a-i32", fn() raise BuildError {
+    dot_a_i32.v128_dot()
+  })
+  let dot_b_i32 = Builder::new([V128, I32], [V128], [])
+  dot_b_i32.local_get(0)
+  dot_b_i32.local_get(1)
+  expect_build_error(TypeMismatch, "simd-s4f-dot-b-i32", fn() raise BuildError {
+    dot_b_i32.v128_dot()
+  })
+  let dot_empty = Builder::new([], [V128], [])
+  expect_build_error(StackUnderflow, "simd-s4f-dot-empty", fn() raise BuildError {
+    dot_empty.v128_dot()
+  })
+  let dot_one = Builder::new([V128], [V128], [])
+  dot_one.local_get(0)
+  expect_build_error(StackUnderflow, "simd-s4f-dot-one", fn() raise BuildError {
+    dot_one.v128_dot()
+  })
+}
+
+///|
+test "ssa simd S4f: verifier rejects narrow/extend/extmul/extadd_pairwise/dot type mismatches" {
+  // narrow: a / b / out が i32。
+  for i, kind in simd_s4f_narrow_kinds() {
+    let bad_a = t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Narrow(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_a, TypeMismatch, "simd-s4f-narrow-bad-a-\{i}")
+    let bad_b = t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Narrow(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_b, TypeMismatch, "simd-s4f-narrow-bad-b-\{i}")
+    let bad_out = t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Narrow(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(
+      bad_out,
+      TypeMismatch,
+      "simd-s4f-narrow-bad-out-\{i}",
+    )
+  }
+  // extend: v / out が i32。
+  for i, kind in simd_s4f_extend_kinds() {
+    let bad_v = t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Extend(kind, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    )
+    expect_verify_first_code(bad_v, TypeMismatch, "simd-s4f-extend-bad-v-\{i}")
+    let bad_out = t_func(
+      [V128],
+      [I32],
+      [V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Extend(kind, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    )
+    expect_verify_first_code(
+      bad_out,
+      TypeMismatch,
+      "simd-s4f-extend-bad-out-\{i}",
+    )
+  }
+  // extmul: a / b / out が i32。
+  for i, kind in simd_s4f_extmul_kinds() {
+    let bad_a = t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtMul(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_a, TypeMismatch, "simd-s4f-extmul-bad-a-\{i}")
+    let bad_b = t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtMul(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(bad_b, TypeMismatch, "simd-s4f-extmul-bad-b-\{i}")
+    let bad_out = t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128ExtMul(kind, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    )
+    expect_verify_first_code(
+      bad_out,
+      TypeMismatch,
+      "simd-s4f-extmul-bad-out-\{i}",
+    )
+  }
+  // extadd_pairwise: v / out が i32。
+  for i, kind in simd_s4f_extadd_kinds() {
+    let bad_v = t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtAddPairwise(kind, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    )
+    expect_verify_first_code(bad_v, TypeMismatch, "simd-s4f-extadd-bad-v-\{i}")
+    let bad_out = t_func(
+      [V128],
+      [I32],
+      [V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128ExtAddPairwise(kind, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    )
+    expect_verify_first_code(
+      bad_out,
+      TypeMismatch,
+      "simd-s4f-extadd-bad-out-\{i}",
+    )
+  }
+  // dot: a / b / out が i32。
+  let dot_bad_a = t_func(
+    [I32, V128],
+    [V128],
+    [I32, V128, V128],
+    t_body([V128], [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+  )
+  expect_verify_first_code(dot_bad_a, TypeMismatch, "simd-s4f-dot-bad-a")
+  let dot_bad_b = t_func(
+    [V128, I32],
+    [V128],
+    [V128, I32, V128],
+    t_body([V128], [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+  )
+  expect_verify_first_code(dot_bad_b, TypeMismatch, "simd-s4f-dot-bad-b")
+  let dot_bad_out = t_func(
+    [V128, V128],
+    [I32],
+    [V128, V128, I32],
+    t_body([I32], [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+  )
+  expect_verify_first_code(dot_bad_out, TypeMismatch, "simd-s4f-dot-bad-out")
+}
+
+///|
+test "ssa simd S4f: verifier error messages use wasm mnemonics and operand roles" {
+  // narrow a / b / out。
+  let narrow_a = verify(
+    t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Narrow(I8x16I16x8S, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(narrow_a.length() > 0)
+  assert_true(
+    narrow_a[0].message.contains(
+      "i8x16.narrow_i16x8_s a: value 0 has type i32, expected v128",
+    ),
+  )
+  let narrow_b = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Narrow(I16x8I32x4U, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(narrow_b.length() > 0)
+  assert_true(
+    narrow_b[0].message.contains(
+      "i16x8.narrow_i32x4_u b: value 1 has type i32, expected v128",
+    ),
+  )
+  let narrow_out = verify(
+    t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Narrow(I16x8I32x4S, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(narrow_out.length() > 0)
+  assert_true(
+    narrow_out[0].message.contains(
+      "i16x8.narrow_i32x4_s: output value 2 has type i32, expected v128",
+    ),
+  )
+  // extend v / out。
+  let extend_v = verify(
+    t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Extend(I16x8HighI8x16U, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extend_v.length() > 0)
+  assert_true(
+    extend_v[0].message.contains(
+      "i16x8.extend_high_i8x16_u v: value 0 has type i32, expected v128",
+    ),
+  )
+  let extend_out = verify(
+    t_func(
+      [V128],
+      [I32],
+      [V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128Extend(I64x2LowI32x4S, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extend_out.length() > 0)
+  assert_true(
+    extend_out[0].message.contains(
+      "i64x2.extend_low_i32x4_s: output value 1 has type i32, expected v128",
+    ),
+  )
+  // extmul a / b / out。
+  let extmul_a = verify(
+    t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtMul(I32x4HighI16x8S, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(extmul_a.length() > 0)
+  assert_true(
+    extmul_a[0].message.contains(
+      "i32x4.extmul_high_i16x8_s a: value 0 has type i32, expected v128",
+    ),
+  )
+  let extmul_b = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtMul(I16x8LowI8x16U, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(extmul_b.length() > 0)
+  assert_true(
+    extmul_b[0].message.contains(
+      "i16x8.extmul_low_i8x16_u b: value 1 has type i32, expected v128",
+    ),
+  )
+  let extmul_out = verify(
+    t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128ExtMul(I64x2HighI32x4U, t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(extmul_out.length() > 0)
+  assert_true(
+    extmul_out[0].message.contains(
+      "i64x2.extmul_high_i32x4_u: output value 2 has type i32, expected v128",
+    ),
+  )
+  // extadd_pairwise v / out。
+  let extadd_v = verify(
+    t_func(
+      [I32],
+      [V128],
+      [I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128ExtAddPairwise(I32x4I16x8U, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extadd_v.length() > 0)
+  assert_true(
+    extadd_v[0].message.contains(
+      "i32x4.extadd_pairwise_i16x8_u v: value 0 has type i32, expected v128",
+    ),
+  )
+  let extadd_out = verify(
+    t_func(
+      [V128],
+      [I32],
+      [V128, I32],
+      t_body(
+        [I32],
+        [t_op(0, V128ExtAddPairwise(I16x8I8x16S, t_v(0), t_v(1)))],
+        Yield([t_v(1)]),
+      ),
+    ),
+  )
+  assert_true(extadd_out.length() > 0)
+  assert_true(
+    extadd_out[0].message.contains(
+      "i16x8.extadd_pairwise_i8x16_s: output value 1 has type i32, expected v128",
+    ),
+  )
+  // dot a / b / out。
+  let dot_a = verify(
+    t_func(
+      [I32, V128],
+      [V128],
+      [I32, V128, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(dot_a.length() > 0)
+  assert_true(
+    dot_a[0].message.contains(
+      "i32x4.dot_i16x8_s a: value 0 has type i32, expected v128",
+    ),
+  )
+  let dot_b = verify(
+    t_func(
+      [V128, I32],
+      [V128],
+      [V128, I32, V128],
+      t_body(
+        [V128],
+        [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))],
+        Yield([t_v(2)]),
+      ),
+    ),
+  )
+  assert_true(dot_b.length() > 0)
+  assert_true(
+    dot_b[0].message.contains(
+      "i32x4.dot_i16x8_s b: value 1 has type i32, expected v128",
+    ),
+  )
+  let dot_out = verify(
+    t_func(
+      [V128, V128],
+      [I32],
+      [V128, V128, I32],
+      t_body([I32], [t_op(0, V128Dot(t_v(0), t_v(1), t_v(2)))], Yield([t_v(2)])),
+    ),
+  )
+  assert_true(dot_out.length() > 0)
+  assert_true(
+    dot_out[0].message.contains(
+      "i32x4.dot_i16x8_s: output value 2 has type i32, expected v128",
+    ),
+  )
+}
+
+///|
+test "ssa simd S4f: op_effect is pure and movable for all 33 ops" {
+  for kind in simd_s4f_narrow_kinds() {
+    simd_s4b_expect_pure(op_effect(V128Narrow(kind, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in simd_s4f_extend_kinds() {
+    simd_s4b_expect_pure(op_effect(V128Extend(kind, t_v(0), t_v(1))))
+  }
+  for kind in simd_s4f_extmul_kinds() {
+    simd_s4b_expect_pure(op_effect(V128ExtMul(kind, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in simd_s4f_extadd_kinds() {
+    simd_s4b_expect_pure(op_effect(V128ExtAddPairwise(kind, t_v(0), t_v(1))))
+  }
+  simd_s4b_expect_pure(op_effect(V128Dot(t_v(0), t_v(1), t_v(2))))
+}
+
+///|
+/// 純粋 op は movable。子領域内の S4f 33 命令（pos=1..33）は親の制御 op
+/// （Block, pos=34）の後でも効果順序違反にならない。
+test "ssa simd S4f: verifier treats all 33 ops as pure movable across regions" {
+  let child_ops : Array[Op] = []
+  let mut pos : Int32 = 1
+  let mut out_idx : Int32 = 2
+  for kind in simd_s4f_narrow_kinds() {
+    child_ops.push(t_op(pos, V128Narrow(kind, t_v(0), t_v(1), t_v(out_idx))))
+    pos = pos + 1
+    out_idx = out_idx + 1
+  }
+  for kind in simd_s4f_extadd_kinds() {
+    child_ops.push(t_op(pos, V128ExtAddPairwise(kind, t_v(0), t_v(out_idx))))
+    pos = pos + 1
+    out_idx = out_idx + 1
+  }
+  for kind in simd_s4f_extend_kinds() {
+    child_ops.push(t_op(pos, V128Extend(kind, t_v(0), t_v(out_idx))))
+    pos = pos + 1
+    out_idx = out_idx + 1
+  }
+  for kind in simd_s4f_extmul_kinds() {
+    child_ops.push(t_op(pos, V128ExtMul(kind, t_v(0), t_v(1), t_v(out_idx))))
+    pos = pos + 1
+    out_idx = out_idx + 1
+  }
+  child_ops.push(t_op(pos, V128Dot(t_v(0), t_v(1), t_v(out_idx))))
+  assert_eq(child_ops.length(), 33)
+  let child = t_region(Some(t_l(0)), [], [], [], 0, 0, child_ops, Yield([]))
+  let values : Array[SType] = [V128, V128]
+  for _i = 0; _i < 33; _i = _i + 1 {
+    values.push(V128)
+  }
+  let f = t_func(
+    [V128, V128],
+    [],
+    values,
+    t_body([], [t_op(34, Block([], child, []))], Yield([])),
+  )
+  expect_verify_ok(f, "simd-s4f-pure-movable")
+}

@@ -565,6 +565,17 @@ fn collect_defs(
       // SIMD S4c: 整数比較は出力 1（v128 のマスク）。
       V128Cmp(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "v128.cmp output")
+      // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot は出力 1。
+      V128Narrow(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.narrow output")
+      V128Extend(_, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.extend output")
+      V128ExtMul(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.extmul output")
+      V128ExtAddPairwise(_, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.extadd_pairwise output")
+      V128Dot(_, _, out) =>
+        record_def(ctx, out, path, op_index, "i32x4.dot_i16x8_s output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1732,6 +1743,91 @@ fn verify_v128_cmp(
 }
 
 ///|
+/// `V128Narrow(kind, a, b, out)`: 飽和 narrow。a/b は v128、out は v128。
+/// 4 種すべて同じ型規則（エラー文言は wasm mnemonic + a/b/out の区別）。
+fn verify_v128_narrow(
+  ctx : VerifyCtx,
+  kind : V128NarrowKind,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.name()
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `V128Extend(kind, v, out)`: 整数幅拡張。v は v128、out は v128。
+/// 12 種すべて同じ型規則（エラー文言は wasm mnemonic）。
+fn verify_v128_extend(
+  ctx : VerifyCtx,
+  kind : V128ExtendKind,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.name()
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `V128ExtMul(kind, a, b, out)`: 拡張乗算。a/b は v128、out は v128。
+/// 12 種すべて同じ型規則（エラー文言は wasm mnemonic）。
+fn verify_v128_extmul(
+  ctx : VerifyCtx,
+  kind : V128ExtMulKind,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.name()
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `V128ExtAddPairwise(kind, v, out)`: 隣接ペアの拡張加算。v は v128、out は
+/// v128。4 種すべて同じ型規則（エラー文言は wasm mnemonic）。
+fn verify_v128_extadd_pairwise(
+  ctx : VerifyCtx,
+  kind : V128ExtAddKind,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.name()
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// `V128Dot(a, b, out)`: `i32x4.dot_i16x8_s` 固定。a/b は v128、out は v128。
+/// エラー文言は wasm mnemonic `i32x4.dot_i16x8_s`。
+fn verify_v128_dot(
+  ctx : VerifyCtx,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "i32x4.dot_i16x8_s"
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -1958,6 +2054,15 @@ fn verify_op(
       verify_v128_shift(ctx, shape, kind, shift, vec, out, path, op_index)
     V128Cmp(kind, a, b, out) =>
       verify_v128_cmp(ctx, kind, a, b, out, path, op_index)
+    V128Narrow(kind, a, b, out) =>
+      verify_v128_narrow(ctx, kind, a, b, out, path, op_index)
+    V128Extend(kind, v, out) =>
+      verify_v128_extend(ctx, kind, v, out, path, op_index)
+    V128ExtMul(kind, a, b, out) =>
+      verify_v128_extmul(ctx, kind, a, b, out, path, op_index)
+    V128ExtAddPairwise(kind, v, out) =>
+      verify_v128_extadd_pairwise(ctx, kind, v, out, path, op_index)
+    V128Dot(a, b, out) => verify_v128_dot(ctx, a, b, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>

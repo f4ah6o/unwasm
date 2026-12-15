@@ -82,6 +82,12 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.V128Shift(_, _, _, _, out) => Some(out)
     // SIMD S4c: 整数比較は単一出力（v128 のマスク）。
     @ssa.V128Cmp(_, _, _, out) => Some(out)
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot は単一出力。
+    @ssa.V128Narrow(_, _, _, out) => Some(out)
+    @ssa.V128Extend(_, _, out) => Some(out)
+    @ssa.V128ExtMul(_, _, _, out) => Some(out)
+    @ssa.V128ExtAddPairwise(_, _, out) => Some(out)
+    @ssa.V128Dot(_, _, out) => Some(out)
     _ => None
   }
 }
@@ -106,6 +112,13 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.V128Shift(_, _, shift, vec, _) => [vec, shift]
     // SIMD S4c: 整数比較は a, b（ともに v128）を入力として辿る。
     @ssa.V128Cmp(_, a, b, _) => [a, b]
+    // SIMD S4f: 2 入力（narrow / extmul / dot）は a, b、1 入力（extend /
+    // extadd_pairwise）は v を入力として辿る。
+    @ssa.V128Narrow(_, a, b, _) => [a, b]
+    @ssa.V128Extend(_, v, _) => [v]
+    @ssa.V128ExtMul(_, a, b, _) => [a, b]
+    @ssa.V128ExtAddPairwise(_, v, _) => [v]
+    @ssa.V128Dot(a, b, _) => [a, b]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -157,6 +170,13 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.V128Shift(_, _, _, _, _) => true
     // SIMD S4c: 整数比較も pure（may_trap=false、副作用なし）なので DCE 可能。
     @ssa.V128Cmp(_, _, _, _) => true
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot も pure
+    // （may_trap=false、副作用なし）なので movable として DCE で削除できる。
+    @ssa.V128Narrow(_, _, _, _)
+    | @ssa.V128Extend(_, _, _)
+    | @ssa.V128ExtMul(_, _, _, _)
+    | @ssa.V128ExtAddPairwise(_, _, _)
+    | @ssa.V128Dot(_, _, _) => true
     _ => false
   }
 }
@@ -438,6 +458,17 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     // （kind と入出力の形は変えない）。
     @ssa.V128Cmp(kind, a, b, out) =>
       @ssa.V128Cmp(kind, self.resolve(a), self.resolve(b), out)
+    // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot も入力だけを
+    // 置換写像で解決する（kind と入出力の形は変えない）。
+    @ssa.V128Narrow(kind, a, b, out) =>
+      @ssa.V128Narrow(kind, self.resolve(a), self.resolve(b), out)
+    @ssa.V128Extend(kind, v, out) => @ssa.V128Extend(kind, self.resolve(v), out)
+    @ssa.V128ExtMul(kind, a, b, out) =>
+      @ssa.V128ExtMul(kind, self.resolve(a), self.resolve(b), out)
+    @ssa.V128ExtAddPairwise(kind, v, out) =>
+      @ssa.V128ExtAddPairwise(kind, self.resolve(v), out)
+    @ssa.V128Dot(a, b, out) =>
+      @ssa.V128Dot(self.resolve(a), self.resolve(b), out)
     // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
     // （memarg・入出力の形は変えない）。
     @ssa.Load(kind, memarg, addr, out) =>
