@@ -1575,3 +1575,345 @@ test "simd api: s5a rounding ties-to-even, abs/neg signs, sqrt and div" {
   assert_eq(s5a_f64_bits_at(dv64, 0), 0x7ff0000000000000UL)
   assert_true(@simd.f64x2_extract_lane(dv64, 1).is_nan())
 }
+
+///|
+/// SIMD S6b: emitter が chunk 先頭へ生成する quieting ヘルパ
+/// （`_w2m_quiet_f32x4`）と同じビット演算。NaN lane（abs > 0x7f800000）に
+/// だけ quiet bit 0x00400000 を OR し、非 NaN・±0・inf・qNaN はビット不変。
+fn s6b_quiet_f32x4(v : V128) -> V128 {
+  let abs = @simd.v128_and_(
+    v,
+    @simd.i32x4_const(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff),
+  )
+  let nan = @simd.i32x4_gt_u(
+    abs,
+    @simd.i32x4_const(0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000),
+  )
+  let q = @simd.v128_and_(
+    nan,
+    @simd.i32x4_const(0x00400000, 0x00400000, 0x00400000, 0x00400000),
+  )
+  @simd.v128_or_(v, q)
+}
+
+///|
+/// SIMD S6b: emitter が chunk 先頭へ生成する quieting ヘルパ
+/// （`_w2m_quiet_f64x2`）と同じビット演算。NaN lane（abs >
+/// 0x7ff0000000000000）にだけ quiet bit 0x0008000000000000 を OR する。
+fn s6b_quiet_f64x2(v : V128) -> V128 {
+  let abs = @simd.v128_and_(
+    v,
+    @simd.i64x2_const(0x7fffffffffffffff, 0x7fffffffffffffff),
+  )
+  let nan = @simd.i64x2_gt_s(
+    abs,
+    @simd.i64x2_const(0x7ff0000000000000, 0x7ff0000000000000),
+  )
+  let q = @simd.v128_and_(
+    nan,
+    @simd.i64x2_const(0x0008000000000000, 0x0008000000000000),
+  )
+  @simd.v128_or_(v, q)
+}
+
+///|
+/// SIMD S6b: quieting ヘルパのビット意味を直接検査する。signaling NaN は
+/// quiet bit を立て（符号・payload は保持）、非 NaN（±0・±inf・有限値・
+/// subnormal）と qNaN のビットは一切変えない。冪等（quiet(quiet(v)) =
+/// quiet(v)）。
+test "simd api: s6b quiet helper sets quiet bit only on NaN lanes" {
+  // f32x4: +sNaN / -sNaN / qNaN / +0。
+  let v = @simd.i32x4_const(0x7fa00000, 0xffa00000, 0x7fc00000, 0x00000000)
+  let q = s6b_quiet_f32x4(v)
+  assert_eq(s5a_f32_bits_at(q, 0), 0x7fe00000UL)
+  assert_eq(s5a_f32_bits_at(q, 1), 0xffe00000UL)
+  assert_eq(s5a_f32_bits_at(q, 2), 0x7fc00000UL)
+  assert_eq(s5a_f32_bits_at(q, 3), 0x00000000UL)
+  // 全 lane sNaN（payload 付き）: 全 lane の quiet bit が立ち payload は残る。
+  let all_snan = @simd.i32x4_const(
+    0x7fa00000, 0xffa00000, 0x7fa00001, 0xffa00001,
+  )
+  let all_q = s6b_quiet_f32x4(all_snan)
+  assert_eq(s5a_f32_bits_at(all_q, 0), 0x7fe00000UL)
+  assert_eq(s5a_f32_bits_at(all_q, 1), 0xffe00000UL)
+  assert_eq(s5a_f32_bits_at(all_q, 2), 0x7fe00001UL)
+  assert_eq(s5a_f32_bits_at(all_q, 3), 0xffe00001UL)
+  // 非 NaN と qNaN はビット不変: -0 / +inf / -inf / qNaN payload。
+  let keep = @simd.i32x4_const(0x80000000, 0x7f800000, 0xff800000, 0x7fc00001)
+  assert_true(s6b_quiet_f32x4(keep) == keep)
+  // 有限値・最大有限値・最小 subnormal も不変。
+  let keep2 = @simd.i32x4_const(0x3fc00000, 0xbfc00000, 0x7f7fffff, 0x00000001)
+  assert_true(s6b_quiet_f32x4(keep2) == keep2)
+  assert_true(s6b_quiet_f32x4(q) == q)
+
+  // f64x2: +sNaN / -sNaN。
+  let v64 = @simd.i64x2_const(0x7ff4000000000000, 0xfff4000000000000)
+  let q64 = s6b_quiet_f64x2(v64)
+  assert_eq(s5a_f64_bits_at(q64, 0), 0x7ffc000000000000UL)
+  assert_eq(s5a_f64_bits_at(q64, 1), 0xfffc000000000000UL)
+  // qNaN payload と +inf は不変。
+  let keep64 = @simd.i64x2_const(0x7ff8000000000001, 0x7ff0000000000000)
+  assert_true(s6b_quiet_f64x2(keep64) == keep64)
+  // -0 と最大有限値は不変。
+  let keep64b = @simd.i64x2_const(0x8000000000000000, 0x7fefffffffffffff)
+  assert_true(s6b_quiet_f64x2(keep64b) == keep64b)
+  assert_true(s6b_quiet_f64x2(q64) == q64)
+}
+
+///|
+/// SIMD S6b: min/max の結果をヘルパへ通すと、signaling NaN を含む lane は
+/// NaN かつ quiet bit セットになり、非 NaN lane（±0・inf・有限値）は正しい
+/// 結果ビットのまま不変になる。NaN の payload/符号は target 差を許容する。
+test "simd api: s6b min/max quiet signaling NaN and keep non-NaN bits" {
+  // f32x4: a=[+sNaN, 1.5, +inf, -0]、b=[2.5, +sNaN, 1.5, +0]。
+  let a = @simd.i32x4_const(0x7fa00000, 0x3fc00000, 0x7f800000, 0x80000000)
+  let b = @simd.i32x4_const(0x40200000, 0x7fa00000, 0x3fc00000, 0x00000000)
+  let mn = s6b_quiet_f32x4(@simd.f32x4_min(a, b))
+  let mx = s6b_quiet_f32x4(@simd.f32x4_max(a, b))
+  let both : Array[V128] = [mn, mx]
+  for r in both {
+    for i in 0..<2 {
+      let bits = s5a_f32_bits_at(r, i)
+      assert_true((bits & 0x7fffffffUL) > 0x7f800000UL)
+      assert_true((bits & 0x00400000UL) != 0UL)
+    }
+  }
+  // min: min(+inf, 1.5)=1.5、min(-0, +0)=-0。
+  assert_eq(s5a_f32_bits_at(mn, 2), 0x3fc00000UL)
+  assert_eq(s5a_f32_bits_at(mn, 3), 0x80000000UL)
+  // max: max(+inf, 1.5)=+inf、max(-0, +0)=+0。
+  assert_eq(s5a_f32_bits_at(mx, 2), 0x7f800000UL)
+  assert_eq(s5a_f32_bits_at(mx, 3), 0x00000000UL)
+  // 非 NaN のみの入力ではヘルパがビットを変えない。
+  let n1 = @simd.i32x4_const(0x3f800000, 0x40000000, 0x7f800000, 0x80000000)
+  let n2 = @simd.i32x4_const(0x40400000, 0x3f800000, 0x3f000000, 0x00000000)
+  let mn_n = @simd.f32x4_min(n1, n2)
+  let mx_n = @simd.f32x4_max(n1, n2)
+  assert_true(s6b_quiet_f32x4(mn_n) == mn_n)
+  assert_true(s6b_quiet_f32x4(mx_n) == mx_n)
+  assert_eq(s5a_f32_bits_at(mn_n, 0), 0x3f800000UL)
+  assert_eq(s5a_f32_bits_at(mn_n, 1), 0x3f800000UL)
+  assert_eq(s5a_f32_bits_at(mn_n, 2), 0x3f000000UL)
+  assert_eq(s5a_f32_bits_at(mn_n, 3), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(mx_n, 0), 0x40400000UL)
+  assert_eq(s5a_f32_bits_at(mx_n, 1), 0x40000000UL)
+  assert_eq(s5a_f32_bits_at(mx_n, 2), 0x7f800000UL)
+  assert_eq(s5a_f32_bits_at(mx_n, 3), 0x00000000UL)
+
+  // f64x2: 両 lane に sNaN が現れる組み合わせ。
+  let a64 = @simd.i64x2_const(0x7ff4000000000000, 0x4004000000000000)
+  let b64 = @simd.i64x2_const(0x3ff0000000000000, 0x7ff4000000000000)
+  let mn64 = s6b_quiet_f64x2(@simd.f64x2_min(a64, b64))
+  let mx64 = s6b_quiet_f64x2(@simd.f64x2_max(a64, b64))
+  let both64 : Array[V128] = [mn64, mx64]
+  for r in both64 {
+    for i in 0..<2 {
+      let bits = s5a_f64_bits_at(r, i)
+      assert_true((bits & 0x7fffffffffffffffUL) > 0x7ff0000000000000UL)
+      assert_true((bits & 0x0008000000000000UL) != 0UL)
+    }
+  }
+  // 非 NaN のみの f64x2 min/max はビット不変。
+  let z1 = @simd.i64x2_const(0x8000000000000000, 0x7ff0000000000000)
+  let z2 = @simd.i64x2_const(0x0000000000000000, 0x3ff8000000000000)
+  let mn64_n = @simd.f64x2_min(z1, z2)
+  let mx64_n = @simd.f64x2_max(z1, z2)
+  assert_true(s6b_quiet_f64x2(mn64_n) == mn64_n)
+  assert_true(s6b_quiet_f64x2(mx64_n) == mx64_n)
+  assert_eq(s5a_f64_bits_at(mn64_n, 0), 0x8000000000000000UL)
+  assert_eq(s5a_f64_bits_at(mn64_n, 1), 0x3ff8000000000000UL)
+  assert_eq(s5a_f64_bits_at(mx64_n, 0), 0x0000000000000000UL)
+  assert_eq(s5a_f64_bits_at(mx64_n, 1), 0x7ff0000000000000UL)
+}
+
+///|
+/// SIMD S6b: rounding（ceil/floor/trunc/nearest）の結果をヘルパへ通すと、
+/// signaling NaN lane は quiet bit が立ち（NaN のまま）、非 NaN lane
+/// （±0・±inf・有限値）は target 共通のビット結果のまま不変になる。
+test "simd api: s6b rounding quiet signaling NaN and keep non-NaN bits" {
+  // f32x4: [+sNaN, -sNaN, -0, +inf]。
+  let in32 = @simd.i32x4_const(0x7fa00000, 0xffa00000, 0x80000000, 0x7f800000)
+  let raws32 : Array[V128] = [
+    @simd.f32x4_ceil(in32),
+    @simd.f32x4_floor(in32),
+    @simd.f32x4_trunc(in32),
+    @simd.f32x4_nearest(in32),
+  ]
+  for raw in raws32 {
+    let q = s6b_quiet_f32x4(raw)
+    for i in 0..<2 {
+      let bits = s5a_f32_bits_at(q, i)
+      assert_true((bits & 0x7fffffffUL) > 0x7f800000UL)
+      assert_true((bits & 0x00400000UL) != 0UL)
+    }
+    assert_eq(s5a_f32_bits_at(q, 2), 0x80000000UL)
+    assert_eq(s5a_f32_bits_at(q, 3), 0x7f800000UL)
+  }
+  // 非 NaN 入力では core 結果のビットがヘルパで不変。
+  let finite = @simd.i32x4_const(0x3fc00000, 0xbfc00000, 0x7f7fffff, 0x00000001)
+  let raws_f : Array[V128] = [
+    @simd.f32x4_ceil(finite),
+    @simd.f32x4_floor(finite),
+    @simd.f32x4_trunc(finite),
+    @simd.f32x4_nearest(finite),
+  ]
+  for raw in raws_f {
+    assert_true(s6b_quiet_f32x4(raw) == raw)
+    for i in 0..<4 {
+      assert_true(!((s5a_f32_bits_at(raw, i) & 0x7fffffffUL) > 0x7f800000UL))
+    }
+  }
+  // f64x2: [+sNaN, -sNaN] と [-0, +inf]。
+  let in64 = @simd.i64x2_const(0x7ff4000000000000, 0xfff4000000000000)
+  let raws64 : Array[V128] = [
+    @simd.f64x2_ceil(in64),
+    @simd.f64x2_floor(in64),
+    @simd.f64x2_trunc(in64),
+    @simd.f64x2_nearest(in64),
+  ]
+  for raw in raws64 {
+    let q = s6b_quiet_f64x2(raw)
+    for i in 0..<2 {
+      let bits = s5a_f64_bits_at(q, i)
+      assert_true((bits & 0x7fffffffffffffffUL) > 0x7ff0000000000000UL)
+      assert_true((bits & 0x0008000000000000UL) != 0UL)
+    }
+  }
+  let finite64 = @simd.i64x2_const(0x8000000000000000, 0x7ff0000000000000)
+  let raws64_f : Array[V128] = [
+    @simd.f64x2_ceil(finite64),
+    @simd.f64x2_floor(finite64),
+    @simd.f64x2_trunc(finite64),
+    @simd.f64x2_nearest(finite64),
+  ]
+  for raw in raws64_f {
+    assert_true(s6b_quiet_f64x2(raw) == raw)
+    for i in 0..<2 {
+      assert_true(
+        !((s5a_f64_bits_at(raw, i) & 0x7fffffffffffffffUL) >
+        0x7ff0000000000000UL),
+      )
+    }
+  }
+}
+
+///|
+/// SIMD S6b: emitter が生成する pmin/pmax ヘルパ（`_w2m_pmin_f32x4` 等）と同じ
+/// 比較 + bitselect。`pmin(a, b) = if b < a then b else a`、
+/// `pmax(a, b) = if b > a then b else a`。NaN 比較は false なので a が選ばれ、
+/// signaling NaN のビット（符号・payload）も quiet 化されず保持される。
+fn s6b_pmin_f32x4(a : V128, b : V128) -> V128 {
+  let m = @simd.f32x4_lt(b, a)
+  @simd.v128_bitselect(b, a, m)
+}
+
+///|
+/// SIMD S6b: 生成される `_w2m_pmax_f32x4` と同じ比較 + bitselect。
+fn s6b_pmax_f32x4(a : V128, b : V128) -> V128 {
+  let m = @simd.f32x4_gt(b, a)
+  @simd.v128_bitselect(b, a, m)
+}
+
+///|
+/// SIMD S6b: 生成される `_w2m_pmin_f64x2` と同じ比較 + bitselect。
+fn s6b_pmin_f64x2(a : V128, b : V128) -> V128 {
+  let m = @simd.f64x2_lt(b, a)
+  @simd.v128_bitselect(b, a, m)
+}
+
+///|
+/// SIMD S6b: 生成される `_w2m_pmax_f64x2` と同じ比較 + bitselect。
+fn s6b_pmax_f64x2(a : V128, b : V128) -> V128 {
+  let m = @simd.f64x2_gt(b, a)
+  @simd.v128_bitselect(b, a, m)
+}
+
+///|
+/// SIMD S6b: pmin/pmax ヘルパのビット意味を直接検査する。
+/// - sNaN が第 1 オペランド: NaN 比較 false により a が選ばれ、sNaN ビットが
+///   そのまま残る（符号・payload 保持、quiet 化しない）。
+/// - sNaN が第 2 オペランド: 比較 false により a が選ばれる。
+/// - qNaN: どちらの位置でも a が選ばれる（b が qNaN なら a）。
+/// - ±0 の tie: 比較 false なので a の符号がそのまま残る。
+/// - 通常値: `b < a` / `b > a` の真偽に従って b または a を選ぶ。
+test "simd api: s6b pmin/pmax helper preserves sNaN bits and picks a on ties" {
+  // f32x4: A=[+sNaN, 1.5, -sNaN payload1, -0]、B=[2.5, -sNaN, +sNaN payload2, +0]。
+  let a = @simd.i32x4_const(0x7fa00000, 0x3fc00000, 0xffa00001, 0x80000000)
+  let b = @simd.i32x4_const(0x40200000, 0xffa00000, 0x7fa00002, 0x00000000)
+  let pmn = s6b_pmin_f32x4(a, b)
+  let pmx = s6b_pmax_f32x4(a, b)
+  // 全 lane で a が返る（NaN 比較 false / tie は a）。
+  assert_true(pmn == a)
+  assert_true(pmx == a)
+  assert_eq(s5a_f32_bits_at(pmn, 0), 0x7fa00000UL)
+  assert_eq(s5a_f32_bits_at(pmn, 1), 0x3fc00000UL)
+  assert_eq(s5a_f32_bits_at(pmn, 2), 0xffa00001UL)
+  assert_eq(s5a_f32_bits_at(pmn, 3), 0x80000000UL)
+
+  // qNaN と通常値: A=[qNaN, 3.0, 1.5, -2.5]、B=[4.0, qNaN, -1.5, 2.5]。
+  let qa = @simd.i32x4_const(0x7fc00001, 0x40400000, 0x3fc00000, 0xc0200000)
+  let qb = @simd.i32x4_const(0x40800000, 0x7fc00002, 0xbfc00000, 0x40200000)
+  let qmn = s6b_pmin_f32x4(qa, qb)
+  let qmx = s6b_pmax_f32x4(qa, qb)
+  // pmin: lane0 a=qNaN / lane1 b=qNaN → a、lane2 b<a → b、lane3 → a。
+  assert_eq(s5a_f32_bits_at(qmn, 0), 0x7fc00001UL)
+  assert_eq(s5a_f32_bits_at(qmn, 1), 0x40400000UL)
+  assert_eq(s5a_f32_bits_at(qmn, 2), 0xbfc00000UL)
+  assert_eq(s5a_f32_bits_at(qmn, 3), 0xc0200000UL)
+  // pmax: lane0 a=qNaN / lane1 b=qNaN → a、lane2 → a、lane3 b>a → b。
+  assert_eq(s5a_f32_bits_at(qmx, 0), 0x7fc00001UL)
+  assert_eq(s5a_f32_bits_at(qmx, 1), 0x40400000UL)
+  assert_eq(s5a_f32_bits_at(qmx, 2), 0x3fc00000UL)
+  assert_eq(s5a_f32_bits_at(qmx, 3), 0x40200000UL)
+
+  // ±0 の tie: a=+0/-0 の符号が pmin/pmax ともそのまま残る。
+  let za = @simd.i32x4_const(0x00000000, 0x00000000, 0x80000000, 0x80000000)
+  let zb = @simd.i32x4_const(0x80000000, 0x00000000, 0x00000000, 0x80000000)
+  assert_true(s6b_pmin_f32x4(za, zb) == za)
+  assert_true(s6b_pmax_f32x4(za, zb) == za)
+
+  // f64x2: A=[+sNaN, -sNaN payload1]、B=[2.5, +sNaN payload2] → 両方 a。
+  let a64 = @simd.i64x2_const(0x7ff4000000000000, 0xfff4000000000001)
+  let b64 = @simd.i64x2_const(0x4004000000000000, 0x7ff4000000000002)
+  let pmn64 = s6b_pmin_f64x2(a64, b64)
+  let pmx64 = s6b_pmax_f64x2(a64, b64)
+  assert_true(pmn64 == a64)
+  assert_true(pmx64 == a64)
+  assert_eq(s5a_f64_bits_at(pmn64, 0), 0x7ff4000000000000UL)
+  assert_eq(s5a_f64_bits_at(pmn64, 1), 0xfff4000000000001UL)
+
+  // f64x2: A=[1.5, -0]、B=[-sNaN, +0] → lane0 は a、lane1 は tie で a=-0。
+  let a64b = @simd.i64x2_const(0x3ff8000000000000, 0x8000000000000000)
+  let b64b = @simd.i64x2_const(0xfff4000000000000, 0x0000000000000000)
+  assert_true(s6b_pmin_f64x2(a64b, b64b) == a64b)
+  assert_true(s6b_pmax_f64x2(a64b, b64b) == a64b)
+
+  // f64x2: qNaN と通常値。A=[qNaN, -2.5]、B=[4.0, 1.5]。
+  let qa64 = @simd.i64x2_const(0x7ff8000000000001, 0xc004000000000000)
+  let qb64 = @simd.i64x2_const(0x4010000000000000, 0x3ff8000000000000)
+  let qmn64 = s6b_pmin_f64x2(qa64, qb64)
+  let qmx64 = s6b_pmax_f64x2(qa64, qb64)
+  assert_eq(s5a_f64_bits_at(qmn64, 0), 0x7ff8000000000001UL)
+  assert_eq(s5a_f64_bits_at(qmn64, 1), 0xc004000000000000UL)
+  assert_eq(s5a_f64_bits_at(qmx64, 0), 0x7ff8000000000001UL)
+  assert_eq(s5a_f64_bits_at(qmx64, 1), 0x3ff8000000000000UL)
+}
+
+///|
+/// SIMD S6b: neg は符号ビットの XOR で実装される（JS target の core simd neg は
+/// signaling NaN を quiet 化するため）。sNaN の payload と quiet bit を保ったまま
+/// 符号だけが反転することをビットで固定する。
+test "simd s6b: neg bit semantics preserve signaling NaN payloads" {
+  let sign32 = @simd.i32x4_const(0x80000000, 0x80000000, 0x80000000, 0x80000000)
+  let v32 = @simd.i32x4_const(0x7fa00000, 0x80000000, 0x00000000, 0xbf800000)
+  let r32 = @simd.v128_xor(v32, sign32)
+  assert_eq(s5a_f32_bits_at(r32, 0), 0xffa00000UL)
+  assert_eq(s5a_f32_bits_at(r32, 1), 0x00000000UL)
+  assert_eq(s5a_f32_bits_at(r32, 2), 0x80000000UL)
+  assert_eq(s5a_f32_bits_at(r32, 3), 0x3f800000UL)
+  let sign64 = @simd.i64x2_const(0x8000000000000000, 0x8000000000000000)
+  let v64 = @simd.i64x2_const(0x7ff4000000000001, 0x0000000000000000)
+  let r64 = @simd.v128_xor(v64, sign64)
+  assert_eq(s5a_f64_bits_at(r64, 0), 0xfff4000000000001UL)
+  assert_eq(s5a_f64_bits_at(r64, 1), 0x8000000000000000UL)
+}

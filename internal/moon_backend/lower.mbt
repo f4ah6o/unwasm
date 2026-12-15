@@ -301,6 +301,28 @@
 ///   LowerError（診断には wasm mnemonic `f32x4.eq` / `f32x4.convert_i32x4_s`
 ///   等を使う）。
 ///
+/// SIMD S6b の範囲（signaling NaN の quieting）:
+/// - Wasm 仕様は算術演算の NaN 結果に quiet bit が立った arithmetic NaN を
+///   要求するが、core simd の `f32x4_min/max/ceil/floor/trunc/nearest` と
+///   `f64x2_min/max/ceil/floor/trunc/nearest` は signaling NaN 入力のビットを
+///   quieting せずに返す（`0x7fa00000` / `0x7ff4000000000000` のまま）。
+///   そのため対象 12 命令（6 演算 × 2 形状）の結果を `_w2m_quiet_f32x4(...)` /
+///   `_w2m_quiet_f64x2(...)` の呼び出しで包み、NaN lane にだけ quiet bit を
+///   OR する（非 NaN・±0・inf・qNaN のビットは不変）。
+/// - 生成形は `let v_N = _w2m_quiet_f32x4(@simd.f32x4_min(a, b))` 等の
+///   1 個の let（中間 let 無し）。ヘルパ定義は `emitter_pkg.mbt` が chunk の
+///   funcs に呼び出しが現れるときだけ先頭へ追加する。
+/// - `pmin/pmax` は core simd の `f32x4_pmin/pmax` が JS target で signaling
+///   NaN を quiet 化するため使わない。Wasm 仕様の `pmin(a, b) =
+///   if b < a then b else a` / `pmax(a, b) = if b > a then b else a` を
+///   比較 + `@simd.v128_bitselect` のヘルパ `_w2m_pmin_f32x4(a, b)` /
+///   `_w2m_pmax_f32x4(a, b)`（f64x2 も同形）へ直接写像する。NaN 比較は
+///   false なので a が返り、signaling NaN のビットも quiet 化されず保持される。
+/// - 対象外は包まない: `abs/neg`（ビット演算）、`add/sub/mul/div/sqrt`
+///   （ハードウェアが quiet 化）。
+/// - 包装後も式は pure（副作用なし）なので、未使用の結果は入力ごと DCE され、
+///   ヘルパ呼び出しも生成されない。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -1589,46 +1611,132 @@ fn lower_f64x2_replace_expr(
 }
 
 ///|
+/// SIMD S6b: signaling NaN を quiet 化するヘルパ（`_w2m_quiet_f32x4`）の
+/// 呼び出しで式を包む。ヘルパ定義は emitter_pkg が chunk に必要なときだけ
+/// 先頭へ追加する。
+fn quiet_f32x4_expr(inner : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_quiet_f32x4"), [inner])
+}
+
+///|
+/// SIMD S6b: signaling NaN を quiet 化するヘルパ（`_w2m_quiet_f64x2`）の
+/// 呼び出しで式を包む。
+fn quiet_f64x2_expr(inner : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_quiet_f64x2"), [inner])
+}
+
+///|
+/// SIMD S6b: f32x4.neg は符号ビットの XOR で実装するヘルパ `_w2m_neg_f32x4`
+/// 呼び出しへ写像する（core simd の JS target の neg は sNaN を quiet 化する）。
+fn neg_f32x4_expr(v : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_neg_f32x4"), [v])
+}
+
+///|
+/// SIMD S6b: f64x2.neg を `_w2m_neg_f64x2` 呼び出しへ写像する。
+fn neg_f64x2_expr(v : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_neg_f64x2"), [v])
+}
+
+///|
+/// SIMD S6b: pmin(a, b) = if b < a then b else a を比較 + bitselect のヘルパ
+/// `_w2m_pmin_f32x4` 呼び出しへ写像する。引数は a → b の順。
+fn pmin_f32x4_expr(a : @moon_ast.MExpr, b : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_pmin_f32x4"), [a, b])
+}
+
+///|
+/// SIMD S6b: pmax(a, b) = if b > a then b else a を `_w2m_pmax_f32x4` へ写像する。
+fn pmax_f32x4_expr(a : @moon_ast.MExpr, b : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_pmax_f32x4"), [a, b])
+}
+
+///|
+/// SIMD S6b: f64x2 の pmin を `_w2m_pmin_f64x2` 呼び出しへ写像する。
+fn pmin_f64x2_expr(a : @moon_ast.MExpr, b : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_pmin_f64x2"), [a, b])
+}
+
+///|
+/// SIMD S6b: f64x2 の pmax を `_w2m_pmax_f64x2` 呼び出しへ写像する。
+fn pmax_f64x2_expr(a : @moon_ast.MExpr, b : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("_w2m_pmax_f64x2"), [a, b])
+}
+
+///|
 /// SIMD S5a: f32x4 の単項演算（abs/neg/sqrt/ceil/floor/trunc/nearest）を
 /// AST の `SimdFloatUn` へ lower する。`@simd.f32x4_*` の 1 呼び出し。
+/// S6b: ceil/floor/trunc/nearest は signaling NaN を quiet 化しないため
+/// `_w2m_quiet_f32x4(...)` で包む。abs/neg/sqrt は包まない。
 fn lower_f32x4_un_expr(
   op : @ssa.F32UnOp,
   v : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
-  @moon_ast.SimdFloatUn(lower_f32_un_kind(op), v)
+  let inner = @moon_ast.SimdFloatUn(lower_f32_un_kind(op), v)
+  match op {
+    Ceil | Floor | Trunc | Nearest => quiet_f32x4_expr(inner)
+    Neg => neg_f32x4_expr(v)
+    Abs | Sqrt => inner
+  }
 }
 
 ///|
 /// SIMD S5a: f64x2 の単項演算を AST の `SimdFloatUn` へ lower する。
-/// `@simd.f64x2_*` の 1 呼び出し。
+/// `@simd.f64x2_*` の 1 呼び出し。S6b: ceil/floor/trunc/nearest は
+/// `_w2m_quiet_f64x2(...)` で包む。abs/neg/sqrt は包まない。
 fn lower_f64x2_un_expr(
   op : @ssa.F64UnOp,
   v : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
-  @moon_ast.SimdFloatUn(lower_f64_un_kind(op), v)
+  let inner = @moon_ast.SimdFloatUn(lower_f64_un_kind(op), v)
+  match op {
+    Ceil | Floor | Trunc | Nearest => quiet_f64x2_expr(inner)
+    Neg => neg_f64x2_expr(v)
+    Abs | Sqrt => inner
+  }
 }
 
 ///|
 /// SIMD S5a: f32x4 の二項演算（add/sub/mul/div/min/max/pmin/pmax）を AST の
 /// `SimdFloatBin` へ lower する。引数は Wasm のスタック順 a → b のまま保持し、
-/// `@simd.f32x4_*` の 2 引数呼び出しになる。
+/// `@simd.f32x4_*` の 2 引数呼び出しになる。S6b: min/max は signaling NaN を
+/// quiet 化しないため `_w2m_quiet_f32x4(...)` で包む。pmin/pmax は
+/// `_w2m_pmin_f32x4(a, b)` / `_w2m_pmax_f32x4(a, b)` へ直接写像する。
+/// add/sub/mul/div は包まない。
 fn lower_f32x4_bin_expr(
   op : @ssa.F32BinOp,
   a : @moon_ast.MExpr,
   b : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
-  @moon_ast.SimdFloatBin(lower_f32_bin_kind(op), a, b)
+  match op {
+    Pmin => pmin_f32x4_expr(a, b)
+    Pmax => pmax_f32x4_expr(a, b)
+    Min | Max =>
+      quiet_f32x4_expr(@moon_ast.SimdFloatBin(lower_f32_bin_kind(op), a, b))
+    Add | Sub | Mul | Div =>
+      @moon_ast.SimdFloatBin(lower_f32_bin_kind(op), a, b)
+  }
 }
 
 ///|
 /// SIMD S5a: f64x2 の二項演算を AST の `SimdFloatBin` へ lower する。
 /// 引数は a → b のまま保持し、`@simd.f64x2_*` の 2 引数呼び出しになる。
+/// S6b: min/max は `_w2m_quiet_f64x2(...)` で包む。pmin/pmax は
+/// `_w2m_pmin_f64x2(a, b)` / `_w2m_pmax_f64x2(a, b)` へ直接写像する。
+/// add/sub/mul/div は包まない。
 fn lower_f64x2_bin_expr(
   op : @ssa.F64BinOp,
   a : @moon_ast.MExpr,
   b : @moon_ast.MExpr,
 ) -> @moon_ast.MExpr {
-  @moon_ast.SimdFloatBin(lower_f64_bin_kind(op), a, b)
+  match op {
+    Pmin => pmin_f64x2_expr(a, b)
+    Pmax => pmax_f64x2_expr(a, b)
+    Min | Max =>
+      quiet_f64x2_expr(@moon_ast.SimdFloatBin(lower_f64_bin_kind(op), a, b))
+    Add | Sub | Mul | Div =>
+      @moon_ast.SimdFloatBin(lower_f64_bin_kind(op), a, b)
+  }
 }
 
 ///|

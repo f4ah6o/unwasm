@@ -201,3 +201,457 @@ test "emitter: rt_pkg_template toggles @simd settings" {
     "warnings = \"-alert_experimental\"\n",
   )
 }
+
+///|
+/// テスト補助: V128 引数 2 → V128 戻り値 1 の関数を複数持つモジュール。
+/// 全関数を export して reachable にする（DCE で落ちないように）。
+fn emitter_wb_simd_module(
+  bodies : Array[Array[Instr]],
+  func_names : Map[Int32, String],
+) -> WasmModule {
+  let types : Array[FuncType] = [{ params: [V128, V128], results: [V128], }]
+  let func_type_indices : Array[Int32] = []
+  let codes : Array[FuncBody] = []
+  let exports : Array[Export] = []
+  for i, body in bodies {
+    func_type_indices.push(0)
+    codes.push({ locals: [], body, })
+    exports.push({ name: "f_\{i}", kind: Func, index: i, })
+  }
+  {
+    types,
+    imports: [],
+    func_type_indices,
+    tables: [],
+    memories: [],
+    globals: [],
+    exports,
+    start: None,
+    elems: [],
+    codes,
+    datas: [],
+    customs: [],
+    func_names,
+  }
+}
+
+///|
+/// テスト補助: 生成ファイル一覧からパス末尾で内容を引く（欠落は abort）。
+fn emitter_wb_get(files : Array[GeneratedFile], suffix : String) -> String {
+  match emitter_wb_file(files, suffix) {
+    Some(c) => c
+    None => abort("missing generated file: " + suffix)
+  }
+}
+
+///|
+/// SIMD S6b: ヘルパ（quieting と pmin/pmax）の生成テキストと選択順を固定する。
+/// 固定順は shape ごとに quiet → pmin → pmax（f32x4 3 個 → f64x2 3 個）。
+/// 実 API 名は `@simd.v128_and_` / `@simd.v128_or_`（末尾アンダースコア）、
+/// pmin/pmax は `f32x4_lt` / `f32x4_gt`（f64x2 は `f64x2_lt` / `f64x2_gt`）と
+/// `v128_bitselect(b, a, m)`。
+test "emitter: S6b helper templates and ordering" {
+  let h32 = simd_quiet_f32x4_helper()
+  assert_eq(
+    h32,
+    "///|\n" +
+    "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i32x4_const(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff))\n" +
+    "  let nan = @simd.i32x4_gt_u(abs, @simd.i32x4_const(0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i32x4_const(0x00400000, 0x00400000, 0x00400000, 0x00400000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n",
+  )
+  let h64 = simd_quiet_f64x2_helper()
+  assert_eq(
+    h64,
+    "///|\n" +
+    "fn _w2m_quiet_f64x2(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i64x2_const(0x7fffffffffffffff, 0x7fffffffffffffff))\n" +
+    "  let nan = @simd.i64x2_gt_s(abs, @simd.i64x2_const(0x7ff0000000000000, 0x7ff0000000000000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i64x2_const(0x0008000000000000, 0x0008000000000000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n",
+  )
+  let pmin32 = simd_pmin_f32x4_helper()
+  assert_eq(
+    pmin32,
+    "///|\n" +
+    "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f32x4_lt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n",
+  )
+  let pmax32 = simd_pmax_f32x4_helper()
+  assert_eq(
+    pmax32,
+    "///|\n" +
+    "fn _w2m_pmax_f32x4(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f32x4_gt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n",
+  )
+  let pmin64 = simd_pmin_f64x2_helper()
+  assert_eq(
+    pmin64,
+    "///|\n" +
+    "fn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f64x2_lt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n",
+  )
+  let pmax64 = simd_pmax_f64x2_helper()
+  assert_eq(
+    pmax64,
+    "///|\n" +
+    "fn _w2m_pmax_f64x2(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f64x2_gt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n",
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, false, false, false, false, false),
+    "",
+  )
+  assert_eq(
+    simd_helpers_source(true, false, false, false, false, false, false, false),
+    h32,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, true, false, false, false, false, false),
+    pmin32,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, true, false, false, false, false),
+    pmax32,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, false, true, false, false, false),
+    h64,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, false, false, false, true, false),
+    pmin64,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, false, false, false, false, true),
+    pmax64,
+  )
+  // 全 8 種（neg は false）の固定順: f32 quiet → pmin → pmax、f64 quiet → pmin → pmax。
+  assert_eq(
+    simd_helpers_source(true, false, true, true, true, false, true, true),
+    h32 + pmin32 + pmax32 + h64 + pmin64 + pmax64,
+  )
+  // neg ヘルパは単独でも生成でき、固定順では quiet の直後に置かれる。
+  let n32 = simd_neg_f32x4_helper()
+  let n64 = simd_neg_f64x2_helper()
+  assert_eq(
+    simd_helpers_source(false, true, false, false, false, false, false, false),
+    n32,
+  )
+  assert_eq(
+    simd_helpers_source(false, false, false, false, false, true, false, false),
+    n64,
+  )
+  assert_eq(
+    simd_helpers_source(true, true, false, false, true, true, false, false),
+    h32 + n32 + h64 + n64,
+  )
+  // 混在時も shape ごとの順（quiet が pmin より前）を維持する。
+  assert_eq(
+    simd_helpers_source(true, false, true, false, true, false, false, true),
+    h32 + pmin32 + h64 + pmax64,
+  )
+}
+
+///|
+/// SIMD S6b: f32x4.min を含む chunk は先頭に f32 ヘルパだけを 1 個追加し、
+/// 関数本体は `_w2m_quiet_f32x4(@simd.f32x4_min(...))` の包み形になる。
+/// ヘルパ追加後の chunk に `@simd.` があるため `@simd` import が付く。
+test "emitter: f32x4.min chunk gets f32 quiet helper and @simd import" {
+  let wm = emitter_wb_simd_module(
+    [[LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Min)]],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/quiet_f32"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    simd_quiet_f32x4_helper() +
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_min(p_0, p_1))\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("_w2m_quiet_f64x2"))
+  let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
+  assert_eq(pkg, chunk_pkg_template("emitter/quiet_f32", true))
+  assert_true(pkg.contains("\"moonbitlang/core/simd\" @simd,"))
+}
+
+///|
+/// SIMD S6b: 両 shape の対象演算を含む chunk は f32 ヘルパ → f64 ヘルパの順で
+/// 各 1 個だけ先頭に置く。chunk が片方しか使わなくても、実際に呼ばれた
+/// shape のヘルパだけが付く。
+test "emitter: both shapes add f32 then f64 helpers only once" {
+  let wm = emitter_wb_simd_module(
+    [
+      [LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Min)],
+      [LocalGet(0), V128FloatUn(F64x2, Nearest)],
+    ],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/quiet_both"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    simd_helpers_source(true, false, false, false, true, false, false, false) +
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_min(p_0, p_1))\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_quiet_f64x2(@simd.f64x2_nearest(p_0))\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+  let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
+  assert_eq(pkg, chunk_pkg_template("emitter/quiet_both", true))
+}
+
+///|
+/// SIMD S6b: pmin/pmax だけの chunk は比較 + bitselect のヘルパを追加し、本体は
+/// `_w2m_pmin_f32x4(a, b)` の直接呼び出しになる。`@simd.f32x4_pmin` は生成
+/// されない。本体に `@simd.` は無いが、追加後のヘルパに `@simd.` があるため
+/// `@simd` import が付く。
+test "emitter: pmin chunk gets compare+bitselect helper and @simd import" {
+  let wm = emitter_wb_simd_module(
+    [[LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Pmin)]],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/pmin_f32"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    simd_pmin_f32x4_helper() +
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmin_f32x4(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("@simd.f32x4_pmin"))
+  assert_true(!funcs.contains("_w2m_quiet_"))
+  let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
+  assert_eq(pkg, chunk_pkg_template("emitter/pmin_f32", true))
+  assert_true(pkg.contains("\"moonbitlang/core/simd\" @simd,"))
+}
+
+///|
+/// SIMD S6b: pmin/pmax 4 種をすべて使う chunk は f32 pmin → f32 pmax →
+/// f64 pmin → f64 pmax の順で各 1 個のヘルパを先頭に置き、呼び出しは a → b の
+/// 順の直接呼び出しになる。
+test "emitter: all four pmin/pmax helpers are emitted once in fixed order" {
+  let wm = emitter_wb_simd_module(
+    [
+      [LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Pmin)],
+      [LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Pmax)],
+      [LocalGet(0), LocalGet(1), V128FloatBin(F64x2, Pmin)],
+      [LocalGet(0), LocalGet(1), V128FloatBin(F64x2, Pmax)],
+    ],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/pmax_all"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  let body = "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmin_f32x4(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmax_f32x4(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmin_f64x2(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_3(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmax_f64x2(p_0, p_1)\n" +
+    "  return v_2\n" +
+    "}\n"
+  assert_eq(
+    funcs,
+    simd_helpers_source(false, false, true, true, false, false, true, true) +
+    body,
+  )
+  assert_true(!funcs.contains("@simd.f32x4_pmin"))
+  assert_true(!funcs.contains("@simd.f32x4_pmax"))
+  assert_true(!funcs.contains("@simd.f64x2_pmin"))
+  assert_true(!funcs.contains("@simd.f64x2_pmax"))
+  assert_eq(
+    emitter_wb_get(out.files, "chunk_000/moon.pkg"),
+    chunk_pkg_template("emitter/pmax_all", true),
+  )
+}
+
+///|
+/// SIMD S6b: ヘルパの並びは本体の出現順ではなく固定順（shape ごとに
+/// quiet → pmin → pmax）。pmin が先に現れても quiet ヘルパが前に置かれる。
+test "emitter: helper order is fixed independent of body order" {
+  let wm = emitter_wb_simd_module(
+    [
+      [LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Pmin)],
+      [LocalGet(0), LocalGet(1), V128FloatBin(F32x4, Min)],
+      [LocalGet(0), LocalGet(1), V128FloatBin(F64x2, Pmax)],
+      [LocalGet(0), V128FloatUn(F64x2, Nearest)],
+    ],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/helper_order"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  let expected_prefix = simd_helpers_source(
+    true, false, true, false, true, false, false, true,
+  )
+  assert_true(funcs.has_prefix(expected_prefix))
+  assert_true(funcs.contains("  let v_2 = _w2m_pmin_f32x4(p_0, p_1)\n"))
+  assert_true(
+    funcs.contains("  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_min(p_0, p_1))\n"),
+  )
+  assert_true(funcs.contains("  let v_2 = _w2m_pmax_f64x2(p_0, p_1)\n"))
+  assert_true(
+    funcs.contains("  let v_2 = _w2m_quiet_f64x2(@simd.f64x2_nearest(p_0))\n"),
+  )
+}
+
+///|
+/// SIMD S6b: 対象外（add/sqrt）だけの chunk はヘルパを追加せず、funcs.mbt は
+/// 従来とバイト単位で同一。本体に `@simd.` があるので import は従来どおり付く。
+test "emitter: non-target SIMD chunk gets no helper and is byte-identical" {
+  let wm = emitter_wb_simd_module(
+    [
+      [
+        LocalGet(0),
+        LocalGet(1),
+        V128FloatBin(F32x4, Add),
+        LocalGet(0),
+        V128FloatUn(F64x2, Sqrt),
+        V128Xor,
+      ],
+    ],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/quiet_none"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = @simd.f32x4_add(p_0, p_1)\n" +
+    "  let v_3 = @simd.f64x2_sqrt(p_0)\n" +
+    "  let v_4 = @simd.v128_xor(v_2, v_3)\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("_w2m_"))
+  assert_eq(
+    emitter_wb_get(out.files, "chunk_000/moon.pkg"),
+    chunk_pkg_template("emitter/quiet_none", true),
+  )
+}
+
+///|
+/// SIMD S6b: 対象演算の結果が未使用なら lower の DCE で消え、ヘルパ呼び出しも
+/// 残らない。chunk は `@simd` を一切使わないので import も付かず、funcs.mbt は
+/// ヘルパ無しの従来形とバイト同一。
+test "emitter: dropped target op leaves chunk without helper or @simd import" {
+  let wm = emitter_wb_simd_module(
+    [
+      [
+        LocalGet(0),
+        LocalGet(1),
+        V128FloatBin(F32x4, Min),
+        Drop,
+        LocalGet(0),
+        LocalGet(1),
+        V128FloatBin(F32x4, Pmin),
+        Drop,
+        LocalGet(0),
+      ],
+    ],
+    {},
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/quiet_dce"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  assert_true(!funcs.contains("_w2m_"))
+  let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
+  assert_eq(pkg, chunk_pkg_template("emitter/quiet_dce", false))
+  assert_true(!pkg.contains("@simd"))
+}
+
+///|
+/// SIMD S6b: custom name section 由来の関数名コメントに `_w2m_quiet_f32x4(`、
+/// `_w2m_pmin_f32x4(` や `@simd.` が含まれても、ヘルパ追加・`@simd` import
+/// 判定の対象にしない（コメント行を除いた本文で判定する）。
+test "emitter: helper detection ignores custom function name comments" {
+  let wm = emitter_wb_simd_module(
+    [[LocalGet(0)]],
+    Map([(0, "x _w2m_quiet_f32x4(@simd.f32x4_min(y) _w2m_pmin_f32x4(")]),
+  )
+  let out = transpile_with_ssa(
+    wm,
+    TranspileConfig::default("emitter/quiet_comment"),
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "// wasm func #0: x _w2m_quiet_f32x4(@simd.f32x4_min(y) _w2m_pmin_f32x4(\n" +
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  return p_0\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("fn _w2m_quiet_f32x4"))
+  assert_true(!funcs.contains("fn _w2m_pmin_f32x4"))
+  let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
+  assert_eq(pkg, chunk_pkg_template("emitter/quiet_comment", false))
+  assert_true(!pkg.contains("@simd"))
+}

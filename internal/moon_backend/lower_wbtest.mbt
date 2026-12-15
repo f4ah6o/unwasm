@@ -6652,8 +6652,15 @@ fn simd_s5a_func() -> @ssa.Func {
 /// は Float/Double そのまま、replace_lane は `(v, x, lane)`（実 API の
 /// `(value, replacement, lane)` 順）、un は 1 引数、bin は 2 引数 a → b。
 /// 関数シグネチャの F32/F64 は `Float` / `Double` で描画される。
+/// SIMD S6b: signaling NaN を quiet 化しない 12 演算（f32x4/f64x2 の
+/// min/max/ceil/floor/trunc/nearest）は golden を
+/// `_w2m_quiet_<shape>(@simd.<op>(...))` の包み形へ更新した。さらに
+/// pmin/pmax 4 命令は core simd の pmin/pmax が JS target で sNaN を quiet 化
+/// するため、`_w2m_pmin_<shape>(a, b)` / `_w2m_pmax_<shape>(a, b)`（比較 +
+/// v128_bitselect）へ写像する形に更新した。abs/neg/sqrt、add/sub/mul/div は
+/// 従来どおり包まない。
 test "lower simd-s5a: 36 splat/extract/replace/rounding/arith golden" {
-  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = @simd.f32x4_splat(p_2)\n  let v_5 = @simd.f64x2_splat(p_3)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f64x2_extract_lane(p_1, 1)\n  let v_8 = @simd.f32x4_replace_lane(v_4, v_6, 2)\n  let v_9 = @simd.f64x2_replace_lane(v_5, v_7, 0)\n  let v_10 = @simd.f32x4_abs(v_8)\n  let v_11 = @simd.f32x4_neg(v_10)\n  let v_12 = @simd.f32x4_sqrt(v_11)\n  let v_13 = @simd.f32x4_ceil(v_12)\n  let v_14 = @simd.f32x4_floor(v_13)\n  let v_15 = @simd.f32x4_trunc(v_14)\n  let v_16 = @simd.f32x4_nearest(v_15)\n  let v_17 = @simd.f64x2_abs(v_9)\n  let v_18 = @simd.f64x2_neg(v_17)\n  let v_19 = @simd.f64x2_sqrt(v_18)\n  let v_20 = @simd.f64x2_ceil(v_19)\n  let v_21 = @simd.f64x2_floor(v_20)\n  let v_22 = @simd.f64x2_trunc(v_21)\n  let v_23 = @simd.f64x2_nearest(v_22)\n  let v_24 = @simd.f32x4_add(v_16, p_0)\n  let v_25 = @simd.f32x4_sub(v_24, p_0)\n  let v_26 = @simd.f32x4_mul(v_25, p_0)\n  let v_27 = @simd.f32x4_div(v_26, p_0)\n  let v_28 = @simd.f32x4_min(v_27, p_0)\n  let v_29 = @simd.f32x4_max(v_28, p_0)\n  let v_30 = @simd.f32x4_pmin(v_29, p_0)\n  let v_31 = @simd.f32x4_pmax(v_30, p_0)\n  let v_32 = @simd.f64x2_add(v_31, v_23)\n  let v_33 = @simd.f64x2_sub(v_32, p_1)\n  let v_34 = @simd.f64x2_mul(v_33, p_1)\n  let v_35 = @simd.f64x2_div(v_34, p_1)\n  let v_36 = @simd.f64x2_min(v_35, p_1)\n  let v_37 = @simd.f64x2_max(v_36, p_1)\n  let v_38 = @simd.f64x2_pmin(v_37, p_1)\n  let v_39 = @simd.f64x2_pmax(v_38, p_1)\n  return v_39\n}\n"
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = @simd.f32x4_splat(p_2)\n  let v_5 = @simd.f64x2_splat(p_3)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f64x2_extract_lane(p_1, 1)\n  let v_8 = @simd.f32x4_replace_lane(v_4, v_6, 2)\n  let v_9 = @simd.f64x2_replace_lane(v_5, v_7, 0)\n  let v_10 = @simd.f32x4_abs(v_8)\n  let v_11 = _w2m_neg_f32x4(v_10)\n  let v_12 = @simd.f32x4_sqrt(v_11)\n  let v_13 = _w2m_quiet_f32x4(@simd.f32x4_ceil(v_12))\n  let v_14 = _w2m_quiet_f32x4(@simd.f32x4_floor(v_13))\n  let v_15 = _w2m_quiet_f32x4(@simd.f32x4_trunc(v_14))\n  let v_16 = _w2m_quiet_f32x4(@simd.f32x4_nearest(v_15))\n  let v_17 = @simd.f64x2_abs(v_9)\n  let v_18 = _w2m_neg_f64x2(v_17)\n  let v_19 = @simd.f64x2_sqrt(v_18)\n  let v_20 = _w2m_quiet_f64x2(@simd.f64x2_ceil(v_19))\n  let v_21 = _w2m_quiet_f64x2(@simd.f64x2_floor(v_20))\n  let v_22 = _w2m_quiet_f64x2(@simd.f64x2_trunc(v_21))\n  let v_23 = _w2m_quiet_f64x2(@simd.f64x2_nearest(v_22))\n  let v_24 = @simd.f32x4_add(v_16, p_0)\n  let v_25 = @simd.f32x4_sub(v_24, p_0)\n  let v_26 = @simd.f32x4_mul(v_25, p_0)\n  let v_27 = @simd.f32x4_div(v_26, p_0)\n  let v_28 = _w2m_quiet_f32x4(@simd.f32x4_min(v_27, p_0))\n  let v_29 = _w2m_quiet_f32x4(@simd.f32x4_max(v_28, p_0))\n  let v_30 = _w2m_pmin_f32x4(v_29, p_0)\n  let v_31 = _w2m_pmax_f32x4(v_30, p_0)\n  let v_32 = @simd.f64x2_add(v_31, v_23)\n  let v_33 = @simd.f64x2_sub(v_32, p_1)\n  let v_34 = @simd.f64x2_mul(v_33, p_1)\n  let v_35 = @simd.f64x2_div(v_34, p_1)\n  let v_36 = _w2m_quiet_f64x2(@simd.f64x2_min(v_35, p_1))\n  let v_37 = _w2m_quiet_f64x2(@simd.f64x2_max(v_36, p_1))\n  let v_38 = _w2m_pmin_f64x2(v_37, p_1)\n  let v_39 = _w2m_pmax_f64x2(v_38, p_1)\n  return v_39\n}\n"
   assert_eq(lower_printed(simd_s5a_func()), expected)
   // 決定性。
   assert_eq(lower_printed(simd_s5a_func()), lower_printed(simd_s5a_func()))
@@ -6669,6 +6676,8 @@ test "lower simd-s5a: 36 splat/extract/replace/rounding/arith golden" {
 /// `(<bits>L).reinterpret_as_double()`）がそのまま引数に描画される。
 /// replace_lane の子は `(v, scalar, lane)` の順で、float スカラーは再解釈せず
 /// 渡す。F32/F64 の関数引数・戻り値型も確認する。
+/// SIMD S6b: 末尾の f64x2.pmax は `_w2m_pmax_f64x2(v_9, v_8)` へ写像される
+/// ため golden を更新した（引数順 a → b はそのまま）。
 test "lower simd-s5a: float literals and scalar arguments keep bits" {
   let f = test_func(
     [@ssa.V128, @ssa.F32, @ssa.F64],
@@ -6700,7 +6709,7 @@ test "lower simd-s5a: float literals and scalar arguments keep bits" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> V128 {\n  let v_3 = Float::reinterpret_from_int(1065353216)\n  let v_4 = (-9223372036854775808L).reinterpret_as_double()\n  let v_5 = @simd.f32x4_splat(v_3)\n  let v_6 = @simd.f64x2_splat(v_4)\n  let v_7 = @simd.f32x4_replace_lane(v_5, v_3, 1)\n  let v_8 = @simd.f64x2_replace_lane(v_6, p_2, 0)\n  let v_9 = @simd.f32x4_add(v_7, v_8)\n  let v_10 = @simd.f64x2_pmax(v_9, v_8)\n  return v_10\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> V128 {\n  let v_3 = Float::reinterpret_from_int(1065353216)\n  let v_4 = (-9223372036854775808L).reinterpret_as_double()\n  let v_5 = @simd.f32x4_splat(v_3)\n  let v_6 = @simd.f64x2_splat(v_4)\n  let v_7 = @simd.f32x4_replace_lane(v_5, v_3, 1)\n  let v_8 = @simd.f64x2_replace_lane(v_6, p_2, 0)\n  let v_9 = @simd.f32x4_add(v_7, v_8)\n  let v_10 = _w2m_pmax_f64x2(v_9, v_8)\n  return v_10\n}\n",
   )
 }
 
@@ -7130,6 +7139,9 @@ test "lower simd-s5a: lane out of range is LowerError" {
 /// SIMD S5a: 36 命令はすべて pure。未使用の splat / extract_lane /
 /// replace_lane / un / bin は、入力の計算（f32.const 等）ごと DCE され、
 /// 使われている演算とその入力だけが残る。
+/// SIMD S6b: 使われている f32x4.nearest が `_w2m_quiet_f32x4(...)` で包まれ、
+/// f32x4.pmin が `_w2m_pmin_f32x4(...)` へ写像されるため golden を更新した
+/// （未使用の対象演算はラップ・ヘルパ呼び出しごと落ちる）。
 test "lower simd-s5a: unused pure ops are dropped" {
   // すべての 36 命令を未使用のまま並べる（return は p_0）。
   let all_unused = test_func(
@@ -7210,7 +7222,7 @@ test "lower simd-s5a: unused pure ops are dropped" {
   )
   assert_eq(
     lower_printed(used),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = Float::reinterpret_from_int(1065353216)\n  let v_5 = @simd.f32x4_splat(v_4)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = @simd.f32x4_nearest(v_5)\n  let v_8 = @simd.f32x4_pmin(v_7, p_1)\n  let v_9 = @simd.f32x4_replace_lane(v_8, v_6, 2)\n  return v_9\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Float, p_3 : Double) -> V128 {\n  let v_4 = Float::reinterpret_from_int(1065353216)\n  let v_5 = @simd.f32x4_splat(v_4)\n  let v_6 = @simd.f32x4_extract_lane(p_0, 3)\n  let v_7 = _w2m_quiet_f32x4(@simd.f32x4_nearest(v_5))\n  let v_8 = _w2m_pmin_f32x4(v_7, p_1)\n  let v_9 = @simd.f32x4_replace_lane(v_8, v_6, 2)\n  return v_9\n}\n",
   )
 }
 
@@ -7911,4 +7923,201 @@ test "lower: global op type and index errors" {
   )
   let msg_neg_set = lower_error(neg_set)
   assert_true(msg_neg_set.contains("global index -2 is out of range"))
+}
+
+///|
+/// SIMD S6b: 対象 12 命令（f32x4 / f64x2 の min/max と
+/// ceil/floor/trunc/nearest = 6 命令 × 2 形状）の lower golden 用 Func。
+/// すべてを連鎖させて未使用 DCE を避け、最後の v_13 を返す。
+fn simd_s6b_target_func() -> @ssa.Func {
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<12 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Un(@ssa.Ceil, test_v(0), test_v(2))),
+    test_op(1, @ssa.F32x4Un(@ssa.Floor, test_v(2), test_v(3))),
+    test_op(2, @ssa.F32x4Un(@ssa.Trunc, test_v(3), test_v(4))),
+    test_op(3, @ssa.F32x4Un(@ssa.Nearest, test_v(4), test_v(5))),
+    test_op(4, @ssa.F64x2Un(@ssa.Ceil, test_v(5), test_v(6))),
+    test_op(5, @ssa.F64x2Un(@ssa.Floor, test_v(6), test_v(7))),
+    test_op(6, @ssa.F64x2Un(@ssa.Trunc, test_v(7), test_v(8))),
+    test_op(7, @ssa.F64x2Un(@ssa.Nearest, test_v(8), test_v(9))),
+    test_op(8, @ssa.F32x4Bin(@ssa.Min, test_v(9), test_v(1), test_v(10))),
+    test_op(9, @ssa.F32x4Bin(@ssa.Max, test_v(10), test_v(1), test_v(11))),
+    test_op(10, @ssa.F64x2Bin(@ssa.Min, test_v(11), test_v(1), test_v(12))),
+    test_op(11, @ssa.F64x2Bin(@ssa.Max, test_v(12), test_v(1), test_v(13))),
+  ]
+  test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(13)]),
+  )
+}
+
+///|
+/// SIMD S6b: 対象 12 命令は結果を `_w2m_quiet_f32x4(...)` /
+/// `_w2m_quiet_f64x2(...)` で包む（1 命令 = 1 let 内の包み、中間 let 無し）。
+/// f32x4 は 6 個（rounding 4 + min/max 2）、f64x2 も 6 個。
+test "lower simd-s6b: 12 target ops wrap in quiet helper calls" {
+  let expected = "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_quiet_f32x4(@simd.f32x4_ceil(p_0))\n" +
+    "  let v_3 = _w2m_quiet_f32x4(@simd.f32x4_floor(v_2))\n" +
+    "  let v_4 = _w2m_quiet_f32x4(@simd.f32x4_trunc(v_3))\n" +
+    "  let v_5 = _w2m_quiet_f32x4(@simd.f32x4_nearest(v_4))\n" +
+    "  let v_6 = _w2m_quiet_f64x2(@simd.f64x2_ceil(v_5))\n" +
+    "  let v_7 = _w2m_quiet_f64x2(@simd.f64x2_floor(v_6))\n" +
+    "  let v_8 = _w2m_quiet_f64x2(@simd.f64x2_trunc(v_7))\n" +
+    "  let v_9 = _w2m_quiet_f64x2(@simd.f64x2_nearest(v_8))\n" +
+    "  let v_10 = _w2m_quiet_f32x4(@simd.f32x4_min(v_9, p_1))\n" +
+    "  let v_11 = _w2m_quiet_f32x4(@simd.f32x4_max(v_10, p_1))\n" +
+    "  let v_12 = _w2m_quiet_f64x2(@simd.f64x2_min(v_11, p_1))\n" +
+    "  let v_13 = _w2m_quiet_f64x2(@simd.f64x2_max(v_12, p_1))\n" +
+    "  return v_13\n" +
+    "}\n"
+  let printed = lower_printed(simd_s6b_target_func())
+  assert_eq(printed, expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s6b_target_func()), printed)
+}
+
+///|
+/// SIMD S6b: 対象外 14 命令（f32x4 / f64x2 の abs/neg/sqrt、add/sub/mul/div =
+/// 7 命令 × 2 形状）は quieting ヘルパで包まず、`@simd.<api>` の直接呼び出しの
+/// まま。
+test "lower simd-s6b: non-target ops keep core simd calls (only neg uses XOR helper)" {
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<14 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Un(@ssa.Abs, test_v(0), test_v(2))),
+    test_op(1, @ssa.F32x4Un(@ssa.Neg, test_v(2), test_v(3))),
+    test_op(2, @ssa.F32x4Un(@ssa.Sqrt, test_v(3), test_v(4))),
+    test_op(3, @ssa.F32x4Bin(@ssa.Add, test_v(4), test_v(1), test_v(5))),
+    test_op(4, @ssa.F32x4Bin(@ssa.Sub, test_v(5), test_v(1), test_v(6))),
+    test_op(5, @ssa.F32x4Bin(@ssa.Mul, test_v(6), test_v(1), test_v(7))),
+    test_op(6, @ssa.F32x4Bin(@ssa.Div, test_v(7), test_v(1), test_v(8))),
+    test_op(7, @ssa.F64x2Un(@ssa.Abs, test_v(8), test_v(9))),
+    test_op(8, @ssa.F64x2Un(@ssa.Neg, test_v(9), test_v(10))),
+    test_op(9, @ssa.F64x2Un(@ssa.Sqrt, test_v(10), test_v(11))),
+    test_op(10, @ssa.F64x2Bin(@ssa.Add, test_v(11), test_v(1), test_v(12))),
+    test_op(11, @ssa.F64x2Bin(@ssa.Sub, test_v(12), test_v(1), test_v(13))),
+    test_op(12, @ssa.F64x2Bin(@ssa.Mul, test_v(13), test_v(1), test_v(14))),
+    test_op(13, @ssa.F64x2Bin(@ssa.Div, test_v(14), test_v(1), test_v(15))),
+  ]
+  let f = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(15)]),
+  )
+  let expected = "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = @simd.f32x4_abs(p_0)\n" +
+    "  let v_3 = _w2m_neg_f32x4(v_2)\n" +
+    "  let v_4 = @simd.f32x4_sqrt(v_3)\n" +
+    "  let v_5 = @simd.f32x4_add(v_4, p_1)\n" +
+    "  let v_6 = @simd.f32x4_sub(v_5, p_1)\n" +
+    "  let v_7 = @simd.f32x4_mul(v_6, p_1)\n" +
+    "  let v_8 = @simd.f32x4_div(v_7, p_1)\n" +
+    "  let v_9 = @simd.f64x2_abs(v_8)\n" +
+    "  let v_10 = _w2m_neg_f64x2(v_9)\n" +
+    "  let v_11 = @simd.f64x2_sqrt(v_10)\n" +
+    "  let v_12 = @simd.f64x2_add(v_11, p_1)\n" +
+    "  let v_13 = @simd.f64x2_sub(v_12, p_1)\n" +
+    "  let v_14 = @simd.f64x2_mul(v_13, p_1)\n" +
+    "  let v_15 = @simd.f64x2_div(v_14, p_1)\n" +
+    "  return v_15\n" +
+    "}\n"
+  let printed = lower_printed(f)
+  assert_eq(printed, expected)
+  assert_false(printed.contains("_w2m_quiet"))
+  assert_false(printed.contains("_w2m_pmin"))
+  assert_false(printed.contains("_w2m_pmax"))
+}
+
+///|
+/// SIMD S6b: pmin/pmax 4 命令（f32x4/f64x2）は core simd の pmin/pmax ではなく
+/// 比較 + bitselect のヘルパ `_w2m_pmin_<shape>(a, b)` / `_w2m_pmax_<shape>(a, b)`
+/// へ直接写像する（`@simd.f32x4_pmin` 等は生成されない）。引数は a → b の順。
+test "lower simd-s6b: pmin/pmax map to compare+bitselect helper calls" {
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<4 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Bin(@ssa.Pmin, test_v(0), test_v(1), test_v(2))),
+    test_op(1, @ssa.F32x4Bin(@ssa.Pmax, test_v(2), test_v(1), test_v(3))),
+    test_op(2, @ssa.F64x2Bin(@ssa.Pmin, test_v(3), test_v(1), test_v(4))),
+    test_op(3, @ssa.F64x2Bin(@ssa.Pmax, test_v(4), test_v(1), test_v(5))),
+  ]
+  let f = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(5)]),
+  )
+  let expected = "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n" +
+    "  let v_2 = _w2m_pmin_f32x4(p_0, p_1)\n" +
+    "  let v_3 = _w2m_pmax_f32x4(v_2, p_1)\n" +
+    "  let v_4 = _w2m_pmin_f64x2(v_3, p_1)\n" +
+    "  let v_5 = _w2m_pmax_f64x2(v_4, p_1)\n" +
+    "  return v_5\n" +
+    "}\n"
+  let printed = lower_printed(f)
+  assert_eq(printed, expected)
+  assert_false(printed.contains("@simd."))
+  assert_false(printed.contains("f32x4_pmin"))
+  assert_false(printed.contains("f32x4_pmax"))
+  assert_false(printed.contains("f64x2_pmin"))
+  assert_false(printed.contains("f64x2_pmax"))
+}
+
+///|
+/// SIMD S6b: quieting 対象 12 命令と pmin/pmax 4 命令はすべて pure。未使用なら
+/// 入力の計算ごと落ち、ヘルパ呼び出しも生成されない（ヘルパ不要 chunk の
+/// 判定用）。
+test "lower simd-s6b: unused target ops are dropped without helper calls" {
+  let values : Array[@ssa.SType] = [@ssa.V128, @ssa.V128]
+  for _ in 0..<16 {
+    values.push(@ssa.V128)
+  }
+  let ops : Array[@ssa.Op] = [
+    test_op(0, @ssa.F32x4Un(@ssa.Ceil, test_v(0), test_v(2))),
+    test_op(1, @ssa.F32x4Un(@ssa.Floor, test_v(0), test_v(3))),
+    test_op(2, @ssa.F32x4Un(@ssa.Trunc, test_v(0), test_v(4))),
+    test_op(3, @ssa.F32x4Un(@ssa.Nearest, test_v(0), test_v(5))),
+    test_op(4, @ssa.F64x2Un(@ssa.Ceil, test_v(0), test_v(6))),
+    test_op(5, @ssa.F64x2Un(@ssa.Floor, test_v(0), test_v(7))),
+    test_op(6, @ssa.F64x2Un(@ssa.Trunc, test_v(0), test_v(8))),
+    test_op(7, @ssa.F64x2Un(@ssa.Nearest, test_v(0), test_v(9))),
+    test_op(8, @ssa.F32x4Bin(@ssa.Min, test_v(0), test_v(1), test_v(10))),
+    test_op(9, @ssa.F32x4Bin(@ssa.Max, test_v(0), test_v(1), test_v(11))),
+    test_op(10, @ssa.F64x2Bin(@ssa.Min, test_v(0), test_v(1), test_v(12))),
+    test_op(11, @ssa.F64x2Bin(@ssa.Max, test_v(0), test_v(1), test_v(13))),
+    test_op(12, @ssa.F32x4Bin(@ssa.Pmin, test_v(0), test_v(1), test_v(14))),
+    test_op(13, @ssa.F32x4Bin(@ssa.Pmax, test_v(0), test_v(1), test_v(15))),
+    test_op(14, @ssa.F64x2Bin(@ssa.Pmin, test_v(0), test_v(1), test_v(16))),
+    test_op(15, @ssa.F64x2Bin(@ssa.Pmax, test_v(0), test_v(1), test_v(17))),
+  ]
+  let f = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    values,
+    ops,
+    @ssa.Return([test_v(0)]),
+  )
+  let printed = lower_printed(f)
+  assert_eq(
+    printed, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  return p_0\n}\n",
+  )
+  assert_false(printed.contains("_w2m_"))
+  assert_false(printed.contains("@simd."))
 }

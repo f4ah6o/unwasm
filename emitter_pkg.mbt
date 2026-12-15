@@ -1586,6 +1586,149 @@ fn chunk_pkg_template(mod_name : String, has_simd : Bool) -> String {
 }
 
 ///|
+/// SIMD S6b: signaling NaN quieting ヘルパ（f32x4）の定義。chunk の funcs に
+/// `_w2m_quiet_f32x4(` が現れるときだけ先頭へ追加する。
+/// Wasm 仕様は算術 NaN に quiet bit を要求するが、core simd の
+/// `f32x4_min/max/ceil/floor/trunc/nearest` は signaling NaN のビットを
+/// そのまま返す（`0x7fa00000`）。絶対値を整数ビットとして見て NaN lane
+/// （abs > 0x7f800000）にだけ quiet bit（0x00400000）を OR する。
+/// 非 NaN・±0・inf・qNaN のビットは変えない。
+fn simd_quiet_f32x4_helper() -> String {
+  "///|\n" +
+  "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n" +
+  "  let abs = @simd.v128_and_(v, @simd.i32x4_const(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff))\n" +
+  "  let nan = @simd.i32x4_gt_u(abs, @simd.i32x4_const(0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000))\n" +
+  "  let q = @simd.v128_and_(nan, @simd.i32x4_const(0x00400000, 0x00400000, 0x00400000, 0x00400000))\n" +
+  "  @simd.v128_or_(v, q)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: signaling NaN quieting ヘルパ（f64x2）の定義。chunk の funcs に
+/// `_w2m_quiet_f64x2(` が現れるときだけ先頭へ追加する。
+/// f32x4 と同じく整数ビットで NaN lane（abs > 0x7ff0000000000000）を判定し、
+/// quiet bit（0x0008000000000000）を OR する。abs は非負なので signed 比較で
+/// 足りる（非 NaN・±0・inf・qNaN はビット不変）。
+fn simd_quiet_f64x2_helper() -> String {
+  "///|\n" +
+  "fn _w2m_quiet_f64x2(v : V128) -> V128 {\n" +
+  "  let abs = @simd.v128_and_(v, @simd.i64x2_const(0x7fffffffffffffff, 0x7fffffffffffffff))\n" +
+  "  let nan = @simd.i64x2_gt_s(abs, @simd.i64x2_const(0x7ff0000000000000, 0x7ff0000000000000))\n" +
+  "  let q = @simd.v128_and_(nan, @simd.i64x2_const(0x0008000000000000, 0x0008000000000000))\n" +
+  "  @simd.v128_or_(v, q)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f32x4.neg のヘルパ定義。符号ビットの XOR でビットを反転する
+/// （core simd の JS target の neg は signaling NaN を quiet 化するため、
+/// 仕様どおり sNaN のビットを保持する XOR 実装を使う）。
+fn simd_neg_f32x4_helper() -> String {
+  "///|\n" +
+  "fn _w2m_neg_f32x4(v : V128) -> V128 {\n" +
+  "  @simd.v128_xor(v, @simd.i32x4_const(0x80000000, 0x80000000, 0x80000000, 0x80000000))\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f64x2.neg のヘルパ定義（符号ビット 0x8000000000000000 の XOR）。
+fn simd_neg_f64x2_helper() -> String {
+  "///|\n" +
+  "fn _w2m_neg_f64x2(v : V128) -> V128 {\n" +
+  "  @simd.v128_xor(v, @simd.i64x2_const(0x8000000000000000, 0x8000000000000000))\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f32x4.pmin のヘルパ定義。Wasm 仕様の pmin(a, b) =
+/// `if b < a then b else a` を比較 + bitselect で実装する。NaN 比較は false
+/// なので a が選ばれ、signaling NaN のビットも quiet 化されず保持される
+/// （core simd の `f32x4_pmin` は JS target で sNaN を quiet 化するため使わない）。
+/// 引数は (a, b) の順で、a が第 1・b が第 2 オペランド。
+fn simd_pmin_f32x4_helper() -> String {
+  "///|\n" +
+  "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n" +
+  "  let m = @simd.f32x4_lt(b, a)\n" +
+  "  @simd.v128_bitselect(b, a, m)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f32x4.pmax のヘルパ定義。Wasm 仕様の pmax(a, b) =
+/// `if b > a then b else a` を比較 + bitselect で実装する（NaN は a を返す）。
+fn simd_pmax_f32x4_helper() -> String {
+  "///|\n" +
+  "fn _w2m_pmax_f32x4(a : V128, b : V128) -> V128 {\n" +
+  "  let m = @simd.f32x4_gt(b, a)\n" +
+  "  @simd.v128_bitselect(b, a, m)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f64x2.pmin のヘルパ定義（f32x4 と同形、`f64x2_lt` を使用）。
+fn simd_pmin_f64x2_helper() -> String {
+  "///|\n" +
+  "fn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n" +
+  "  let m = @simd.f64x2_lt(b, a)\n" +
+  "  @simd.v128_bitselect(b, a, m)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: f64x2.pmax のヘルパ定義（f32x4 と同形、`f64x2_gt` を使用）。
+fn simd_pmax_f64x2_helper() -> String {
+  "///|\n" +
+  "fn _w2m_pmax_f64x2(a : V128, b : V128) -> V128 {\n" +
+  "  let m = @simd.f64x2_gt(b, a)\n" +
+  "  @simd.v128_bitselect(b, a, m)\n" +
+  "}\n"
+}
+
+///|
+/// SIMD S6b: chunk の funcs 先頭へ置くヘルパ定義（必要なものだけ）。
+/// 固定順は shape ごとに quiet → neg → pmin → pmax:
+/// f32x4 quiet, f32x4 neg, f32x4 pmin, f32x4 pmax, f64x2 quiet, f64x2 neg,
+/// f64x2 pmin, f64x2 pmax。決定性のため引数の順序をそのまま定義順に使う。
+/// 不要なら空文字列。
+fn simd_helpers_source(
+  need_quiet_f32x4 : Bool,
+  need_neg_f32x4 : Bool,
+  need_pmin_f32x4 : Bool,
+  need_pmax_f32x4 : Bool,
+  need_quiet_f64x2 : Bool,
+  need_neg_f64x2 : Bool,
+  need_pmin_f64x2 : Bool,
+  need_pmax_f64x2 : Bool,
+) -> String {
+  let sb = StringBuilder(capacity=1024)
+  if need_quiet_f32x4 {
+    sb.write_string(simd_quiet_f32x4_helper())
+  }
+  if need_neg_f32x4 {
+    sb.write_string(simd_neg_f32x4_helper())
+  }
+  if need_pmin_f32x4 {
+    sb.write_string(simd_pmin_f32x4_helper())
+  }
+  if need_pmax_f32x4 {
+    sb.write_string(simd_pmax_f32x4_helper())
+  }
+  if need_quiet_f64x2 {
+    sb.write_string(simd_quiet_f64x2_helper())
+  }
+  if need_neg_f64x2 {
+    sb.write_string(simd_neg_f64x2_helper())
+  }
+  if need_pmin_f64x2 {
+    sb.write_string(simd_pmin_f64x2_helper())
+  }
+  if need_pmax_f64x2 {
+    sb.write_string(simd_pmax_f64x2_helper())
+  }
+  sb.to_string()
+}
+
+///|
 /// 生成 rt パッケージの `moon.pkg`。Phase 7-global: v128 global があるとき、
 /// `Runtime::new` の `g_N` ゼロ値（`@simd.i32x4_const(0, 0, 0, 0)`）と
 /// `Snapshot` の V128 直列化・復元が `@simd` を使うため、`@simd` import と
@@ -1714,7 +1857,49 @@ pub fn transpile_with_ssa(
     }
     let chunk_src = sb.to_string()
     // コメント行（custom name section 由来の関数名を含む）は判定から除く。
-    // `@simd.` が本文に無ければコメント除去のアロケーションも省く。
+    // `@simd.` / ヘルパ呼び出しが本文に無ければコメント除去のアロケーションを省く。
+    let chunk_code = if chunk_src.contains("@simd.") ||
+      chunk_src.contains("_w2m_quiet_f32x4(") ||
+      chunk_src.contains("_w2m_quiet_f64x2(") ||
+      chunk_src.contains("_w2m_neg_f32x4(") ||
+      chunk_src.contains("_w2m_neg_f64x2(") ||
+      chunk_src.contains("_w2m_pmin_f32x4(") ||
+      chunk_src.contains("_w2m_pmax_f32x4(") ||
+      chunk_src.contains("_w2m_pmin_f64x2(") ||
+      chunk_src.contains("_w2m_pmax_f64x2(") {
+      chunk_without_line_comments(chunk_src)
+    } else {
+      ""
+    }
+    // SIMD S6b: signaling NaN の quieting ヘルパと pmin/pmax の比較+bitselect
+    // ヘルパは、呼び出しが実際に残った chunk にだけ 1 個ずつ先頭へ追加する
+    // （未使用なら DCE 済みで現れない）。
+    // ヘルパ不要の chunk は funcs.mbt 従来とバイト単位で同一。
+    let need_quiet_f32x4 = chunk_code.contains("_w2m_quiet_f32x4(")
+    let need_quiet_f64x2 = chunk_code.contains("_w2m_quiet_f64x2(")
+    let need_neg_f32x4 = chunk_code.contains("_w2m_neg_f32x4(")
+    let need_neg_f64x2 = chunk_code.contains("_w2m_neg_f64x2(")
+    let need_pmin_f32x4 = chunk_code.contains("_w2m_pmin_f32x4(")
+    let need_pmax_f32x4 = chunk_code.contains("_w2m_pmax_f32x4(")
+    let need_pmin_f64x2 = chunk_code.contains("_w2m_pmin_f64x2(")
+    let need_pmax_f64x2 = chunk_code.contains("_w2m_pmax_f64x2(")
+    let chunk_src = if need_quiet_f32x4 ||
+      need_neg_f32x4 ||
+      need_pmin_f32x4 ||
+      need_pmax_f32x4 ||
+      need_quiet_f64x2 ||
+      need_neg_f64x2 ||
+      need_pmin_f64x2 ||
+      need_pmax_f64x2 {
+      simd_helpers_source(
+        need_quiet_f32x4, need_neg_f32x4, need_pmin_f32x4, need_pmax_f32x4, need_quiet_f64x2,
+        need_neg_f64x2, need_pmin_f64x2, need_pmax_f64x2,
+      ) +
+      chunk_src
+    } else {
+      chunk_src
+    }
+    // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
     let chunk_has_simd = chunk_src.contains("@simd.") &&
       chunk_without_line_comments(chunk_src).contains("@simd.")
     files.push({
