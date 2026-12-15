@@ -4382,6 +4382,405 @@ fn e2e_e59_v128_dce_order_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S6b: signaling NaN の quieting 検証（E60-*）。
+//
+// f32x4/f64x2 の min/max と ceil/floor/trunc/nearest は signaling NaN 入力に
+// 対して quiet bit（f32: bit22 = 0x00400000、f64: bit51 = 0x0008000000000000）の
+// 立った arithmetic NaN を返さなければならない。E57 の NaN 正規化 fold は NaN を
+// canonical へ置換するため quiet bit の有無を区別できない。E60 では結果を整数
+// lane（i32x4.extract_lane / i64x2.extract_lane）として取り出し、
+//   - NaN lane（abs > max finite）は quiet bit が立っていれば canonical quiet NaN
+//     （0x7FC00000 / 0x7FF8000000000000）へ、立っていなければ signaling sentinel
+//     （0x7FA00000 / 0x7FF4000000000000）へ正規化する。これで NaN 性と quiet bit を
+//     ビットで検証し、payload の target 差は許容する（Node engine は min/max の
+//     NaN を canonical 化し、MoonBit native は payload を保持する）。
+//   - 非 NaN lane は生ビットのまま（±0 の符号・inf・subnormal・通常値をビット一致で
+//     検証する）。
+// qNaN の payload 不変は、qNaN のみの入力に rounding を適用して生ビット fold
+// （exact fold）で確認する（rounding は全 target で qNaN payload を保持する）。
+// pmin/pmax はオペランド選択の仕様（ラップ・quiet 化しない）を、sNaN を第 1
+// オペランドに含む入力で生ビット fold により確認する。
+// ---------------------------------------------------------------------------
+
+///|
+/// E60: スタック上の f32x4 結果を local 1（v128）へ保存し、全 4 lane を整数
+/// ビットとして quiet 検査付きでチェックサムへ畳み込む。local 0 = i64 acc、
+/// local 1 = v128 結果、local 2 = i32 bits、local 3 = i32 NaN フラグを前提とする。
+/// NaN lane は quiet bit が立てば 0x7FC00000、立たなければ 0x7FA00000 に正規化し、
+/// 非 NaN lane は生ビットのまま `i64.extend_i32_u` で畳む。
+fn e2e_e60_fold_quiet_f32x4(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x01, 0xFD, 0x1B, lane, 0x21, 0x02]) // bits (i32)
+    b.append([0x20, 0x00]) // local.get 0 (acc)
+    // nan = (bits & 0x7fffffff) >u 0x7f800000
+    b.append([0x20, 0x02])
+    e2e_i32_const(b, 0x7FFFFFFF)
+    b.push(0x71) // i32.and
+    e2e_i32_const(b, 0x7F800000)
+    b.push(0x4B) // i32.gt_u
+    b.append([0x21, 0x03]) // local.set 3 (nan)
+    // nan_val = select(0x7FC00000, 0x7FA00000, bits & 0x00400000)
+    e2e_i32_const(b, 0x7FC00000)
+    e2e_i32_const(b, 0x7FA00000)
+    b.append([0x20, 0x02])
+    e2e_i32_const(b, 0x00400000)
+    b.push(0x71) // i32.and
+    b.push(0x1B) // select（quiet bit 非ゼロなら canonical）
+    // norm = select(nan_val, bits, nan)
+    b.append([0x20, 0x02])
+    b.append([0x20, 0x03])
+    b.push(0x1B) // select
+    b.push(0xAD) // i64.extend_i32_u
+    e2e_e53_acc_i64(b, start_index + lane)
+    b.append([0x21, 0x00]) // local.set 0
+  }
+}
+
+///|
+/// E60: スタック上の f64x2 結果を local 1（v128）へ保存し、全 2 lane を整数
+/// ビットとして quiet 検査付きで畳み込む。local 0 = i64 acc、local 1 = v128 結果、
+/// local 2 = i64 bits、local 3 = i32 NaN フラグを前提とする。NaN lane は quiet bit
+/// が立てば 0x7FF8000000000000、立たなければ 0x7FF4000000000000 に正規化する。
+fn e2e_e60_fold_quiet_f64x2(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x01, 0xFD, 0x1D, lane, 0x21, 0x02]) // bits (i64)
+    b.append([0x20, 0x00]) // local.get 0 (acc)
+    // nan = (bits & 0x7fffffffffffffff) >u 0x7ff0000000000000
+    b.append([0x20, 0x02])
+    b.push(0x42)
+    b.append(e2e_sleb64(0x7FFFFFFFFFFFFFFFL))
+    b.push(0x83) // i64.and
+    b.push(0x42)
+    b.append(e2e_sleb64(0x7FF0000000000000L))
+    b.push(0x56) // i64.gt_u
+    b.append([0x21, 0x03]) // local.set 3 (nan i32)
+    // nan_val = select(0x7FF8000000000000, 0x7FF4000000000000, quiet != 0)
+    b.push(0x42)
+    b.append(e2e_sleb64(0x7FF8000000000000L))
+    b.push(0x42)
+    b.append(e2e_sleb64(0x7FF4000000000000L))
+    b.append([0x20, 0x02])
+    b.push(0x42)
+    b.append(e2e_sleb64(0x0008000000000000L))
+    b.push(0x83) // i64.and
+    b.push(0x50) // i64.eqz
+    b.push(0x45) // i32.eqz（quiet bit 非ゼロなら 1）
+    b.push(0x1B) // select
+    // norm = select(nan_val, bits, nan)
+    b.append([0x20, 0x02])
+    b.append([0x20, 0x03])
+    b.push(0x1B) // select
+    e2e_e53_acc_i64(b, start_index + lane)
+    b.append([0x21, 0x00]) // local.set 0
+  }
+}
+
+///|
+/// E60: スタック上の f32x4 結果を local 1（v128）へ保存し、全 4 lane の生ビット
+/// （`i32x4.extract_lane` → `i64.extend_i32_u`）をそのまま畳み込む。pmin/pmax の
+/// オペランド選択ビット（sNaN 未 quiet 化・qNaN payload 保持）と、rounding の
+/// qNaN payload 不変の検査に使う。local 0 = i64 acc、local 1 = v128 を前提とする。
+fn e2e_e60_fold_bits_f32x4(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00]) // local.get 0 (acc)
+    b.append([0x20, 0x01, 0xFD, 0x1B, lane]) // i32x4.extract_lane
+    b.push(0xAD) // i64.extend_i32_u
+    e2e_e53_acc_i64(b, start_index + lane)
+    b.append([0x21, 0x00])
+  }
+}
+
+///|
+/// E60: スタック上の f64x2 結果を local 1（v128）へ保存し、全 2 lane の生ビット
+/// （`i64x2.extract_lane`）をそのまま畳み込む。local 0 = i64 acc、local 1 = v128 を
+/// 前提とする。
+fn e2e_e60_fold_bits_f64x2(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane = 0; lane < 2; lane = lane + 1 {
+    b.append([0x20, 0x00]) // local.get 0 (acc)
+    b.append([0x20, 0x01, 0xFD, 0x1D, lane]) // i64x2.extract_lane
+    e2e_e53_acc_i64(b, start_index + lane)
+    b.append([0x21, 0x00])
+  }
+}
+
+///|
+/// E60-quiet-f32x4 の body: f32x4.min/max（4 入力対）と
+/// f32x4.ceil/floor/trunc/nearest（5 ベクタ）へ sNaN（0x7FA00000 等）・qNaN・
+/// ±0・±inf・subnormal・通常値を与え、quiet 検査付き整数ビット fold で検証する。
+/// さらに qNaN のみのベクタへ rounding を適用し、exact fold で qNaN payload の
+/// 不変も確認する。local 0 = i64 acc、local 1 = v128、local 2/3 = i32 作業用。
+fn e2e_e60_quiet_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let mut idx = 0
+  let pairs = [
+    // [sNaN, qNaN, +0, -inf] と [1.0, 2.0, -0, 1.0]
+    (
+      e2e_e57_f32x4_bytes([0x7FA00000, 0x7FC00123, 0x00000000, 0xFF800000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x40000000, 0x80000000, 0x3F800000]),
+    ),
+    // [1.0, 2.0, -0, +inf] と [負 sNaN, 負 qNaN, +0, -inf]（NaN が第 2 引数）
+    (
+      e2e_e57_f32x4_bytes([0x3F800000, 0x40000000, 0x80000000, 0x7F800000]),
+      e2e_e57_f32x4_bytes([0xFFA00001, 0xFFC00001, 0x00000000, 0xFF800000]),
+    ),
+    // [最大 sNaN, 負 sNaN, +0, 3.0] と [負 sNaN, 正 sNaN, -0, 2.0]
+    (
+      e2e_e57_f32x4_bytes([0x7FBFFFFF, 0xFFA00002, 0x00000000, 0x40400000]),
+      e2e_e57_f32x4_bytes([0xFFA00001, 0x7FA00003, 0x80000000, 0x40000000]),
+    ),
+    // 非 NaN 境界: [+inf, -inf, 最小 subnormal, -最小 subnormal] と
+    // [+inf, -inf, +0, 1.0]
+    (
+      e2e_e57_f32x4_bytes([0x7F800000, 0xFF800000, 0x00000001, 0x80000001]),
+      e2e_e57_f32x4_bytes([0x7F800000, 0xFF800000, 0x00000000, 0x3F800000]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xE8, 0xE9] {
+      // f32x4.min / f32x4.max
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_quiet_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  let vecs = [
+    // [sNaN, qNaN payload, 0.5, -0.5]
+    e2e_e57_f32x4_bytes([0x7FA00000, 0x7FC00123, 0x3F000000, 0xBF000000]),
+    // [負 sNaN, 負 qNaN, 1.5, -1.5]
+    e2e_e57_f32x4_bytes([0xFFA00001, 0xFFC00001, 0x3FC00000, 0xBFC00000]),
+    // [最大 sNaN, +inf, -inf, 2.5]
+    e2e_e57_f32x4_bytes([0x7FBFFFFF, 0x7F800000, 0xFF800000, 0x40200000]),
+    // [+0, -0, 1.9999999, -1.9999999]
+    e2e_e57_f32x4_bytes([0x00000000, 0x80000000, 0x3FFFFFFF, 0xBFFFFFFF]),
+    // [±最小 subnormal, 16777215.0, -16777216.0]
+    e2e_e57_f32x4_bytes([0x00000001, 0x80000001, 0x4B7FFFFF, 0xCB800000]),
+  ]
+  for v in vecs {
+    for sub in [0x67, 0x68, 0x69, 0x6A] {
+      // f32x4.ceil / floor / trunc / nearest
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_quiet_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  // qNaN payload 不変（rounding は全 target で payload を保持する）。
+  let qvec = e2e_e57_f32x4_bytes([
+    0x7FC00000, 0x7FC00123, 0xFFC00001, 0x7FFFFFFF,
+  ])
+  for sub in [0x67, 0x68, 0x69, 0x6A] {
+    e2e_e51_vconst(b, qvec)
+    e2e_e57_op(b, sub)
+    e2e_e60_fold_bits_f32x4(b, idx)
+    idx += 4
+  }
+  b.append([0x20, 0x00]) // local.get 0
+  b
+}
+
+///|
+/// E60-quiet-f64x2 の body: f64x2.min/max（5 入力対）と
+/// f64x2.ceil/floor/trunc/nearest（9 ベクタ）へ sNaN（0x7FF4000000000000 等）・
+/// qNaN・±0・±inf・subnormal・2^52 境界を与え、quiet 検査付き整数ビット fold で
+/// 検証する。さらに qNaN のみの 2 ベクタへ rounding を適用し、exact fold で
+/// qNaN payload の不変も確認する。local 0 = i64 acc、local 1 = v128、
+/// local 2 = i64 bits、local 3 = i32 NaN フラグ。
+fn e2e_e60_quiet_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let mut idx = 0
+  let pairs = [
+    // [sNaN, qNaN payload] と [1.0, 2.0]
+    (
+      e2e_e57_f64x2_bytes([0x7FF4000000000000L, 0x7FF8000000000123L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x4000000000000000L]),
+    ),
+    // [1.0, 2.0] と [負 sNaN, 負 qNaN]（NaN が第 2 引数）
+    (
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x4000000000000000L]),
+      e2e_e57_f64x2_bytes([0xFFF4000000000000L, 0xFFF8000000000001L]),
+    ),
+    // [最大 sNaN, 負 sNaN] と [負 sNaN, 正 sNaN]
+    (
+      e2e_e57_f64x2_bytes([0x7FF7FFFFFFFFFFFFL, 0xFFF4000000000002L]),
+      e2e_e57_f64x2_bytes([0xFFF4000000000001L, 0x7FF4000000000003L]),
+    ),
+    // [-0, +inf] と [+0, -inf]
+    (
+      e2e_e57_f64x2_bytes([0x8000000000000000L, 0x7FF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0xFFF0000000000000L]),
+    ),
+    // [最小 subnormal, -最小 subnormal] と [+0, 1.0]
+    (
+      e2e_e57_f64x2_bytes([0x0000000000000001L, 0x8000000000000001L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x3FF0000000000000L]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xF4, 0xF5] {
+      // f64x2.min / f64x2.max
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_quiet_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  let vecs = [
+    // [sNaN, qNaN payload]
+    e2e_e57_f64x2_bytes([0x7FF4000000000000L, 0x7FF8000000000123L]),
+    // [負 sNaN, 負 qNaN]
+    e2e_e57_f64x2_bytes([0xFFF4000000000001L, 0xFFF8000000000001L]),
+    // [最大 sNaN, 0.5]
+    e2e_e57_f64x2_bytes([0x7FF7FFFFFFFFFFFFL, 0x3FE0000000000000L]),
+    // [-0.5, 1.5]
+    e2e_e57_f64x2_bytes([0xBFE0000000000000L, 0x3FF8000000000000L]),
+    // [-1.5, 2.5]
+    e2e_e57_f64x2_bytes([0xBFF8000000000000L, 0x4004000000000000L]),
+    // [+0, -0]
+    e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]),
+    // [1.999..., -1.999...]
+    e2e_e57_f64x2_bytes([0x3FFFFFFFFFFFFFFFL, 0xBFFFFFFFFFFFFFFFL]),
+    // [+inf, -inf]
+    e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0xFFF0000000000000L]),
+    // [2^52, -2^52]
+    e2e_e57_f64x2_bytes([0x4330000000000000L, 0xC330000000000000L]),
+  ]
+  for v in vecs {
+    for sub in [0x74, 0x75, 0x7A, 0x94] {
+      // f64x2.ceil / floor / trunc / nearest
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_quiet_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  // qNaN payload 不変（exact fold）。
+  let qvecs = [
+    e2e_e57_f64x2_bytes([0x7FF8000000000000L, 0x7FF8000000000123L]),
+    e2e_e57_f64x2_bytes([0xFFF8000000000001L, 0x7FFFFFFFFFFFFFFFL]),
+  ]
+  for v in qvecs {
+    for sub in [0x74, 0x75, 0x7A, 0x94] {
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_bits_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b.append([0x20, 0x00]) // local.get 0
+  b
+}
+
+///|
+/// E60-pminpmax-f32x4 の body: f32x4.pmin/pmax を 5 入力対へ適用し、結果の全 lane
+/// を生ビット fold で検証する。第 1 オペランドが sNaN（0x7FA00000 等）の lane で
+/// 結果が quiet 化されずにそのまま選択されること、qNaN payload が保持されること、
+/// ±0 の ties で第 1 オペランドが勝つこと、第 2 オペランドの sNaN は選択されない
+/// ことを固定する。local 0 = i64 acc、local 1 = v128。
+fn e2e_e60_pminpmax_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let mut idx = 0
+  let pairs = [
+    // 第 1 オペランドが sNaN/qNaN、±0 ties。
+    (
+      e2e_e57_f32x4_bytes([0x7FA00000, 0x7FC00123, 0x00000000, 0x80000000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x40000000, 0x80000000, 0x00000000]),
+    ),
+    // 第 2 オペランドが sNaN/qNaN、±0 ties。
+    (
+      e2e_e57_f32x4_bytes([0x3F800000, 0x40000000, 0x80000000, 0x00000000]),
+      e2e_e57_f32x4_bytes([0xFFA00001, 0xFFC00001, 0x00000000, 0x80000000]),
+    ),
+    // 大小順序（3/1、-2/-3、+inf/+inf、-inf/1.0）。
+    (
+      e2e_e57_f32x4_bytes([0x40400000, 0xC0000000, 0x7F800000, 0xFF800000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0xC0400000, 0x7F800000, 0x3F800000]),
+    ),
+    // 両側 NaN（第 1 オペランド負 sNaN/qNaN、第 2 オペランド qNaN/sNaN）と ±0。
+    (
+      e2e_e57_f32x4_bytes([0xFFA00002, 0xFFC00002, 0x00000000, 0xFF800000]),
+      e2e_e57_f32x4_bytes([0x7FC00003, 0x7FA00004, 0x80000000, 0x7F800000]),
+    ),
+    // subnormal・等値。
+    (
+      e2e_e57_f32x4_bytes([0x00000001, 0x80000001, 0x00000001, 0x80000000]),
+      e2e_e57_f32x4_bytes([0x00000000, 0x3F800000, 0x00000001, 0x80000000]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xEA, 0xEB] {
+      // f32x4.pmin / f32x4.pmax
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_bits_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  b.append([0x20, 0x00])
+  b
+}
+
+///|
+/// E60-pminpmax-f64x2 の body: f64x2.pmin/pmax を 5 入力対へ適用し、結果の全 lane
+/// を生ビット fold で検証する。第 1 オペランドの sNaN（0x7FF4000000000000 等）が
+/// quiet 化されずに選択されること、qNaN payload 保持、±0 ties、大小順序、
+/// subnormal を固定する。
+fn e2e_e60_pminpmax_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let mut idx = 0
+  let pairs = [
+    // 第 1 オペランドが sNaN/qNaN。
+    (
+      e2e_e57_f64x2_bytes([0x7FF4000000000000L, 0x7FF8000000000123L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x4000000000000000L]),
+    ),
+    // 第 2 オペランドが負 sNaN、±0 ties。
+    (
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x8000000000000000L]),
+      e2e_e57_f64x2_bytes([0xFFF4000000000001L, 0x0000000000000000L]),
+    ),
+    // 大小順序（3/1、-inf/+inf）。
+    (
+      e2e_e57_f64x2_bytes([0x4008000000000000L, 0xFFF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x7FF0000000000000L]),
+    ),
+    // 両側 NaN（第 1 オペランド負 sNaN、第 2 オペランド qNaN）と ±0。
+    (
+      e2e_e57_f64x2_bytes([0xFFF4000000000002L, 0x0000000000000000L]),
+      e2e_e57_f64x2_bytes([0x7FF8000000000003L, 0x8000000000000000L]),
+    ),
+    // subnormal。
+    (
+      e2e_e57_f64x2_bytes([0x0000000000000001L, 0x8000000000000001L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x0000000000000001L]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for sub in [0xF6, 0xF7] {
+      // f64x2.pmin / f64x2.pmax
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, sub)
+      e2e_e60_fold_bits_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b.append([0x20, 0x00])
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -8450,6 +8849,93 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x0000000001148940",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E60-quiet-f32x4: S6b sNaN quieting。f32x4.min/max（4 入力対）と
+    // ceil/floor/trunc/nearest（5 ベクタ + qNaN payload exact 1 ベクタ）を、
+    // 整数 lane 抽出の quiet 検査 fold で検証する。
+    {
+      id: "E60-quiet-f32x4",
+      fixture: "E60",
+      title: "strict f32x4 min/max/ceil/floor/trunc/nearest quiet signaling NaN (bit-level checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [4, 1, 0x7E, 1, 0x7B, 1, 0x7F, 1, 0x7F],
+        e2e_e60_quiet_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xe64df822cc58c644",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E60-quiet-f64x2: S6b sNaN quieting。f64x2.min/max（5 入力対）と
+    // ceil/floor/trunc/nearest（9 ベクタ + qNaN payload exact 2 ベクタ）を、
+    // 整数 lane 抽出の quiet 検査 fold で検証する。
+    {
+      id: "E60-quiet-f64x2",
+      fixture: "E60",
+      title: "strict f64x2 min/max/ceil/floor/trunc/nearest quiet signaling NaN (bit-level checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [4, 1, 0x7E, 1, 0x7B, 1, 0x7E, 1, 0x7F],
+        e2e_e60_quiet_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x088cf83934f85528",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E60-pminpmax-f32x4: pmin/pmax はオペランド選択（ラップ・quiet 化しない）。
+    // 第 1 オペランドの sNaN がそのまま選択されるビットを exact fold で固定し、
+    // 生成コードに quiet ヘルパが付かないことも静的検査する。
+    {
+      id: "E60-pminpmax-f32x4",
+      fixture: "E60",
+      title: "strict f32x4 pmin/pmax preserve sNaN operand bits (no quieting, exact checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7E, 1, 0x7B],
+        e2e_e60_pminpmax_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xcea3b1fae18c33b8",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E60-pminpmax-f64x2: pmin/pmax の sNaN 第 1 オペランド選択・qNaN payload・
+    // ±0 ties・大小順序を exact fold で固定し、quiet ヘルパ非生成を静的検査する。
+    {
+      id: "E60-pminpmax-f64x2",
+      fixture: "E60",
+      title: "strict f64x2 pmin/pmax preserve sNaN operand bits (no quieting, exact checksum)",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7E, 1, 0x7B],
+        e2e_e60_pminpmax_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xac1ca147f4f5d0ff",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

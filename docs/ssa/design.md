@@ -840,6 +840,19 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   残りは直接 call 2 module（25 assert、Phase 7-call）、sNaN quieting 4 module（176 assert、SIMD 意味論）、
   assert_invalid 621 件（validation 層）で、それぞれ別 PR。詳細は `docs/simd/s6.md`。
 
+### 12.21 S6b（SIMD sNaN quieting・pmin/pmax・neg の意味論修正）
+
+- `f32x4/f64x2.min/max` と `ceil/floor/trunc/nearest` の結果を `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2`
+  で包み、signaling NaN lane に quiet bit を OR する（非 NaN・±0・qNaN のビットは不変）。
+- `pmin/pmax` は `f32x4/f64x2.lt/gt` + `v128.bitselect` のヘルパ、`neg` は符号ビット XOR のヘルパで実装し、
+  JS target の core simd の sNaN quiet 化を回避して全 target で仕様一致にする。
+- ヘルパは chunk の funcs に呼び出しが残るときだけ固定順（f32 quiet → neg → pmin → pmax →
+  f64 quiet → neg → pmin → pmax）で先頭に追加し、`@simd` import は追加後の本文で判定する。
+- `tools/spec_runner`: v128 期待値の f32/f64 lane は Float 抽出をやめ整数 lane 抽出でビット比較する
+  （JS の Float 取り出しは sNaN を quiet 化して誤判定になるため）。
+- 検証: e2e E60（4 cases）、wbtest 追加・既存 golden 更新、S6 再実測（native 24,256/24,281、js 24,255/24,281、
+  trap 54/54、8 ファイルの both 実行で target diff 0）。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

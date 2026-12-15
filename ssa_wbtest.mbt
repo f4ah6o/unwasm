@@ -11780,6 +11780,12 @@ fn ssa_test_a91_rules_body() -> Array[Int32] {
 ///|
 /// A89: arith 22 命令（f32x4 / f64x2 の abs/neg/sqrt と
 /// add/sub/mul/div/min/max/pmin/pmax）の dump・統計・生成コード golden。
+/// S6b: min/max（f32x4/f64x2 の 4 命令）は signaling NaN quieting のため
+/// `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` で包まれ、pmin/pmax（4 命令）は
+/// 比較 + bitselect の `_w2m_pmin_*` / `_w2m_pmax_*` ヘルパ呼び出しへ lower される
+/// （`@simd.f32x4_pmin` 等は生成されない）。chunk 先頭には shape ごとに
+/// quiet → neg → pmin → pmax の順で全 8 ヘルパ定義が生成される。abs/sqrt/add/sub/
+/// mul/div は従来形のまま不変。
 test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a89_body())
   let out = ssa_test_ssa(bytes, true)
@@ -11851,9 +11857,51 @@ test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
   assert_eq(
     funcs,
     "///|\n" +
+    "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i32x4_const(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff))\n" +
+    "  let nan = @simd.i32x4_gt_u(abs, @simd.i32x4_const(0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i32x4_const(0x00400000, 0x00400000, 0x00400000, 0x00400000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_neg_f32x4(v : V128) -> V128 {\n" +
+    "  @simd.v128_xor(v, @simd.i32x4_const(0x80000000, 0x80000000, 0x80000000, 0x80000000))\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_pmin_f32x4(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f32x4_lt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_pmax_f32x4(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f32x4_gt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_quiet_f64x2(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i64x2_const(0x7fffffffffffffff, 0x7fffffffffffffff))\n" +
+    "  let nan = @simd.i64x2_gt_s(abs, @simd.i64x2_const(0x7ff0000000000000, 0x7ff0000000000000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i64x2_const(0x0008000000000000, 0x0008000000000000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_neg_f64x2(v : V128) -> V128 {\n" +
+    "  @simd.v128_xor(v, @simd.i64x2_const(0x8000000000000000, 0x8000000000000000))\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_pmin_f64x2(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f64x2_lt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_pmax_f64x2(a : V128, b : V128) -> V128 {\n" +
+    "  let m = @simd.f64x2_gt(b, a)\n" +
+    "  @simd.v128_bitselect(b, a, m)\n" +
+    "}\n" +
+    "///|\n" +
     "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> Int {\n" +
     "  let v_2 = @simd.f32x4_abs(p_0)\n" +
-    "  let v_3 = @simd.f32x4_neg(p_0)\n" +
+    "  let v_3 = _w2m_neg_f32x4(p_0)\n" +
     "  let v_4 = @simd.v128_xor(v_2, v_3)\n" +
     "  let v_5 = @simd.f32x4_sqrt(p_0)\n" +
     "  let v_6 = @simd.v128_xor(v_4, v_5)\n" +
@@ -11865,17 +11913,17 @@ test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
     "  let v_12 = @simd.v128_xor(v_10, v_11)\n" +
     "  let v_13 = @simd.f32x4_div(p_0, p_1)\n" +
     "  let v_14 = @simd.v128_xor(v_12, v_13)\n" +
-    "  let v_15 = @simd.f32x4_min(p_0, p_1)\n" +
+    "  let v_15 = _w2m_quiet_f32x4(@simd.f32x4_min(p_0, p_1))\n" +
     "  let v_16 = @simd.v128_xor(v_14, v_15)\n" +
-    "  let v_17 = @simd.f32x4_max(p_0, p_1)\n" +
+    "  let v_17 = _w2m_quiet_f32x4(@simd.f32x4_max(p_0, p_1))\n" +
     "  let v_18 = @simd.v128_xor(v_16, v_17)\n" +
-    "  let v_19 = @simd.f32x4_pmin(p_0, p_1)\n" +
+    "  let v_19 = _w2m_pmin_f32x4(p_0, p_1)\n" +
     "  let v_20 = @simd.v128_xor(v_18, v_19)\n" +
-    "  let v_21 = @simd.f32x4_pmax(p_0, p_1)\n" +
+    "  let v_21 = _w2m_pmax_f32x4(p_0, p_1)\n" +
     "  let v_22 = @simd.v128_xor(v_20, v_21)\n" +
     "  let v_23 = @simd.f64x2_abs(p_0)\n" +
     "  let v_24 = @simd.v128_xor(v_22, v_23)\n" +
-    "  let v_25 = @simd.f64x2_neg(p_0)\n" +
+    "  let v_25 = _w2m_neg_f64x2(p_0)\n" +
     "  let v_26 = @simd.v128_xor(v_24, v_25)\n" +
     "  let v_27 = @simd.f64x2_sqrt(p_0)\n" +
     "  let v_28 = @simd.v128_xor(v_26, v_27)\n" +
@@ -11887,29 +11935,47 @@ test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
     "  let v_34 = @simd.v128_xor(v_32, v_33)\n" +
     "  let v_35 = @simd.f64x2_div(p_0, p_1)\n" +
     "  let v_36 = @simd.v128_xor(v_34, v_35)\n" +
-    "  let v_37 = @simd.f64x2_min(p_0, p_1)\n" +
+    "  let v_37 = _w2m_quiet_f64x2(@simd.f64x2_min(p_0, p_1))\n" +
     "  let v_38 = @simd.v128_xor(v_36, v_37)\n" +
-    "  let v_39 = @simd.f64x2_max(p_0, p_1)\n" +
+    "  let v_39 = _w2m_quiet_f64x2(@simd.f64x2_max(p_0, p_1))\n" +
     "  let v_40 = @simd.v128_xor(v_38, v_39)\n" +
-    "  let v_41 = @simd.f64x2_pmin(p_0, p_1)\n" +
+    "  let v_41 = _w2m_pmin_f64x2(p_0, p_1)\n" +
     "  let v_42 = @simd.v128_xor(v_40, v_41)\n" +
-    "  let v_43 = @simd.f64x2_pmax(p_0, p_1)\n" +
+    "  let v_43 = _w2m_pmax_f64x2(p_0, p_1)\n" +
     "  let v_44 = @simd.v128_xor(v_42, v_43)\n" +
     "  let v_45 = @simd.i32x4_extract_lane(v_44, 0).reinterpret_as_int()\n" +
     "  return v_45\n" +
     "}\n",
   )
   // 実 API 名と引数個数（1 入力は p_0、2 入力は p_0, p_1）を全 22 命令で確認する。
+  // S6b: pmin/pmax は @simd API ではなく比較 + bitselect のヘルパ呼び出しになり、
+  // 旧形の `@simd.f32x4_pmin` 等は生成されない。
   for entry in ssa_test_a89_api_calls() {
     let (mnemonic, nargs) = entry
     let api = mnemonic.replace(old=".", new="_")
-    let expected = if nargs == 1 {
+    let expected = if mnemonic == "f32x4.pmin" {
+      "_w2m_pmin_f32x4(p_0, p_1)"
+    } else if mnemonic == "f32x4.pmax" {
+      "_w2m_pmax_f32x4(p_0, p_1)"
+    } else if mnemonic == "f32x4.neg" {
+      "_w2m_neg_f32x4(p_0)"
+    } else if mnemonic == "f64x2.neg" {
+      "_w2m_neg_f64x2(p_0)"
+    } else if mnemonic == "f64x2.pmin" {
+      "_w2m_pmin_f64x2(p_0, p_1)"
+    } else if mnemonic == "f64x2.pmax" {
+      "_w2m_pmax_f64x2(p_0, p_1)"
+    } else if nargs == 1 {
       "@simd." + api + "(p_0)"
     } else {
       "@simd." + api + "(p_0, p_1)"
     }
     assert_true(funcs.contains(expected))
   }
+  assert_true(!funcs.contains("@simd.f32x4_pmin("))
+  assert_true(!funcs.contains("@simd.f32x4_pmax("))
+  assert_true(!funcs.contains("@simd.f64x2_pmin("))
+  assert_true(!funcs.contains("@simd.f64x2_pmax("))
   // 決定性: 同じ入力から同じ出力・dump。
   let out2 = ssa_test_ssa(bytes, true)
   assert_eq(out2.ssa_dump, out.ssa_dump)
@@ -11920,6 +11986,9 @@ test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
 /// A90: rounding 8 + splat 2 + lane 4 の dump・統計・生成コード golden。
 /// F32→Float / F64→Double / V128→V128 の型描画、f32/f64 ビット保持リテラル、
 /// replace_lane の `(v, x, lane)` 引数順を固定する。
+/// S6b: rounding 8（f32x4/f64x2 の ceil/floor/trunc/nearest）は signaling NaN
+/// quieting のため `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` で包まれ、chunk 先頭に
+/// 両ヘルパ定義が生成される（splat/lane は不変）。
 test "ssa: A90 rounding 8, splat 2 and lane 4 dump, stats and generated golden" {
   let bytes = ssa_test_wasm(
     [0x7B, 0x7D, 0x7C],
@@ -12008,18 +12077,32 @@ test "ssa: A90 rounding 8, splat 2 and lane 4 dump, stats and generated golden" 
   assert_eq(
     funcs,
     "///|\n" +
+    "fn _w2m_quiet_f32x4(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i32x4_const(0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff))\n" +
+    "  let nan = @simd.i32x4_gt_u(abs, @simd.i32x4_const(0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i32x4_const(0x00400000, 0x00400000, 0x00400000, 0x00400000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n" +
+    "///|\n" +
+    "fn _w2m_quiet_f64x2(v : V128) -> V128 {\n" +
+    "  let abs = @simd.v128_and_(v, @simd.i64x2_const(0x7fffffffffffffff, 0x7fffffffffffffff))\n" +
+    "  let nan = @simd.i64x2_gt_s(abs, @simd.i64x2_const(0x7ff0000000000000, 0x7ff0000000000000))\n" +
+    "  let q = @simd.v128_and_(nan, @simd.i64x2_const(0x0008000000000000, 0x0008000000000000))\n" +
+    "  @simd.v128_or_(v, q)\n" +
+    "}\n" +
+    "///|\n" +
     "pub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Float, p_2 : Double) -> Int {\n" +
     "  let v_3 = @simd.f32x4_splat(p_1)\n" +
     "  let v_4 = Float::reinterpret_from_int(1069547520)\n" +
     "  let v_5 = @simd.f32x4_splat(v_4)\n" +
     "  let v_6 = @simd.v128_xor(v_3, v_5)\n" +
-    "  let v_7 = @simd.f32x4_ceil(p_0)\n" +
+    "  let v_7 = _w2m_quiet_f32x4(@simd.f32x4_ceil(p_0))\n" +
     "  let v_8 = @simd.v128_xor(v_6, v_7)\n" +
-    "  let v_9 = @simd.f32x4_floor(p_0)\n" +
+    "  let v_9 = _w2m_quiet_f32x4(@simd.f32x4_floor(p_0))\n" +
     "  let v_10 = @simd.v128_xor(v_8, v_9)\n" +
-    "  let v_11 = @simd.f32x4_trunc(p_0)\n" +
+    "  let v_11 = _w2m_quiet_f32x4(@simd.f32x4_trunc(p_0))\n" +
     "  let v_12 = @simd.v128_xor(v_10, v_11)\n" +
-    "  let v_13 = @simd.f32x4_nearest(p_0)\n" +
+    "  let v_13 = _w2m_quiet_f32x4(@simd.f32x4_nearest(p_0))\n" +
     "  let v_14 = @simd.v128_xor(v_12, v_13)\n" +
     "  let v_15 = @simd.f32x4_replace_lane(p_0, p_1, 1)\n" +
     "  let v_16 = @simd.v128_xor(v_14, v_15)\n" +
@@ -12032,13 +12115,13 @@ test "ssa: A90 rounding 8, splat 2 and lane 4 dump, stats and generated golden" 
     "  let v_23 = (-9223372036854775808L).reinterpret_as_double()\n" +
     "  let v_24 = @simd.f64x2_splat(v_23)\n" +
     "  let v_25 = @simd.v128_xor(v_22, v_24)\n" +
-    "  let v_26 = @simd.f64x2_ceil(p_0)\n" +
+    "  let v_26 = _w2m_quiet_f64x2(@simd.f64x2_ceil(p_0))\n" +
     "  let v_27 = @simd.v128_xor(v_25, v_26)\n" +
-    "  let v_28 = @simd.f64x2_floor(p_0)\n" +
+    "  let v_28 = _w2m_quiet_f64x2(@simd.f64x2_floor(p_0))\n" +
     "  let v_29 = @simd.v128_xor(v_27, v_28)\n" +
-    "  let v_30 = @simd.f64x2_trunc(p_0)\n" +
+    "  let v_30 = _w2m_quiet_f64x2(@simd.f64x2_trunc(p_0))\n" +
     "  let v_31 = @simd.v128_xor(v_29, v_30)\n" +
-    "  let v_32 = @simd.f64x2_nearest(p_0)\n" +
+    "  let v_32 = _w2m_quiet_f64x2(@simd.f64x2_nearest(p_0))\n" +
     "  let v_33 = @simd.v128_xor(v_31, v_32)\n" +
     "  let v_34 = @simd.f64x2_replace_lane(p_0, p_2, 0)\n" +
     "  let v_35 = @simd.v128_xor(v_33, v_34)\n" +
@@ -12256,7 +12339,20 @@ test "ssa: A91 all 36 S5a mnemonics are SSA-eligible with no fallback" {
       assert_true(out.ssa_dump.contains(dump_line))
       let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
       let api = mnemonic.replace(old=".", new="_")
-      let call = if kind == 0 || kind == 3 {
+      // S6b: pmin/pmax は比較 + bitselect のヘルパ呼び出しへ lower される。
+      let call = if mnemonic == "f32x4.pmin" {
+        "_w2m_pmin_f32x4(p_0, p_1)"
+      } else if mnemonic == "f32x4.pmax" {
+        "_w2m_pmax_f32x4(p_0, p_1)"
+      } else if mnemonic == "f32x4.neg" {
+        "_w2m_neg_f32x4(p_0)"
+      } else if mnemonic == "f64x2.neg" {
+        "_w2m_neg_f64x2(p_0)"
+      } else if mnemonic == "f64x2.pmin" {
+        "_w2m_pmin_f64x2(p_0, p_1)"
+      } else if mnemonic == "f64x2.pmax" {
+        "_w2m_pmax_f64x2(p_0, p_1)"
+      } else if kind == 0 || kind == 3 {
         "@simd." + api + "(p_0)"
       } else if kind == 1 {
         "@simd." + api + "(p_0, " + lane.to_string() + ")"

@@ -287,3 +287,27 @@ S1 の推奨:
   （意味論・期待値は不変）。生成コード自体は変更しない。
 - 追跡: S6 の公式 SIMD テスト（`simd_i32x4_trunc_sat_f32x4.wast` / `simd_i32x4_trunc_sat_f64x2.wast`）を
   native release で実行する場合、同じ toolchain 問題に当たり得るため、S6 では target 別に切り分けて記録する。
+
+
+### 7.2 JS target の core simd の signaling NaN 非適合（S6b で発見・回避）
+
+- 事象 1（native/wasm/wasm-gc、両形状）: core simd の `f32x4/f64x2_min/max` と `ceil/floor/trunc/nearest` は
+  signaling NaN を quiet 化せずビットをそのまま返す（Wasm 仕様は arithmetic NaN = quiet bit セットを要求）。
+- 事象 2（JS target、プローブ実測）: core simd の **f32x4 系**の `pmin`/`pmax`/`neg`（および min/rounding 等）は
+  JS target で signaling NaN を quiet 化して返す。**f64x2 系**の neg/pmin/pmax/min/max/rounding は JS でも
+  sNaN ビットを保持する（native と同様）。Wasm 仕様は pmin/pmax でオペランド選択ビット保持、
+  neg で符号ビットのみ反転を要求する。
+- 回避（生成コード側で仕様どおりに実装。S6b。形状による差を避けるため両形状に適用）:
+  - min/max と rounding は結果を quieting ヘルパで包む（NaN lane に quiet bit を OR）。
+  - pmin/pmax は `f32x4/f64x2.lt/gt(b, a)` + `v128_bitselect(b, a, m)` のヘルパで実装。
+  - neg は符号ビット XOR のヘルパで実装。
+- 影響: 生成コードは全 4 target で仕様一致（プローブと E60 で確認）。core simd 自体の非適合は wasm2moon の範囲外として記録。
+
+### 7.3 JS target のスカラー f32 NaN payload 境界（S6 の既知差分 1 件）
+
+- 事象: spec `simd_splat.wast` L63 の `f32x4.splat` に `f32.const nan:0x1`（signaling NaN の payload）を
+  渡す assert_return は、js target で 101/102（1 件不一致）になる。MoonBit の JS バックエンドでは
+  Float が JS Number のため、エクスポート関数の f32 引数として sNaN payload を運べない。
+  native/wasm/wasm-gc は 102/102。
+- 位置付け: wasm2moon の lowering ではなく JS target のスカラー Float 境界の制約。S6 の native 適合は
+  24,256/24,281（残りは直接 call 25 件）。js は 24,255/24,281 で、この 1 件を既知差分として記録する。

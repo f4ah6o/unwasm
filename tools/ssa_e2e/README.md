@@ -195,6 +195,34 @@ global export "g"）、`E59-v128-dce-order`（未使用 get の DCE と連続 se
 `@simd.i32x4_const` 初期化・v128 chunk の `@simd` import・未使用 get の削除・
 global export の型を静的に検査する。
 
+SIMD S6b は signaling NaN quieting の E60 系 4 ケースを追加する。f32x4/f64x2 の
+min/max と ceil/floor/trunc/nearest（6 命令 × 2 形状 = 12 演算）は signaling NaN 入力に
+対して quiet bit（f32: bit22 = 0x00400000、f64: bit51 = 0x0008000000000000）の立った
+arithmetic NaN を返さなければならない。`E60-quiet-f32x4` / `E60-quiet-f64x2` は sNaN
+（0x7FA00000 / 0x7FF4000000000000 等）・qNaN・±0・±inf・subnormal・通常値を
+min/max（4/5 入力対）と rounding（5/9 ベクタ）へ与え、結果を整数 lane
+（`i32x4.extract_lane` / `i64x2.extract_lane`）として取り出して、NaN lane は quiet bit の
+有無で canonical quiet NaN / signaling sentinel へ正規化し、非 NaN lane は生ビットのまま
+（±0 の符号・inf・subnormal・通常値）順序依存 i64 チェックサムへ畳む。これにより NaN 性と
+quiet bit をビットで確認しつつ payload の target 差（Node engine は min/max の NaN を
+canonical 化、MoonBit native は payload を保持）を許容する。qNaN のみの入力への
+rounding は exact fold で payload 不変を確認する。`E60-pminpmax-f32x4` /
+`E60-pminpmax-f64x2` は pmin/pmax がオペランド選択（sNaN を第 1 オペランドに置いたとき
+quiet 化せずそのまま返す）であること、qNaN payload・±0 の ties・大小順序・subnormal を
+生ビット exact fold で固定する。pmin/pmax は core simd の `f32x4_pmin/pmax` が JS
+target で sNaN を quiet 化するため使わず、`b < a ? b : a` / `b > a ? b : a` を
+`@simd.f32x4_lt/gt` + `@simd.v128_bitselect` で実装したヘルパ
+`_w2m_pmin_f32x4(a, b)` / `_w2m_pmax_f32x4(a, b)`（f64x2 も同形）へ lower する
+（`@simd.f32x4_pmin` 等は生成されない）。生成コードは、対象 12 演算が
+`_w2m_quiet_f32x4(@simd.<op>(...))` / `_w2m_quiet_f64x2(@simd.<op>(...))` の 1 let 内
+ラップで包まれ、pmin/pmax は quieting で包まず `_w2m_pmin_*` / `_w2m_pmax_*` 呼び出しに
+なること、chunk 先頭に shape ごとに quiet → pmin → pmax の順で必要なヘルパ定義だけが
+1 個ずつ `///|` 区切り付きで生成されること（重複・欠落・順序違いは不合格）、ヘルパ本体が
+quiet bit 定数と `@simd.v128_or_`（pmin/pmax は比較 + `@simd.v128_bitselect`）を含むことを
+静的に検査する。E57 の minmax/rounding ケースも生成形のみ S6b のラップ/ヘルパ呼び出しに
+変わる（入力・期待値は不変）。ヘルパ不要の E57（splat-lane・arith）ケースには
+`_w2m_` ヘルパが生成されないことも検査する。
+
 ## 実行
 
 ```bash
@@ -207,7 +235,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -245,8 +273,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 965/965 tampered cases detected
-ssa_e2e: cases=222 fixtures=65 passed=222 failed=0 cells=2100/2100
+self_check: 997/997 tampered cases detected
+ssa_e2e: cases=226 fixtures=66 passed=226 failed=0 cells=2140/2140
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -328,7 +356,15 @@ ssa_e2e: cases=222 fixtures=65 passed=222 failed=0 cells=2100/2100
   get-simd / set-roundtrip / dce-order）を追加（既存 216 ケースは不変。既存分の
   実測は `cases=216 fixtures=64 cells=2052/2052`）。生成パッケージ（E59 6 ケース）は
   native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
-- 内訳: E01-E59（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b + Phase 7-global、計 195 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S6b 追加後: `cases=226 fixtures=66 passed=226 failed=0 cells=2140/2140`、
+  `self_check=997/997`。E60 系 4 ケース（quiet f32x4・f64x2 各 1、pminpmax f32x4・f64x2
+  各 1）を追加（既存 222 ケースの入力・期待値は不変。E57 8 ケースは S6b のヘルパ契約
+  セル +1 で 9 cells/ケース、合計 cells は 2100 → 2140）。生成パッケージ（E60 4 ケース）は
+  native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み
+  で、4 target の実行結果もすべて Node engine と一致する（pmin/pmax は比較 + bitselect
+  ヘルパ経由のため JS target の core simd `f32x4_pmin/pmax` の sNaN quieting の影響を
+  受けない）。
+- 内訳: E01-E60（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global、計 199 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -521,6 +557,10 @@ ssa_e2e: cases=222 fixtures=65 passed=222 failed=0 cells=2100/2100
 | E59-v128-get-simd | v128.const 初期化 global の get → i32x4.add/mul → 4 lane チェックサム | strict SSA | `OK:i64:0x001968ef868b964a` |
 | E59-v128-set-roundtrip | 複数 v128 global の set→get roundtrip と global export "g" | strict SSA | `OK:i64:0x00000022d69433b4` |
 | E59-v128-dce-order | v128 global の未使用 get DCE と連続 set の順序 | strict SSA | `OK:i64:0x0000000001148940` |
+| E60-quiet-f32x4 | f32x4.min/max・ceil/floor/trunc/nearest の sNaN quieting（quiet bit を整数 lane で確認・非 NaN 生ビット・qNaN payload 不変） | strict SSA | `OK:i64:0xe64df822cc58c644` |
+| E60-quiet-f64x2 | f64x2.min/max・ceil/floor/trunc/nearest の sNaN quieting（同上） | strict SSA | `OK:i64:0x088cf83934f85528` |
+| E60-pminpmax-f32x4 | f32x4.pmin/pmax のオペランド選択（比較+bitselect ヘルパ経由・sNaN 第 1 オペランド未 quiet 化・qNaN payload・±0 ties・大小・subnormal） | strict SSA | `OK:i64:0xcea3b1fae18c33b8` |
+| E60-pminpmax-f64x2 | f64x2.pmin/pmax のオペランド選択（同上） | strict SSA | `OK:i64:0xac1ca147f4f5d0ff` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

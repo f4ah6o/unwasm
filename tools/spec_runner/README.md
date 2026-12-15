@@ -57,12 +57,13 @@ JSON の `{"type":"v128","lane_type":"i8|i16|i32|i64|f32|f64","value":[...]}` �
 
 ### 期待値（`fmt_check`）
 
-`@simd.<shape>_extract_lane(_u)` で全 lane を抽出し、1 lane でも不一致なら失敗する。
+整数 lane 抽出（i8x16/i16x8/i32x4/i64x2）で全 lane の生ビットを取り出し、1 lane でも不一致なら失敗する。
+f32/f64 lane も Float へ取り出さず **i32x4/i64x2 の整数 lane として**比較する（JS target で Float 取り出しが
+signaling NaN を quiet 化するのを避けるため）。
 
 - 整数 lane（i8/i16/i32/i64）: 符号なし抽出値とのビット一致
   （i8/i16/i32 は `UInt32`、i64 は `UInt64`）。
-- f32/f64 lane: 通常値はビット一致（`reinterpret_as_uint()` /
-  `reinterpret_as_uint64()`）。
+- f32/f64 lane: 通常値はビット一致（整数 lane 抽出値と `0x7FC00000` 等のマスクで比較）。
 - `nan:canonical`: 符号を除いたビット列が canonical NaN
   （f32: `0x7FC00000`、f64: `0x7FF8000000000000`）と一致。
 - `nan:arithmetic`: quiet NaN（f32: `(bits & 0x7FC00000) == 0x7FC00000`、
