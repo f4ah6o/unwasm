@@ -21,6 +21,9 @@ pub(all) enum MType {
   // 参照型（table 要素・将来の参照 lower 用。Phase 3 の lower は生成しない）。
   // 描画は MoonBit の `Ref[T]` 表記に合わせる。
   Ref(MType)
+  // SIMD S7b: メモリのデータ配列（`FixedArray[Byte]`）。v128 メモリ式を
+  // 関数先頭で `_w2m_mem_data` に束縛する可変変数の型注釈にのみ使う。
+  FixedArrayByte
 }
 
 ///|
@@ -1056,6 +1059,7 @@ fn mtype_str(ty : MType) -> String {
     Float => "Float"
     Double => "Double"
     V128 => "V128"
+    FixedArrayByte => "FixedArray[Byte]"
     Ref(inner) => "Ref[" + mtype_str(inner) + "]"
     Tuple(items) => {
       let sb = StringBuilder()
@@ -2698,7 +2702,7 @@ fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
 /// - 実効アドレス計算（`mem_addr`）と境界検査は引数評価の左→右で
 ///   データ参照より先に行われる（bounds は 16B 幅）。
 fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
-  "@simd.v128_load(rt.mem.data, rt.mem.check_v128(" +
+  "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(" +
   mem_addr_str(memarg, addr) +
   "))"
 }
@@ -2712,7 +2716,7 @@ fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
 /// 左→右評価なので、アドレスの trap が値の評価より先に起きる（Wasm の
 /// operand 評価順: addr → value）。
 fn mem_v128_store_str(memarg : MMemArg, addr : MExpr, value : MExpr) -> String {
-  "@simd.v128_store(rt.mem.data, rt.mem.check_v128(" +
+  "@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(" +
   mem_addr_str(memarg, addr) +
   "), " +
   expr_str(value, 0, false) +
@@ -2761,7 +2765,7 @@ fn mem_simd_load_str(
 ) -> String {
   "@simd." +
   api +
-  "(rt.mem.data, rt.mem.check_bytes(" +
+  "(_w2m_mem_data, rt.mem.check_bytes(" +
   mem_addr_str(memarg, addr) +
   ", " +
   width.to_string() +
@@ -2801,7 +2805,7 @@ fn mem_lane_load_str(
   check_lane_range(lane, count, api)
   "@simd." +
   api +
-  "(rt.mem.data, rt.mem.check_bytes(" +
+  "(_w2m_mem_data, rt.mem.check_bytes(" +
   mem_addr_str(memarg, addr) +
   ", " +
   width.to_string() +
@@ -2832,7 +2836,7 @@ fn mem_lane_store_str(
   check_lane_range(lane, count, api)
   "@simd." +
   api +
-  "(rt.mem.data, rt.mem.check_bytes(" +
+  "(_w2m_mem_data, rt.mem.check_bytes(" +
   mem_addr_str(memarg, addr) +
   ", " +
   width.to_string() +

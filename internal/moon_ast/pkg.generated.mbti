@@ -282,6 +282,7 @@ pub(all) enum MType {
   V128
   Tuple(Array[MType])
   Ref(MType)
+  FixedArrayByte
 }
 
 pub(all) enum MUnOp {

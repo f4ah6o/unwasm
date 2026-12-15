@@ -1514,8 +1514,11 @@ test "printer: phase7-memory-1 function golden" {
 
 ///|
 /// SIMD S3a: `v128.load` / `v128.store` の生成形（確定）。
-/// - `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
-/// - `@simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
+/// - `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// - `@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
+/// SIMD S7b で v128 メモリ式のデータ引数を関数先頭束縛
+/// `_w2m_mem_data`（lower が `let [mut] _w2m_mem_data = rt.mem.data` を出す）
+/// に変更した。`check_v128` / `@rt.mem_addr` は従来どおり残る。
 /// 16B 幅の境界検査は `Memory::check_v128`（rt 側）が行い、Printer は
 /// データ配列 → 検査済みアドレス → 値の順に引数を並べる。
 test "printer: simd-s3a v128 load/store forms" {
@@ -1524,16 +1527,16 @@ test "printer: simd-s3a v128 load/store forms" {
   let ma = memarg(4, 4)
   assert_eq(
     render_expr(MemLoad(V128, ma, addr)),
-    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))",
+    "  @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)))",
   )
   assert_eq(
     render_expr(MemStore(V128, ma, addr, value)),
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)), v_1)",
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 4)), v_1)",
   )
   // store の値は V128 のまま渡す（`.to_int()` 等の truncate を付けない）。
   assert_eq(
     render_expr(MemStore(V128, memarg(4, 0), addr, Var("v_2"))),
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)), v_2)",
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)), v_2)",
   )
 }
 
@@ -1545,16 +1548,16 @@ test "printer: simd-s3a v128 offset and align rendering" {
   let addr : MExpr = Var("v_0")
   assert_eq(
     render_expr(MemLoad(V128, memarg(4, 0), addr)),
-    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)))",
+    "  @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 0)))",
   )
   assert_eq(
     render_expr(MemLoad(V128, memarg(4, 65535), addr)),
-    "  @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, 65535)))",
+    "  @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, 65535)))",
   )
   // 0xFFFFFFFF は u32 ビット保持の Int32 -1 として描画する。
   assert_eq(
     render_expr(MemStore(V128, memarg(4, -1), addr, Var("v_1"))),
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(v_0, -1)), v_1)",
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_0, -1)), v_1)",
   )
   let s = render_expr(MemLoad(V128, memarg(0, 12), addr))
   assert_eq(s, render_expr(MemLoad(V128, memarg(4, 12), addr)))
@@ -1571,13 +1574,13 @@ test "printer: simd-s3a store evaluates address before v128 value" {
     render_expr(
       MemStore(V128, memarg(4, 8), addr, SimdSplat(I32x4, Var("p_2"))),
     ),
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0 + p_1, 8)), @simd.i32x4_splat(p_2.reinterpret_as_uint()))",
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0 + p_1, 8)), @simd.i32x4_splat(p_2.reinterpret_as_uint()))",
   )
   // load は原子的な呼び出し式として、他の @simd 呼び出しの引数に置ける。
   let load_expr : MExpr = MemLoad(V128, memarg(4, 0), Var("p_0"))
   assert_eq(
     render_expr(Call(Var("@simd.v128_xor"), [load_expr, Var("v_1")])),
-    "  @simd.v128_xor(@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0))), v_1)",
+    "  @simd.v128_xor(@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0))), v_1)",
   )
 }
 
@@ -1587,17 +1590,19 @@ test "printer: simd-s3a store evaluates address before v128 value" {
 test "printer: simd-s3a unused load and store statements" {
   assert_eq(
     render_stmt(Let("_", MemLoad(V128, memarg(4, 0), Var("p_0")))),
-    "  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))",
+    "  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))",
   )
   assert_eq(
     render_stmt(Expr(MemStore(V128, memarg(4, 16), Var("p_0"), Var("v_1")))),
-    "  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_1)",
+    "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_1)",
   )
 }
 
 ///|
 /// SIMD S3a: v128 load/store を含む関数全体の golden。v128 の引数・戻り値は
-/// `V128` 型として描画され、store は文・load は let 束縛になる。
+/// `V128` 型として描画され、store は文・load は let 束縛になる。SIMD S7b で
+/// lower が関数先頭に出す `let _w2m_mem_data = rt.mem.data` の束縛を含む形を
+/// 固定する（v128 メモリ式は `_w2m_mem_data` を参照する）。
 test "printer: simd-s3a function golden" {
   let f : MFunc = {
     doc: ["// wasm func #0: v128mem"],
@@ -1605,6 +1610,7 @@ test "printer: simd-s3a function golden" {
     params: [("p_0", Int), ("p_1", V128)],
     result: V128,
     body: [
+      Let("_w2m_mem_data", Field(Field(Var("rt"), "mem"), "data")),
       Let("v_2", MemLoad(V128, memarg(4, 0), Var("p_0"))),
       Expr(MemStore(V128, memarg(4, 16), Var("p_0"), Var("v_2"))),
       Return(Some(Var("v_2"))),
@@ -1612,7 +1618,7 @@ test "printer: simd-s3a function golden" {
   }
   assert_eq(
     print_func(f),
-    "// wasm func #0: v128mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_2)\n  return v_2\n}\n",
+    "// wasm func #0: v128mem\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)), v_2)\n  return v_2\n}\n",
   )
 }
 
@@ -1642,7 +1648,7 @@ test "printer: simd-s3b load/splat/zero forms" {
     let (kind, api, width) = entry
     let expected = "  @simd." +
       api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 4), " +
       width.to_string() +
       "))"
     assert_eq(render_expr(MemLoad(kind, ma, addr)), expected)
@@ -1657,16 +1663,16 @@ test "printer: simd-s3b load offset and align rendering" {
   let addr : MExpr = Var("v_0")
   assert_eq(
     render_expr(MemLoad(V128Load8x8S, memarg(0, 0), addr)),
-    "  @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 8))",
+    "  @simd.v128_load8x8_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 8))",
   )
   assert_eq(
     render_expr(MemLoad(V128Load64Zero, memarg(3, 65535), addr)),
-    "  @simd.v128_load64_zero(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 65535), 8))",
+    "  @simd.v128_load64_zero(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 65535), 8))",
   )
   // 0xFFFFFFFF は u32 ビット保持の Int32 -1 として描画する。
   assert_eq(
     render_expr(MemLoad(V128Load32Splat, memarg(2, -1), addr)),
-    "  @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 4))",
+    "  @simd.v128_load32_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 4))",
   )
   let s = render_expr(MemLoad(V128Load16x4U, memarg(0, 12), addr))
   assert_eq(s, render_expr(MemLoad(V128Load16x4U, memarg(3, 12), addr)))
@@ -1692,7 +1698,7 @@ test "printer: simd-s3b lane load/store forms" {
     let lane = count - 1
     let expected_load = "  @simd." +
       load_api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
       width.to_string() +
       "), v_1, " +
       lane.to_string() +
@@ -1703,7 +1709,7 @@ test "printer: simd-s3b lane load/store forms" {
     )
     let expected_store = "  @simd." +
       store_api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 8), " +
       width.to_string() +
       "), v_1, " +
       lane.to_string() +
@@ -1716,12 +1722,12 @@ test "printer: simd-s3b lane load/store forms" {
   // lane 0 と offset 0 でも mem_addr / check_bytes を残す。
   assert_eq(
     render_expr(MemLoadLane(Lane8, memarg(0, 0), 0, addr, vec)),
-    "  @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 1), v_1, 0)",
+    "  @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 1), v_1, 0)",
   )
   // offset は u32 ビット保持の Int32 -1 をそのまま描画する。
   assert_eq(
     render_expr(MemStoreLane(Lane64, memarg(3, -1), 1, addr, vec)),
-    "  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 8), v_1, 1)",
+    "  @simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, -1), 8), v_1, 1)",
   )
   // align が違っても生成形は同一。
   let s = render_expr(MemLoadLane(Lane32, memarg(0, 16), 2, addr, vec))
@@ -1731,7 +1737,7 @@ test "printer: simd-s3b lane load/store forms" {
 
 ///|
 /// SIMD S3b: lane load / lane store の評価順。生成式は
-/// `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
+/// `@simd.<api>(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
 /// で、addr が現れてから vec、最後に lane 即値が現れる。複合アドレス式・
 /// 複合ベクタ式も括弧の付与規則どおりに埋め込まれる。
 test "printer: simd-s3b lane evaluation order is addr then vec then lane" {
@@ -1739,11 +1745,11 @@ test "printer: simd-s3b lane evaluation order is addr then vec then lane" {
   let vec : MExpr = SimdSplat(I32x4, Var("p_2"))
   assert_eq(
     render_expr(MemLoadLane(Lane16, memarg(1, 4), 2, addr, vec)),
-    "  @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 4), 2), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 2)",
+    "  @simd.v128_load16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 4), 2), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 2)",
   )
   assert_eq(
     render_expr(MemStoreLane(Lane32, memarg(2, 8), 3, addr, vec)),
-    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 8), 4), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 3)",
+    "  @simd.v128_store32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0 + p_1, 8), 4), @simd.i32x4_splat(p_2.reinterpret_as_uint()), 3)",
   )
   // 複合 addr の検査式が vec の式より先に現れる。
   let s = render_expr(MemLoadLane(Lane8, memarg(0, 0), 1, addr, vec))
@@ -1760,19 +1766,20 @@ test "printer: simd-s3b lane evaluation order is addr then vec then lane" {
 test "printer: simd-s3b unused load and lane store statements" {
   assert_eq(
     render_stmt(Let("_", MemLoad(V128Load8x8U, memarg(3, 0), Var("p_0")))),
-    "  let _ = @simd.v128_load8x8_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))",
+    "  let _ = @simd.v128_load8x8_u(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))",
   )
   assert_eq(
     render_stmt(
       Expr(MemStoreLane(Lane32, memarg(2, 16), 1, Var("p_0"), Var("v_2"))),
     ),
-    "  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 4), v_2, 1)",
+    "  @simd.v128_store32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 4), v_2, 1)",
   )
 }
 
 ///|
 /// SIMD S3b: 20 命令を含む関数全体の golden。V128 の load は let 束縛、
-/// lane store は式文、戻り値は `V128` 型として描画される。
+/// lane store は式文、戻り値は `V128` 型として描画される。SIMD S7b の関数
+/// 先頭束縛 `let _w2m_mem_data = rt.mem.data` を含む形を固定する。
 test "printer: simd-s3b function golden" {
   let f : MFunc = {
     doc: ["// wasm func #0: simdmem2"],
@@ -1780,6 +1787,7 @@ test "printer: simd-s3b function golden" {
     params: [("p_0", Int), ("p_1", V128)],
     result: V128,
     body: [
+      Let("_w2m_mem_data", Field(Field(Var("rt"), "mem"), "data")),
       Let("v_2", MemLoad(V128Load16x4S, memarg(3, 4), Var("p_0"))),
       Let("v_3", MemLoadLane(Lane8, memarg(0, 0), 5, Var("p_0"), Var("p_1"))),
       Expr(MemStoreLane(Lane64, memarg(3, 8), 1, Var("p_0"), Var("v_3"))),
@@ -1788,7 +1796,7 @@ test "printer: simd-s3b function golden" {
   }
   assert_eq(
     print_func(f),
-    "// wasm func #0: simdmem2\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16x4_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 8))\n  let v_3 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 5)\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 8), v_3, 1)\n  return v_2\n}\n",
+    "// wasm func #0: simdmem2\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load16x4_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 8))\n  let v_3 = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 5)\n  @simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 8), v_3, 1)\n  return v_2\n}\n",
   )
 }
 

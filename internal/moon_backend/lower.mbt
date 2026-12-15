@@ -446,6 +446,9 @@ priv struct LowerCtx {
   seen_labels : Map[Int32, Bool]
   struct_pos : Map[Int32, Bool]
   mut changed : Bool
+  // SIMD S7b: v128 メモリ式用の `_w2m_mem_data` 束縛のモード。
+  // 0 = 束縛なし、1 = immutable `let`、2 = mutable `let mut`（call 後に再読込）。
+  mut mem_data_mode : Int32
 }
 
 ///|
@@ -613,6 +616,7 @@ fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
     seen_labels: Map([]),
     struct_pos: Map([]),
     changed: false,
+    mem_data_mode: 0,
   }
 }
 

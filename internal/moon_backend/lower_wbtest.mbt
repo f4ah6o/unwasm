@@ -3905,16 +3905,16 @@ test "lower phase7-memory-1 rejects: value id out of range" {
 test "lower simd-s3a: v128.load golden" {
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load, memarg(4, 4))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 4)))\n  return v_1\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 4)))\n  return v_1\n}\n",
   )
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load, memarg(4, 0))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  return v_1\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  return v_1\n}\n",
   )
   // 0xFFFFFFFF（u32）は Int32 -1 のビットとして渡す。align は描画しない。
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load, memarg(0, -1))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, -1)))\n  return v_1\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, -1)))\n  return v_1\n}\n",
   )
 }
 
@@ -3925,12 +3925,12 @@ test "lower simd-s3a: v128.load golden" {
 test "lower simd-s3a: v128.store golden" {
   assert_eq(
     lower_printed(mem_store_func(@ssa.V128Store, memarg(4, 8))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
   )
   // offset 0 でも check_v128 の呼び出しを残す（16B 幅の検査）。
   assert_eq(
     lower_printed(mem_store_func(@ssa.V128Store, memarg(4, 0))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)), p_1)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)), p_1)\n  return\n}\n",
   )
 }
 
@@ -3959,7 +3959,7 @@ test "lower simd-s3a: op order and address-before-value" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> V128 {\n  let v_2 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_1, 16)), v_2)\n  let v_3 = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_1, 32)))\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 48)), v_3)\n  return v_3\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_1, 16)), v_2)\n  let v_3 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_1, 32)))\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 48)), v_3)\n  return v_3\n}\n",
   )
 }
 
@@ -3979,7 +3979,7 @@ test "lower simd-s3a: unused v128.load is kept for its trap" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _ = @simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  let v_2 = 7\n  return v_2\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _w2m_mem_data = rt.mem.data\n  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  let v_2 = 7\n  return v_2\n}\n",
   )
 }
 
@@ -3996,7 +3996,7 @@ test "lower simd-s3a: unused v128.store is kept for its trap" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 8)), p_1)\n  return\n}\n",
   )
 }
 
@@ -4101,7 +4101,7 @@ fn mem_store_lane_func(
 ///|
 /// SIMD S3b: 拡張 load 6 / splat 4 / zero 2 の 12 命令 lower golden。
 /// 生成形は
-/// `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
+/// `@simd.<api>(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`。
 /// 拡張 load 6 命令はすべて幅 8、splat は 1/2/4/8、zero は 4/8。
 test "lower simd-s3b: load/splat/zero 12 golden" {
   let cases : Array[(@ssa.LoadKind, String, Int32)] = [
@@ -4120,9 +4120,9 @@ test "lower simd-s3b: load/splat/zero 12 golden" {
   ]
   for entry in cases {
     let (kind, api, width) = entry
-    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd." +
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd." +
       api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
       width.to_string() +
       "))\n  return v_1\n}\n"
     assert_eq(lower_printed(mem_load_func(kind, memarg(2, 4))), expected)
@@ -4142,9 +4142,9 @@ test "lower simd-s3b: lane load 4 golden" {
   ]
   for entry in cases {
     let (kind, api, width, lane) = entry
-    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd." +
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd." +
       api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), " +
       width.to_string() +
       "), p_1, " +
       lane.to_string() +
@@ -4157,7 +4157,7 @@ test "lower simd-s3b: lane load 4 golden" {
   // lane 0 の生成形。
   assert_eq(
     lower_printed(mem_load_lane_func(@ssa.V128Load8Lane, memarg(0, 4), 0)),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 1), p_1, 0)\n  return v_2\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 4), 1), p_1, 0)\n  return v_2\n}\n",
   )
 }
 
@@ -4173,9 +4173,9 @@ test "lower simd-s3b: lane store 4 golden" {
   ]
   for entry in cases {
     let (kind, api, width, lane) = entry
-    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd." +
+    let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd." +
       api +
-      "(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), " +
+      "(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), " +
       width.to_string() +
       "), p_1, " +
       lane.to_string() +
@@ -4194,19 +4194,19 @@ test "lower simd-s3b: lane store 4 golden" {
 test "lower simd-s3b: offset and align pass-through" {
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load8x8S, memarg(0, 0))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  return v_1\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd.v128_load8x8_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  return v_1\n}\n",
   )
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load32Splat, memarg(2, -1))),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_1 = @simd.v128_load32_splat(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 4))\n  return v_1\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_1 = @simd.v128_load32_splat(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 4))\n  return v_1\n}\n",
   )
   assert_eq(
     lower_printed(mem_load_lane_func(@ssa.V128Load16Lane, memarg(0, 0), 0)),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 2), p_1, 0)\n  return v_2\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 2), p_1, 0)\n  return v_2\n}\n",
   )
   assert_eq(
     lower_printed(mem_store_lane_func(@ssa.V128Store64Lane, memarg(3, -1), 1)),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 8), p_1, 1)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, -1), 8), p_1, 1)\n  return\n}\n",
   )
   assert_eq(
     lower_printed(mem_load_func(@ssa.V128Load16x4U, memarg(0, 12))),
@@ -4238,7 +4238,7 @@ test "lower simd-s3b: unused loads and lane store are kept for their traps" {
   )
   assert_eq(
     lower_printed(load_f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _ = @simd.v128_load8x8_s(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  let v_2 = 7\n  return v_2\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let _w2m_mem_data = rt.mem.data\n  let _ = @simd.v128_load8x8_s(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  let v_2 = 7\n  return v_2\n}\n",
   )
   let lane_load_f = test_func(
     [@ssa.I32, @ssa.V128],
@@ -4262,7 +4262,7 @@ test "lower simd-s3b: unused loads and lane store are kept for their traps" {
   )
   assert_eq(
     lower_printed(lane_load_f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Int {\n  let _ = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 3)\n  let v_3 = 7\n  return v_3\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Int {\n  let _w2m_mem_data = rt.mem.data\n  let _ = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 1), p_1, 3)\n  let v_3 = 7\n  return v_3\n}\n",
   )
   let lane_store_f = test_func(
     [@ssa.I32, @ssa.V128],
@@ -4284,7 +4284,7 @@ test "lower simd-s3b: unused loads and lane store are kept for their traps" {
   )
   assert_eq(
     lower_printed(lane_store_f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  @simd.v128_store32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 4), p_1, 1)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  @simd.v128_store32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 8), 4), p_1, 1)\n  return\n}\n",
   )
 }
 
@@ -4326,7 +4326,7 @@ test "lower simd-s3b: unused lane ops keep compound addr and vec" {
   )
   assert_eq(
     lower_printed(unused_load),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Int {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let _ = @simd.v128_load32_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 4), v_5, 2)\n  let v_7 = 9\n  return v_7\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Int {\n  let _w2m_mem_data = rt.mem.data\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let _ = @simd.v128_load32_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 4), v_5, 2)\n  let v_7 = 9\n  return v_7\n}\n",
   )
   let unused_store = test_func(
     [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
@@ -4350,7 +4350,7 @@ test "lower simd-s3b: unused lane ops keep compound addr and vec" {
   )
   assert_eq(
     lower_printed(unused_store),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Unit {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  @simd.v128_store16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 2), 2), v_5, 3)\n  return\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> Unit {\n  let _w2m_mem_data = rt.mem.data\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  @simd.v128_store16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_4, 2), 2), v_5, 3)\n  return\n}\n",
   )
 }
 
@@ -4382,7 +4382,7 @@ test "lower simd-s3b: op order and addr-before-vec" {
   )
   assert_eq(
     lower_printed(f),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> V128 {\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let v_6 = @simd.v128_load16_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 2), v_5, 7)\n  return v_6\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : V128, p_3 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_4 = p_0 + p_1\n  let v_5 = @simd.v128_xor(p_2, p_3)\n  let v_6 = @simd.v128_load16_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_4, 4), 2), v_5, 7)\n  return v_6\n}\n",
   )
   // 拡張 load → lane store → 拡張 load の順序を固定する。
   let ordered = test_func(
@@ -4420,7 +4420,7 @@ test "lower simd-s3b: op order and addr-before-vec" {
   )
   assert_eq(
     lower_printed(ordered),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let v_2 = @simd.v128_load16x4_u(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  @simd.v128_store64_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 8), v_2, 1)\n  let v_3 = @simd.v128_load8_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(p_0, 32), 1), v_2, 15)\n  return v_3\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : V128) -> V128 {\n  let _w2m_mem_data = rt.mem.data\n  let v_2 = @simd.v128_load16x4_u(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 0), 8))\n  @simd.v128_store64_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 16), 8), v_2, 1)\n  let v_3 = @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(p_0, 32), 1), v_2, 15)\n  return v_3\n}\n",
   )
 }
 
@@ -8833,5 +8833,130 @@ test "lower phase7-indirect: call_indirect type and index errors" {
     lower_error(bad_result).contains(
       "call_indirect result in f_0: value v_9 is out of range (values=1)",
     ),
+  )
+}
+
+///|
+/// SIMD S7b: v128 メモリ式を含み、Call / CallIndirect も含む関数は
+/// `let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data` を関数先頭に束縛し、
+/// 各 Call / CallIndirect の直後（結果の使用・未使用を問わず、その文の後）に
+/// `_w2m_mem_data = rt.mem.data` を出してデータ配列を読み直す。callee や
+/// memory.grow が `rt.mem.data` を差し替えても、後続の v128.load が新配列を
+/// 読むための再読込。
+test "lower simd-s7b: v128 memory with call/call_indirect binds mutable data and reloads after calls" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128, @ssa.I32, @ssa.V128, @ssa.I32],
+    [
+      test_op(0, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1))),
+      test_op(
+        1,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(2)]),
+      ),
+      test_op(2, @ssa.Load(@ssa.V128Load, memarg(4, 16), test_v(0), test_v(3))),
+      test_op(
+        3,
+        @ssa.CallIndirect(
+          0,
+          0,
+          0,
+          [@ssa.I32],
+          [@ssa.I32],
+          test_v(2),
+          [test_v(0)],
+          [test_v(4)],
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  let v_2 = (rt.fn_sig_0[0])(rt, p_0)\n  _w2m_mem_data = rt.mem.data\n  let v_3 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 16)))\n  if v_2.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, v_2)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let _ = (rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n  _w2m_mem_data = rt.mem.data\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// SIMD S7b: v128 メモリ式を含まない関数は `_w2m_mem_data` の束縛も再読込も
+/// 出さない（従来とバイト同一）。Call だけの関数、スカラー load + Call、
+/// スカラー store のみの関数を確認する。スカラー load/store は
+/// `rt.mem.load_*` / `rt.mem.store_*` のまま。
+test "lower simd-s7b: functions without v128 memory emit no data binding or reload" {
+  let call_only = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(0)], [test_v(1)]),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(call_only),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n  return v_1\n}\n",
+  )
+  let scalar_load_call = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Load(@ssa.I32Load, memarg(2, 4), test_v(0), test_v(1))),
+      test_op(
+        1,
+        @ssa.Call(1, 0, 0, [@ssa.I32], [@ssa.I32], [test_v(1)], [test_v(2)]),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(scalar_load_call),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = rt.mem.load_i32(@rt.mem_addr(p_0, 4))\n  let v_2 = (rt.fn_sig_0[0])(rt, v_1)\n  return v_2\n}\n",
+  )
+  let scalar_store = test_func(
+    [@ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.Store(@ssa.I32Store, memarg(2, 8), test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(scalar_store),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit {\n  rt.mem.store_i32(@rt.mem_addr(p_0, 8), p_1)\n  return\n}\n",
+  )
+}
+
+///|
+/// SIMD S7b: 制御構造（if の then 領域）内の Call でも、再読込はその Call の
+/// 直後・同じ制御構造内に出る（関数末尾や外側へ移動しない）。v128 メモリ式を
+/// 含む関数なので先頭束縛は mutable。
+test "lower simd-s7b: call inside if reloads data in place" {
+  let then_region = phase3_region(
+    None,
+    [],
+    [],
+    [],
+    0,
+    0,
+    [test_op(2, @ssa.Call(1, 0, 0, [], [], [], []))],
+    @ssa.Yield([]),
+  )
+  let else_region = phase3_region(None, [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128],
+    [
+      test_op(0, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1))),
+      test_op(1, @ssa.If(test_v(0), [], then_region, else_region, [])),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  if p_0 != 0 {\n    (rt.fn_sig_0[0])(rt)\n    _w2m_mem_data = rt.mem.data\n  } else {\n  }\n  return p_0\n}\n",
   )
 }
