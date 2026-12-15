@@ -14668,6 +14668,14 @@ test "ssa: A107 unknown local is rejected in strict and non-strict SSA paths" {
     ssa_test_ssa_error(set_bytes, false),
     "invalid wasm: unknown local 3 (locals = 0) (function #0)",
   )
+  // 終端命令（unreachable）以降の unknown local も適格関数で拒否する
+  // （Builder/SsaScan は終端で打ち切るため、静的 local スキャンで検出する）。
+  let after_term = ssa_test_wasm([], [], [0], [0x00, 0x20, 2])
+  let after_term_msg = "invalid wasm: unknown local 2 (locals = 0) (function #0)"
+  assert_eq(ssa_test_ssa_error(after_term, false), after_term_msg)
+  assert_eq(ssa_test_ssa_error(after_term, true), after_term_msg)
+  assert_eq(ssa_test_ssa_off_error(after_term, false), after_term_msg)
+  assert_eq(ssa_test_ssa_off_error(after_term, true), after_term_msg)
 }
 
 ///|

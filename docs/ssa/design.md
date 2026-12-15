@@ -924,7 +924,8 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   2. 型・スタック: 適格関数を SSA Builder で検証構築。型不一致・スタック不足・arity を BuildError から変換。
   3. 関数末の extra stack: 検証構築の `fallthrough` 後に `stack.length() == results.length()` を厳密検査
      （`return` の余剰値は Wasm の規則どおり許容、既存 `fallthrough` の内部テスト契約は不変）。
-  4. unknown local: 非 strict の不適格関数でも local 索引を検査。
+  4. unknown local: 不適格関数の非 strict と、適格関数の到達不能コード（終端命令以降）を含む all 走査で
+     local 索引を検査する。
 - エラー文言（すべて `TranspileError`）:
   - `invalid wasm: SSA build failed: <BuildError> (function #N)`（型不一致・スタック不足・extra stack 等）
   - `invalid wasm: alignment must not be larger than natural alignment: <mnemonic> align=<u32> (natural max <指数>) (function #N)`

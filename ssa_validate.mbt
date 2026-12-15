@@ -30,8 +30,13 @@ fn ssa_validate_module(
     let fp = plan.funcs[fidx]
     let ft = plan.canonical_sigs[fp.sig_id]
     match ssa_eligibility_reason(m, plan, ft, fb) {
-      // (2) SSA 適格: Builder で検証構築する。
-      None => ssa_validate_eligible_func(m, plan, ft, fb, fidx)
+      // (2) SSA 適格: Builder で検証構築する。Builder は終端命令以降を走査しない
+      // ため、到達不能コード側の unknown local も static スキャンで検査する。
+      None => {
+        ssa_validate_eligible_func(m, plan, ft, fb, fidx)
+        let num_locals = ft.params.length() + fb.locals.length()
+        ssa_validate_local_indices(fb.body, num_locals, fidx)
+      }
       // (3) SSA 不適格: SSA 構築できないため、最小限の不正検出のみ行う。
       Some(reason) =>
         if reason.has_prefix("global-immutable-set:") {
