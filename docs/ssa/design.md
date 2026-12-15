@@ -910,6 +910,34 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   **24,281/24,281**、assert_trap **54/54**、OVERALL **24,335/24,335**（100%）。js は 24,280/24,281（既知差分 1）。
   残りは assert_invalid 669 件中 621 件の受理（validation 層、別 PR）。
 
+### 12.23 Phase 7-validation（S6 の assert_invalid を拒否する検証層）
+
+- `ssa_validate_module(m, plan, strict)` を新規 `ssa_validate.mbt` に追加し、`transpile_with_ssa` の
+  `SsaOn`/`SsaOff` 経路で **plan 構築後・DCE/emission 前** に全定義関数（`m.codes` 全件、到達不能・未使用関数を含む）
+  を関数索引昇順で検証する。Legacy 経路は不変（検証対象外）。
+- 関数ごとの順序: alignment 全走査 → `ssa_eligibility_reason` → 適格なら Builder で検証構築
+  （`new_with_mutable_locals` → `ssa_build_instrs` → `fallthrough` → `finish`、simplify/verify/統計なし）/
+  不適格なら `global-immutable-set:` → strict は `strict SSA: ...` → 非 strict は local 索引スキャン。
+- 検証内容:
+  1. alignment: 全 Load/Store/LoadLane/StoreLane の `MemArg.align` ≤ 自然 alignment exponent（幅 1/2/4/8/16 → 0..4）、
+     block/loop/if 再帰と到達不能コードも走査。
+  2. 型・スタック: 適格関数を SSA Builder で検証構築。型不一致・スタック不足・arity を BuildError から変換。
+  3. 関数末の extra stack: 検証構築の `fallthrough` 後に `stack.length() == results.length()` を厳密検査
+     （`return` の余剰値は Wasm の規則どおり許容、既存 `fallthrough` の内部テスト契約は不変）。
+  4. unknown local: 非 strict の不適格関数でも local 索引を検査。
+- エラー文言（すべて `TranspileError`）:
+  - `invalid wasm: SSA build failed: <BuildError> (function #N)`（型不一致・スタック不足・extra stack 等）
+  - `invalid wasm: alignment must not be larger than natural alignment: <mnemonic> align=<u32> (natural max <指数>) (function #N)`
+  - `invalid wasm: unknown local <idx> (locals = <n>) (function #N)`
+  - 既存の `invalid wasm: global.set to immutable global (...)` を維持。
+- 検証: wbtest A104-A107（未使用関数の DCE 前検証、extra stack、全 45 memory kind の alignment、unknown local）。
+  SIMD spec `--ssa on|strict` で **assert_invalid 669/669**（decode-reject 48 + transpile-reject 621、fail 0）、
+  内訳は decode lane 48 / type mismatch 600 / alignment 20 / unknown local 1。positive は 307/307・
+  24,281/24,281・54/54 で不変。`--ssa off`（Legacy）は 48/669 のまま対象外。
+- 既知の制限（S6 には影響しない。後続で拡張）: block/loop/if の end で余分スタックを残す不正は未検出、
+  到達不能命令（return/br/unreachable 以降）の型・スタック不正は設計 §5.5 の break により未検証、
+  SSA 不適格関数は alignment と local 索引のみ検査、alignment スキャンは eligibility より先。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
