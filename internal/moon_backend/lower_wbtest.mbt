@@ -8437,3 +8437,401 @@ test "lower: call type and index errors" {
     ),
   )
 }
+
+///|
+/// Phase 7-indirect: `call_indirect` の golden（1 結果・0 結果・引数順・
+/// trap 文）。Legacy `emitter_func.mbt` の CallIndirect と同じ意味論で、
+/// OOB の明示 bounds check（符号なし比較）→ `rt.table_get` → 未初期化検査 →
+/// `rt.func_packed` → 型不一致検査 → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])`
+/// の順に文を出す。`type_idx` は検証のみで、callee は `sig_id` の
+/// `fn_sig_<sig_id>` を引く。引数は IR の args 順（`p_1`, `p_0`）のまま渡す。
+test "lower phase7-indirect: call_indirect golden (1 result, 0 result, trap statements)" {
+  let f = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Const(@ssa.I32(7), test_v(3))),
+      test_op(
+        2,
+        @ssa.CallIndirect(
+          0,
+          1,
+          2,
+          [@ssa.I32, @ssa.I32],
+          [@ssa.I32],
+          test_v(3),
+          [test_v(1), test_v(0)],
+          [test_v(4)],
+        ),
+      ),
+      test_op(
+        3,
+        @ssa.CallIndirect(1, 0, 0, [@ssa.I32], [], test_v(2), [test_v(4)], []),
+      ),
+      test_op(4, @ssa.Bin(@ssa.I32Add, test_v(4), test_v(1), test_v(5))),
+    ],
+    @ssa.Return([test_v(5)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int, p_2 : Int) -> Int {\n  let v_3 = 7\n  if v_3.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, v_3)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 2 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let v_4 = (rt.fn_sig_2[_ci_p & 1048575])(rt, p_1, p_0)\n  if p_2.reinterpret_as_uint() >= rt.tables[1].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(1, p_2)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  (rt.fn_sig_0[_ci_p & 1048575])(rt, v_4)\n  let v_5 = v_4 + p_1\n  return v_5\n}\n",
+  )
+}
+
+///|
+/// Phase 7-indirect: v128 を引数・結果に含む間接呼び出しと、未使用 1 結果の
+/// `let _ =` golden。v128 は `V128` のまま渡し、`fn_sig_<sig_id>` の
+/// 呼び出し結果を未使用でも落とさない（trap・副作用を残す）。
+test "lower phase7-indirect: v128 signature and unused single result golden" {
+  let f = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      test_op(
+        1,
+        @ssa.CallIndirect(
+          0,
+          0,
+          3,
+          [@ssa.V128, @ssa.I32],
+          [@ssa.V128],
+          test_v(1),
+          [test_v(0), test_v(1)],
+          [test_v(2)],
+        ),
+      ),
+      test_op(
+        2,
+        @ssa.CallIndirect(
+          0,
+          2,
+          1,
+          [@ssa.V128],
+          [@ssa.V128],
+          test_v(1),
+          [test_v(2)],
+          [test_v(3)],
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int) -> V128 {\n  if p_1.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, p_1)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 3 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let v_2 = (rt.fn_sig_3[_ci_p & 1048575])(rt, p_0, p_1)\n  if p_1.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, p_1)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 1 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt, v_2)\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 7-indirect: index と args の実体化順は Wasm の評価順（args を左から
+/// 右に評価した後、最後に index）。IR の args は左→右、index は別フィールドで、
+/// lower は ops 配列順のまま出力する。呼び出し文は args の順（v_1, v_2）を
+/// 入れ替えない。
+test "lower phase7-indirect: index and args materialize in Wasm evaluation order" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(0), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.I32Mul, test_v(0), test_v(0), test_v(2))),
+      test_op(3, @ssa.Bin(@ssa.I32Sub, test_v(0), test_v(0), test_v(3))),
+      test_op(
+        4,
+        @ssa.CallIndirect(
+          0,
+          0,
+          0,
+          [@ssa.I32, @ssa.I32],
+          [@ssa.I32],
+          test_v(3),
+          [test_v(1), test_v(2)],
+          [test_v(4)],
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = p_0 + p_0\n  let v_2 = p_0 * p_0\n  let v_3 = p_0 - p_0\n  if v_3.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, v_3)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let v_4 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_1, v_2)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// Phase 7-indirect: call_indirect は calls / may_trap の効果を持つため DCE
+/// しない。
+/// - 結果が未使用でも `let _ = (rt.fn_sig_...)(rt, ...)` で残す。
+/// - 0 結果は式文で残す。
+/// - 呼び出しにだけ使う index / args は実体化し、無関係な純粋 op（v_1 / v_5）
+///   だけを落とす。文の順序（ops 順）は保つ。
+test "lower phase7-indirect: DCE keeps call_indirect and its operands" {
+  let f = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Const(@ssa.I32(1), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.I32Add, test_v(0), test_v(0), test_v(2))),
+      test_op(3, @ssa.Const(@ssa.I32(2), test_v(3))),
+      test_op(
+        4,
+        @ssa.CallIndirect(
+          0,
+          0,
+          0,
+          [@ssa.I32],
+          [@ssa.I32],
+          test_v(3),
+          [test_v(2)],
+          [test_v(4)],
+        ),
+      ),
+      test_op(5, @ssa.Bin(@ssa.I32Mul, test_v(0), test_v(0), test_v(5))),
+      test_op(6, @ssa.CallIndirect(1, 3, 1, [], [], test_v(3), [], [])),
+    ],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n  let v_2 = p_0 + p_0\n  let v_3 = 2\n  if v_3.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, v_3)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  let _ = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_2)\n  if v_3.reinterpret_as_uint() >= rt.tables[1].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(1, v_3)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 1 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  (rt.fn_sig_1[_ci_p & 1048575])(rt)\n  return\n}\n",
+  )
+}
+
+///|
+/// Phase 7-indirect: `call_indirect` の型・arity・値 ID・添字の検証
+/// （LowerError）。Verifier 済みの IR でも lower は防御的に再検査する。
+test "lower phase7-indirect: call_indirect type and index errors" {
+  // index の型が I32 でない。
+  let index_type = test_func(
+    [@ssa.I64],
+    [],
+    [@ssa.I64],
+    [test_op(0, @ssa.CallIndirect(0, 0, 0, [], [], test_v(0), [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(index_type).contains(
+      "call_indirect index v_0 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // index の値 ID が範囲外。
+  let index_range = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.CallIndirect(0, 0, 0, [], [], test_v(9), [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(index_range).contains(
+      "call_indirect index in f_0: value v_9 is out of range (values=1)",
+    ),
+  )
+  // 引数型が param_types と一致しない。
+  let arg_mismatch = test_func(
+    [@ssa.I32, @ssa.I64],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [@ssa.I32], [], test_v(0), [test_v(1)], []),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(arg_mismatch).contains(
+      "call_indirect argument 0 v_1 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // 結果型が result_types と一致しない。
+  let result_mismatch = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [], [@ssa.I32], test_v(0), [], [test_v(1)]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(result_mismatch).contains(
+      "call_indirect result 0 v_1 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // 引数個数が param_types と一致しない。
+  let args_arity = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(
+          0,
+          0,
+          0,
+          [@ssa.I32, @ssa.I32],
+          [],
+          test_v(0),
+          [test_v(0)],
+          [],
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(args_arity).contains("call_indirect: 1 argument(s), expected 2"),
+  )
+  // 結果個数が result_types と一致しない。
+  let results_arity = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.CallIndirect(0, 0, 0, [], [], test_v(0), [], [test_v(1)]))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(results_arity).contains(
+      "call_indirect: 1 result(s), expected 0",
+    ),
+  )
+  // 多値結果（2 個）は lower 対象外。
+  let multi_results = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [], [@ssa.I32, @ssa.I32], test_v(0), [], [
+          test_v(0),
+          test_v(1),
+        ]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(multi_results).contains(
+      "call_indirect: multi-value results (2) are not lowerable (in f_0)",
+    ),
+  )
+  // 参照型の引数・結果は lower しない。
+  let ref_param = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.FuncRef],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [@ssa.FuncRef], [], test_v(0), [test_v(1)], []),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(ref_param).contains(
+      "does not lower funcref typed call_indirect parameter 0",
+    ),
+  )
+  let ref_result = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.FuncRef],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [], [@ssa.FuncRef], test_v(0), [], [
+          test_v(1),
+        ]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(ref_result).contains(
+      "does not lower funcref typed call_indirect result 0",
+    ),
+  )
+  // 負の table_idx / type_idx / sig_id。
+  let neg_table = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.CallIndirect(-1, 0, 0, [], [], test_v(0), [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(neg_table).contains(
+      "call_indirect table index -1 is out of range (in f_0)",
+    ),
+  )
+  let neg_type = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.CallIndirect(0, -2, 0, [], [], test_v(0), [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(neg_type).contains(
+      "call_indirect type index -2 is out of range (in f_0)",
+    ),
+  )
+  let neg_sig = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.CallIndirect(0, 0, -3, [], [], test_v(0), [], []))],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(neg_sig).contains(
+      "call_indirect signature index -3 is out of range (in f_0)",
+    ),
+  )
+  // 範囲外の引数・結果の値 ID。
+  let bad_arg = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [@ssa.I32], [], test_v(0), [test_v(9)], []),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(bad_arg).contains(
+      "call_indirect argument in f_0: value v_9 is out of range (values=1)",
+    ),
+  )
+  let bad_result = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [], [@ssa.I32], test_v(0), [], [test_v(9)]),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(bad_result).contains(
+      "call_indirect result in f_0: value v_9 is out of range (values=1)",
+    ),
+  )
+}

@@ -72,6 +72,36 @@
 /// - 効果と DCE: call は calls / may_trap の効果を持つため、結果が未使用でも
 ///   削除しない。ops 配列順のまま出力し、引数式も無条件に実体化する。
 ///
+/// Phase 7-indirect の範囲（funcref table 経由の `call_indirect`）:
+/// - IR の `CallIndirect(table_idx, type_idx, sig_id, param_types, result_types,
+///   index, args, results)` を Legacy `emitter_func.mbt` の CallIndirect と同じ
+///   意味論で複数文へ lower する。生成形は次のとおり（`index` / `args...` は
+///   SSA 値名で、値の計算はこの op より前の ops 順に出る）:
+///   1. OOB 検査 `if <index>.reinterpret_as_uint() >= rt.tables[<table_idx>].length().reinterpret_as_uint()`
+///      → `abort("wasm trap: out of bounds table access")`。`rt.table_get` の
+///      生配列アクセスは target 依存の panic（native はメッセージ無し、js は
+///      "Index out of bounds"）で 4 target の trap が揃わないため、明示 bounds
+///      check を置く。符号なし比較なので負の i32（Wasm では大きな u32）も OOB。
+///   2. `let _ci_fidx = rt.table_get(<table_idx>, <index>)`
+///   3. `if _ci_fidx < 0` → `abort("wasm trap: uninitialized table element")`
+///   4. `let _ci_p = rt.func_packed[_ci_fidx]`
+///   5. `if (_ci_p >> 20) != <sig_id>` → `abort("wasm trap: indirect call type mismatch")`
+///   6. `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`
+///      結果 0 個は式文、1 結果は使用時に `let v_N = ...`、未使用時は
+///      `let _ = ...`。AST の整数リテラルは十進のため `& 0xFFFFF` は
+///      `& 1048575` と描画される。
+/// - 一時変数名は Legacy と同じ `_ci_fidx` / `_ci_p`。IR 値名（`p_N` / `v_N`）、
+///   local slot（`l_N`）、構造 slot（`rs_` / `lp_`）と衝突せず、連続する
+///   call_indirect では MoonBit の let シャドウイングで問題ない。
+/// - 型検証: index は I32 の値、args 数・型は param_types、results 数・型は
+///   result_types に一致し、results は 0/1 個。param_types / result_types は
+///   i32/i64/f32/f64/v128 のみ lower 可能。`table_idx` / `type_idx` / `sig_id`
+///   は非負（表の総数は Func 単体では分からないため上限は root / Verifier の
+///   責務）。不正は LowerError。
+/// - 評価順: Wasm は args を左から右に評価した後に index を評価する。IR の
+///   値は先行 op で実体化済みであり、lower は op 順のまま出力する。index と
+///   args は無条件に実体化する（DCE しない）。
+///
 /// Phase 7-memory-1 の範囲（memory 0 の基本 load/store 23 命令）:
 /// - IR の `Load` / `Store` を `@moon_ast.MemLoad` / `@moon_ast.MemStore` へ
 ///   1 対 1 で写す。生成形は Legacy `emitter_func.mbt` の
@@ -1095,6 +1125,32 @@ fn lower_call_expr(
 }
 
 ///|
+/// Phase 7-indirect: 間接呼び出しの式を組み立てる。
+/// 生成形は `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`。
+/// callee は `Runtime` の `fn_sig_<sig_id>` 配列を `_ci_p & 0xFFFFF` で引いた
+/// 関数値で、Printer が callee を括弧で包む（Legacy `emitter_func.mbt` の
+/// CallIndirect と同じ表記）。`args` は Wasm の引数順（左から右）のまま渡し、
+/// `rt` を第 1 引数として先頭に付ける。
+fn lower_call_indirect_expr(
+  sig_id : Int32,
+  args : Array[@moon_ast.MExpr],
+) -> @moon_ast.MExpr {
+  let callee : @moon_ast.MExpr = @moon_ast.Index(
+    @moon_ast.Field(@moon_ast.Var("rt"), "fn_sig_" + sig_id.to_string()),
+    @moon_ast.Bin(
+      @moon_ast.And,
+      @moon_ast.Var("_ci_p"),
+      @moon_ast.Lit(@moon_ast.MI32(0xFFFFF)),
+    ),
+  )
+  let call_args : Array[@moon_ast.MExpr] = [@moon_ast.Var("rt")]
+  for arg in args {
+    call_args.push(arg)
+  }
+  @moon_ast.Call(callee, call_args)
+}
+
+///|
 /// 二項演算を構造化 AST へ lower する（Legacy `emitter_func.mbt` の各 arm と
 /// 同意味・同ヘルパ名）:
 /// - `add/sub/mul/and/or/xor` は MoonBit の二項演算子（Legacy と同じ式形）
@@ -2032,6 +2088,92 @@ fn validate_call_op(
     check_value_id(results[i], ctx.n_values, "call result in \{ctx.fname}")
     check_value_type(ctx.fname, ctx.f, results[i], ty, "call result \{i}")
     let _ = lower_type(ctx.fname, "call result \{i}", ty)
+  }
+}
+
+///|
+/// Phase 7-indirect: `@ssa.CallIndirect` の検証。
+/// - `table_idx` / `type_idx` / `sig_id` は非負（テーブル数・型数・canonical
+///   signature 数は Func 単体では持たないため、上限は root / Verifier 側の
+///   責務）。
+/// - `index` は範囲内の値で型が I32。
+/// - args 数 == param_types 数、results 数 == result_types 数、results は
+///   0 個または 1 個（多値結果は lower 対象外）。
+/// - param_types / result_types は lower 可能な型（i32/i64/f32/f64/v128）。
+///   ref 型の引数・結果は lower しない。
+/// - 各 arg / result の ValueId が範囲内で、その値型が宣言型に一致すること。
+fn validate_call_indirect_op(
+  ctx : LowerCtx,
+  table_idx : Int32,
+  type_idx : Int32,
+  sig_id : Int32,
+  param_types : Array[@ssa.SType],
+  result_types : Array[@ssa.SType],
+  index : @ssa.ValueId,
+  args : Array[@ssa.ValueId],
+  results : Array[@ssa.ValueId],
+) -> Unit raise LowerError {
+  if table_idx < 0 {
+    raise LowerError(
+      "call_indirect table index \{table_idx} is out of range (in \{ctx.fname})",
+    )
+  }
+  if type_idx < 0 {
+    raise LowerError(
+      "call_indirect type index \{type_idx} is out of range (in \{ctx.fname})",
+    )
+  }
+  if sig_id < 0 {
+    raise LowerError(
+      "call_indirect signature index \{sig_id} is out of range (in \{ctx.fname})",
+    )
+  }
+  check_value_id(index, ctx.n_values, "call_indirect index in \{ctx.fname}")
+  check_value_type(ctx.fname, ctx.f, index, I32, "call_indirect index")
+  if args.length() != param_types.length() {
+    raise LowerError(
+      "call_indirect: \{args.length()} argument(s), expected \{param_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  if results.length() != result_types.length() {
+    raise LowerError(
+      "call_indirect: \{results.length()} result(s), expected \{result_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
+    )
+  }
+  if results.length() > 1 {
+    raise LowerError(
+      "call_indirect: multi-value results (\{results.length()}) are not lowerable (in \{ctx.fname})",
+    )
+  }
+  for i, ty in param_types {
+    check_value_id(
+      args[i],
+      ctx.n_values,
+      "call_indirect argument in \{ctx.fname}",
+    )
+    check_value_type(
+      ctx.fname,
+      ctx.f,
+      args[i],
+      ty,
+      "call_indirect argument \{i}",
+    )
+    let _ = lower_type(ctx.fname, "call_indirect parameter \{i}", ty)
+  }
+  for i, ty in result_types {
+    check_value_id(
+      results[i],
+      ctx.n_values,
+      "call_indirect result in \{ctx.fname}",
+    )
+    check_value_type(
+      ctx.fname,
+      ctx.f,
+      results[i],
+      ty,
+      "call_indirect result \{i}",
+    )
+    let _ = lower_type(ctx.fname, "call_indirect result \{i}", ty)
   }
 }
 

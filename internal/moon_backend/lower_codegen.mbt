@@ -80,6 +80,24 @@ fn emit_abort(out_stmts : Array[@moon_ast.MStmt]) -> Unit {
 }
 
 ///|
+/// 条件付き trap（`if cond { abort(msg) }`）を文として出す。Phase 7-indirect の
+/// table 系 trap 検査で使う。既存 MStmt の `If` / `Expr` / `Abort` だけで表現し、
+/// AST variant は追加しない。Printer は `if <cond> {\n  abort("<msg>")\n} else {\n}`。
+fn emit_trap_if(
+  out_stmts : Array[@moon_ast.MStmt],
+  cond : @moon_ast.MExpr,
+  msg : String,
+) -> Unit {
+  out_stmts.push(
+    @moon_ast.If(
+      cond,
+      [@moon_ast.Expr(@moon_ast.Abort(@moon_ast.Lit(@moon_ast.MStr(msg))))],
+      [],
+    ),
+  )
+}
+
+///|
 /// 関数結果（`Func.results`）を返す文を出す。多値はタプル。
 fn emit_return(
   ctx : LowerCtx,
@@ -1251,6 +1269,98 @@ fn lower_op(
       }
       true
     }
+    // Phase 7-indirect: funcref table 経由の間接呼び出し。calls / may_trap の
+    // 効果を持つため、結果が未使用でも削除せず ops 配列順のまま出力する
+    // （DCE しない）。生成形は Legacy `emitter_func.mbt` の CallIndirect と
+    // 同じ意味論:
+    //   OOB 検査（明示 bounds check: 4 target で同じ trap にするため）→
+    //   `let _ci_fidx = rt.table_get(table_idx, index)` → 未初期化検査 →
+    //   `let _ci_p = rt.func_packed[_ci_fidx]` → 型不一致検査 →
+    //   `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`
+    // 1 結果は使用時に `let v_N = ...`、未使用時に `let _ = ...`。0 結果は
+    // 式文。index と args は先行 op で実体化済みの SSA 値名を読むだけで、
+    // ここで評価順を入れ替えない（Wasm は args → index の順）。
+    @ssa.CallIndirect(table_idx, _, sig_id, _, _, index, args, results) => {
+      let idx_expr = use_expr(ctx, index, "call_indirect index")
+      let tables_expr : @moon_ast.MExpr = @moon_ast.Index(
+        @moon_ast.Field(@moon_ast.Var("rt"), "tables"),
+        @moon_ast.Lit(@moon_ast.MI32(table_idx)),
+      )
+      let table_len : @moon_ast.MExpr = @moon_ast.MethodCall(
+        tables_expr,
+        "length",
+        [],
+      )
+      // 符号なし比較: Wasm の table index は u32。負の i32 も OOB になる。
+      emit_trap_if(
+        out_stmts,
+        @moon_ast.Cmp(@moon_ast.I32GeU, idx_expr, table_len),
+        "wasm trap: out of bounds table access",
+      )
+      out_stmts.push(
+        @moon_ast.Let(
+          "_ci_fidx",
+          rt_call("rt.table_get", [
+            @moon_ast.Lit(@moon_ast.MI32(table_idx)),
+            idx_expr,
+          ]),
+        ),
+      )
+      emit_trap_if(
+        out_stmts,
+        @moon_ast.Cmp(
+          @moon_ast.I32LtS,
+          @moon_ast.Var("_ci_fidx"),
+          @moon_ast.Lit(@moon_ast.MI32(0)),
+        ),
+        "wasm trap: uninitialized table element",
+      )
+      out_stmts.push(
+        @moon_ast.Let(
+          "_ci_p",
+          @moon_ast.Index(
+            @moon_ast.Field(@moon_ast.Var("rt"), "func_packed"),
+            @moon_ast.Var("_ci_fidx"),
+          ),
+        ),
+      )
+      emit_trap_if(
+        out_stmts,
+        @moon_ast.Cmp(
+          @moon_ast.I32Ne,
+          @moon_ast.Bin(
+            @moon_ast.ShrS,
+            @moon_ast.Var("_ci_p"),
+            @moon_ast.Lit(@moon_ast.MI32(20)),
+          ),
+          @moon_ast.Lit(@moon_ast.MI32(sig_id)),
+        ),
+        "wasm trap: indirect call type mismatch",
+      )
+      let arg_exprs : Array[@moon_ast.MExpr] = []
+      for i, arg in args {
+        arg_exprs.push(use_expr(ctx, arg, "call_indirect argument \{i}"))
+      }
+      let expr = lower_call_indirect_expr(sig_id, arg_exprs)
+      match results.length() {
+        0 => out_stmts.push(@moon_ast.Expr(expr))
+        1 => {
+          let out = results[0]
+          if ctx.needed[out.index] {
+            emit_let(ctx, out_stmts, out, expr)
+          } else {
+            // 未使用結果でも trap・副作用を残す。未使用値の警告を出さないため
+            // `let _ =`（Load / 直接呼び出しの未使用時と同じ）。
+            out_stmts.push(@moon_ast.Let("_", expr))
+          }
+        }
+        n =>
+          raise LowerError(
+            "call_indirect: multi-value results (\{n}) are not lowerable (in \{ctx.fname})",
+          )
+      }
+      true
+    }
     @ssa.BrIf(cond, target, args) => {
       let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
         @moon_ast.Ne,
@@ -1361,6 +1471,10 @@ fn lower_body_region(
 ///   （i8x16・i16x8・i32x4・i64x2 の extract/replace/splat/bitmask/all_true）/
 ///   SIMD S4a の論理・bitselect・shuffle/swizzle 7 命令 / SIMD S4b の
 ///   i8x16 整数演算 17 命令（abs/neg/popcnt・shift 3・二項 11）。
+///   Phase 7-indirect の `call_indirect`（`rt.table_get` → 未初期化・型不一致の
+///   trap → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`、0/1 結果。
+///   OOB は明示 bounds check で `wasm trap: out of bounds table access`。
+///   未使用でも呼び出しを残す）。
 /// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の
 ///   多値 block/loop/if を運搬できる。
 ///
