@@ -897,6 +897,21 @@ fn lower_op(
       }
       true
     }
+    // SIMD S4c: v128 整数比較。Wasm のスタック順 a → b のまま
+    // `@moon_ast.SimdCmp` へ写し、結果は V128 の lane マスクのまま束縛する
+    // （Bool や i32 への変換はしない）。pure なので未使用なら式ごと落とす。
+    @ssa.V128Cmp(kind, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = kind.name()
+        let expr : @moon_ast.MExpr = lower_v128_cmp_expr(
+          kind,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。

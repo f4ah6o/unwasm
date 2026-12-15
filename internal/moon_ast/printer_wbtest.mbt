@@ -2072,3 +2072,174 @@ test "printer: simd-s4b function golden" {
     "// wasm func #0: simdi8arith\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  let v_3 = @simd.i8x16_abs(p_0)\n  let v_4 = @simd.i8x16_neg(p_0)\n  let v_5 = @simd.i8x16_popcnt(p_0)\n  let v_6 = @simd.i8x16_shl(p_0, p_2)\n  let v_7 = @simd.i8x16_shr_s(p_0, p_2)\n  let v_8 = @simd.i8x16_shr_u(p_0, p_2)\n  let v_9 = @simd.i8x16_add(p_0, p_1)\n  let v_10 = @simd.i8x16_add_sat_s(p_0, p_1)\n  let v_11 = @simd.i8x16_add_sat_u(p_0, p_1)\n  let v_12 = @simd.i8x16_sub(p_0, p_1)\n  let v_13 = @simd.i8x16_sub_sat_s(p_0, p_1)\n  let v_14 = @simd.i8x16_sub_sat_u(p_0, p_1)\n  let v_15 = @simd.i8x16_min_s(p_0, p_1)\n  let v_16 = @simd.i8x16_min_u(p_0, p_1)\n  let v_17 = @simd.i8x16_max_s(p_0, p_1)\n  let v_18 = @simd.i8x16_max_u(p_0, p_1)\n  let v_19 = @simd.i8x16_avgr_u(p_0, p_1)\n  return @simd.i8x16_add(v_9, v_19)\n}\n",
   )
 }
+
+///|
+/// SIMD S4c: v128 整数比較 36 命令の実 API 名（`tools/simd_spec/moonbit_api.tsv`
+/// の moonbit_api 列と一致）。形状・演算子・符号が variant 名で区別され、
+/// 実 API 名は `@simd.<shape>_<op>`。
+fn s4c_cmp_table() -> Array[(MV128CmpKind, String)] {
+  [
+    (I8x16Eq, "i8x16_eq"),
+    (I8x16Ne, "i8x16_ne"),
+    (I8x16LtS, "i8x16_lt_s"),
+    (I8x16LtU, "i8x16_lt_u"),
+    (I8x16GtS, "i8x16_gt_s"),
+    (I8x16GtU, "i8x16_gt_u"),
+    (I8x16LeS, "i8x16_le_s"),
+    (I8x16LeU, "i8x16_le_u"),
+    (I8x16GeS, "i8x16_ge_s"),
+    (I8x16GeU, "i8x16_ge_u"),
+    (I16x8Eq, "i16x8_eq"),
+    (I16x8Ne, "i16x8_ne"),
+    (I16x8LtS, "i16x8_lt_s"),
+    (I16x8LtU, "i16x8_lt_u"),
+    (I16x8GtS, "i16x8_gt_s"),
+    (I16x8GtU, "i16x8_gt_u"),
+    (I16x8LeS, "i16x8_le_s"),
+    (I16x8LeU, "i16x8_le_u"),
+    (I16x8GeS, "i16x8_ge_s"),
+    (I16x8GeU, "i16x8_ge_u"),
+    (I32x4Eq, "i32x4_eq"),
+    (I32x4Ne, "i32x4_ne"),
+    (I32x4LtS, "i32x4_lt_s"),
+    (I32x4LtU, "i32x4_lt_u"),
+    (I32x4GtS, "i32x4_gt_s"),
+    (I32x4GtU, "i32x4_gt_u"),
+    (I32x4LeS, "i32x4_le_s"),
+    (I32x4LeU, "i32x4_le_u"),
+    (I32x4GeS, "i32x4_ge_s"),
+    (I32x4GeU, "i32x4_ge_u"),
+    (I64x2Eq, "i64x2_eq"),
+    (I64x2Ne, "i64x2_ne"),
+    (I64x2LtS, "i64x2_lt_s"),
+    (I64x2GtS, "i64x2_gt_s"),
+    (I64x2LeS, "i64x2_le_s"),
+    (I64x2GeS, "i64x2_ge_s"),
+  ]
+}
+
+///|
+/// SIMD S4c: v128 整数比較 36 命令はすべて `@simd.<api>(a, b)` の 2 引数
+/// 呼び出しとして描画する。引数は a → b の順、結果は V128 のマスクのまま
+/// （`@rt.b2i` / `reinterpret` 等の int 化は付けない）。36 件すべての
+/// 形状・比較演算子・符号と API 名の対応を固定する。
+test "printer: simd-s4c all 36 comparison forms" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  let table = s4c_cmp_table()
+  assert_eq(table.length(), 36)
+  let seen : Map[String, Bool] = Map([])
+  for entry in table {
+    let (kind, api) = entry
+    assert_eq(render_expr(SimdCmp(kind, a, b)), "  @simd." + api + "(v_0, v_1)")
+    // 36 命令の API 名は重複しない。
+    assert_true(!seen.contains(api))
+    seen[api] = true
+  }
+  // どれも関数呼び出し 1 個で、int 化・再解釈・ラッパを持たない。
+  for entry in table {
+    let (kind, api) = entry
+    let text = render_expr(SimdCmp(kind, a, b))
+    assert_true(text == "  @simd." + api + "(v_0, v_1)")
+    assert_false(text.contains("@rt.b2i"))
+    assert_false(text.contains("reinterpret"))
+    assert_false(text.contains("{ "))
+  }
+  // 引数順は a → b。複合式でも括弧は付かず、評価順が入れ替わらないことを
+  // 文字列上の出現順で固定する。
+  let text = render_expr(
+    SimdCmp(
+      I16x8LtU,
+      Bin(I8x16Add, Var("p_0"), Var("p_1")),
+      Un(I8x16Abs, Var("p_2")),
+    ),
+  )
+  assert_eq(
+    text, "  @simd.i16x8_lt_u(@simd.i8x16_add(p_0, p_1), @simd.i8x16_abs(p_2))",
+  )
+  let a_pos = text.find("@simd.i8x16_add(p_0, p_1)").unwrap()
+  let b_pos = text.find("@simd.i8x16_abs(p_2)").unwrap()
+  assert_true(a_pos < b_pos)
+}
+
+///|
+/// SIMD S4c: 比較ノードの入れ子・v128 定数オペランド・決定性。
+test "printer: simd-s4c comparison nesting and v128 const operands" {
+  let a : MExpr = Var("v_0")
+  let b : MExpr = Var("v_1")
+  // 比較結果（V128）をそのまま別の比較の入力にできる。呼び出しは原子式なので
+  // 外側括弧は付かない。
+  assert_eq(
+    render_expr(SimdCmp(I32x4GeS, SimdCmp(I32x4LtS, a, b), a)),
+    "  @simd.i32x4_ge_s(@simd.i32x4_lt_s(v_0, v_1), v_0)",
+  )
+  assert_eq(
+    render_expr(Bin(V128And, SimdCmp(I8x16Eq, a, b), SimdCmp(I64x2Ne, a, b))),
+    "  @simd.v128_and_(@simd.i8x16_eq(v_0, v_1), @simd.i64x2_ne(v_0, v_1))",
+  )
+  // v128.const は `@simd.i32x4_const(...)` として引数位置に描画される。
+  assert_eq(
+    render_expr(SimdCmp(I8x16Eq, Lit(V128Bits(0L, 0L)), a)),
+    "  @simd.i8x16_eq(@simd.i32x4_const(0x00000000, 0x00000000, 0x00000000, 0x00000000), v_0)",
+  )
+  // 決定性。
+  let e : MExpr = SimdCmp(I64x2GeS, SimdCmp(I16x8LeU, a, b), b)
+  assert_eq(render_expr(e), render_expr(e))
+}
+
+///|
+/// SIMD S4c: 36 命令を含む関数全体の golden。1 命令 1 行の `let` 束縛で、
+/// 形状順（i8x16 → i16x8 → i32x4 → i64x2）に全 36 命令を並べる。
+test "printer: simd-s4c function golden" {
+  let p0 : MExpr = Var("p_0")
+  let p1 : MExpr = Var("p_1")
+  let f : MFunc = {
+    doc: ["// wasm func #0: simdcmp"],
+    name: "f_0",
+    params: [("p_0", V128), ("p_1", V128)],
+    result: V128,
+    body: [
+      Let("v_2", SimdCmp(I8x16Eq, p0, p1)),
+      Let("v_3", SimdCmp(I8x16Ne, p0, p1)),
+      Let("v_4", SimdCmp(I8x16LtS, p0, p1)),
+      Let("v_5", SimdCmp(I8x16LtU, p0, p1)),
+      Let("v_6", SimdCmp(I8x16GtS, p0, p1)),
+      Let("v_7", SimdCmp(I8x16GtU, p0, p1)),
+      Let("v_8", SimdCmp(I8x16LeS, p0, p1)),
+      Let("v_9", SimdCmp(I8x16LeU, p0, p1)),
+      Let("v_10", SimdCmp(I8x16GeS, p0, p1)),
+      Let("v_11", SimdCmp(I8x16GeU, p0, p1)),
+      Let("v_12", SimdCmp(I16x8Eq, p0, p1)),
+      Let("v_13", SimdCmp(I16x8Ne, p0, p1)),
+      Let("v_14", SimdCmp(I16x8LtS, p0, p1)),
+      Let("v_15", SimdCmp(I16x8LtU, p0, p1)),
+      Let("v_16", SimdCmp(I16x8GtS, p0, p1)),
+      Let("v_17", SimdCmp(I16x8GtU, p0, p1)),
+      Let("v_18", SimdCmp(I16x8LeS, p0, p1)),
+      Let("v_19", SimdCmp(I16x8LeU, p0, p1)),
+      Let("v_20", SimdCmp(I16x8GeS, p0, p1)),
+      Let("v_21", SimdCmp(I16x8GeU, p0, p1)),
+      Let("v_22", SimdCmp(I32x4Eq, p0, p1)),
+      Let("v_23", SimdCmp(I32x4Ne, p0, p1)),
+      Let("v_24", SimdCmp(I32x4LtS, p0, p1)),
+      Let("v_25", SimdCmp(I32x4LtU, p0, p1)),
+      Let("v_26", SimdCmp(I32x4GtS, p0, p1)),
+      Let("v_27", SimdCmp(I32x4GtU, p0, p1)),
+      Let("v_28", SimdCmp(I32x4LeS, p0, p1)),
+      Let("v_29", SimdCmp(I32x4LeU, p0, p1)),
+      Let("v_30", SimdCmp(I32x4GeS, p0, p1)),
+      Let("v_31", SimdCmp(I32x4GeU, p0, p1)),
+      Let("v_32", SimdCmp(I64x2Eq, p0, p1)),
+      Let("v_33", SimdCmp(I64x2Ne, p0, p1)),
+      Let("v_34", SimdCmp(I64x2LtS, p0, p1)),
+      Let("v_35", SimdCmp(I64x2GtS, p0, p1)),
+      Let("v_36", SimdCmp(I64x2LeS, p0, p1)),
+      Let("v_37", SimdCmp(I64x2GeS, p0, p1)),
+      Return(Some(Var("v_37"))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: simdcmp\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i8x16_eq(p_0, p_1)\n  let v_3 = @simd.i8x16_ne(p_0, p_1)\n  let v_4 = @simd.i8x16_lt_s(p_0, p_1)\n  let v_5 = @simd.i8x16_lt_u(p_0, p_1)\n  let v_6 = @simd.i8x16_gt_s(p_0, p_1)\n  let v_7 = @simd.i8x16_gt_u(p_0, p_1)\n  let v_8 = @simd.i8x16_le_s(p_0, p_1)\n  let v_9 = @simd.i8x16_le_u(p_0, p_1)\n  let v_10 = @simd.i8x16_ge_s(p_0, p_1)\n  let v_11 = @simd.i8x16_ge_u(p_0, p_1)\n  let v_12 = @simd.i16x8_eq(p_0, p_1)\n  let v_13 = @simd.i16x8_ne(p_0, p_1)\n  let v_14 = @simd.i16x8_lt_s(p_0, p_1)\n  let v_15 = @simd.i16x8_lt_u(p_0, p_1)\n  let v_16 = @simd.i16x8_gt_s(p_0, p_1)\n  let v_17 = @simd.i16x8_gt_u(p_0, p_1)\n  let v_18 = @simd.i16x8_le_s(p_0, p_1)\n  let v_19 = @simd.i16x8_le_u(p_0, p_1)\n  let v_20 = @simd.i16x8_ge_s(p_0, p_1)\n  let v_21 = @simd.i16x8_ge_u(p_0, p_1)\n  let v_22 = @simd.i32x4_eq(p_0, p_1)\n  let v_23 = @simd.i32x4_ne(p_0, p_1)\n  let v_24 = @simd.i32x4_lt_s(p_0, p_1)\n  let v_25 = @simd.i32x4_lt_u(p_0, p_1)\n  let v_26 = @simd.i32x4_gt_s(p_0, p_1)\n  let v_27 = @simd.i32x4_gt_u(p_0, p_1)\n  let v_28 = @simd.i32x4_le_s(p_0, p_1)\n  let v_29 = @simd.i32x4_le_u(p_0, p_1)\n  let v_30 = @simd.i32x4_ge_s(p_0, p_1)\n  let v_31 = @simd.i32x4_ge_u(p_0, p_1)\n  let v_32 = @simd.i64x2_eq(p_0, p_1)\n  let v_33 = @simd.i64x2_ne(p_0, p_1)\n  let v_34 = @simd.i64x2_lt_s(p_0, p_1)\n  let v_35 = @simd.i64x2_gt_s(p_0, p_1)\n  let v_36 = @simd.i64x2_le_s(p_0, p_1)\n  let v_37 = @simd.i64x2_ge_s(p_0, p_1)\n  return v_37\n}\n",
+  )
+}

@@ -118,6 +118,7 @@ pub(all) enum MExpr {
   SimdBitselect(MExpr, MExpr, MExpr)
   SimdShuffle(Array[Int32], MExpr, MExpr)
   SimdI8x16Shift(MShiftKind, MExpr, MExpr)
+  SimdCmp(MV128CmpKind, MExpr, MExpr)
   MemLoad(MMemLoadKind, MMemArg, MExpr)
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
@@ -300,6 +301,45 @@ pub(all) enum MUnOp {
   I8x16Abs
   I8x16Neg
   I8x16Popcnt
+}
+
+pub(all) enum MV128CmpKind {
+  I8x16Eq
+  I8x16Ne
+  I8x16LtS
+  I8x16LtU
+  I8x16GtS
+  I8x16GtU
+  I8x16LeS
+  I8x16LeU
+  I8x16GeS
+  I8x16GeU
+  I16x8Eq
+  I16x8Ne
+  I16x8LtS
+  I16x8LtU
+  I16x8GtS
+  I16x8GtU
+  I16x8LeS
+  I16x8LeU
+  I16x8GeS
+  I16x8GeU
+  I32x4Eq
+  I32x4Ne
+  I32x4LtS
+  I32x4LtU
+  I32x4GtS
+  I32x4GtU
+  I32x4LeS
+  I32x4LeU
+  I32x4GeS
+  I32x4GeU
+  I64x2Eq
+  I64x2Ne
+  I64x2LtS
+  I64x2GtS
+  I64x2LeS
+  I64x2GeS
 }
 
 // Type aliases

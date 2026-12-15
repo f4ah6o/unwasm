@@ -113,6 +113,22 @@
 /// - Verifier: 単項・二項は V128→V128 / V128,V128→V128、shift は
 ///   vec=V128・shift=I32・out=V128。不正は LowerError。
 ///
+/// SIMD S4c の範囲（v128 整数比較 36 命令）:
+/// - IR の `OpKind::V128Cmp(V128CmpKind, a, b, out)` を
+///   `MExpr::SimdCmp(MV128CmpKind, a, b)` へ 1 対 1 で写す。`@ssa.V128CmpKind`
+///   → `@moon_ast.MV128CmpKind` の写像は `lower_v128_cmp_kind` が唯一の表で、
+///   形状（i8x16/i16x8/i32x4/i64x2）・比較演算子・符号（s/u）を variant 名で
+///   保持する。
+/// - 生成形は `@simd.i8x16_eq(a, b)` / `@simd.i16x8_lt_u(a, b)` /
+///   `@simd.i64x2_ge_s(a, b)` 等の 2 引数呼び出し。実 API はすべて
+///   `(value : V128, other : V128) -> V128` で、Wasm のスタック順 a → b を
+///   そのまま渡す。結果は V128 の lane マスク（真なら lane 全ビット 1、偽なら
+///   0）で、`@rt.b2i` 等の int 化はしない。
+/// - 36 命令はすべて pure（may_trap=false、memory 効果なし、movable）なので、
+///   結果が未使用なら a / b の計算ごと式を落とす（DCE 対象）。
+/// - Verifier: a / b / out がすべて V128。不正は LowerError（診断には wasm
+///   mnemonic `i8x16.eq` 等を使う）。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -998,6 +1014,63 @@ fn lower_cmp_expr(
     F64Ge => @moon_ast.F64Ge
   }
   @moon_ast.Cmp(cmpop, lhs, rhs)
+}
+
+///|
+/// SIMD S4c: `@ssa.V128CmpKind` → `@moon_ast.MV128CmpKind` の 1 対 1 写像。
+/// 36 値すべて形状・比較演算子・符号を variant 名のまま写す（lower で文字列を
+/// 合成しない。実 API 名は Printer の `v128_cmp_api` が唯一の対応表）。
+fn lower_v128_cmp_kind(kind : @ssa.V128CmpKind) -> @moon_ast.MV128CmpKind {
+  match kind {
+    I8x16Eq => @moon_ast.I8x16Eq
+    I8x16Ne => @moon_ast.I8x16Ne
+    I8x16LtS => @moon_ast.I8x16LtS
+    I8x16LtU => @moon_ast.I8x16LtU
+    I8x16GtS => @moon_ast.I8x16GtS
+    I8x16GtU => @moon_ast.I8x16GtU
+    I8x16LeS => @moon_ast.I8x16LeS
+    I8x16LeU => @moon_ast.I8x16LeU
+    I8x16GeS => @moon_ast.I8x16GeS
+    I8x16GeU => @moon_ast.I8x16GeU
+    I16x8Eq => @moon_ast.I16x8Eq
+    I16x8Ne => @moon_ast.I16x8Ne
+    I16x8LtS => @moon_ast.I16x8LtS
+    I16x8LtU => @moon_ast.I16x8LtU
+    I16x8GtS => @moon_ast.I16x8GtS
+    I16x8GtU => @moon_ast.I16x8GtU
+    I16x8LeS => @moon_ast.I16x8LeS
+    I16x8LeU => @moon_ast.I16x8LeU
+    I16x8GeS => @moon_ast.I16x8GeS
+    I16x8GeU => @moon_ast.I16x8GeU
+    I32x4Eq => @moon_ast.I32x4Eq
+    I32x4Ne => @moon_ast.I32x4Ne
+    I32x4LtS => @moon_ast.I32x4LtS
+    I32x4LtU => @moon_ast.I32x4LtU
+    I32x4GtS => @moon_ast.I32x4GtS
+    I32x4GtU => @moon_ast.I32x4GtU
+    I32x4LeS => @moon_ast.I32x4LeS
+    I32x4LeU => @moon_ast.I32x4LeU
+    I32x4GeS => @moon_ast.I32x4GeS
+    I32x4GeU => @moon_ast.I32x4GeU
+    I64x2Eq => @moon_ast.I64x2Eq
+    I64x2Ne => @moon_ast.I64x2Ne
+    I64x2LtS => @moon_ast.I64x2LtS
+    I64x2GtS => @moon_ast.I64x2GtS
+    I64x2LeS => @moon_ast.I64x2LeS
+    I64x2GeS => @moon_ast.I64x2GeS
+  }
+}
+
+///|
+/// SIMD S4c: v128 整数比較を AST の `SimdCmp` ノードへ lower する。
+/// 結果は V128 の lane マスクなので Bool→i32 の `@rt.b2i` 経路は通さない。
+/// 引数は Wasm のスタック順 a → b をそのまま保持する。
+fn lower_v128_cmp_expr(
+  kind : @ssa.V128CmpKind,
+  a : @moon_ast.MExpr,
+  b : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.SimdCmp(lower_v128_cmp_kind(kind), a, b)
 }
 
 ///|
