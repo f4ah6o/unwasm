@@ -538,7 +538,10 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 2. 可変 local は **Phase 1 はフォールバック**（理由 `mutable-local`）。状態スレッディングと lower は Phase 2（§15-2）。
 3. strict/TranspileError の CLI は **非ゼロ終了**（§15-3）。実装は `@env.exit(1)`。
 4. `ssa_eligibility_reason` は到達不能コード（無条件終端後）を走査しない。`unreachable` は Phase 1 ホワイトリスト（§15-4）。
-5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `type:<name>`/`multi-value-result`/`mutable-local`。
+5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `type:<name>`/`multi-value-result`/`mutable-local`、
+   および Phase 7 で追加した `global-import` / `global-type:<name>` / `global-immutable-set:<gidx>` /
+   `call-import` / `call-param-type:<name>` / `call-result-type:<name>`（Phase 7-call で A47 の `call@0` 期待を
+   `call-import` に更新）。
    mnemonic は全 265 命令の表（root `instr_mnemonic.mbt`）に従う（§15-5、§15-16）。
 6. dump v1 を design §7.4 の形式で凍結（§15-6、§15-18）。SSI 生成関数のみ・関数索引昇順。
 7. e2e は `tools/ssa_e2e` 局所実装。roundtrip は変更しない（§15-7）。
