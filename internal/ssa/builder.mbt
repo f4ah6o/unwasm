@@ -661,6 +661,56 @@ pub fn Builder::drop(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
+/// global の型検査（Phase 7-global）。I32/I64/F32/F64/V128 のみ許可し、
+/// 参照型 global は E_SSA_BUILD_TYPE_MISMATCH で拒否する。
+fn check_global_type(what : String, ty : SType) -> Unit raise BuildError {
+  if !is_global_type(ty) {
+    raise build_err(
+      TypeMismatch,
+      "\{what}: unsupported global type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+    )
+  }
+}
+
+///|
+/// Phase 7-global の `global.get`。定義 global `gidx`（値型 `ty`）の現在値を
+/// 読み、`GlobalGet(gidx, ty, out)` を発行して結果値（型 `ty`）を stack に
+/// push する。返り値は out（`let _ = b.global_get(...)` で捨ててよい）。
+/// 効果は reads_global のため Verifier の pos 単調検査に参加する。
+/// `ty` が参照型なら E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::global_get(
+  self : Builder,
+  gidx : Int32,
+  ty : SType,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_global_type("global.get", ty)
+  let out = self.fresh(ty)
+  self.push_op(pos, GlobalGet(gidx, ty, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-global の `global.set`。stack から `ty` 型の値 1 つを pop し、
+/// `GlobalSet(gidx, ty, val)` を発行する（出力なし）。効果は writes_global の
+/// ため Verifier の pos 単調検査に参加し、順序は保存される。
+/// 型不一致・stack 不足はそれぞれ E_SSA_BUILD_TYPE_MISMATCH /
+/// E_SSA_BUILD_STACK_UNDERFLOW。`ty` が参照型なら TypeMismatch。
+pub fn Builder::global_set(
+  self : Builder,
+  gidx : Int32,
+  ty : SType,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_global_type("global.set", ty)
+  let v = self.pop_typed(ty)
+  self.push_op(pos, GlobalSet(gidx, ty, v))
+}
+
+///|
 /// Phase 4 の二項演算（i32/i64 の算術・論理・シフト・回転・除算・剰余）。
 /// オペランド型・結果型は `bin_types` が決める（型不一致は E_SSA_BUILD_TYPE_MISMATCH）。
 /// div/rem は may_trap として Verifier が順序固定する（効果は `BinOp::may_trap`）。

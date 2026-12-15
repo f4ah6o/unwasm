@@ -16,6 +16,16 @@ pub(all) enum SType {
 }
 
 ///|
+/// global として扱える値型か（Phase 7-global: i32/i64/f32/f64/v128 のみ。
+/// 参照型 global は対象外）。Builder と Verifier が共有する。
+fn is_global_type(ty : SType) -> Bool {
+  match ty {
+    I32 | I64 | F32 | F64 | V128 => true
+    FuncRef | ExternRef => false
+  }
+}
+
+///|
 /// 関数内で一意な値 ID。定義元は「関数引数・領域引数・演算結果」のいずれか 1 つ。
 #derive(Eq, Debug)
 pub(all) struct ValueId {
@@ -1448,6 +1458,12 @@ pub(all) enum OpKind {
   LocalTee(Int32, ValueId, ValueId) // local_idx, value -> 出力 1
   Select(ValueId, ValueId, ValueId, ValueId) // cond, a, b -> 出力 1（両辺は評価済み）
   Drop(ValueId) // 効果は消さない（Phase 2a で Builder が発行）
+  // Phase 7-global: 定義 global の読み書き。`gidx` は global 索引、`ty` は
+  // global の値型（I32/I64/F32/F64/V128）。型を op に保持して Func 単体で
+  // 検証できるようにする（design §4.3 の型なし GlobalGet(Int, ValueId) を
+  // 型付きに拡張）。get は値 1 出力、set は値 1 入力・出力なし。
+  GlobalGet(Int32, SType, ValueId) // gidx, ty -> 出力 1
+  GlobalSet(Int32, SType, ValueId) // gidx, ty, val -> 出力なし
   // SIMD（S1/S2）: 整数 lane 命令。lane 即値は Int32（decode で範囲検査済み。
   // Verifier/Builder も二重に検査する）。
   // extract: kind, lane, 入力 -> 出力 1（型は kind が決める）。
@@ -1735,6 +1751,11 @@ fn op_effect(kind : OpKind) -> Effect {
       }
     // 状態更新は元命令順に固定する（movable ではない）。
     LocalSet(_, _) | LocalTee(_, _, _) => { ..pure, writes_local: true, }
+    // Phase 7-global: global.get は global 読み取り、global.set は書き込み。
+    // どちらも may_trap=false・nan=false だが、ambient な global 状態の順序を
+    // 保存するため reads_global/writes_global により orders_ops=true になる。
+    GlobalGet(_, _, _) => { ..pure, reads_global: true, }
+    GlobalSet(_, _, _) => { ..pure, writes_global: true, }
     // Phase 7-memory-1: メモリ op は全て may_trap（u32 境界検査で trap し得る）。
     // load は読み取りのみ、store は書き込みのみ。メモリには NaN/±0 の自由度が
     // ないため nan は false。may_trap/read/write により movable ではなく、
