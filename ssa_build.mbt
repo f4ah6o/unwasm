@@ -132,6 +132,20 @@
 /// にはしない。Legacy では従来どおり明示 TranspileError にし、SSA で不適格な
 /// SIMD 関数もフォールバックしない。
 ///
+/// SIMD S5b は最後の 22 命令（比較 12・変換 10）をホワイトリストへ加え、
+/// 標準固定幅 SIMD 236 命令を 236/236 にする。AST は
+/// `Instr::V128FloatCmp(V128FloatShape, FloatCmpOp)`（shape は F32x4/F64x2、
+/// op は Eq/Ne/Lt/Gt/Le/Ge）と `Instr::V128Convert(V128ConvertKind)`、IR は
+/// `OpKind::F32x4Cmp` / `OpKind::F64x2Cmp`（a, b -> out、結果は V128 の lane
+/// マスク）と `OpKind::V128Convert(kind, v, out)` に写す（Builder は
+/// `v128_f32x4_cmp` / `v128_f64x2_cmp` / `v128_convert`。比較は [a, b] を pop、
+/// 変換は [v] を pop していずれも V128 を push）。NaN の全比較 false（ne のみ
+/// 真）・±0 の等値・demote/promote の丸めと NaN・convert の ties-to-even・
+/// trunc_sat の飽和とゼロ拡張は lower が呼ぶ core simd library の実 API が担い、
+/// NaN と丸めのため R01-R05 の簡約対象にはしない（すべて pure で DCE 可能）。
+/// Legacy では従来どおり明示 TranspileError にし、SSA で不適格な SIMD 関数も
+/// フォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -565,6 +579,41 @@ fn ssa_float_binop_f64(op : FloatBinOp) -> @ssa.F64BinOp {
 }
 
 ///|
+/// SIMD S5b: 浮動小数点比較 12 命令の演算子（AST `FloatCmpOp` の 6 variant）を
+/// IR の `FloatCmpOp` へ写す唯一の変換点（1:1）。shape は `SsaLeaf::of` が
+/// F32x4/F64x2 に分岐してから渡す（Builder は `v128_f32x4_cmp` /
+/// `v128_f64x2_cmp`）。
+fn ssa_float_cmp_op(op : FloatCmpOp) -> @ssa.FloatCmpOp {
+  match op {
+    Eq => @ssa.Eq
+    Ne => @ssa.Ne
+    Lt => @ssa.Lt
+    Gt => @ssa.Gt
+    Le => @ssa.Le
+    Ge => @ssa.Ge
+  }
+}
+
+///|
+/// SIMD S5b: 変換 10 命令の種別（AST `V128ConvertKind` の 10 variant）を
+/// IR の `V128ConvertKind` へ写す唯一の変換点（1:1）。demote/promote 2・
+/// convert 4・trunc_sat 4 の写像で、Builder の `v128_convert` へ渡す。
+fn ssa_v128_convert_kind(kind : V128ConvertKind) -> @ssa.V128ConvertKind {
+  match kind {
+    F32x4DemoteF64x2Zero => @ssa.F32x4DemoteF64x2Zero
+    F64x2PromoteLowF32x4 => @ssa.F64x2PromoteLowF32x4
+    I32x4TruncSatF32x4S => @ssa.I32x4TruncSatF32x4S
+    I32x4TruncSatF32x4U => @ssa.I32x4TruncSatF32x4U
+    F32x4ConvertI32x4S => @ssa.F32x4ConvertI32x4S
+    F32x4ConvertI32x4U => @ssa.F32x4ConvertI32x4U
+    I32x4TruncSatF64x2SZero => @ssa.I32x4TruncSatF64x2SZero
+    I32x4TruncSatF64x2UZero => @ssa.I32x4TruncSatF64x2UZero
+    F64x2ConvertLowI32x4S => @ssa.F64x2ConvertLowI32x4S
+    F64x2ConvertLowI32x4U => @ssa.F64x2ConvertLowI32x4U
+  }
+}
+
+///|
 /// SIMD S4b: i8x16 の shift 種別（shl/shr_s/shr_u）を IR の `ShiftKind` へ
 /// 写す唯一の変換点。シフト量のマスク（`count & 7`）は lower と MoonBit
 /// simd ライブラリが担い、IR では i32 のまま保持する。
@@ -847,6 +896,14 @@ priv enum SsaLeaf {
   /// スタックは [a, b]（b が上）で結果は V128。Builder の `v128_*_bin(op)` へ写す。
   BinF32(@ssa.F32BinOp)
   BinF64(@ssa.F64BinOp)
+  /// SIMD S5b: f32x4 / f64x2 の比較（eq/ne/lt/gt/le/ge）。スタックは [a, b]
+  /// （b が上）で、結果は V128 の lane マスク（全ビット 1/0）。Builder の
+  /// `v128_f32x4_cmp` / `v128_f64x2_cmp` へ写す。
+  CmpF32(@ssa.FloatCmpOp)
+  CmpF64(@ssa.FloatCmpOp)
+  /// SIMD S5b: 変換 10 命令（demote/promote 2・convert 4・trunc_sat 4）。
+  /// スタックは [v] で結果は V128。Builder の `v128_convert(kind)` へ写す。
+  ConvertV128(@ssa.V128ConvertKind)
 }
 
 ///|
@@ -1067,6 +1124,16 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
         F32x4 => Some(BinF32(ssa_float_binop_f32(op)))
         F64x2 => Some(BinF64(ssa_float_binop_f64(op)))
       }
+    // SIMD S5b（0xFD）: 浮動小数点比較 12 命令と変換 10 命令。比較は [a, b]
+    // （b が上）を消費して V128 の lane マスクを push、変換は [v] を消費して
+    // V128 を push する。shape で Builder の f32x4 / f64x2 比較 API を選び、
+    // 比較演算子・変換種別は 1:1 の変換点で IR の enum へ写す。
+    V128FloatCmp(shape, op) =>
+      match shape {
+        F32x4 => Some(CmpF32(ssa_float_cmp_op(op)))
+        F64x2 => Some(CmpF64(ssa_float_cmp_op(op)))
+      }
+    V128Convert(kind) => Some(ConvertV128(ssa_v128_convert_kind(kind)))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1226,8 +1293,9 @@ fn ssa_instr_reason(
 /// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令、S4d の i16x8
 /// 整数演算 18 命令、S4e の i32x4 整数演算 12 命令と i64x2 整数演算 8 命令、
 /// S4f の narrow 4・extend 12・extmul 12・extadd_pairwise 4・dot 1 命令、
-/// S5a の f32x4 / f64x2 浮動小数点 36 命令（splat 2・lane 4・丸め 8・演算 22）を
-/// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
+/// S5a の f32x4 / f64x2 浮動小数点 36 命令（splat 2・lane 4・丸め 8・演算 22）、
+/// S5b の浮動小数点比較 12 命令と変換 10 命令を加えた（236/236。
+/// `instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -1274,7 +1342,9 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | V128ExtractLaneF(_, _)
     | V128ReplaceLaneF(_, _)
     | V128FloatUn(_, _)
-    | V128FloatBin(_, _) => Some(instr_mnemonic(instr))
+    | V128FloatBin(_, _)
+    | V128FloatCmp(_, _)
+    | V128Convert(_) => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -2054,6 +2124,24 @@ fn ssa_emit_leaf(
     }
     Some(BinF64(op)) => {
       b.v128_f64x2_bin(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S5b: 比較は [a, b]（b が上）を消費して V128 の lane マスクを push、
+    // 変換は [v] を消費して V128 を push する。op/kind は 1:1 の変換点で IR の
+    // enum へ写し済み（NaN・丸め・飽和は lower と core simd library が担う）。
+    Some(CmpF32(op)) => {
+      b.v128_f32x4_cmp(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(CmpF64(op)) => {
+      b.v128_f64x2_cmp(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ConvertV128(kind)) => {
+      b.v128_convert(kind)
       stats.record_op(instr_mnemonic(instr))
       true
     }

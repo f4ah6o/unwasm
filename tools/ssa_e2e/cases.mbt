@@ -3889,6 +3889,353 @@ fn e2e_e57_rounding_f64_body() -> Array[Int32] {
   b
 }
 
+// ---------------------------------------------------------------------------
+// SIMD S5b: 浮動小数点比較 12 命令・変換 10 命令を data 無しの 8 ケースで
+// 検証する（E58-*）。
+//
+// 比較結果は V128 の lane マスク（真なら全ビット 1、偽なら 0）。4 本の i32 lane
+// を i32x4.extract_lane で取り出し、i64.extend_i32_u でゼロ拡張してから重み付き
+// i64 チェックサムへ畳む（i32x4 に unsigned extract は無いため、32 bit 全域を
+// 0x00000000FFFFFFFF 対 0 として比較する）。NaN を含む lane は eq/lt/gt/le/ge
+// が偽・ne のみ真、-0 と +0 は eq/le/ge が真、大小は IEEE 754 の順序で検証する。
+// 変換結果の浮動小数点 lane は E57 と同じく NaN 正規化付き（f32.ne / f64.ne で
+// NaN 性を検査して canonical NaN へ置換し、非 NaN は生ビット）で畳む。
+// i32x4.trunc_sat_* や _zero の上位ゼロ lane は、全 4 lane を 0 込みで
+// チェックサムへ畳むことで「非ゼロなら不一致」になる。
+// ---------------------------------------------------------------------------
+
+///|
+/// E58: スタック上の v128（比較マスク・i32x4 変換結果）を local 0 へ保存し、
+/// i32x4 lane 0..3 を `i32x4.extract_lane` で取り出して `i64.extend_i32_u`
+/// （0xAD）でゼロ拡張し、演算番号と lane の通し番号の重み付きチェックサムへ
+/// 畳み込む。0xFFFFFFFF と 0 を含む全 32 bit をそのまま比較する。
+fn e2e_e58_fold_i32x4_u(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0 (v128)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x1B, lane]) // i32x4.extract_lane lane
+    b.push(0xAD) // i64.extend_i32_u（0xFFFFFFFF を 0x00000000FFFFFFFF に）
+    e2e_e53_acc_i64(b, start_index + lane)
+  }
+}
+
+///|
+/// E58: i32x4 の 4 lane（LE 順）を 16 バイトの `v128.const` ペイロードへ。
+fn e2e_e58_i32x4_bytes(bits : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for w in bits {
+    out.append(e2e_le32(w))
+  }
+  out
+}
+
+///|
+/// E58 の trunc_sat 用: スタックへ 16 バイトのベクタを積む。値は `bytes` の
+/// まま（引数 0 の i32 を `i32x4.splat` して `v128.xor` で混ぜるので実行時値
+/// になる）。通常の定数 `v128.const` のまま同じ関数から
+/// `i32x4.trunc_sat_*` を複数回呼ぶと、MoonBit native --release の
+/// `@simd.i32x4_trunc_sat_*` 定数伝播バグ（別記
+/// `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`）で 2 回目以降の
+/// 飽和変換が誤値（0x80000000）になる。それを回避するための実行時値化で、
+/// wasm2moon の lowering 意味論は不変（引数は常に 0、データ不要・trap なし）。
+fn e2e_e58_opaque_vconst(b : Array[Int32], bytes : Array[Int32]) -> Unit {
+  b.append([0x20, 0x00]) // local.get 0（i32 param = 0）
+  b.append([0xFD, 0x11]) // i32x4.splat
+  b.append([0xFD, 0x0C]) // v128.const
+  b.append(bytes)
+  b.append([0xFD, 0x51]) // v128.xor（0 を混ぜるので値は bytes のまま）
+}
+
+///|
+/// E58 の trunc_sat 用 fold: スタック上の v128（比較マスク・i32x4 変換結果）を
+/// local 1（i32 param が local 0 のため）へ保存し、i32x4 lane 0..3 を
+/// `i32x4.extract_lane` で取り出して `i64.extend_i32_u` でゼロ拡張し、
+/// 重み付きチェックサムへ畳み込む。
+fn e2e_e58_fold_i32x4_u_l1(b : Array[Int32], start_index : Int32) -> Unit {
+  b.append([0x21, 0x01]) // local.set 1 (v128)
+  for lane = 0; lane < 4; lane = lane + 1 {
+    b.append([0x20, 0x01, 0xFD, 0x1B, lane]) // i32x4.extract_lane lane
+    b.push(0xAD) // i64.extend_i32_u
+    e2e_e53_acc_i64(b, start_index + lane)
+  }
+}
+
+///|
+/// E58-cmp-f32x4 の body: f32x4 の比較 6 命令（0x41-0x46）を 4 入力対へ適用する。
+/// (1) [NaN, +0, 1.0, -2.0] と [NaN, -0, 1.0, 2.5]（NaN 同士・±0・等値・大小）、
+/// (2) [NaN, 5.0, -1.5, +inf] と [1.0, NaN, -1.5, +inf]（NaN 対有限・等値・+inf 同士）、
+/// (3) [3.5, -3.5, +0, +inf] と [2.5, -2.5, -0, max]（大小・±0・+inf 対 max）、
+/// (4) [minSub, -minSub, max, -inf] と [+0, minSub, max, -max]
+/// （subnormal の大小・max 等値・-inf 対 -max）。各マスクの 4 lane を畳む。
+fn e2e_e58_cmp_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  let mut idx = 0
+  let pairs = [
+    (
+      e2e_e57_f32x4_bytes([0x7FC00001, 0x00000000, 0x3F800000, 0xC0000000]),
+      e2e_e57_f32x4_bytes([0x7FC00002, 0x80000000, 0x3F800000, 0x40200000]),
+    ),
+    (
+      e2e_e57_f32x4_bytes([0x7FC00003, 0x40A00000, 0xBFC00000, 0x7F800000]),
+      e2e_e57_f32x4_bytes([0x3F800000, 0x7FC00004, 0xBFC00000, 0x7F800000]),
+    ),
+    (
+      e2e_e57_f32x4_bytes([0x40600000, 0xC0600000, 0x00000000, 0x7F800000]),
+      e2e_e57_f32x4_bytes([0x40200000, 0xC0200000, 0x80000000, 0x7F7FFFFF]),
+    ),
+    (
+      e2e_e57_f32x4_bytes([0x00000001, 0x80000001, 0x7F7FFFFF, 0xFF800000]),
+      e2e_e57_f32x4_bytes([0x00000000, 0x00000001, 0x7F7FFFFF, 0xFF7FFFFF]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for op_i = 0; op_i < 6; op_i = op_i + 1 {
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, 0x41 + op_i) // f32x4.eq / ne / lt / gt / le / ge
+      e2e_e58_fold_i32x4_u(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E58-cmp-f64x2 の body: f64x2 の比較 6 命令（0x47-0x4C）を 7 入力対へ適用する。
+/// (1) [NaN, +0] と [NaN, -0]、(2) [NaN, 1.0] と [1.0, NaN]、
+/// (3) [-1.0, 2.0] と [+0, 2.0]、(4) [+inf, 3.5] と [max, -3.5]、
+/// (5) [-inf, minSub] と [-max, +0]、(6) [-minSub, -2.0] と [minSub, 2.5]、
+/// (7) [+0, -0] と [-0, +0]（±0 の両方向）。各マスクの 4 本の i32 lane を畳む。
+fn e2e_e58_cmp_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let pairs = [
+    (
+      e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x0000000000000000L]),
+      e2e_e57_f64x2_bytes([0x7FF8000000000002L, 0x8000000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x7FF8000000000003L, 0x3FF0000000000000L]),
+      e2e_e57_f64x2_bytes([0x3FF0000000000000L, 0x7FF8000000000004L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0xBFF0000000000000L, 0x4000000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x4000000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0x400C000000000000L]),
+      e2e_e57_f64x2_bytes([0x7FEFFFFFFFFFFFFFL, 0xC00C000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0xFFF0000000000000L, 0x0000000000000001L]),
+      e2e_e57_f64x2_bytes([0xFFEFFFFFFFFFFFFFL, 0x0000000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x8000000000000001L, 0xC000000000000000L]),
+      e2e_e57_f64x2_bytes([0x0000000000000001L, 0x4004000000000000L]),
+    ),
+    (
+      e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]),
+      e2e_e57_f64x2_bytes([0x8000000000000000L, 0x0000000000000000L]),
+    ),
+  ]
+  for pair in pairs {
+    let (va, vb) = pair
+    for op_i = 0; op_i < 6; op_i = op_i + 1 {
+      e2e_e51_vconst(b, va)
+      e2e_e51_vconst(b, vb)
+      e2e_e57_op(b, 0x47 + op_i) // f64x2.eq / ne / lt / gt / le / ge
+      e2e_e58_fold_i32x4_u(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E58-demote-f64x2 の body: f32x4.demote_f64x2_zero（0x5E）を 10 入力へ適用し、
+/// 上位 2 lane を含む 4 lane を NaN 正規化付きで畳む。(1) 通常値 [1.5, -2.25]、
+/// (2) ±0、(3) ±最小 f64 subnormal（f32 では ±0 へ丸め）、(4) 2^-149 と 2^-150
+/// （f32 最小 subnormal と half-ulp ties-to-even → 0）、(5) ±1.5*2^-149（ties で
+/// f32 subnormal 2/0x80000002 へ）、(6) 1+2^-24 と 1+3*2^-24（ties-to-even で
+/// 1.0 と 1+2^-22）、(7) ±inf、(8) f32 max 相当の f64 と f32 max/2^128 の中点
+/// （max 維持と +inf への丸め）、(9) ±2^128（±inf）、(10) ±NaN payload。
+fn e2e_e58_demote_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f64x2_bytes([0x3FF8000000000000L, 0xC002000000000000L]),
+    e2e_e57_f64x2_bytes([0x0000000000000000L, 0x8000000000000000L]),
+    e2e_e57_f64x2_bytes([0x0000000000000001L, 0x8000000000000001L]),
+    e2e_e57_f64x2_bytes([0x36A0000000000000L, 0x3690000000000000L]),
+    e2e_e57_f64x2_bytes([0x36A8000000000000L, 0xB6A8000000000000L]),
+    e2e_e57_f64x2_bytes([0x3FF0000010000000L, 0x3FF0000030000000L]),
+    e2e_e57_f64x2_bytes([0x7FF0000000000000L, 0xFFF0000000000000L]),
+    e2e_e57_f64x2_bytes([0x47EFFFFFE0000000L, 0x47EFFFFFF0000000L]),
+    e2e_e57_f64x2_bytes([0x47F0000000000000L, 0xC7F0000000000000L]),
+    e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0xFFF8000000000003L]),
+  ]
+  for v in vecs {
+    e2e_e51_vconst(b, v)
+    e2e_e57_op(b, 0x5E) // f32x4.demote_f64x2_zero
+    e2e_e57_fold_f32x4(b, idx)
+    idx += 4
+  }
+  b
+}
+
+///|
+/// E58-promote-f32x4 の body: f64x2.promote_low_f32x4（0x5F）を 8 入力へ適用し、
+/// 下位 2 lane の f64 結果を NaN 正規化付きで畳む。(1)(2) 通常値 [1.5, -2.25] と
+/// 上位 lane だけが異なる入力（上位 2 lane が無視されること）、(3) ±0、
+/// (4) ±inf、(5) f32 最小/最大 subnormal、(6) -最小 subnormal と最小 normal、
+/// (7) ±NaN payload、(8) ±f32 max。subnormal は f64 の normal へ正確に拡張される。
+fn e2e_e58_promote_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f32x4_bytes([0x3FC00000, 0xC0100000, 0x40400000, 0x40800000]),
+    e2e_e57_f32x4_bytes([0x3FC00000, 0xC0100000, 0x80000000, 0x7F800000]),
+    e2e_e57_f32x4_bytes([0x00000000, 0x80000000, 0x3F800000, 0xBF800000]),
+    e2e_e57_f32x4_bytes([0x7F800000, 0xFF800000, 0x00000000, 0x00000000]),
+    e2e_e57_f32x4_bytes([0x00000001, 0x007FFFFF, 0x3F800000, 0x40000000]),
+    e2e_e57_f32x4_bytes([0x80000001, 0x00800000, 0x3F800000, 0x40000000]),
+    e2e_e57_f32x4_bytes([0x7FC00001, 0xFFC00003, 0x3F800000, 0x40000000]),
+    e2e_e57_f32x4_bytes([0x7F7FFFFF, 0xFF7FFFFF, 0x3F800000, 0x40000000]),
+  ]
+  for v in vecs {
+    e2e_e51_vconst(b, v)
+    e2e_e57_op(b, 0x5F) // f64x2.promote_low_f32x4
+    e2e_e57_fold_f64x2(b, idx)
+    idx += 2
+  }
+  b
+}
+
+///|
+/// E58-convert-f32x4 の body: f32x4.convert_i32x4_s（0xFA）と convert_i32x4_u
+/// （0xFB）を 4 入力へ適用し、4 lane を NaN 正規化付きで畳む（結果は有限）。
+/// (1) INT_MIN / INT_MAX / -1 / 0、(2) 1 / 2^24+1（ties-to-even で 2^24）/
+/// 2^24+3（ties-to-even で 2^24+4）/ 2^24+2（厳密）、(3) 2^31-64（ties-to-even で
+/// 2^31）/ 2^31-65（2^31-128）/ 2^32-128（u の ties-to-even で 2^32）/
+/// 2^32-129（u で 2^32-256）、(4) 0x80000001 / 0x00FFFFFF / -16777216 /
+/// 2^32-256。signed は INT_MAX が 2^31 へ、unsigned は 0xFFFFFFFF が 2^32 へ丸まる。
+fn e2e_e58_convert_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e58_i32x4_bytes([0x80000000, 0x7FFFFFFF, 0xFFFFFFFF, 0x00000000]),
+    e2e_e58_i32x4_bytes([0x00000001, 0x01000001, 0x01000003, 0x01000002]),
+    e2e_e58_i32x4_bytes([0x7FFFFFC0, 0x7FFFFFBF, 0xFFFFFF80, 0xFFFFFF7F]),
+    e2e_e58_i32x4_bytes([0x80000001, 0x00FFFFFF, 0xFF000000, 0xFFFFFF00]),
+  ]
+  for v in vecs {
+    for sub in [0xFA, 0xFB] {
+      // f32x4.convert_i32x4_s / f32x4.convert_i32x4_u
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f32x4(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E58-convert-f64x2 の body: f64x2.convert_low_i32x4_s（0xFE）と _u（0xFF）を
+/// 4 入力へ適用し、下位 2 lane の f64 結果を畳む。上位 2 lane の i32 は無視される
+/// ことを、(1)(2) 同じ下位 2 lane で上位 2 lane だけが異なる入力対で固定する。
+/// (3) -1 / 0、(4) -1 / 1 の下位と異なる上位 lane。INT_MIN/INT_MAX は f64 で正確。
+fn e2e_e58_convert_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e58_i32x4_bytes([0x80000000, 0x7FFFFFFF, 0x11111111, 0x22222222]),
+    e2e_e58_i32x4_bytes([0x80000000, 0x7FFFFFFF, 0xFFFFFFFF, 0x00000000]),
+    e2e_e58_i32x4_bytes([0xFFFFFFFF, 0x00000000, 0x7FFFFFFF, 0x80000000]),
+    e2e_e58_i32x4_bytes([0xFFFFFFFF, 0x00000001, 0x33333333, 0x44444444]),
+  ]
+  for v in vecs {
+    for sub in [0xFE, 0xFF] {
+      // f64x2.convert_low_i32x4_s / f64x2.convert_low_i32x4_u
+      e2e_e51_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e57_fold_f64x2(b, idx)
+      idx += 2
+    }
+  }
+  b
+}
+
+///|
+/// E58-trunc-sat-f32x4 の body: i32x4.trunc_sat_f32x4_s（0xF8）と _u（0xF9）を
+/// 6 入力へ適用し、4 lane を i64.extend_i32_u 付きで畳む。params は [i32]（常に 0）
+/// で、入力ベクタは `e2e_e58_opaque_vconst` により実行時値化する（native
+/// --release の定数 trunc_sat 誤最適化を避けるため。コメント参照）。
+/// (1) NaN → 0、+inf → s 最大 / u 最大、-inf → s 最小 / u 0、+0、
+/// (2) -0 / 0.5 / -0.5 / 1.9（小数の切り捨てと負値の u → 0）、
+/// (3) -1.9 / 3.7 / -3.7 / 2.5、(4) -2.5 / 2^31 / -2^31 / 2^32
+/// （範囲外有限値の飽和）、(5) -1.0 / ±f32 max / 1.5（極端な範囲外の飽和）、
+/// (6) 2^31-128 / -2^31 / 2^32-256 / 2^32（境界直前と直前の飽和）。
+fn e2e_e58_trunc_sat_f32_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f32x4_bytes([0x7FC00001, 0x7F800000, 0xFF800000, 0x00000000]),
+    e2e_e57_f32x4_bytes([0x80000000, 0x3F000000, 0xBF000000, 0x3FF33333]),
+    e2e_e57_f32x4_bytes([0xBFF33333, 0x406CCCCD, 0xC06CCCCD, 0x40200000]),
+    e2e_e57_f32x4_bytes([0xC0200000, 0x4F000000, 0xCF000000, 0x4F800000]),
+    e2e_e57_f32x4_bytes([0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x3FC00000]),
+    e2e_e57_f32x4_bytes([0x4EFFFFFF, 0xCF000000, 0x4F7FFFFF, 0x4F800000]),
+  ]
+  for v in vecs {
+    for sub in [0xF8, 0xF9] {
+      // i32x4.trunc_sat_f32x4_s / i32x4.trunc_sat_f32x4_u
+      e2e_e58_opaque_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e58_fold_i32x4_u_l1(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
+///|
+/// E58-trunc-sat-f64x2 の body: i32x4.trunc_sat_f64x2_s_zero（0xFC）と _u_zero
+/// （0xFD）を 10 入力へ適用し、上位 2 lane のゼロを含む 4 lane を畳む。params は
+/// [i32]（常に 0）で、入力ベクタは `e2e_e58_opaque_vconst` で実行時値化する
+/// （native --release の定数 trunc_sat 誤最適化を避けるため。コメント参照）。
+/// (1) NaN → 0 / +inf、(2) -inf / +0、(3) -0 / 1.9、(4) -1.9 / 2.9、
+/// (5) -2.9 / 0.5、(6) -0.5 / 2147483647.5（u の上限内）、
+/// (7) 2^31 / 4294967295.5（u の上限、s は飽和）、(8) 2^32 / 1e30、
+/// (9) -2^31-1 / -1e30、(10) ±max f64。上限外は飽和し、上位 2 lane は 0。
+fn e2e_e58_trunc_sat_f64_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let mut idx = 0
+  let vecs = [
+    e2e_e57_f64x2_bytes([0x7FF8000000000001L, 0x7FF0000000000000L]),
+    e2e_e57_f64x2_bytes([0xFFF0000000000000L, 0x0000000000000000L]),
+    e2e_e57_f64x2_bytes([0x8000000000000000L, 0x3FFE666666666666L]),
+    e2e_e57_f64x2_bytes([0xBFFE666666666666L, 0x4007333333333333L]),
+    e2e_e57_f64x2_bytes([0xC007333333333333L, 0x3FE0000000000000L]),
+    e2e_e57_f64x2_bytes([0xBFE0000000000000L, 0x41DFFFFFFFE00000L]),
+    e2e_e57_f64x2_bytes([0x41E0000000000000L, 0x41EFFFFFFFF00000L]),
+    e2e_e57_f64x2_bytes([0x41F0000000000000L, 0x46293E5939A08CEAL]),
+    e2e_e57_f64x2_bytes([0xC1E0000000200000L, 0xC6293E5939A08CEAL]),
+    e2e_e57_f64x2_bytes([0x7FEFFFFFFFFFFFFFL, 0xFFEFFFFFFFFFFFFFL]),
+  ]
+  for v in vecs {
+    for sub in [0xFC, 0xFD] {
+      // i32x4.trunc_sat_f64x2_s_zero / i32x4.trunc_sat_f64x2_u_zero
+      e2e_e58_opaque_vconst(b, v)
+      e2e_e57_op(b, sub)
+      e2e_e58_fold_i32x4_u_l1(b, idx)
+      idx += 4
+    }
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -7628,6 +7975,166 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0x1f00000000000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-cmp-f32x4: f32x4 の比較 6 命令（eq/ne/lt/gt/le/ge）。NaN は全比較
+    // false・ne のみ true、±0 は eq 真、大小と subnormal、マスク全ビット 1/0 を
+    // i32x4 lane の 0xFFFFFFFF/0 としてチェックサムで検証する。
+    {
+      id: "E58-cmp-f32x4",
+      fixture: "E58",
+      title: "strict f32x4 eq/ne/lt/gt/le/ge masks with NaN, ±0, ordering and full-bit masks (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e58_cmp_f32_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xb7c805728fee827e",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-cmp-f64x2: f64x2 の比較 6 命令。NaN 同士・NaN 対有限・±0 の両方向・
+    // 大小・inf 対 max・subnormal を 7 入力対で検証し、4 本の i32 lane マスクを
+    // 全ビット 1/0 として畳む。
+    {
+      id: "E58-cmp-f64x2",
+      fixture: "E58",
+      title: "strict f64x2 eq/ne/lt/gt/le/ge masks with NaN, ±0, ordering and full-bit masks (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e58_cmp_f64_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xb880b827a341c9b0",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-demote-f64x2: f64x2 → f32x4 demote。通常値・±0・f64 subnormal・
+    // f32 subnormal への丸め・ties-to-even・±inf・overflow・NaN と上位 2 lane = 0。
+    {
+      id: "E58-demote-f64x2",
+      fixture: "E58",
+      title: "strict f32x4.demote_f64x2_zero with ties-to-even, subnormals, ±inf, NaN and zero upper lanes",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e58_demote_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x7160f8e8bbb0b58a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-promote-f32x4: f32x4 → f64x2 promote_low。下位 2 lane の正確拡張と
+    // 上位 2 lane 無視、subnormal（f64 normal 化）・±0・±inf・NaN。
+    {
+      id: "E58-promote-f32x4",
+      fixture: "E58",
+      title: "strict f64x2.promote_low_f32x4 with subnormals, ±inf, NaN and ignored upper lanes",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e58_promote_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xa9151cf040000000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-convert-f32x4: i32x4 → f32x4 convert_s/u。INT_MIN/INT_MAX、-1、0、1、
+    // 2^24 と 2^31/2^32 境界の ties-to-even、unsigned の 0xFFFFFFFF → 2^32。
+    {
+      id: "E58-convert-f32x4",
+      fixture: "E58",
+      title: "strict f32x4.convert_i32x4_s/u with INT_MIN/INT_MAX, ties-to-even and unsigned bounds",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7D],
+        e2e_e58_convert_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x41d3393db1443698",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-convert-f64x2: i32x4 下位 2 lane → f64x2 convert_low_s/u。上位 2 lane が
+    // 無視されることと INT_MIN/INT_MAX/-1/0/1 の正確変換を検証する。
+    {
+      id: "E58-convert-f64x2",
+      fixture: "E58",
+      title: "strict f64x2.convert_low_i32x4_s/u converts only the low two i32 lanes",
+      bytes: e2e_module(
+        [],
+        [0x7E],
+        [2, 1, 0x7B, 1, 0x7C],
+        e2e_e58_convert_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xbcc962fede400000",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-trunc-sat-f32x4: f32x4 → i32x4 trunc_sat_s/u。NaN → 0、±inf 飽和、
+    // 範囲外有限値の飽和、負値の _u → 0、小数切り捨て（trap なし）。
+    {
+      id: "E58-trunc-sat-f32x4",
+      fixture: "E58",
+      title: "strict i32x4.trunc_sat_f32x4_s/u with NaN→0, ±inf saturation, negative _u and fractional truncation",
+      bytes: e2e_module(
+        [0x7F],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e58_trunc_sat_f32_body(),
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i64:0xcb955d972f8df805",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E58-trunc-sat-f64x2: f64x2 → i32x4 trunc_sat_s_zero/u_zero。NaN → 0、
+    // ±inf/範囲外の飽和、負値の _u → 0、小数切り捨て、上位 2 lane = 0。
+    {
+      id: "E58-trunc-sat-f64x2",
+      fixture: "E58",
+      title: "strict i32x4.trunc_sat_f64x2_s/u_zero with saturation, NaN→0 and zeroed upper lanes",
+      bytes: e2e_module(
+        [0x7F],
+        [0x7E],
+        [1, 1, 0x7B],
+        e2e_e58_trunc_sat_f64_body(),
+      ),
+      mode: Strict,
+      arg_specs: ["i32:0x00000000"],
+      expected_status: "ok",
+      expected_value: "i64:0x9ea2d1abe696bbc6",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
