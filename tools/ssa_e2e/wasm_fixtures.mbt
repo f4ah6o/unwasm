@@ -393,3 +393,113 @@ fn e2e_arg_expr(spec : String) -> String {
     abort("unsupported arg spec: \{spec}")
   }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7-global: global セクション付きのモジュール（E59）。
+// ---------------------------------------------------------------------------
+
+///|
+/// global セクションのペイロード（個数を含む）。
+fn e2e_globals(entries : Array[Array[Int32]]) -> Array[Int32] {
+  let out : Array[Int32] = [entries.length()]
+  for e in entries {
+    out.append(e)
+  }
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（i32、mut フラグ、i32.const init、end）。
+fn e2e_global_i32(v : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7F, mut_flag, 0x41]
+  out.append(e2e_sleb64(v.to_int64()))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（i64）。
+fn e2e_global_i64(v : Int64, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7E, mut_flag, 0x42]
+  out.append(e2e_sleb64(v))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（f32、init は IEEE 754 のビット）。
+fn e2e_global_f32(bits : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7D, mut_flag, 0x43]
+  out.append(e2e_le32(bits))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（f64、init は IEEE 754 のビット）。
+fn e2e_global_f64(bits : Int64, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7C, mut_flag, 0x44]
+  out.append(e2e_le64(bits))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（v128、init は `v128.const` の 4 個の i32x4
+/// lane 値）。LE バイト列へ展開する。
+fn e2e_global_v128(lanes : Array[Int32], is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7B, mut_flag, 0xFD, 0x0C]
+  for lane in lanes {
+    out.append(e2e_le32(lane))
+  }
+  out.push(0x0B)
+  out
+}
+
+///|
+/// Phase 7-global: global セクション付きの 1 関数モジュール（E59）。
+/// export "f" = func 0 に加え、`global_exports` の `(名前, global index)` を
+/// global export（kind 3）として出す。body の末尾 end は自動で付与する。
+fn e2e_module_globals(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  globals_payload : Array[Int32],
+  global_exports : Array[(String, Int32)],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(e2e_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let exp : Array[Int32] = [1 + global_exports.length(), 0x01, 0x66, 0x00, 0x00]
+  for ge in global_exports {
+    let (name, gidx) = ge
+    exp.push(name.length())
+    for ch in name {
+      exp.push(ch.to_int())
+    }
+    exp.push(0x03)
+    exp.push(gidx)
+  }
+  e2e_sections([
+    (1, type_sec),
+    (3, [1, 0]),
+    (6, globals_payload),
+    (7, exp),
+    (10, code_payload),
+  ])
+}

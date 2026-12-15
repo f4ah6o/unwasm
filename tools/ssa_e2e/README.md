@@ -183,6 +183,18 @@ i32 引数 0 を `i32x4.splat` + `v128.xor` で入力ベクタに混ぜた実行
 実 API 名・引数個数・呼び出し回数に加え、比較/変換結果を V128 のまま int 化しないこと
 を静的に検査する。
 
+Phase 7-global は定義 global の `global.get` / `global.set`（i32/i64/f32/f64/v128、
+不変・可変）の E59 系 6 ケースを追加する。scalar は `E59-scalar-const-get`（4 型の
+const init と get）、`E59-scalar-set-order`（mutable global の set→get、set/get/set
+順序、未使用 get の DCE）、`E59-scalar-bits`（f32/f64 の NaN payload・-0.0 のビット
+保持 init/get/set）で、順序依存の i64 チェックサムを engine オラクルと比較する。
+v128 は `E59-v128-get-simd`（`v128.const` 初期化 → get → i32x4.add/mul → 4 lane
+チェックサム）、`E59-v128-set-roundtrip`（複数 global の set→get roundtrip と
+global export "g"）、`E59-v128-dce-order`（未使用 get の DCE と連続 set の順序）を
+検証する。生成コードは `rt.g_N` の読み書き・global 数値のビット保持初期化・
+`@simd.i32x4_const` 初期化・v128 chunk の `@simd` import・未使用 get の削除・
+global export の型を静的に検査する。
+
 ## 実行
 
 ```bash
@@ -195,7 +207,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -233,8 +245,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 928/928 tampered cases detected
-ssa_e2e: cases=216 fixtures=64 passed=216 failed=0 cells=2052/2052
+self_check: 965/965 tampered cases detected
+ssa_e2e: cases=222 fixtures=65 passed=222 failed=0 cells=2100/2100
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -311,7 +323,12 @@ ssa_e2e: cases=216 fixtures=64 passed=216 failed=0 cells=2052/2052
   が通ることも実測済み。trunc_sat 2 ケースは MoonBit native --release の
   `@simd.i32x4_trunc_sat_*` 定数伝播バグを避けるため入力のみ実行時化（詳細は
   `docs/simd/constraints.md` と `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`）。
-- 内訳: E01-E58（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b、計 189 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- Phase 7-global 追加後: `cases=222 fixtures=65 passed=222 failed=0 cells=2100/2100`、
+  `self_check=965/965`。E59 系 6 ケース（scalar const-get / set-order / bits、v128
+  get-simd / set-roundtrip / dce-order）を追加（既存 216 ケースは不変。既存分の
+  実測は `cases=216 fixtures=64 cells=2052/2052`）。生成パッケージ（E59 6 ケース）は
+  native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E59（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b + Phase 7-global、計 195 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -498,6 +515,12 @@ ssa_e2e: cases=216 fixtures=64 passed=216 failed=0 cells=2052/2052
 | E58-convert-f64x2 | f64x2.convert_low_i32x4_s/u（下位 2 lane のみ変換・INT_MIN/INT_MAX/-1/0/1） | strict SSA | `OK:i64:0xbcc962fede400000` |
 | E58-trunc-sat-f32x4 | i32x4.trunc_sat_f32x4_s/u（NaN→0・±inf/範囲外飽和・負値 `_u`→0・小数切り捨て） | strict SSA | `OK:i64:0xcb955d972f8df805` |
 | E58-trunc-sat-f64x2 | i32x4.trunc_sat_f64x2_s/u_zero（NaN→0・±inf/範囲外飽和・負値 `_u`→0・小数切り捨て・上位 2 lane = 0） | strict SSA | `OK:i64:0x9ea2d1abe696bbc6` |
+| E59-scalar-const-get | i32/i64/f32/f64 global の const 初期化と get（immutable/mutable 混在） | strict SSA | `OK:i64:0x0002be82482df529` |
+| E59-scalar-set-order | mutable scalar global の set→get・set/get/set 順序・未使用 get の DCE | strict SSA | `OK:i64:0x0000000000000037` |
+| E59-scalar-bits | f32/f64 global の NaN payload・-0.0 のビット保持 init/get/set | strict SSA | `OK:i64:0xc916a54836875e5d` |
+| E59-v128-get-simd | v128.const 初期化 global の get → i32x4.add/mul → 4 lane チェックサム | strict SSA | `OK:i64:0x001968ef868b964a` |
+| E59-v128-set-roundtrip | 複数 v128 global の set→get roundtrip と global export "g" | strict SSA | `OK:i64:0x00000022d69433b4` |
+| E59-v128-dce-order | v128 global の未使用 get DCE と連続 set の順序 | strict SSA | `OK:i64:0x0000000001148940` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

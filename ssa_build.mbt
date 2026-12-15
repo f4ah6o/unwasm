@@ -23,7 +23,8 @@
 /// 使わない）。memory 0 固定で、multi-memory / memory64 / memory 無しの
 /// モジュールは SSA 不適格（理由キー `multi-memory` / `memory64` /
 /// `memory-absent`）。`memory.size/grow`・bulk memory・table/call/global は
-/// Phase 7 後続のため従来ゲートのまま Legacy へ回す。
+/// Phase 7 後続のため従来ゲートのまま Legacy へ回す（global は Phase 7-global
+/// で対応）。
 ///
 /// SIMD S3a は `v128.load` / `v128.store`（16B 幅）を同じ memory 0 ゲートで
 /// ホワイトリストへ加える。IR は `@ssa.LoadKind::V128Load` /
@@ -151,8 +152,18 @@
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
 /// 不適格時は Legacy へフォールバックせず TranspileError にし、Legacy 経路では
 /// モジュール入口で明示エラーにする（Legacy emitter は v128 を Int に写像する
-/// ため、黙った誤生成を防ぐ。S2 で仕様変更）。v128 を使う global は SSA IR が
-/// まだ global を扱えない（Phase 7）ため、S2 では両モードで明示エラーにする。
+/// ため、黙った誤生成を防ぐ。S2 で仕様変更）。
+///
+/// Phase 7-global は定義 global の `global.get` / `global.set`（不変・可変、
+/// i32/i64/f32/f64/v128）を SSA 適格にし、v128 global の初期化
+/// （`v128.const`）と `@simd` import を生成物へ含める。IR は
+/// `OpKind::GlobalGet(gidx, ty, out)` / `GlobalSet(gidx, ty, val)` で、root は
+/// `b.global_get(gidx, ty)` / `b.global_set(gidx, ty)` へ型付きで写す。
+/// imported global を参照する命令は不適格理由 `global-import`、参照型 global は
+/// `global-type:<name>` で Legacy へ回し、immutable への `global.set`（不正
+/// Wasm）は `global-immutable-set:<gidx>` として strict/非 strict を問わず
+/// 明示エラーにする。v128 global を get/set する関数は非 strict でも Legacy へ
+/// フォールバックせず、Legacy モードではモジュール入口で `--ssa=on` を要求する。
 ///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
@@ -904,6 +915,13 @@ priv enum SsaLeaf {
   /// SIMD S5b: 変換 10 命令（demote/promote 2・convert 4・trunc_sat 4）。
   /// スタックは [v] で結果は V128。Builder の `v128_convert(kind)` へ写す。
   ConvertV128(@ssa.V128ConvertKind)
+  /// Phase 7-global: 定義 global の読み書き（`global.get` / `global.set`）。
+  /// 型はモジュールの global 表から解決し、Builder の
+  /// `global_get(idx, ty)` / `global_set(idx, ty)` へ写す。imported global・
+  /// 参照型 global・immutable への `global.set` は呼び出し側
+  /// （`ssa_instr_reason`）が適格性・不正 Wasm として先に判定する。
+  GetGlobal(Int32)
+  SetGlobal(Int32)
 }
 
 ///|
@@ -1134,6 +1152,10 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
         F64x2 => Some(CmpF64(ssa_float_cmp_op(op)))
       }
     V128Convert(kind) => Some(ConvertV128(ssa_v128_convert_kind(kind)))
+    // Phase 7-global: 定義 global の get/set。適格性（imported / 参照型 /
+    // immutable set）は `ssa_instr_reason` が `ssa_global_info` で判定する。
+    GlobalGet(idx) => Some(GetGlobal(idx))
+    GlobalSet(idx) => Some(SetGlobal(idx))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1262,8 +1284,92 @@ fn ssa_memory_gate(m : WasmModule) -> String? {
 }
 
 ///|
+/// global 索引（imported global を先頭に定義 global を続けた通し番号）の
+/// モジュール情報。SSA は定義 global のみ適格（imported は `global-import`）で、
+/// 可変性は `global.set` の検査に使う。
+priv struct SsaGlobalInfo {
+  val_type : ValType
+  is_mut : Bool
+  imported : Bool
+}
+
+///|
+/// global 索引から型・可変性・imported かを引く。範囲外は None（不正 Wasm）。
+/// `m.imports` の Global は定義順に global 索引の先頭を占める（Wasm の
+/// 索引空間は imported global → 定義 global の順）。
+fn ssa_global_info(m : WasmModule, gidx : Int32) -> SsaGlobalInfo? {
+  if gidx < 0 {
+    return None
+  }
+  let mut next = 0
+  for imp in m.imports {
+    match imp.desc {
+      Global(vt, is_mut) => {
+        if next == gidx {
+          return Some({ val_type: vt, is_mut, imported: true, })
+        }
+        next += 1
+      }
+      _ => ()
+    }
+  }
+  let def_idx = gidx - next
+  if def_idx >= 0 && def_idx < m.globals.length() {
+    let g = m.globals[def_idx]
+    Some({ val_type: g.val_type, is_mut: g.is_mut, imported: false, })
+  } else {
+    None
+  }
+}
+
+///|
+/// global の値型が SSA global として扱える型か（設計 §4.3 の型付き global
+/// op と同じく i32/i64/f32/f64/v128 のみ。参照型 global は Legacy へ回す）。
+fn ssa_global_type_ok(vt : ValType) -> Bool {
+  match vt {
+    I32 | I64 | F32 | F64 | V128 => true
+    _ => false
+  }
+}
+
+///|
+/// `global.get` / `global.set` 1 命令分の不適格理由。適格なら None。
+/// - 範囲外: `<mnemonic>@<instr_index>`（他の不正 Wasm と同じ扱い）
+/// - imported global: `global-import`（Legacy へフォールバック）
+/// - 参照型 global: `global-type:<name>`（Legacy へフォールバック）
+/// - immutable への `global.set`: `global-immutable-set:<gidx>`
+///   （不正 Wasm。`emit_function` が strict/非 strict を問わず明示エラーにする）
+fn ssa_global_access_reason(
+  m : WasmModule,
+  gidx : Int32,
+  is_set : Bool,
+  idx : Int32,
+) -> String? {
+  match ssa_global_info(m, gidx) {
+    None =>
+      Some(
+        (if is_set { "global.set" } else { "global.get" }) +
+        "@" +
+        idx.to_string(),
+      )
+    Some(info) =>
+      if info.imported {
+        Some("global-import")
+      } else if !ssa_global_type_ok(info.val_type) {
+        Some("global-type:" + ssa_type_name(info.val_type))
+      } else if is_set && !info.is_mut {
+        Some("global-immutable-set:" + gidx.to_string())
+      } else {
+        None
+      }
+  }
+}
+
+///|
 /// 適格性走査 1 命令分の不適格理由。適格なら None。
 /// - load/store: `multi-memory` / `memory64` / `memory-absent`
+/// - global.get/set: `global-import` / `global-type:<name>` /
+///   `global-immutable-set:<gidx>` / `<mnemonic>@<instr_index>`
 /// - その他: `<wasm mnemonic>@<instr_index>`
 fn ssa_instr_reason(
   m : WasmModule,
@@ -1276,6 +1382,8 @@ fn ssa_instr_reason(
     | Some(Store(_, _))
     | Some(LoadLane(_, _, _))
     | Some(StoreLane(_, _, _)) => ssa_memory_gate(m)
+    Some(GetGlobal(gidx)) => ssa_global_access_reason(m, gidx, false, idx)
+    Some(SetGlobal(gidx)) => ssa_global_access_reason(m, gidx, true, idx)
     Some(_) => None
     None =>
       if ssa_instruction_supported(instr, num_locals) {
@@ -1534,6 +1642,35 @@ fn ssa_instrs_call_v128(
 }
 
 ///|
+/// 命令列が v128 global の get/set を含むか（構造命令の中も含む）。
+/// SSA 不適格で Legacy へフォールバックする際、Legacy emitter は v128 global
+/// を Int として描画するため、SIMD 命令や v128 型の宣言が無くても黙って
+/// 誤生成・生成パッケージの型エラーになる。非 strict でもフォールバックを
+/// 禁止する判定に使う（Phase 7-global）。
+fn ssa_instrs_use_v128_global(m : WasmModule, instrs : Array[Instr]) -> Bool {
+  for instr in instrs {
+    match instr {
+      GlobalGet(gidx) | GlobalSet(gidx) =>
+        match ssa_global_info(m, gidx) {
+          Some(info) => if info.val_type == V128 { return true }
+          None => ()
+        }
+      Block(_, body) | Loop(_, body) =>
+        if ssa_instrs_use_v128_global(m, body) {
+          return true
+        }
+      If(_, then_b, else_b) =>
+        if ssa_instrs_use_v128_global(m, then_b) ||
+          ssa_instrs_use_v128_global(m, else_b) {
+          return true
+        }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
 /// モジュールの import 関数が v128 を型（引数・戻り値）に使う最初の箇所を
 /// `(import 関数 index, 説明)` として返す。Legacy emitter は v128 値を Int の
 /// 仮想スタック slot で運ぶため、import 呼び出しを含む Legacy 関数が v128 を
@@ -1584,13 +1721,25 @@ fn ssa_legacy_v128_type_error(fidx : Int32, what : String) -> TranspileError {
 }
 
 ///|
+/// Legacy（`--ssa` なし）で v128 global（v128 型の global、または初期化式に
+/// SIMD 命令を含む global）を持つモジュールを変換したときの明示エラー。
+/// v128 global は Phase 7-global で SSA 経路が対応したため、Legacy 経路では
+/// `--ssa=on` を要求する（Legacy emitter は v128 を Int に写像し、boot の
+/// 初期化式にも `@simd` import を付けられない）。
+fn ssa_legacy_global_v128_error(gidx : Int32, what : String) -> TranspileError {
+  TranspileError(
+    "SIMD requires --ssa=on: global #\{gidx} uses v128 in \{what}; " +
+    "re-run with --ssa=on",
+  )
+}
+
+///|
 /// v128 を使う global の最初の箇所を `(global index, 説明)` として返す。
 /// 対象は 1) global 型が v128、2) 定義 global の初期化式に SIMD 命令を含む
 /// 場合（型の整合は decoder が保証しないため防御的に検査する）。
 ///
-/// S2 の SSA IR は global の get/set を持たない（Phase 7）ため、v128 global は
-/// Legacy のゼロ値写像・SSA の未対応 lower のどちらでも黙って変換せず、
-/// 両モードで明示エラーにする。
+/// Phase 7-global 以降、SSA 経路は v128 global を lower できるため、この
+/// 関数は Legacy モードの入口ゲート専用（`ssa_legacy_global_v128_error`）。
 fn ssa_module_first_global_v128(
   m : WasmModule,
   plan : ModulePlan,
@@ -1948,7 +2097,11 @@ fn ssa_blocktype_build(
 /// Phase 4 の leaf 演算（二項・単項・比較）を Builder へ配線する。
 /// leaf 演算なら true、対象外（構造・制御・local・定数など）なら false を返す。
 /// 統計キーは wasm mnemonic（例 `i32.sub`, `i64.clz`, `i32.lt_s`）。
+/// Phase 7-global の `global.get` / `global.set` はモジュールの global 型を
+/// 解決して型付き Builder API（`global_get(gidx, ty)` / `global_set(gidx, ty)`）
+/// へ写す。
 fn ssa_emit_leaf(
+  m : WasmModule,
   b : @ssa.Builder,
   instr : Instr,
   stats : SsaBuildStats,
@@ -2145,6 +2298,30 @@ fn ssa_emit_leaf(
       stats.record_op(instr_mnemonic(instr))
       true
     }
+    // Phase 7-global: 定義 global の get/set。不適格（imported・参照型・
+    // immutable set）は `ssa_instr_reason` が先に弾くため、ここへ来るのは
+    // 定義 global の i32/i64/f32/f64/v128 だけ。global.set の値型検査は
+    // Builder が stack 型で行う（不一致は BuildError）。
+    Some(GetGlobal(gidx)) =>
+      match ssa_global_info(m, gidx) {
+        Some(info) => {
+          let _ = b.global_get(gidx, ssa_type(info.val_type))
+          stats.record_op("global.get")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range global.get reached SSA builder")
+      }
+    Some(SetGlobal(gidx)) =>
+      match ssa_global_info(m, gidx) {
+        Some(info) => {
+          b.global_set(gidx, ssa_type(info.val_type))
+          stats.record_op("global.set")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range global.set reached SSA builder")
+      }
     None => false
   }
 }
@@ -2164,7 +2341,7 @@ fn ssa_build_instrs(
     if b.is_terminated() {
       break
     }
-    if !ssa_emit_leaf(b, instr, stats) {
+    if !ssa_emit_leaf(m, b, instr, stats) {
       match instr {
         Block(bt, body) => {
           let (params, results) = ssa_blocktype_build(m, bt)
@@ -2435,18 +2612,28 @@ fn emit_function(
       let fb = m.codes[def_idx]
       match ssa_eligibility_reason(m, ft, fb) {
         Some(reason) =>
-          if ssa.strict {
+          if reason.has_prefix("global-immutable-set:") {
+            // immutable global への global.set は不正 Wasm。Legacy の既存挙動
+            // （素通し）は Legacy モードに限って維持し、SSA 経路（strict / 非
+            // strict / SsaOff）では Legacy へフォールバックせず明示エラーにする。
+            raise TranspileError(
+              "invalid wasm: global.set to immutable global (\{reason}, " +
+              "function #\{fidx})",
+            )
+          } else if ssa.strict {
             raise TranspileError(
               "strict SSA: function #\{fidx} is not eligible: \{reason}",
             )
           } else if ssa_func_uses_simd(fb) ||
             ssa_func_decl_uses_v128(ft, fb) ||
-            ssa_instrs_call_v128(m, plan, fb.body) {
+            ssa_instrs_call_v128(m, plan, fb.body) ||
+            ssa_instrs_use_v128_global(m, fb.body) {
             // SIMD 関数と v128 を型に使う関数は、Legacy の v128→スカラー写像では
             // 意味を保てないため、非 strict でもフォールバックせず明示エラーに
             // する（S1 plan §0-2 / S2 plan §A）。0xFD 命令を持たない v128 型だけの
             // 関数（signature/local の Int 写像）と、v128 型の import 関数を呼ぶ
-            // 関数（v128 値を Int slot で運ぶ）も対象。
+            // 関数（v128 値を Int slot で運ぶ）、v128 global を get/set する関数
+            // （Phase 7-global。Legacy は v128 global を Int として描画する）も対象。
             raise TranspileError(
               "SSA cannot fall back to legacy for SIMD function #\{fidx} " +
               "(not eligible: \{reason})",

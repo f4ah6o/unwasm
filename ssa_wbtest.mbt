@@ -3015,69 +3015,70 @@ fn ssa_test_i32_global_with_v128_init_wasm() -> Bytes {
 }
 
 ///|
-/// SSA モード（strict / 非 strict / SsaOff）と Legacy のそれぞれについて、v128
-/// global の変換エラーメッセージを返す（生成物は raise した時点で未構築）。
-fn ssa_test_v128_global_errors(bytes : Bytes) -> Array[String] {
-  let out : Array[String] = []
-  for strict in [true, false] {
-    out.push(
-      try {
-        let _ = ssa_test_ssa(bytes, strict)
-        "no error"
-      } catch {
-        e => "\{e}"
-      },
-    )
-  }
-  out.push(
-    try {
-      let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-        mode: SsaOff,
-        strict: true,
-        simplify: [],
-      })
-      "no error"
-    } catch {
-      e => "\{e}"
-    },
-  )
-  out.push(
-    try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    },
-  )
-  out
-}
-
-///|
-/// A44: v128 global（immutable / mutable / import）は S2 では両モードで
-/// 明示エラーにする（SSA IR の global 対応は Phase 7）。S1 の A41 で
-/// 「両モードで global initializer を拒否」していた期待を、S2 の文言・
-/// スコープ（型も対象）へ更新したもの。v128 global の get/set 生成はしない。
-test "ssa: A44 v128 globals are rejected explicitly in every mode" {
-  let expected_prefix = "SIMD S2: v128 globals are not supported yet (Phase 7):"
-  let defined = ssa_test_v128_global_wasm_ex(false)
-  let mutable = ssa_test_v128_global_wasm_ex(true)
-  let imported = ssa_test_imported_v128_global_wasm()
-  for bytes in [defined, mutable, imported] {
-    for msg in ssa_test_v128_global_errors(bytes) {
-      assert_true(msg.contains(expected_prefix))
-      assert_true(msg.contains("global #0"))
-    }
-  }
-  // 型は i32 でも初期化式に SIMD 命令があれば防御的に拒否する。
-  let msg = try {
-    let _ = ssa_test_ssa(ssa_test_i32_global_with_v128_init_wasm(), true)
+/// Legacy 経路（`transpile` = SsaMode::Legacy）の変換エラー文字列を返す。
+/// 成功した場合は "no error"。
+fn ssa_test_legacy_error(bytes : Bytes) -> String {
+  try {
+    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
   }
-  assert_true(msg.contains("SIMD S2: v128 globals are not supported yet"))
-  assert_true(msg.contains("global #0"))
-  assert_true(msg.contains("v128.const"))
+}
+
+///|
+/// SSA 経路（strict / 非 strict）の変換エラー文字列を返す。成功なら "no error"。
+fn ssa_test_ssa_error(bytes : Bytes, strict : Bool) -> String {
+  try {
+    let _ = ssa_test_ssa(bytes, strict)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+}
+
+///|
+/// A44: v128 global（immutable / mutable / import）は Phase 7-global で SSA の
+/// 3 経路（strict / 非 strict / SsaOff）が対応する。Legacy 経路だけは v128 を
+/// Int に写像し boot の初期化式に `@simd` import を付けられないため、従来どおり
+/// 明示エラー（`SIMD requires --ssa=on: global #0 uses v128 ...`）にする。
+/// imported v128 global も、関数が参照しなければ SSA で変換できる（参照する
+/// 関数は A97 で `global-import` 不適格）。
+test "ssa: A44 v128 globals are supported in SSA and rejected in legacy" {
+  let defined = ssa_test_v128_global_wasm_ex(false)
+  let mutable = ssa_test_v128_global_wasm_ex(true)
+  let imported = ssa_test_imported_v128_global_wasm()
+  for bytes in [defined, mutable, imported] {
+    for strict in [true, false] {
+      let out = ssa_test_ssa(bytes, strict)
+      assert_eq(out.stats.ssa_functions, 1)
+      assert_eq(out.stats.ssa_fallback_functions, 0)
+    }
+    let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: SsaOff,
+      strict: true,
+      simplify: [],
+    })
+    assert_eq(off.stats.ssa_functions, 1)
+    let legacy_msg = ssa_test_legacy_error(bytes)
+    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
+    assert_true(legacy_msg.contains("global #0"))
+    assert_true(legacy_msg.contains("v128 type"))
+  }
+  // 型は i32 でも初期化式に SIMD 命令があれば防御的に拒否する（SSA は
+  // 明示エラー、Legacy は v128 global ゲートの明示エラー）。
+  let bad = ssa_test_i32_global_with_v128_init_wasm()
+  for strict in [true, false] {
+    let msg = ssa_test_ssa_error(bad, strict)
+    assert_true(msg.contains("SSA build failed"))
+    assert_true(msg.contains("global #0"))
+    assert_true(msg.contains("v128.const"))
+    assert_true(msg.contains("non-v128"))
+  }
+  let legacy_bad = ssa_test_legacy_error(bad)
+  assert_true(legacy_bad.contains("SIMD requires --ssa=on:"))
+  assert_true(legacy_bad.contains("global #0"))
+  assert_true(legacy_bad.contains("v128.const initializer"))
 }
 
 ///|
@@ -13403,4 +13404,1092 @@ test "ssa: A94 R01-R05 never rewrite float compare/convert ops" {
   }
   // R02 の書き換えで `i64.extend_i32_u` 呼び出しは消える。
   assert_true(!simp_funcs.contains("i64.extend_i32_u"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7-global: 定義 global の global.get / global.set（scalar / v128）。
+//
+// A95: scalar global（i32/i64/f32/f64）の init/get/set、不変・可変、順序、
+//      f32/f64 のビット保持、DCE（未使用 get 削除・set 保持）、R01-R05 不変。
+// A96: v128 global の v128.const 初期化、get→SIMD、set→get、export、
+//      `@simd` import、DCE で get 削除/set 保持、scalar との混在。
+// A97: imported global（`global-import`）、参照型 global（`global-type:...`）、
+//      範囲外 index、immutable set 拒否、Legacy 既存挙動の維持。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-global: global セクションのペイロード（個数を含む）を作る。
+fn ssa_test_globals(entries : Array[Array[Int32]]) -> Array[Int32] {
+  let out : Array[Int32] = [entries.length()]
+  for e in entries {
+    out.append(e)
+  }
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（i32、`mut` フラグ、i32.const init、end）。
+fn ssa_test_global_i32(v : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7F, mut_flag, 0x41]
+  out.append(ssa_test_sleb64(v.to_int64()))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（i64）。
+fn ssa_test_global_i64(v : Int64, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7E, mut_flag, 0x42]
+  out.append(ssa_test_sleb64(v))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（f32、init は IEEE 754 のビット）。
+fn ssa_test_global_f32(bits : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7D, mut_flag, 0x43]
+  out.append(ssa_test_le32(bits))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（f64、init は IEEE 754 のビット）。
+fn ssa_test_global_f64(bits : Int64, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7C, mut_flag, 0x44]
+  out.append(ssa_test_le64(bits))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（v128、init は `v128.const` の 4 個の
+/// i32x4 lane 値。LE バイト列へ展開する）。
+fn ssa_test_global_v128(lanes : Array[Int32], is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7B, mut_flag, 0xFD, 0x0C]
+  for lane in lanes {
+    out.append(ssa_test_le32(lane))
+  }
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（参照型、init は `ref.null <vt>`）。
+fn ssa_test_global_ref(vt : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  [vt, mut_flag, 0xD0, vt, 0x0B]
+}
+
+///|
+/// imported global 1 個（module "m"、field "g"）の import セクション
+/// ペイロード。
+fn ssa_test_import_global_payload(vt : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  [1, 0x01, 0x6D, 0x01, 0x67, 0x03, vt, mut_flag]
+}
+
+///|
+/// Phase 7-global: import / global セクション付きの 1 関数モジュール。
+/// export "f" = func 0（関数 import は含めない前提）と、`global_exports` の
+/// `(名前, global index)` を global export（kind 3）として出す。
+fn ssa_test_wasm_globals(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  import_payload : Array[Int32]?,
+  globals_payload : Array[Int32]?,
+  global_exports : Array[(String, Int32)],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec)]
+  match import_payload {
+    Some(p) => sections.push((2, p))
+    None => ()
+  }
+  sections.push((3, [1, 0]))
+  match globals_payload {
+    Some(p) => sections.push((6, p))
+    None => ()
+  }
+  let exp : Array[Int32] = [1 + global_exports.length(), 0x01, 0x66, 0x00, 0x00]
+  for ge in global_exports {
+    let (name, gidx) = ge
+    exp.push(name.length())
+    for ch in name {
+      exp.push(ch.to_int())
+    }
+    exp.push(0x03)
+    exp.push(gidx)
+  }
+  sections.push((7, exp))
+  sections.push((10, code_payload))
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// A95: scalar global（i32/i64/f32/f64）の get/set の dump・統計・生成コード
+/// golden。定義 global の const 初期化、immutable get、mutable set→get、
+/// 可変 global の set/get/set 順序を 1 関数で固定する。strict SSA 適格
+/// （fallback 0）で、SsaOff も同じ SSA 出力、Legacy も既存の global 経路で
+/// 成功する。
+test "ssa: A95 scalar global get/set dump, stats and generated golden" {
+  let globals = ssa_test_globals([
+    ssa_test_global_i32(42, true),
+    ssa_test_global_i64(-7L, true),
+    ssa_test_global_f32(0x3FC00000, false),
+    ssa_test_global_f64(0xC004000000000000L, true),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, // global.get 0; +1; global.set 0
+     0x23, 0x00, // global.get 0
+     0x23, 0x01, 0xA7, 0x6A, // global.get 1; i32.wrap_i64; i32.add
+     0x23, 0x02, 0xA8, 0x6A, // global.get 2; i32.trunc_f32_s; i32.add
+     0x23, 0x03, 0xAA, 0x6A, // global.get 3; i32.trunc_f64_s; i32.add
+     0x41, 0xE4, 0x00, 0x24, 0x00, // i32.const 100; global.set 0
+     0x23, 0x00, 0x41, 0x05, 0x6A, 0x24, 0x00, // global.get 0; +5; global.set 0
+     0x23, 0x00, 0x6A, // global.get 0; i32.add
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 7)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 3)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = global.get 0 : i32\n" +
+    "  v4 = global.get 1 : i64\n" +
+    "  v5 = i32.wrap_i64 v4 : i32\n" +
+    "  v6 = i32.add v3, v5 : i32\n" +
+    "  v7 = global.get 2 : f32\n" +
+    "  v8 = i32.trunc_f32_s v7 : i32\n" +
+    "  v9 = i32.add v6, v8 : i32\n" +
+    "  v10 = global.get 3 : f64\n" +
+    "  v11 = i32.trunc_f64_s v10 : i32\n" +
+    "  v12 = i32.add v9, v11 : i32\n" +
+    "  v13 = const 100 : i32\n" +
+    "  store global.set 0 value=v13 : i32\n" +
+    "  v14 = global.get 0 : i32\n" +
+    "  v15 = const 5 : i32\n" +
+    "  v16 = i32.add v14, v15 : i32\n" +
+    "  store global.set 0 value=v16 : i32\n" +
+    "  v17 = global.get 0 : i32\n" +
+    "  v18 = i32.add v12, v17 : i32\n" +
+    "  yield v18\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = v_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = rt.g_1\n" +
+    "  let v_5 = v_4.to_int()\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  let v_7 = rt.g_2\n" +
+    "  let v_8 = @rt.i32_trunc_f64_s(v_7.to_double())\n" +
+    "  let v_9 = v_6 + v_8\n" +
+    "  let v_10 = rt.g_3\n" +
+    "  let v_11 = @rt.i32_trunc_f64_s(v_10)\n" +
+    "  let v_12 = v_9 + v_11\n" +
+    "  let v_13 = 100\n" +
+    "  rt.g_0 = v_13\n" +
+    "  let v_14 = rt.g_0\n" +
+    "  let v_15 = 5\n" +
+    "  let v_16 = v_14 + v_15\n" +
+    "  rt.g_0 = v_16\n" +
+    "  let v_17 = rt.g_0\n" +
+    "  let v_18 = v_12 + v_17\n" +
+    "  return v_18\n" +
+    "}\n",
+  )
+  // 初期化コードは型付き（i32/i64/f32/f64）でビット保持。
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(boot.contains("  rt.g_0 = 42\n"))
+  assert_true(boot.contains("  rt.g_1 = -7L\n"))
+  assert_true(
+    boot.contains("  rt.g_2 = Float::reinterpret_from_int(1069547520)\n"),
+  )
+  assert_true(
+    boot.contains(
+      "  rt.g_3 = (-4610560118520545280L).reinterpret_as_double()\n",
+    ),
+  )
+  // SsaOff も同じ SSA 出力（生成コード・dump とも一致）。
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(off.ssa_dump, out.ssa_dump)
+  assert_true(ssa_test_files_equal(off.files, out.files))
+  // Legacy も既存の global 経路で成功する。
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+  )
+}
+
+///|
+/// A95: 未使用の `global.get` は lower の DCE で生成コードから消え、
+/// `global.set` は（結果を使わなくても）順序のまま保持される。IR の dump は
+/// 未使用 get を残す（DCE は lower の仕事）。immutable global の get は
+/// 削除され、生成コードに `rt.g_1` は現れない。
+test "ssa: A95 unused global.get is DCE'd while global.set stays in order" {
+  let globals = ssa_test_globals([
+    ssa_test_global_i32(5, true),
+    ssa_test_global_i32(7, false),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x01, 0x1A, // global.get 1; drop
+     0x41, 0x09, 0x24, 0x00, // i32.const 9; global.set 0
+     0x23, 0x00, 0x41, 0x02, 0x6A, 0x24, 0x00, // global.get 0; +2; global.set 0
+     0x23, 0x00, 0x41, 0x01, 0x6A, // global.get 0; +1
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 3)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 1 : i32\n" +
+    "  op pos=1 drop v0\n" +
+    "  v1 = const 9 : i32\n" +
+    "  store global.set 0 value=v1 : i32\n" +
+    "  v2 = global.get 0 : i32\n" +
+    "  v3 = const 2 : i32\n" +
+    "  v4 = i32.add v2, v3 : i32\n" +
+    "  store global.set 0 value=v4 : i32\n" +
+    "  v5 = global.get 0 : i32\n" +
+    "  v6 = const 1 : i32\n" +
+    "  v7 = i32.add v5, v6 : i32\n" +
+    "  yield v7\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_1 = 9\n" +
+    "  rt.g_0 = v_1\n" +
+    "  let v_2 = rt.g_0\n" +
+    "  let v_3 = 2\n" +
+    "  let v_4 = v_2 + v_3\n" +
+    "  rt.g_0 = v_4\n" +
+    "  let v_5 = rt.g_0\n" +
+    "  let v_6 = 1\n" +
+    "  let v_7 = v_5 + v_6\n" +
+    "  return v_7\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("rt.g_1"))
+  assert_true(
+    funcs.find("let v_2 = rt.g_0").unwrap() <
+    funcs.find("rt.g_0 = v_4").unwrap(),
+  )
+  assert_true(
+    funcs.find("rt.g_0 = v_4").unwrap() <
+    funcs.find("let v_5 = rt.g_0").unwrap(),
+  )
+}
+
+///|
+/// A95: f32/f64 global の const 初期化・get・set が IEEE 754 のビットを保持する
+/// （NaN payload と -0.0）。初期化式はビットから `Float::reinterpret_from_int` /
+/// `reinterpret_as_double` で復元し、get は型付きで読み、set はビット付きの
+/// f32.const / f64.const を書く。
+test "ssa: A95 f32/f64 global init, get and set preserve IEEE 754 bits" {
+  let globals = ssa_test_globals([
+    ssa_test_global_f32(0x7FC12345, false), // NaN payload
+    ssa_test_global_f64(0x7FF8000000001234L, true), // NaN payload
+    ssa_test_global_f32(0x80000000, true), // -0.0
+    ssa_test_global_f64(0x8000000000000000L, false), // -0.0
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, 0xBC, 0xAD, // global.get 0 (f32); i32.reinterpret_f32; i64.extend_i32_u
+     0x23, 0x01, 0xBD, 0x7C, // global.get 1 (f64); i64.reinterpret_f64; i64.add
+     0x23, 0x02, 0xBC, 0xAD, 0x7C, // global.get 2; reinterpret; extend; add
+     0x23, 0x03, 0xBD, 0x7C, // global.get 3; reinterpret; add
+     0x43, 0x01, 0x00, 0x00, 0x00, 0x24, 0x02, // f32.const bits 1; global.set 2
+     0x44, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x24, 0x01, // f64.const bits 1; global.set 1
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7E],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i64] locals=[]\n" +
+    "  v0 = global.get 0 : f32\n" +
+    "  v1 = i32.reinterpret_f32 v0 : i32\n" +
+    "  v2 = i64.extend_i32_u v1 : i64\n" +
+    "  v3 = global.get 1 : f64\n" +
+    "  v4 = i64.reinterpret_f64 v3 : i64\n" +
+    "  v5 = i64.add v2, v4 : i64\n" +
+    "  v6 = global.get 2 : f32\n" +
+    "  v7 = i32.reinterpret_f32 v6 : i32\n" +
+    "  v8 = i64.extend_i32_u v7 : i64\n" +
+    "  v9 = i64.add v5, v8 : i64\n" +
+    "  v10 = global.get 3 : f64\n" +
+    "  v11 = i64.reinterpret_f64 v10 : i64\n" +
+    "  v12 = i64.add v9, v11 : i64\n" +
+    "  v13 = f32.const 0x00000001 : f32\n" +
+    "  store global.set 2 value=v13 : f32\n" +
+    "  v14 = f64.const 0x0000000000000001 : f64\n" +
+    "  store global.set 1 value=v14 : f64\n" +
+    "  yield v12\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int64 {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = v_0.reinterpret_as_int()\n" +
+    "  let v_2 = v_1.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_3 = rt.g_1\n" +
+    "  let v_4 = v_3.reinterpret_as_int64()\n" +
+    "  let v_5 = v_2 + v_4\n" +
+    "  let v_6 = rt.g_2\n" +
+    "  let v_7 = v_6.reinterpret_as_int()\n" +
+    "  let v_8 = v_7.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_9 = v_5 + v_8\n" +
+    "  let v_10 = rt.g_3\n" +
+    "  let v_11 = v_10.reinterpret_as_int64()\n" +
+    "  let v_12 = v_9 + v_11\n" +
+    "  let v_13 = Float::reinterpret_from_int(1)\n" +
+    "  rt.g_2 = v_13\n" +
+    "  let v_14 = (1L).reinterpret_as_double()\n" +
+    "  rt.g_1 = v_14\n" +
+    "  return v_12\n" +
+    "}\n",
+  )
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(
+    boot.contains("  rt.g_0 = Float::reinterpret_from_int(2143363909)\n"),
+  )
+  assert_true(
+    boot.contains("  rt.g_1 = (9221120237041095220L).reinterpret_as_double()\n"),
+  )
+  assert_true(
+    boot.contains("  rt.g_2 = Float::reinterpret_from_int(-2147483648)\n"),
+  )
+  assert_true(
+    boot.contains(
+      "  rt.g_3 = (-9223372036854775808L).reinterpret_as_double()\n",
+    ),
+  )
+}
+
+///|
+/// A95: R01-R05 は global.get / global.set を書き換えず、削除も並べ替えもしない。
+/// 同時に置いた R02 対象（i64.extend_i32_u → i32.wrap_i64）だけが簡約され、
+/// global の op 数と dump/生成コードの `rt.g_0` 読み書きは不変。
+test "ssa: A95 R01-R05 never rewrite or remove global get/set" {
+  let globals = ssa_test_globals([ssa_test_global_i32(10, true)])
+  let body : Array[Int32] = [
+    0x23, 0x00, 0xAD, 0xA7, // global.get 0; i64.extend_i32_u; i32.wrap_i64 (R02)
+     0x41, 0x01, 0x6A, 0x24, 0x00, // +1; global.set 0
+     0x23, 0x00, 0x41, 0x02, 0x6A, // global.get 0; +2
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let plain = ssa_test_ssa(bytes, true)
+  let simp = ssa_test_ssa_rules(
+    bytes,
+    ["r01", "r02", "r03", "r04", "r05"],
+    SsaOn,
+  )
+  assert_eq(plain.stats.ssa_functions, 1)
+  assert_eq(simp.stats.ssa_functions, 1)
+  assert_eq(simp.stats.ssa_fallback_functions, 0)
+  assert_eq(simp.stats.ssa_simplify_applied, [("r02", 1)])
+  assert_eq(simp.stats.ssa_simplify_rejected, [])
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "global.get"), 2)
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "global.get"), 2)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "global.set"), 1)
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "global.set"), 1)
+  assert_true(plain.ssa_dump.contains("v1 = i64.extend_i32_u v0 : i64"))
+  assert_true(plain.ssa_dump.contains("v2 = i32.wrap_i64 v1 : i32"))
+  assert_true(!simp.ssa_dump.contains("i64.extend_i32_u"))
+  assert_true(!simp.ssa_dump.contains("i32.wrap_i64"))
+  assert_true(simp.ssa_dump.contains("v0 = global.get 0 : i32"))
+  assert_true(simp.ssa_dump.contains("store global.set 0 value=v4 : i32"))
+  assert_true(simp.ssa_dump.contains("v5 = global.get 0 : i32"))
+  let plain_funcs = ssa_test_find(plain.files, "chunk_000/funcs.mbt")
+  let simp_funcs = ssa_test_find(simp.files, "chunk_000/funcs.mbt")
+  assert_true(plain_funcs.contains("let v_0 = rt.g_0"))
+  assert_true(plain_funcs.contains("rt.g_0 = v_4"))
+  assert_true(simp_funcs.contains("let v_0 = rt.g_0"))
+  assert_true(simp_funcs.contains("rt.g_0 = v_4"))
+  assert_true(simp_funcs.contains("let v_5 = rt.g_0"))
+  assert_true(!simp_funcs.contains("reinterpret_as_uint"))
+  assert_true(!simp_funcs.contains(".to_int()"))
+}
+
+///|
+/// A96: v128 global の `v128.const` 初期化、get→SIMD（i32x4.add）、set→get、
+/// immutable get、global export の dump・統計・生成コード golden。生成物には
+/// `@simd` import（chunk / boot / rt）、`rt.g_N : V128`、`@simd.i32x4_const`
+/// 初期化、`Module::g` export が入る。strict SSA 適格・fallback 0。
+test "ssa: A96 v128 global init/get/set/SIMD dump, stats and generated golden" {
+  let globals = ssa_test_globals([
+    ssa_test_global_v128([0x11111111, 0x22222222, 0x33333333, 0x44444444], true),
+    ssa_test_global_v128([1, 2, 3, 4], false),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, // global.get 0 (v128)
+     0x23, 0x01, // global.get 1 (v128, immutable)
+     0xFD, 0xAE, 0x01, // i32x4.add
+     0x24, 0x00, // global.set 0
+     0x23, 0x00, // global.get 0
+     0xFD, 0x1B, 0x02, // i32x4.extract_lane 2
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [("g", 1)],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 3)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : v128\n" +
+    "  v1 = global.get 1 : v128\n" +
+    "  v2 = i32x4.add v0, v1 : v128\n" +
+    "  store global.set 0 value=v2 : v128\n" +
+    "  v3 = global.get 0 : v128\n" +
+    "  v4 = i32x4.extract_lane 2 v3 : i32\n" +
+    "  yield v4\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = rt.g_1\n" +
+    "  let v_2 = @simd.i32x4_add(v_0, v_1)\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = @simd.i32x4_extract_lane(v_3, 2).reinterpret_as_int()\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  // chunk pkg: SIMD 式を出すため @simd import + experimental 許可。
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/moon.pkg"),
+    "import {\n  \"ssa/gen/rt\" @rt,\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "warnings = \"-1-2-10-14-15-37\"\n",
+  )
+  // 初期化コード: 4 lane のビット保持で `@simd.i32x4_const`。
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(
+    boot.contains(
+      "  rt.g_0 = @simd.i32x4_const(0x11111111, 0x22222222, 0x33333333, 0x44444444)\n",
+    ),
+  )
+  assert_true(
+    boot.contains(
+      "  rt.g_1 = @simd.i32x4_const(0x00000001, 0x00000002, 0x00000003, 0x00000004)\n",
+    ),
+  )
+  let boot_pkg = ssa_test_find(out.files, "boot/moon.pkg")
+  assert_true(boot_pkg.contains("\"moonbitlang/core/simd\" @simd"))
+  assert_true(boot_pkg.contains("\"allow-experimental-packages\""))
+  assert_true(boot_pkg.contains("warnings = \"-alert_experimental\""))
+  let rt_pkg = ssa_test_find(out.files, "rt/moon.pkg")
+  assert_true(rt_pkg.contains("\"moonbitlang/core/simd\" @simd"))
+  assert_true(rt_pkg.contains("\"allow-experimental-packages\""))
+  let rt_rt = ssa_test_find(out.files, "rt/runtime.mbt")
+  assert_true(rt_rt.contains("  mut g_0 : V128\n"))
+  assert_true(rt_rt.contains("  mut g_1 : V128\n"))
+  assert_true(rt_rt.contains("    g_0: @simd.i32x4_const(0, 0, 0, 0),\n"))
+  assert_true(rt_rt.contains("    g_1: @simd.i32x4_const(0, 0, 0, 0),\n"))
+  assert_true(
+    ssa_test_find(out.files, "boot/module.mbt").contains(
+      "pub fn Module::g(self : Module) -> V128 {\n  self.rt.g_1\n}\n",
+    ),
+  )
+  // SsaOff も同じ SSA 出力。
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_eq(off.ssa_dump, out.ssa_dump)
+  assert_true(ssa_test_files_equal(off.files, out.files))
+}
+
+///|
+/// A96: v128 global の未使用 get は lower の DCE で消え、set は保持される。
+/// 生成コードに削除された `rt.g_2` は現れず、`rt.g_0` の read → add → write →
+/// read の順序が保たれる。
+test "ssa: A96 v128 global get is DCE'd when unused and set stays in order" {
+  let globals = ssa_test_globals([
+    ssa_test_global_v128([10, 20, 30, 40], true),
+    ssa_test_global_v128([1, 1, 1, 1], false),
+    ssa_test_global_v128([2, 2, 2, 2], false),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x02, 0x1A, // global.get 2; drop（未使用 get）
+     0x23, 0x00, 0x23, 0x01, 0xFD, 0xAE, 0x01, 0x24, 0x00, // get0; get1; add; set0
+     0x23, 0x00, 0xFD, 0x1B, 0x00, // get0; extract_lane 0
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.extract_lane"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 2 : v128\n" +
+    "  op pos=1 drop v0\n" +
+    "  v1 = global.get 0 : v128\n" +
+    "  v2 = global.get 1 : v128\n" +
+    "  v3 = i32x4.add v1, v2 : v128\n" +
+    "  store global.set 0 value=v3 : v128\n" +
+    "  v4 = global.get 0 : v128\n" +
+    "  v5 = i32x4.extract_lane 0 v4 : i32\n" +
+    "  yield v5\n\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_1 = rt.g_0\n" +
+    "  let v_2 = rt.g_1\n" +
+    "  let v_3 = @simd.i32x4_add(v_1, v_2)\n" +
+    "  rt.g_0 = v_3\n" +
+    "  let v_4 = rt.g_0\n" +
+    "  let v_5 = @simd.i32x4_extract_lane(v_4, 0).reinterpret_as_int()\n" +
+    "  return v_5\n" +
+    "}\n",
+  )
+  assert_true(!funcs.contains("rt.g_2"))
+  assert_true(
+    funcs.find("let v_1 = rt.g_0").unwrap() <
+    funcs.find("@simd.i32x4_add").unwrap(),
+  )
+  assert_true(
+    funcs.find("@simd.i32x4_add").unwrap() < funcs.find("rt.g_0 = v_3").unwrap(),
+  )
+  assert_true(
+    funcs.find("rt.g_0 = v_3").unwrap() <
+    funcs.find("let v_4 = rt.g_0").unwrap(),
+  )
+}
+
+///|
+/// A96: v128 global への `global.set` は結果を使わなくても DCE で消えず、
+/// 実行順（v128.const → set → v128.const → set）のまま生成される。
+test "ssa: A96 v128 global.set is retained in order even when unused" {
+  let globals = ssa_test_globals([ssa_test_global_v128([0, 0, 0, 0], true)])
+  let body : Array[Int32] = [
+    0xFD, 0x0C, 0x09, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00,
+    0x00, 0x09, 0x00, 0x00, 0x00, 0x24, 0x00, 0xFD, 0x0C, 0x08, 0x00, 0x00, 0x00,
+    0x08, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x24,
+    0x00, 0x41, 0x00,
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 0)
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = @simd.i32x4_const(0x00000009, 0x00000009, 0x00000009, 0x00000009)\n" +
+    "  rt.g_0 = v_0\n" +
+    "  let v_1 = @simd.i32x4_const(0x00000008, 0x00000008, 0x00000008, 0x00000008)\n" +
+    "  rt.g_0 = v_1\n" +
+    "  let v_2 = 0\n" +
+    "  return v_2\n" +
+    "}\n",
+  )
+}
+
+///|
+/// A96: scalar と v128 global の混在。Runtime のフィールド型（Int / V128 /
+/// Double）、初期化式、get/set の型付き dump が壊れないことを固定する。
+test "ssa: A96 mixed scalar and v128 globals keep independent types" {
+  let globals = ssa_test_globals([
+    ssa_test_global_i32(5, true),
+    ssa_test_global_v128([1, 2, 3, 4], true),
+    ssa_test_global_f64(0x4000000000000000L, false), // 2.0
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, // global.get 0 (i32)
+     0x23, 0x01, 0xFD, 0x1B, 0x01, // global.get 1 (v128); i32x4.extract_lane 1
+     0x6A, // i32.add
+     0x23, 0x02, 0xAA, 0x6A, // global.get 2 (f64); i32.trunc_f64_s; i32.add
+     0x24, 0x00, // global.set 0
+     0x23, 0x00, // global.get 0
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : i32\n" +
+    "  v1 = global.get 1 : v128\n" +
+    "  v2 = i32x4.extract_lane 1 v1 : i32\n" +
+    "  v3 = i32.add v0, v2 : i32\n" +
+    "  v4 = global.get 2 : f64\n" +
+    "  v5 = i32.trunc_f64_s v4 : i32\n" +
+    "  v6 = i32.add v3, v5 : i32\n" +
+    "  store global.set 0 value=v6 : i32\n" +
+    "  v7 = global.get 0 : i32\n" +
+    "  yield v7\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = rt.g_1\n" +
+    "  let v_2 = @simd.i32x4_extract_lane(v_1, 1).reinterpret_as_int()\n" +
+    "  let v_3 = v_0 + v_2\n" +
+    "  let v_4 = rt.g_2\n" +
+    "  let v_5 = @rt.i32_trunc_f64_s(v_4)\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  rt.g_0 = v_6\n" +
+    "  let v_7 = rt.g_0\n" +
+    "  return v_7\n" +
+    "}\n",
+  )
+  let rt_rt = ssa_test_find(out.files, "rt/runtime.mbt")
+  assert_true(rt_rt.contains("  mut g_0 : Int\n"))
+  assert_true(rt_rt.contains("  mut g_1 : V128\n"))
+  assert_true(rt_rt.contains("  mut g_2 : Double\n"))
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(boot.contains("  rt.g_0 = 5\n"))
+  assert_true(
+    boot.contains(
+      "  rt.g_1 = @simd.i32x4_const(0x00000001, 0x00000002, 0x00000003, 0x00000004)\n",
+    ),
+  )
+  assert_true(
+    boot.contains("  rt.g_2 = (4611686018427387904L).reinterpret_as_double()\n"),
+  )
+}
+
+///|
+/// A97: imported global を参照する命令は不適格理由 `global-import` で Legacy へ
+/// フォールバックする（strict は明示エラー）。get / set とも同じで、Legacy の
+/// 既存の imported global 挙動（`rt.g_0` の読み書き、定義 global の初期化なし）
+/// はフォールバック出力と一致する。
+test "ssa: A97 imported global is ineligible with global-import and keeps legacy fallback" {
+  let imported = ssa_test_import_global_payload(0x7F, true)
+  let body : Array[Int32] = [0x23, 0x00, 0x41, 0x01, 0x6A]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    Some(imported),
+    None,
+    [],
+  )
+  let out = ssa_test_ssa(bytes, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_functions, 1)
+  assert_eq(out.stats.ssa_fallback_reasons, [("global-import", 1)])
+  assert_eq(out.ssa_dump, "")
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("global-import"))
+  // Legacy は既存の imported global 経路で成功する。
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
+  assert_true(legacy_funcs.contains("rt.g_0"))
+  assert_true(ssa_test_find(out.files, "chunk_000/funcs.mbt") == legacy_funcs)
+  assert_true(
+    !ssa_test_find(legacy.files, "boot/register.mbt").contains("rt.g_0 ="),
+  )
+  // global.set でも同じ不適格理由（Legacy は値を代入する既存挙動）。
+  let set_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    Some(ssa_test_import_global_payload(0x7F, true)),
+    None,
+    [],
+  )
+  let set_out = ssa_test_ssa(set_bytes, false)
+  assert_eq(set_out.stats.ssa_functions, 0)
+  assert_eq(set_out.stats.ssa_fallback_reasons, [("global-import", 1)])
+  let set_msg = ssa_test_ssa_error(set_bytes, true)
+  assert_true(set_msg.contains("global-import"))
+  let set_legacy = transpile(ssa_test_decode(set_bytes), ssa_test_cfg())
+  assert_true(
+    ssa_test_find(set_legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
+  )
+}
+
+///|
+/// A97: imported v128 global を参照する関数は `global-import` 不適格で、
+/// 非 strict でも Legacy へフォールバックせず明示エラーにする（Legacy は
+/// v128 global を Int として描画するため）。SIMD 命令が無く v128 global を
+/// get するだけの関数、imported v128 global が未使用のモジュールも固定する。
+test "ssa: A97 imported v128 global refuses legacy fallback and unused import is allowed" {
+  let imported = ssa_test_import_global_payload(0x7B, true)
+  let body : Array[Int32] = [0x23, 0x00, 0xFD, 0x1B, 0x00]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    Some(imported),
+    None,
+    [],
+  )
+  let strict_msg = ssa_test_ssa_error(bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("global-import"))
+  let fb_msg = ssa_test_ssa_error(bytes, false)
+  assert_true(
+    fb_msg.contains("SSA cannot fall back to legacy for SIMD function #0"),
+  )
+  assert_true(fb_msg.contains("global-import"))
+  // SIMD 命令なしで v128 global を get/drop するだけでもフォールバック禁止。
+  let drop_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x23, 0x00, 0x1A, 0x41, 0x00],
+    Some(ssa_test_import_global_payload(0x7B, false)),
+    None,
+    [],
+  )
+  let drop_strict = ssa_test_ssa_error(drop_bytes, true)
+  assert_true(drop_strict.contains("global-import"))
+  let drop_fb = ssa_test_ssa_error(drop_bytes, false)
+  assert_true(
+    drop_fb.contains("SSA cannot fall back to legacy for SIMD function #0"),
+  )
+  // imported v128 global が関数から参照されなければ SSA 適格。
+  let unused = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00],
+    Some(imported),
+    None,
+    [],
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(unused, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+  }
+  // Legacy はモジュール入口の v128 global ゲートで明示エラー。
+  let legacy_msg = ssa_test_legacy_error(unused)
+  assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
+  assert_true(legacy_msg.contains("global #0"))
+  assert_true(legacy_msg.contains("v128 type"))
+}
+
+///|
+/// A97: immutable global への `global.set`（不正 Wasm）は SSA の strict / 非
+/// strict / SsaOff のすべてで明示エラーにし、Legacy へフォールバックしない。
+/// Legacy 経路の既存挙動（素通しで代入文を出す）は変えない。mutable なら SSA
+/// 適格であることも対照として固定する。
+test "ssa: A97 immutable global.set is rejected in SSA and legacy behavior is unchanged" {
+  let imm_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, false)])),
+    [],
+  )
+  for strict in [true, false] {
+    let msg = ssa_test_ssa_error(imm_bytes, strict)
+    assert_true(msg.contains("invalid wasm: global.set to immutable global"))
+    assert_true(msg.contains("global-immutable-set:0"))
+    assert_true(msg.contains("function #0"))
+  }
+  let off_msg = try {
+    let _ = transpile_with_ssa(ssa_test_decode(imm_bytes), ssa_test_cfg(), {
+      mode: SsaOff,
+      strict: true,
+      simplify: [],
+    })
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(off_msg.contains("global-immutable-set:0"))
+  // Legacy は既存どおり素通し（既存挙動を変えない）。
+  let legacy = transpile(ssa_test_decode(imm_bytes), ssa_test_cfg())
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 = (5)"),
+  )
+  // mutable なら SSA 適格。
+  let mut_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, true)])),
+    [],
+  )
+  let out = ssa_test_ssa(mut_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
+}
+
+///|
+/// A97: Legacy の scalar global（get/set・const 初期化）の既存挙動が壊れない
+/// こと。Legacy は `rt.g_N` の読み書きと `register_all` の初期化を従来どおり
+/// 生成し、SSA（strict / 非 strict）もフォールバックせず同じ関数を扱う。
+test "ssa: A97 legacy scalar global get/set behavior is preserved" {
+  let globals = ssa_test_globals([
+    ssa_test_global_i32(42, true),
+    ssa_test_global_f64(0xC004000000000000L, false),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00,
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  let funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
+  assert_true(funcs.contains("rt.g_0"))
+  assert_true(funcs.contains("rt.g_0 ="))
+  let boot = ssa_test_find(legacy.files, "boot/register.mbt")
+  assert_true(boot.contains("  rt.g_0 = 42\n"))
+  assert_true(
+    boot.contains(
+      "  rt.g_1 = (-4610560118520545280L).reinterpret_as_double()\n",
+    ),
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+  }
+}
+
+///|
+/// A97: 参照型 global（funcref / externref）を参照する `global.get` は
+/// 不適格理由 `global-type:<name>` で Legacy へフォールバックし、strict は
+/// 明示エラー。Legacy の既存経路は成功する（参照型 global の `rt.g_N` 読み）。
+test "ssa: A97 reference-typed globals are ineligible with global-type reason" {
+  let body : Array[Int32] = [0x23, 0x00, 0x1A, 0x41, 0x00]
+  let funcref = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(ssa_test_globals([ssa_test_global_ref(0x70, false)])),
+    [],
+  )
+  let fb = ssa_test_ssa(funcref, false)
+  assert_eq(fb.stats.ssa_functions, 0)
+  assert_eq(fb.stats.ssa_fallback_functions, 1)
+  assert_eq(fb.stats.ssa_fallback_reasons, [("global-type:funcref", 1)])
+  let msg = ssa_test_ssa_error(funcref, true)
+  assert_true(msg.contains("global-type:funcref"))
+  let legacy = transpile(ssa_test_decode(funcref), ssa_test_cfg())
+  assert_true(
+    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+  )
+  let externref = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(ssa_test_globals([ssa_test_global_ref(0x6F, false)])),
+    [],
+  )
+  let fb2 = ssa_test_ssa(externref, false)
+  assert_eq(fb2.stats.ssa_functions, 0)
+  assert_eq(fb2.stats.ssa_fallback_functions, 1)
+  assert_eq(fb2.stats.ssa_fallback_reasons, [("global-type:externref", 1)])
+  let msg2 = ssa_test_ssa_error(externref, true)
+  assert_true(msg2.contains("global-type:externref"))
+  let legacy2 = transpile(ssa_test_decode(externref), ssa_test_cfg())
+  assert_true(
+    ssa_test_find(legacy2.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+  )
+}
+
+///|
+/// A97: 範囲外の global 索引（不正 Wasm、decoder は受理）は SSA 不適格
+/// （理由は他の不正 Wasm と同じく `<mnemonic>@<instr_index>`）。strict で
+/// 明示エラーになる。非 strict の Legacy フォールバックは既存挙動のまま
+/// （ここでは SSA strict の判定だけを固定する）。
+test "ssa: A97 out-of-range global index is ineligible" {
+  let get_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x23, 0x00],
+    None,
+    None,
+    [],
+  )
+  let get_msg = ssa_test_ssa_error(get_bytes, true)
+  assert_true(get_msg.contains("strict SSA"))
+  assert_true(get_msg.contains("global.get@0"))
+  let set_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0x24, 0x00],
+    None,
+    None,
+    [],
+  )
+  let set_msg = ssa_test_ssa_error(set_bytes, true)
+  assert_true(set_msg.contains("global.set@1"))
 }

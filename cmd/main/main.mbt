@@ -445,10 +445,9 @@ fn main {
       // SIMD 入りモジュールを Legacy で受けた場合の新規の明示エラー。新規入力
       // なので Legacy の exit 0 互換より優先し、非ゼロ終了する（S1 plan §0-1）。
       // v128 を型に使うだけの関数も Legacy では同じ prefix で拒否する（S2）。
-      // v128 グローバルは --ssa=on でも未対応（Phase 7）なので、S2 の明示
-      // エラーでも非ゼロ終了する。
-      if msg.contains("SIMD requires --ssa=on:") ||
-        msg.contains("SIMD S2: v128 globals are not supported yet") {
+      // v128 global も Phase 7-global で SSA が対応したため、Legacy のみで
+      // 同じ prefix の明示エラーにする（`ssa_legacy_global_v128_error`）。
+      if msg.contains("SIMD requires --ssa=on:") {
         @env.exit(1)
       }
       // Legacy は従来どおり exit 0（design §15-3）。SSA を明示した場合のみ非ゼロ。
