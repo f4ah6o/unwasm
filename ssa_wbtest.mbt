@@ -11784,7 +11784,7 @@ fn ssa_test_a91_rules_body() -> Array[Int32] {
 /// `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` で包まれ、pmin/pmax（4 命令）は
 /// 比較 + bitselect の `_w2m_pmin_*` / `_w2m_pmax_*` ヘルパ呼び出しへ lower される
 /// （`@simd.f32x4_pmin` 等は生成されない）。chunk 先頭には shape ごとに
-/// quiet → pmin → pmax の順で全 6 ヘルパ定義が生成される。abs/neg/sqrt/add/sub/
+/// quiet → neg → pmin → pmax の順で全 8 ヘルパ定義が生成される。abs/sqrt/add/sub/
 /// mul/div は従来形のまま不変。
 test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a89_body())

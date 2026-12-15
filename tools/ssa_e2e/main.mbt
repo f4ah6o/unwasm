@@ -158,7 +158,7 @@
 /// `_w2m_quiet_f32x4(...)` / `_w2m_quiet_f64x2(...)` の 1 let 内ラップで包まれ、
 /// pmin/pmax は quieting で包まず比較 + bitselect の `_w2m_pmin_*` /
 /// `_w2m_pmax_*` ヘルパ呼び出しへ lower され（`@simd.f32x4_pmin` 等は生成されない）、
-/// ヘルパ定義が chunk 先頭に shape ごとに quiet → pmin → pmax の順で必要なものだけ
+/// ヘルパ定義が chunk 先頭に shape ごとに quiet → neg → pmin → pmax の順で必要なものだけ
 /// 1 個ずつ生成されること、ヘルパ不要の既存 E57 ケースにヘルパが付かないことを
 /// 静的に検査する。
 ///
@@ -2647,7 +2647,7 @@ fn e2e_s6b_pmin_body_ok(
 
 ///|
 /// S6b: chunk 先頭（最初の `pub fn` より前）に期待するヘルパ定義だけが、指定の
-/// 固定順（shape ごとに quiet → pmin → pmax）で 1 個ずつ `///|` 区切り付きで
+/// 固定順（shape ごとに quiet → neg → pmin → pmax）で 1 個ずつ `///|` 区切り付きで
 /// 置かれていることを確認する。`helpers` に無いヘルパ定義（重複含む）は不合格。
 fn e2e_s6b_helper_defs_ok(src : String, helpers : Array[String]) -> Bool {
   let mut last = -1
@@ -2673,7 +2673,7 @@ fn e2e_s6b_helper_defs_ok(src : String, helpers : Array[String]) -> Bool {
 /// `_w2m_quiet_f32x4(` / `_w2m_quiet_f64x2(` で包まれ、chunk 先頭にヘルパ定義が
 /// shape ごとに 1 個だけ生成される。pmin/pmax は quieting で包まず、比較 +
 /// bitselect の `_w2m_pmin_*` / `_w2m_pmax_*` ヘルパへ lower され、chunk 先頭では
-/// shape ごとに quiet → pmin → pmax の順に並ぶ（`@simd.f32x4_pmin` 等は生成
+/// shape ごとに quiet → neg → pmin → pmax の順に並ぶ（`@simd.f32x4_pmin` 等は生成
 /// されない）。ヘルパを必要としない既存 E57（splat-lane・arith）ケースには
 /// ヘルパが生成されない。
 fn e2e_s6b_generated_ok(

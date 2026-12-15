@@ -291,15 +291,17 @@ S1 の推奨:
 
 ### 7.2 JS target の core simd の signaling NaN 非適合（S6b で発見・回避）
 
-- 事象: MoonBit core simd の **JS target** では、`f32x4_pmin`/`f32x4_pmax` と `f32x4_neg`/`f64x2_neg` が
-  signaling NaN を quiet 化して返す（native/wasm/wasm-gc はビット保持、Wasm 仕様は pmin/pmax で
-  オペランド選択ビット保持、neg で符号ビットのみ反転を要求）。また `f32x4_min/max` と
-  `ceil/floor/trunc/nearest` は native でも sNaN を quiet 化しない。
-- 回避（生成コード側で仕様どおりに実装。S6b）:
+- 事象 1（native/wasm/wasm-gc、両形状）: core simd の `f32x4/f64x2_min/max` と `ceil/floor/trunc/nearest` は
+  signaling NaN を quiet 化せずビットをそのまま返す（Wasm 仕様は arithmetic NaN = quiet bit セットを要求）。
+- 事象 2（JS target、プローブ実測）: core simd の **f32x4 系**の `pmin`/`pmax`/`neg`（および min/rounding 等）は
+  JS target で signaling NaN を quiet 化して返す。**f64x2 系**の neg/pmin/pmax/min/max/rounding は JS でも
+  sNaN ビットを保持する（native と同様）。Wasm 仕様は pmin/pmax でオペランド選択ビット保持、
+  neg で符号ビットのみ反転を要求する。
+- 回避（生成コード側で仕様どおりに実装。S6b。形状による差を避けるため両形状に適用）:
   - min/max と rounding は結果を quieting ヘルパで包む（NaN lane に quiet bit を OR）。
-  - pmin/pmax は `f32x4_lt/gt(b, a)` + `v128_bitselect(b, a, m)` のヘルパで実装。
+  - pmin/pmax は `f32x4/f64x2.lt/gt(b, a)` + `v128_bitselect(b, a, m)` のヘルパで実装。
   - neg は符号ビット XOR のヘルパで実装。
-- 影響: 生成コードは全 4 target で仕様一致。core simd 自体の JS 非適合は wasm2moon の範囲外として記録。
+- 影響: 生成コードは全 4 target で仕様一致（プローブと E60 で確認）。core simd 自体の非適合は wasm2moon の範囲外として記録。
 
 ### 7.3 JS target のスカラー f32 NaN payload 境界（S6 の既知差分 1 件）
 
