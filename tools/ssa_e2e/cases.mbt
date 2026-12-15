@@ -1885,6 +1885,167 @@ fn e2e_e51_swizzle_body() -> Array[Int32] {
   b
 }
 
+// SIMD S4b: i8x16 整数演算 17 命令（E52）。
+//
+// abs/neg/popcnt・add/sub と飽和・min/max・avgr_u・shift 3 を data 不要の
+// 1 関数で実行し、結果を i8x16.extract_lane_u で取り出して E51 と共通の
+// 順序依存 i64 チェックサム（重み 131^(lane+1)）へ畳む。shift は
+// count 0/1/7/8/9/15/255 を同じベクタに適用し、仕様の `count & 7` マスクと
+// 符号（shr_s）/ゼロ（shr_u）拡張を engine オラクルと比較する。
+// ---------------------------------------------------------------------------
+
+///|
+/// E52 の abs/neg 入力（16B）。-128 (0x80) の abs/neg が 0x80 に wrap する
+/// こと、0x7F/0xFF/0x00/0x01/0x81 などの 8 ビット境界を含む。
+fn e2e_e52_unary_vec() -> Array[Int32] {
+  [
+    0x80, 0x7F, 0xFF, 0x00, 0x01, 0x81, 0x7E, 0x02, 0xFE, 0x0F, 0x55, 0xAA, 0x33,
+    0xCC, 0x64, 0xC8,
+  ]
+}
+
+///|
+/// E52 の popcnt 入力（16B）。0x00/0xFF（0/8 ビット）、0x0F（4）、
+/// 0x01/0x80/0x02/0x04/0x08/0x10/0x20/0x40（1）、0x7F（7）、
+/// 0xAA/0x55/0x33/0xCC（4）を含む。
+fn e2e_e52_popcnt_vec() -> Array[Int32] {
+  [
+    0x00, 0xFF, 0x0F, 0x01, 0x80, 0x7F, 0xAA, 0x55, 0x33, 0xCC, 0x02, 0x04, 0x08,
+    0x10, 0x20, 0x40,
+  ]
+}
+
+///|
+/// E52 の add/sub 入力 A（16B）。B と組で各 lane に wrap・飽和の境界を割り当てる:
+/// 0xFF+0x01 / 0x80+0x80 / 100+100 / 127+1 / 200+100 / 0x7F-(-1) /
+/// 0x80-1 / 0-1 / 5-10 / 10-5 / -128+(-1) を含む。
+fn e2e_e52_bin_a() -> Array[Int32] {
+  [
+    0xFF, 0x80, 0x7F, 0x01, 0x00, 0x05, 0x64, 0x7F, 0x80, 0xC8, 0x01, 0x0A, 0x80,
+    0x00, 0x80, 0x7F,
+  ]
+}
+
+///|
+/// E52 の add/sub 入力 B（16B）。A と組で飽和境界（127+1=127、100+100=127、
+/// -128+(-1)=-128、255+1=255、200+100=255、-128-1=-128、127-(-1)=127、
+/// 0-1=0、5-10=0）を含む。
+fn e2e_e52_bin_b() -> Array[Int32] {
+  [
+    0x01, 0x80, 0x01, 0xFF, 0x01, 0x0A, 0x64, 0xFF, 0x01, 0x64, 0xFF, 0x05, 0x80,
+    0x00, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E52 の min/max/avgr_u 入力 A（16B）。符号付き/符号なしの大小が逆転する組
+/// （-128 vs 127、-1 vs 0、0xAA(-86) vs 0x55(85)）と、avgr_u の
+/// 255+255 / 1+2 / 0+0 / 128+127 を含む。
+fn e2e_e52_minmax_a() -> Array[Int32] {
+  [
+    0x80, 0x7F, 0xFF, 0x00, 0x01, 0x80, 0x7F, 0xFE, 0x01, 0xFF, 0x00, 0x80, 0x7F,
+    0xAA, 0x55, 0x64,
+  ]
+}
+
+///|
+/// E52 の min/max/avgr_u 入力 B（16B）。A と組で signed と unsigned の min/max が
+/// 食い違う lane（-128/127, -1/0, -2/-1, -86/85）、0xFF+0xFF（avgr_u=255）、
+/// 1+2（=2）、0+0（=0）を含む。
+fn e2e_e52_minmax_b() -> Array[Int32] {
+  [
+    0x7F, 0x80, 0x00, 0xFF, 0x02, 0x80, 0x7F, 0xFF, 0xFF, 0xFF, 0x00, 0x7F, 0x80,
+    0x55, 0xAA, 0x64,
+  ]
+}
+
+///|
+/// E52 の shift 入力（16B）。符号ビット（0x80/0xFF/0x81/0xFE/0xAA/0xC0/0xF0/
+/// 0xCC）と非符号バイト（0x7F/0x01/0x00/0x55/0x02/0x40/0x0F/0x33）を混在させ、
+/// shr_s の符号拡張・shr_u のゼロ拡張・shl の桁落ちを区別する。
+fn e2e_e52_shift_vec() -> Array[Int32] {
+  [
+    0x80, 0x7F, 0xFF, 0x01, 0x81, 0x00, 0xFE, 0x55, 0xAA, 0x02, 0x40, 0xC0, 0x0F,
+    0xF0, 0x33, 0xCC,
+  ]
+}
+
+///|
+/// E52 の shift count。0/1/7（通常）と 8/9/15/255（仕様の `count & 7` で
+/// 0/1/7/7 にマスクされる境界）を含む。
+fn e2e_e52_shift_counts() -> Array[Int32] {
+  [0, 1, 7, 8, 9, 15, 255]
+}
+
+///|
+/// E52-unary の body: abs/neg を E52 の単項ベクタへ、popcnt を popcnt ベクタへ
+/// 適用し、各結果の全 16 lane を順序依存 i64 チェックサムへ畳む。
+fn e2e_e52_unary_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  e2e_e51_vconst(b, e2e_e52_unary_vec())
+  b.append([0xFD, 0x60]) // i8x16.abs
+  e2e_e51_fold_i8x16(b)
+  e2e_e51_vconst(b, e2e_e52_unary_vec())
+  b.append([0xFD, 0x61]) // i8x16.neg
+  e2e_e51_fold_i8x16(b)
+  e2e_e51_vconst(b, e2e_e52_popcnt_vec())
+  b.append([0xFD, 0x62]) // i8x16.popcnt
+  e2e_e51_fold_i8x16(b)
+  b
+}
+
+///|
+/// E52 の二項演算 body: va/vb に subops を順に適用し、各結果の全 16 lane を
+/// 順序依存 i64 チェックサムへ畳む。
+fn e2e_e52_bin_body(
+  va : Array[Int32],
+  vb : Array[Int32],
+  subops : Array[Int32],
+) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  for sub in subops {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    b.append([0xFD, sub])
+    e2e_e51_fold_i8x16(b)
+  }
+  b
+}
+
+///|
+/// E52-addsub の body: add (0x6E) / sub (0x71) の wrap と、
+/// add_sat_s (0x6F) / add_sat_u (0x70) / sub_sat_s (0x72) / sub_sat_u (0x73)
+/// の飽和境界を同じ A/B に順に適用する。
+fn e2e_e52_addsub_body() -> Array[Int32] {
+  e2e_e52_bin_body(e2e_e52_bin_a(), e2e_e52_bin_b(), [
+    0x6E, 0x71, 0x6F, 0x70, 0x72, 0x73,
+  ])
+}
+
+///|
+/// E52-minmax-avgr の body: min_s (0x76) / min_u (0x77) / max_s (0x78) /
+/// max_u (0x79) / avgr_u (0x7B) を同じ A/B に順に適用する。
+fn e2e_e52_minmax_avgr_body() -> Array[Int32] {
+  e2e_e52_bin_body(e2e_e52_minmax_a(), e2e_e52_minmax_b(), [
+    0x76, 0x77, 0x78, 0x79, 0x7B,
+  ])
+}
+
+///|
+/// E52-shift の body: shift 入力（E52 の 16B）に count 0/1/7/8/9/15/255 を
+/// i32.const で積み、sub（0x6B/0x6C/0x6D）を適用して各結果を畳む。
+fn e2e_e52_shift_body(sub : Int32) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e52_shift_vec()
+  for c in e2e_e52_shift_counts() {
+    e2e_e51_vconst(b, v)
+    e2e_i32_const(b, c)
+    b.append([0xFD, sub])
+    e2e_e51_fold_i8x16(b)
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -4698,6 +4859,101 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: ["i32:0x00000001"],
       expected_status: "ok",
       expected_value: "i32:0x44444444",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-unary: abs（-128 → 0x80 の wrap を含む）/ neg（-128 → -128）/
+    // popcnt（0x00=0, 0xFF=8, 0x0F=4, 0x01=1 など）。全 16 lane を順序依存の
+    // i64 チェックサムで engine オラクルと比較する。
+    {
+      id: "E52-unary",
+      fixture: "E52",
+      title: "strict i8x16.abs/neg/popcnt boundary bytes (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_unary_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xb601ed8156d1c43f",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-addsub: add/sub の wrap と add_sat_s/u・sub_sat_s/u の飽和境界
+    // （127+1, 100+100, -128+-1, 255+1, 200+100, -128-1, 127-(-1), 0-1, 5-10）。
+    {
+      id: "E52-addsub",
+      fixture: "E52",
+      title: "strict i8x16 add/sub wrap and saturating add/sub boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_addsub_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x6beb105b57218583",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-minmax-avgr: min_s/min_u/max_s/max_u の signed/unsigned 境界と、
+    // avgr_u の (a+b+1)>>1（255+255=255, 1+2=2, 0+0=0 を含む）。
+    {
+      id: "E52-minmax-avgr",
+      fixture: "E52",
+      title: "strict i8x16 min_s/min_u/max_s/max_u boundaries and avgr_u (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_minmax_avgr_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x9f100a374bfc19e1",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-shift-shl: i8x16.shl に count 0/1/7/8/9/15/255（count & 7 =
+    // 0/1/7/0/1/7/7）を適用し、桁落ちとマスクを engine オラクルと比較する。
+    {
+      id: "E52-shift-shl",
+      fixture: "E52",
+      title: "strict i8x16.shl counts 0/1/7/8/9/15/255 (mask count & 7)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_shift_body(0x6B)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xee763427c8411f56",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-shift-shr-s: 算術右シフトの符号拡張と count & 7 マスク。
+    {
+      id: "E52-shift-shr-s",
+      fixture: "E52",
+      title: "strict i8x16.shr_s counts 0/1/7/8/9/15/255 (sign extension, count & 7)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_shift_body(0x6C)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xc05b9fe8fcaf2a26",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E52-shift-shr-u: 論理右シフトのゼロ拡張と count & 7 マスク。
+    {
+      id: "E52-shift-shr-u",
+      fixture: "E52",
+      title: "strict i8x16.shr_u counts 0/1/7/8/9/15/255 (zero extension, count & 7)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e52_shift_body(0x6D)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x287d16ea539d7622",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,

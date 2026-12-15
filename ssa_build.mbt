@@ -56,6 +56,17 @@
 /// （may_trap=false、読み書きなし）で DCE 可能。Legacy では従来どおり
 /// 明示 TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
 ///
+/// SIMD S4b は i8x16 整数演算 17 命令（`i8x16.abs` / `neg` / `popcnt`、
+/// `shl` / `shr_s` / `shr_u`、`add` / `add_sat_s` / `add_sat_u` / `sub` /
+/// `sub_sat_s` / `sub_sat_u` / `min_s` / `min_u` / `max_s` / `max_u` /
+/// `avgr_u`）をホワイトリストへ加える。単項 3 は `UnOp::I8x16Abs/Neg/Popcnt`、
+/// 二項 11 は `BinOp::I8x16Add/.../I8x16AvgrU`、shift 3 は
+/// `OpKind::V128Shift(kind, shift, vec, out)`（スタック順 [vec, i32]、
+/// `ShiftKind::Shl/ShrS/ShrU`）に写す。すべて pure。shift の `count & 7` は
+/// lower と MoonBit simd ライブラリ（`i8x16_shl` 等の実装内 `shift & 7`）が
+/// 担い、root は i32 値をそのまま渡す。Legacy では従来どおり明示
+/// TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -244,6 +255,48 @@ fn ssa_lane_kind(shape : LaneShape) -> @ssa.V128LaneKind {
 }
 
 ///|
+/// SIMD S4b: i8x16 の単項整数演算（abs/neg/popcnt）を IR の `UnOp` へ写す
+/// 唯一の変換点。3 命令とも v128 -> v128 の pure 演算。
+fn ssa_i8x16_unop(op : I8x16UnOp) -> @ssa.UnOp {
+  match op {
+    Abs => @ssa.I8x16Abs
+    Neg => @ssa.I8x16Neg
+    Popcnt => @ssa.I8x16Popcnt
+  }
+}
+
+///|
+/// SIMD S4b: i8x16 の二項整数演算 11 命令を IR の `BinOp` へ写す唯一の
+/// 変換点。すべて (v128, v128) -> v128 の pure 演算（wrap/飽和/min/max/avgr）。
+fn ssa_i8x16_binop(op : I8x16BinOp) -> @ssa.BinOp {
+  match op {
+    Add => @ssa.I8x16Add
+    AddSatS => @ssa.I8x16AddSatS
+    AddSatU => @ssa.I8x16AddSatU
+    Sub => @ssa.I8x16Sub
+    SubSatS => @ssa.I8x16SubSatS
+    SubSatU => @ssa.I8x16SubSatU
+    MinS => @ssa.I8x16MinS
+    MinU => @ssa.I8x16MinU
+    MaxS => @ssa.I8x16MaxS
+    MaxU => @ssa.I8x16MaxU
+    AvgrU => @ssa.I8x16AvgrU
+  }
+}
+
+///|
+/// SIMD S4b: i8x16 の shift 種別（shl/shr_s/shr_u）を IR の `ShiftKind` へ
+/// 写す唯一の変換点。シフト量のマスク（`count & 7`）は lower と MoonBit
+/// simd ライブラリが担い、IR では i32 のまま保持する。
+fn ssa_shift_kind(kind : ShiftKind) -> @ssa.ShiftKind {
+  match kind {
+    Shl => @ssa.Shl
+    ShrS => @ssa.ShrS
+    ShrU => @ssa.ShrU
+  }
+}
+
+///|
 /// Wasm AST の `MemArg` を SSI の `MemArg` へ写す唯一の変換点（Phase 7）。
 /// `offset` は u32 のビットを Int32 で保持し、`align` は decode の生値
 /// （log2 指数）をそのまま渡す（実行時効果なし。`docs/ssa/memory-effects.md` §1）。
@@ -413,6 +466,9 @@ priv enum SsaLeaf {
   /// i8x16.shuffle（16 lane 即値、スタック a, b を消費）。どちらも pure。
   Bitselect
   Shuffle(Array[Int32])
+  /// SIMD S4b: ベクタ shift（`i8x16.shl` / `shr_s` / `shr_u`）。スタックは
+  /// [vec, i32]（i32 が上）で、Builder が shift を先に pop して v128 を push する。
+  Shift(@ssa.ShiftKind)
 }
 
 ///|
@@ -572,6 +628,11 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I8x16Swizzle => Some(Bin(@ssa.I8x16Swizzle))
     V128Bitselect => Some(Bitselect)
     I8x16Shuffle(lanes) => Some(Shuffle(lanes))
+    // SIMD S4b（0xFD）: i8x16 整数演算 17 命令。単項 3・二項 11 は既存の
+    // Un/Bin 経路、shift 3 は専用の Shift leaf から Builder の v128_shift へ写す。
+    I8x16Unary(op) => Some(Un(ssa_i8x16_unop(op)))
+    I8x16Bin(op) => Some(Bin(ssa_i8x16_binop(op)))
+    I8x16Shift(kind) => Some(Shift(ssa_shift_kind(kind)))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -727,8 +788,9 @@ fn ssa_instr_reason(
 ///|
 /// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
 /// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store`、
-/// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令を
-/// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
+/// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令、
+/// S4b の i8x16 整数演算 17 命令を加えた（`instr_mnemonic` が wasm の命令名と
+/// 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -752,7 +814,10 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | V128Or
     | V128Bitselect
     | I8x16Shuffle(_)
-    | I8x16Swizzle => Some(instr_mnemonic(instr))
+    | I8x16Swizzle
+    | I8x16Unary(_)
+    | I8x16Bin(_)
+    | I8x16Shift(_) => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -1410,6 +1475,13 @@ fn ssa_emit_leaf(
     }
     Some(Shuffle(lanes)) => {
       b.shuffle(lanes)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4b: shift はスタック [vec, i32]（i32 が上）を消費して v128 を push
+    // する。Builder が shift を先に pop し、施す shift 種別は kind で決まる。
+    Some(Shift(kind)) => {
+      b.v128_shift(kind)
       stats.record_op(instr_mnemonic(instr))
       true
     }

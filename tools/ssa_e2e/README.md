@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -67,6 +67,23 @@ lane 即値 0/15/16/31（A[0]/A[15]/B[0]/B[15]）を選択（全 16 lane 即値�
 `v128_or_` / `v128_bitselect(a, b, mask)` / `i8x16_shuffle(a, b, i0..i15)` /
 `i8x16_swizzle(a, indices)` の形であることは静的検査で固定する。
 
+SIMD S4b は i8x16 整数演算 17 命令
+（`i8x16.abs` / `neg` / `popcnt`、`shl` / `shr_s` / `shr_u`、
+`add` / `add_sat_s` / `add_sat_u` / `sub` / `sub_sat_s` / `sub_sat_u` /
+`min_s` / `min_u` / `max_s` / `max_u` / `avgr_u`）の E52 系 6 ケースを追加する。
+data セクション不要で、結果を E51 と同じ順序依存 i64 チェックサムへ畳む。
+`E52-unary` は abs/neg の -128 wrap（`0x80`）と popcnt（0x00/0xFF/0x0F/0x01 など）、
+`E52-addsub` は add/sub の wrap と add_sat_s/u・sub_sat_s/u の飽和境界
+（127+1, 100+100, -128+-1, 255+1, 200+100, -128-1, 127-(-1), 0-1, 5-10）、
+`E52-minmax-avgr` は signed/unsigned で大小が逆転する min/max と
+`avgr_u` の `(a+b+1)>>1`（255+255, 1+2, 0+0 を含む）、
+`E52-shift-shl` / `E52-shift-shr-s` / `E52-shift-shr-u` は count
+0/1/7/8/9/15/255 を同じ 16B ベクタへ適用し、仕様の `count & 7` マスクと
+shl の桁落ち・shr_s の符号拡張・shr_u のゼロ拡張を engine オラクルと比較する。
+生成コードが実 API 名（`@simd.i8x16_abs` / `i8x16_add_sat_s` /
+`i8x16_shl(v, s)` など）と正しい引数個数で、shift には呼び出し側の `& 7` を
+付けない（mod 8 は MoonBit simd ライブラリ側の `shift & 7`）ことも静的検査で固定する。
+
 ## 実行
 
 ```bash
@@ -79,7 +96,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -104,11 +121,17 @@ PASS E51-logic (8/8 cells): strict v128.not/and/andnot/or known bit patterns (i6
 PASS E51-bitselect (8/8 cells): strict v128.bitselect (a&mask)|(b&~mask) with 8-bit boundary patterns
 PASS E51-shuffle (8/8 cells): strict i8x16.shuffle selects lanes 0/15/16/31 from two inputs
 PASS E51-swizzle (8/8 cells): strict i8x16.swizzle indices 0..15 and out-of-range (>=16 yields 0)
+PASS E52-unary (8/8 cells): strict i8x16.abs/neg/popcnt boundary bytes (i64 checksum)
+PASS E52-addsub (8/8 cells): strict i8x16 add/sub wrap and saturating add/sub boundaries (i64 checksum)
+PASS E52-minmax-avgr (8/8 cells): strict i8x16 min_s/min_u/max_s/max_u boundaries and avgr_u (i64 checksum)
+PASS E52-shift-shl (8/8 cells): strict i8x16.shl counts 0/1/7/8/9/15/255 (mask count & 7)
+PASS E52-shift-shr-s (8/8 cells): strict i8x16.shr_s counts 0/1/7/8/9/15/255 (sign extension, count & 7)
+PASS E52-shift-shr-u (8/8 cells): strict i8x16.shr_u counts 0/1/7/8/9/15/255 (zero extension, count & 7)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 607/607 tampered cases detected
-ssa_e2e: cases=157 fixtures=56 passed=157 failed=0 cells=1581/1581
+self_check: 641/641 tampered cases detected
+ssa_e2e: cases=164 fixtures=58 passed=164 failed=0 cells=1636/1636
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -145,7 +168,13 @@ ssa_e2e: cases=157 fixtures=56 passed=157 failed=0 cells=1581/1581
   追加（既存 153 ケースは不変）。生成パッケージ（E51-logic / E51-bitselect /
   E51-shuffle / E51-swizzle）は native/js/wasm/wasm-gc の全 target で
   `moon check --deny-warn` が通ることも実測済み。
-- 内訳: E01-E51（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a、計 130 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S4b 追加後: `cases=164 fixtures=58 passed=164 failed=0 cells=1636/1636`、
+  `self_check=641/641`。E52 系 6 ケース（unary 3、add/sub と飽和 6、min/max/avgr 5、
+  shift 3 × count 7）を追加（既存 158 ケースは不変。既存分の実測は
+  `cases=158 fixtures=57 cells=1588/1588`）。生成パッケージ（E52-unary / E52-addsub /
+  E52-minmax-avgr / E52-shift-shl / E52-shift-shr-s / E52-shift-shr-u）は
+  native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E52（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b、計 137 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -274,6 +303,12 @@ ssa_e2e: cases=157 fixtures=56 passed=157 failed=0 cells=1581/1581
 | E51-bitselect | `v128.bitselect` = `(a&c)|(b&~c)`（8 ビット境界マスク C） | strict SSA | `OK:i64:0x061106516bef132b` |
 | E51-shuffle | `i8x16.shuffle` 2 入力から lane 0/15/16/31 を選択 + 境界即値 0/31 交互列 | strict SSA | `OK:i64:0xecbeeb1a849bef12` |
 | E51-swizzle | `i8x16.swizzle` index 0..15（恒等）と範囲外 index（>=16 は 0） | strict SSA | `OK:i64:0x21bf289ef7cc0cd5` |
+| E52-unary | `i8x16.abs` / `i8x16.neg`（-128 wrap）/ `i8x16.popcnt`（0x00/0xFF/0x0F/0x01 など） | strict SSA | `OK:i64:0xb601ed8156d1c43f` |
+| E52-addsub | `i8x16.add` / `sub` の wrap、`add_sat_s/u` / `sub_sat_s/u` の飽和境界 | strict SSA | `OK:i64:0x6beb105b57218583` |
+| E52-minmax-avgr | `i8x16.min_s/min_u/max_s/max_u` 境界と `avgr_u`（255+255, 1+2, 0+0） | strict SSA | `OK:i64:0x9f100a374bfc19e1` |
+| E52-shift-shl | `i8x16.shl` count 0/1/7/8/9/15/255（`count & 7` マスク） | strict SSA | `OK:i64:0xee763427c8411f56` |
+| E52-shift-shr-s | `i8x16.shr_s` count 0/1/7/8/9/15/255（符号拡張 + マスク） | strict SSA | `OK:i64:0xc05b9fe8fcaf2a26` |
+| E52-shift-shr-u | `i8x16.shr_u` count 0/1/7/8/9/15/255（ゼロ拡張 + マスク） | strict SSA | `OK:i64:0x287d16ea539d7622` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。
