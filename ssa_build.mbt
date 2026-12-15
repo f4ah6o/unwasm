@@ -89,6 +89,19 @@
 /// i32 値をそのまま渡す。Legacy では従来どおり明示 TranspileError にし、
 /// SSA で不適格な SIMD 関数もフォールバックしない。
 ///
+/// SIMD S4e は i32x4 整数演算 12 命令（`abs` / `neg`、`shl` / `shr_s` /
+/// `shr_u`、`add` / `sub` / `mul`、`min_s` / `min_u` / `max_s` / `max_u`）と
+/// i64x2 整数演算 8 命令（`abs` / `neg`、`shl` / `shr_s` / `shr_u`、`add` /
+/// `sub` / `mul`）をホワイトリストへ加える。単項 2 は `UnOp::I32x4Abs/Neg` /
+/// `I64x2Abs/Neg`、二項は `BinOp::I32x4Add/Sub/Mul/MinS/MinU/MaxS/MaxU` /
+/// `I64x2Add/Sub/Mul`、shift 3 は `OpKind::V128Shift(ShiftShape::I32x4|I64x2,
+/// kind, shift, vec, out)`（スタック順 [vec, i32]、`ShiftKind::Shl/ShrS/ShrU`、
+/// Builder は `v128_shift_w(I32x4|I64x2, kind)`）に写す。すべて pure。
+/// shift の `count & 31` / `count & 63` は lower と MoonBit simd ライブラリ
+/// （`i32x4_shl` 等の実装内マスク）が担い、root は i32 値をそのまま渡す。
+/// Legacy では従来どおり明示 TranspileError にし、SSA で不適格な SIMD 関数も
+/// フォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -340,6 +353,56 @@ fn ssa_i16x8_binop(op : I16x8BinOp) -> @ssa.BinOp {
 }
 
 ///|
+/// SIMD S4e: i32x4 の単項整数演算（abs/neg）を IR の `UnOp` へ写す唯一の
+/// 変換点。2 命令とも v128 -> v128 の pure 演算（abs(-2147483648) と
+/// neg(-2147483648) は 0x80000000 のまま wrap する）。
+fn ssa_i32x4_unop(op : I32x4UnOp) -> @ssa.UnOp {
+  match op {
+    Abs => @ssa.I32x4Abs
+    Neg => @ssa.I32x4Neg
+  }
+}
+
+///|
+/// SIMD S4e: i32x4 の二項整数演算 7 命令（add/sub/mul と
+/// min_s/min_u/max_s/max_u）を IR の `BinOp` へ写す唯一の変換点。すべて
+/// (v128, v128) -> v128 の pure 演算（add/sub/mul は 32-bit wrap、
+/// min/max は signed/unsigned で比較する）。
+fn ssa_i32x4_binop(op : I32x4BinOp) -> @ssa.BinOp {
+  match op {
+    Add => @ssa.I32x4Add
+    Sub => @ssa.I32x4Sub
+    Mul => @ssa.I32x4Mul
+    MinS => @ssa.I32x4MinS
+    MinU => @ssa.I32x4MinU
+    MaxS => @ssa.I32x4MaxS
+    MaxU => @ssa.I32x4MaxU
+  }
+}
+
+///|
+/// SIMD S4e: i64x2 の単項整数演算（abs/neg）を IR の `UnOp` へ写す唯一の
+/// 変換点。2 命令とも v128 -> v128 の pure 演算（abs/neg(INT64_MIN) は
+/// 0x8000000000000000 のまま wrap する）。
+fn ssa_i64x2_unop(op : I64x2UnOp) -> @ssa.UnOp {
+  match op {
+    Abs => @ssa.I64x2Abs
+    Neg => @ssa.I64x2Neg
+  }
+}
+
+///|
+/// SIMD S4e: i64x2 の二項整数演算 3 命令（add/sub/mul）を IR の `BinOp` へ
+/// 写す唯一の変換点。すべて (v128, v128) -> v128 の 64-bit wrap pure 演算。
+fn ssa_i64x2_binop(op : I64x2BinOp) -> @ssa.BinOp {
+  match op {
+    Add => @ssa.I64x2Add
+    Sub => @ssa.I64x2Sub
+    Mul => @ssa.I64x2Mul
+  }
+}
+
+///|
 /// SIMD S4b: i8x16 の shift 種別（shl/shr_s/shr_u）を IR の `ShiftKind` へ
 /// 写す唯一の変換点。シフト量のマスク（`count & 7`）は lower と MoonBit
 /// simd ライブラリが担い、IR では i32 のまま保持する。
@@ -574,6 +637,15 @@ priv enum SsaLeaf {
   /// `v128_shift_w(ShiftShape::I16x8, kind)` へ写す（shape で `& 15` の
   /// マスク幅と lower の `@simd.i16x8_*` 呼び出しが決まる）。
   Shift16(@ssa.ShiftKind)
+  /// SIMD S4e: i32x4 のベクタ shift（`i32x4.shl` / `shr_s` / `shr_u`）。
+  /// スタックは [vec, i32]（i32 が上）で、Builder の形状付き
+  /// `v128_shift_w(ShiftShape::I32x4, kind)` へ写す（shape で `& 31` の
+  /// マスク幅と lower の `@simd.i32x4_*` 呼び出しが決まる）。
+  Shift32(@ssa.ShiftKind)
+  /// SIMD S4e: i64x2 のベクタ shift（`i64x2.shl` / `shr_s` / `shr_u`）。
+  /// スタックは [vec, i32]（i32 が上）で、Builder の形状付き
+  /// `v128_shift_w(ShiftShape::I64x2, kind)` へ写す（shape で `& 63`）。
+  Shift64(@ssa.ShiftKind)
   /// SIMD S4c: 整数比較（36 命令）。スタックは [a, b]（b が上）で、結果は
   /// V128 のマスク（各 lane 全ビット 1/0）。Builder の `v128_cmp` へ写す。
   CmpV128(@ssa.V128CmpKind)
@@ -750,6 +822,15 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I16x8Unary(op) => Some(Un(ssa_i16x8_unop(op)))
     I16x8Bin(op) => Some(Bin(ssa_i16x8_binop(op)))
     I16x8Shift(kind) => Some(Shift16(ssa_shift_kind(kind)))
+    // SIMD S4e（0xFD）: i32x4 整数演算 12 命令と i64x2 整数演算 8 命令。
+    // 単項・二項は既存の Un/Bin 経路、shift 3 は形状付き Shift32/Shift64 から
+    // Builder の v128_shift_w(I32x4|I64x2, kind) へ写す。
+    I32x4Unary(op) => Some(Un(ssa_i32x4_unop(op)))
+    I32x4Bin(op) => Some(Bin(ssa_i32x4_binop(op)))
+    I32x4Shift(kind) => Some(Shift32(ssa_shift_kind(kind)))
+    I64x2Unary(op) => Some(Un(ssa_i64x2_unop(op)))
+    I64x2Bin(op) => Some(Bin(ssa_i64x2_binop(op)))
+    I64x2Shift(kind) => Some(Shift64(ssa_shift_kind(kind)))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -906,8 +987,9 @@ fn ssa_instr_reason(
 /// SIMD 命令（0xFD 由来）の mnemonic。SIMD 以外は None。
 /// S1 の 3 命令に S2 の整数 lane 23 命令、S3a の `v128.load`/`v128.store`、
 /// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令、
-/// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令を加えた
-/// （`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
+/// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令、S4d の i16x8
+/// 整数演算 18 命令、S4e の i32x4 整数演算 12 命令と i64x2 整数演算 8 命令を
+/// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
     V128Const(_, _)
@@ -938,6 +1020,12 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | I16x8Unary(_)
     | I16x8Bin(_)
     | I16x8Shift(_)
+    | I32x4Unary(_)
+    | I32x4Bin(_)
+    | I32x4Shift(_)
+    | I64x2Unary(_)
+    | I64x2Bin(_)
+    | I64x2Shift(_)
     | V128Cmp(_) => Some(instr_mnemonic(instr))
     _ => None
   }
@@ -1611,6 +1699,20 @@ fn ssa_emit_leaf(
     // （lower は `@simd.i16x8_shl` 等を選び、マスク幅は `& 15`）。
     Some(Shift16(kind)) => {
       b.v128_shift_w(@ssa.I16x8, kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4e: i32x4 / i64x2 の shift もスタック [vec, i32]（i32 が上）を
+    // 消費して v128 を push する。形状付き Builder API で形状ごとの lower
+    // （`@simd.i32x4_shl` / `@simd.i64x2_shl` 等）を選び、マスク幅は
+    // core simd ライブラリ実装内の `& 31` / `& 63`。
+    Some(Shift32(kind)) => {
+      b.v128_shift_w(@ssa.I32x4, kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(Shift64(kind)) => {
+      b.v128_shift_w(@ssa.I64x2, kind)
       stats.record_op(instr_mnemonic(instr))
       true
     }
