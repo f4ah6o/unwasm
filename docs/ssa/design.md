@@ -747,6 +747,16 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   Legacy は 17 命令を明示エラー。
 - 検証: e2e E52（6 cases、trap なし、engine 一致）、wbtest A74-A76。inventory 71/236。
 
+### 12.13 S4c（整数比較 36 命令）
+
+- i8x16/i16x8/i32x4 の eq/ne/lt_s/lt_u/gt_s/gt_u/le_s/le_u/ge_s/ge_u（各 10）、i64x2 の符号付き 6
+  （eq/ne/lt_s/gt_s/le_s/ge_s）。0xFD の 0x23-0x40、0xD6-0xDB。
+- IR: `V128CmpKind`（36 値、`name()`=wasm mnemonic 全体）、`OpKind::V128Cmp(kind, a, b, out)`。
+  pure（may_trap=false、movable、DCE 可能）。**結果は V128 の lane マスク**（全ビット 1/0、int 化しない）。
+  dump は `v3 = i8x16.lt_s v0, v1 : v128`。
+- lower: `@simd.<shape>_<op>(a, b)`（全 API が `(V128, V128) -> V128`）。Legacy は 36 命令を明示エラー。
+- 検証: e2e E53（4 cases、s/u 境界、マスク全ビット 1/0、engine 一致）、wbtest A77-A79。inventory 107/236。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
