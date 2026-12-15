@@ -675,6 +675,33 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
     }
+    // SIMD S5b: f32x4 / f64x2 比較・変換。wasm mnemonic 形式で、
+    // 比較は `vN = f32x4.eq vA, vB : v128`、
+    // 変換は `vN = f32x4.convert_i32x4_s vM : v128`。
+    F32x4Cmp(op, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.f32x4_mnemonic()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2Cmp(op, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.f64x2_mnemonic()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    V128Convert(kind, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.name()} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
     // Phase 7-memory-1: 行追加のみ（design §7.4）。pos は表示せず、memarg は
     // wasm テキストと同じ `offset=`/`align=`（u32 10進）で描画する。
     Load(kind, memarg, addr, out) => {

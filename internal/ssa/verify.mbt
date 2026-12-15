@@ -597,6 +597,13 @@ fn collect_defs(
         record_def(ctx, out, path, op_index, "f32x4.bin output")
       F64x2Bin(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "f64x2.bin output")
+      // SIMD S5b: 比較・変換も出力 1（ともに v128）。
+      F32x4Cmp(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f32x4.cmp output")
+      F64x2Cmp(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "f64x2.cmp output")
+      V128Convert(_, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.convert output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1968,6 +1975,38 @@ fn verify_v128_float_bin(
 }
 
 ///|
+/// SIMD S5b の f32x4 / f64x2 比較: a, b（v128, v128）-> v128 の lane マスク。
+/// what は wasm mnemonic（`f32x4.eq` / `f64x2.ge` 等）。
+fn verify_v128_float_cmp(
+  ctx : VerifyCtx,
+  what : String,
+  a : ValueId,
+  b : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, a, Some(V128), TypeMismatch, path, op_index, what + " a")
+  use_value(ctx, b, Some(V128), TypeMismatch, path, op_index, what + " b")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// SIMD S5b の変換（demote/promote/convert 4/trunc_sat 4）: v128 -> v128。
+/// what は wasm mnemonic（`f32x4.demote_f64x2_zero` 等）。
+fn verify_v128_convert(
+  ctx : VerifyCtx,
+  what : String,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, v, Some(V128), TypeMismatch, path, op_index, what + " v")
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -2266,6 +2305,13 @@ fn verify_op(
       verify_v128_float_bin(ctx, op.mnemonic(), a, b, out, path, op_index)
     F64x2Bin(op, a, b, out) =>
       verify_v128_float_bin(ctx, op.mnemonic(), a, b, out, path, op_index)
+    // SIMD S5b: f32x4 / f64x2 比較・変換。
+    F32x4Cmp(op, a, b, out) =>
+      verify_v128_float_cmp(ctx, op.f32x4_mnemonic(), a, b, out, path, op_index)
+    F64x2Cmp(op, a, b, out) =>
+      verify_v128_float_cmp(ctx, op.f64x2_mnemonic(), a, b, out, path, op_index)
+    V128Convert(kind, v, out) =>
+      verify_v128_convert(ctx, kind.name(), v, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>

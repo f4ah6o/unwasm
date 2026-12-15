@@ -98,6 +98,10 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     | @ssa.F64x2Un(_, _, out)
     | @ssa.F32x4Bin(_, _, _, out)
     | @ssa.F64x2Bin(_, _, _, out) => Some(out)
+    // SIMD S5b: 比較・変換も単一出力（v128）。
+    @ssa.F32x4Cmp(_, _, _, out)
+    | @ssa.F64x2Cmp(_, _, _, out)
+    | @ssa.V128Convert(_, _, out) => Some(out)
     _ => None
   }
 }
@@ -136,6 +140,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     | @ssa.F64x2ReplaceLane(_, v, scalar, _) => [v, scalar]
     @ssa.F32x4Un(_, v, _) | @ssa.F64x2Un(_, v, _) => [v]
     @ssa.F32x4Bin(_, a, b, _) | @ssa.F64x2Bin(_, a, b, _) => [a, b]
+    // SIMD S5b: 比較は a, b、変換は v を入力として辿る。
+    @ssa.F32x4Cmp(_, a, b, _) | @ssa.F64x2Cmp(_, a, b, _) => [a, b]
+    @ssa.V128Convert(_, v, _) => [v]
     @ssa.Select(cond, a, b, _) => [cond, a, b]
     @ssa.LocalSet(_, v) => [v]
     @ssa.LocalTee(_, v, _) => [v]
@@ -206,6 +213,11 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     | @ssa.F64x2Un(_, _, _)
     | @ssa.F32x4Bin(_, _, _, _)
     | @ssa.F64x2Bin(_, _, _, _) => true
+    // SIMD S5b: 比較・変換も pure（may_trap=false、副作用なし、trunc_sat も
+    // 飽和で trap しない）なので movable として DCE で削除できる。
+    @ssa.F32x4Cmp(_, _, _, _)
+    | @ssa.F64x2Cmp(_, _, _, _)
+    | @ssa.V128Convert(_, _, _) => true
     _ => false
   }
 }
@@ -516,6 +528,14 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       @ssa.F32x4Bin(op, self.resolve(a), self.resolve(b), out)
     @ssa.F64x2Bin(op, a, b, out) =>
       @ssa.F64x2Bin(op, self.resolve(a), self.resolve(b), out)
+    // SIMD S5b: 比較・変換も入力だけを置換写像で解決する
+    // （op・kind と入出力の形は変えない）。
+    @ssa.F32x4Cmp(op, a, b, out) =>
+      @ssa.F32x4Cmp(op, self.resolve(a), self.resolve(b), out)
+    @ssa.F64x2Cmp(op, a, b, out) =>
+      @ssa.F64x2Cmp(op, self.resolve(a), self.resolve(b), out)
+    @ssa.V128Convert(kind, v, out) =>
+      @ssa.V128Convert(kind, self.resolve(v), out)
     // Phase 7-memory-1: メモリ op は入力（addr, val）だけを置換写像で解決する
     // （memarg・入出力の形は変えない）。
     @ssa.Load(kind, memarg, addr, out) =>

@@ -3428,6 +3428,12 @@ fn FuncEmitter::emit_instr(
       raise TranspileError(
         "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
       )
+    // SIMD S5b: f32x4 / f64x2 浮動小数点比較・変換 22 命令も Legacy は v128 を
+    // 生成できないため、命令ごとに明示エラーにする（黙って値を落とさない）。
+    V128FloatCmp(_, _) | V128Convert(_) =>
+      raise TranspileError(
+        "SIMD requires --ssa=on: \{instr_mnemonic(instr)} is not supported by the legacy emitter",
+      )
   }
 }
 

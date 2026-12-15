@@ -984,6 +984,34 @@ fn Reader::read_instrs(
           0xF5 => V128FloatBin(F64x2, Max)
           0xF6 => V128FloatBin(F64x2, Pmin)
           0xF7 => V128FloatBin(F64x2, Pmax)
+          // SIMD S5b: f32x4 / f64x2 浮動小数点比較・変換 22 命令。
+          // 比較 12（f32x4.eq/ne/lt/gt/le/ge 0x41-0x46、
+          // f64x2.eq/ne/lt/gt/le/ge 0x47-0x4C）。
+          0x41 => V128FloatCmp(F32x4, Eq)
+          0x42 => V128FloatCmp(F32x4, Ne)
+          0x43 => V128FloatCmp(F32x4, Lt)
+          0x44 => V128FloatCmp(F32x4, Gt)
+          0x45 => V128FloatCmp(F32x4, Le)
+          0x46 => V128FloatCmp(F32x4, Ge)
+          0x47 => V128FloatCmp(F64x2, Eq)
+          0x48 => V128FloatCmp(F64x2, Ne)
+          0x49 => V128FloatCmp(F64x2, Lt)
+          0x4A => V128FloatCmp(F64x2, Gt)
+          0x4B => V128FloatCmp(F64x2, Le)
+          0x4C => V128FloatCmp(F64x2, Ge)
+          // 変換 10（demote 0x5E / promote 0x5F / trunc_sat_f32x4 0xF8, 0xF9 /
+          // convert_i32x4 0xFA, 0xFB / trunc_sat_f64x2 0xFC, 0xFD /
+          // convert_low_i32x4 0xFE, 0xFF）。
+          0x5E => V128Convert(F32x4DemoteF64x2Zero)
+          0x5F => V128Convert(F64x2PromoteLowF32x4)
+          0xF8 => V128Convert(I32x4TruncSatF32x4S)
+          0xF9 => V128Convert(I32x4TruncSatF32x4U)
+          0xFA => V128Convert(F32x4ConvertI32x4S)
+          0xFB => V128Convert(F32x4ConvertI32x4U)
+          0xFC => V128Convert(I32x4TruncSatF64x2SZero)
+          0xFD => V128Convert(I32x4TruncSatF64x2UZero)
+          0xFE => V128Convert(F64x2ConvertLowI32x4S)
+          0xFF => V128Convert(F64x2ConvertLowI32x4U)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

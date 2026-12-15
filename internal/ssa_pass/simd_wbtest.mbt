@@ -674,3 +674,190 @@ test "simd s4f pass: used narrow/extend survive DCE" {
   assert_true(t_dump(out).contains("v2 = i8x16.narrow_i16x8_u v0, v1 : v128"))
   assert_true(t_dump(out).contains("v3 = i16x8.extend_high_i8x16_u v2 : v128"))
 }
+
+// ---------------------------------------------------------------------------
+// S5b: f32x4 / f64x2 浮動小数点比較・変換 22 命令。
+// ---------------------------------------------------------------------------
+
+///|
+/// S5b の比較演算子 6 種（eq/ne/lt/gt/le/ge）。
+fn simd_s5b_pass_cmp_ops() -> Array[@ssa.FloatCmpOp] {
+  [@ssa.Eq, @ssa.Ne, @ssa.Lt, @ssa.Gt, @ssa.Le, @ssa.Ge]
+}
+
+///|
+/// S5b の変換 10 種。
+fn simd_s5b_pass_convert_kinds() -> Array[@ssa.V128ConvertKind] {
+  [
+    @ssa.F32x4DemoteF64x2Zero,
+    @ssa.F64x2PromoteLowF32x4,
+    @ssa.I32x4TruncSatF32x4S,
+    @ssa.I32x4TruncSatF32x4U,
+    @ssa.F32x4ConvertI32x4S,
+    @ssa.F32x4ConvertI32x4U,
+    @ssa.I32x4TruncSatF64x2SZero,
+    @ssa.I32x4TruncSatF64x2UZero,
+    @ssa.F64x2ConvertLowI32x4S,
+    @ssa.F64x2ConvertLowI32x4U,
+  ]
+}
+
+///|
+test "simd s5b pass: op_output/op_inputs/op_is_removable/rebuild_kind cover new ops" {
+  // 比較: 2 入力（a, b）-> 出力 1（v128 マスク）。
+  let cmp32 = @ssa.F32x4Cmp(@ssa.Eq, t_v(0), t_v(1), t_v(3))
+  assert_eq(op_output(cmp32), Some(t_v(3)))
+  let in32 = op_inputs(cmp32)
+  assert_eq(in32.length(), 2)
+  assert_eq(in32[0].index, 0)
+  assert_eq(in32[1].index, 1)
+  assert_true(op_is_removable(cmp32))
+  let cmp64 = @ssa.F64x2Cmp(@ssa.Ge, t_v(0), t_v(1), t_v(2))
+  assert_eq(op_output(cmp64), Some(t_v(2)))
+  let in64 = op_inputs(cmp64)
+  assert_eq(in64.length(), 2)
+  assert_eq(in64[0].index, 0)
+  assert_eq(in64[1].index, 1)
+  assert_true(op_is_removable(cmp64))
+  // 変換: 1 入力（v）-> 出力 1（v128）。
+  let conv = @ssa.V128Convert(@ssa.F32x4DemoteF64x2Zero, t_v(0), t_v(2))
+  assert_eq(op_output(conv), Some(t_v(2)))
+  let inconv = op_inputs(conv)
+  assert_eq(inconv.length(), 1)
+  assert_eq(inconv[0].index, 0)
+  assert_true(op_is_removable(conv))
+
+  // 全 22 命令（比較 12 + 変換 10）が pure で removable。
+  for op in simd_s5b_pass_cmp_ops() {
+    assert_true(op_is_removable(@ssa.F32x4Cmp(op, t_v(0), t_v(1), t_v(2))))
+    assert_true(op_is_removable(@ssa.F64x2Cmp(op, t_v(0), t_v(1), t_v(2))))
+  }
+  for kind in simd_s5b_pass_convert_kinds() {
+    assert_true(op_is_removable(@ssa.V128Convert(kind, t_v(0), t_v(1))))
+  }
+
+  // rebuild_kind は入力だけを置換写像で解決し、op/kind と入出力の形は保つ。
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [],
+    @ssa.Yield([]),
+  )
+  let ctx = RuleCtx::new(f)
+  ctx.substitute(t_v(0), t_v(1))
+  match ctx.rebuild_kind(cmp32) {
+    @ssa.F32x4Cmp(op, a, b, out) => {
+      assert_eq(op, @ssa.Eq)
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 3)
+    }
+    _ => abort("simd-s5b-rebuild-cmp32: expected F32x4Cmp")
+  }
+  match ctx.rebuild_kind(cmp64) {
+    @ssa.F64x2Cmp(op, a, b, out) => {
+      assert_eq(op, @ssa.Ge)
+      assert_eq(a.index, 1)
+      assert_eq(b.index, 1)
+      assert_eq(out.index, 2)
+    }
+    _ => abort("simd-s5b-rebuild-cmp64: expected F64x2Cmp")
+  }
+  match ctx.rebuild_kind(conv) {
+    @ssa.V128Convert(kind, v, out) => {
+      assert_eq(kind, @ssa.F32x4DemoteF64x2Zero)
+      assert_eq(v.index, 1)
+      assert_eq(out.index, 2)
+    }
+    _ => abort("simd-s5b-rebuild-convert: expected V128Convert")
+  }
+}
+
+///|
+/// 未使用の S5b 演算は pure なので DCE で削除され、依存方向（convert →
+/// compare の入力）も `op_inputs` 経由で連鎖削除される。
+test "simd s5b pass: unused compare/convert ops are removed by DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.F32x4Cmp(@ssa.Lt, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.F64x2Cmp(@ssa.Le, t_v(0), t_v(1), t_v(3))),
+      t_op(2, @ssa.V128Convert(@ssa.I32x4TruncSatF32x4S, t_v(2), t_v(4))),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 0)
+  assert_eq(t_error_codes(out), "")
+}
+
+///|
+/// 使用中の S5b 演算は DCE で残る（convert → compare の入力使用が
+/// `op_inputs` に計上され、seed しても使用回数 > 0 で削除されない）。
+test "simd s5b pass: used compare/convert ops survive DCE" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.F32x4Cmp(@ssa.Lt, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.V128Convert(@ssa.F64x2PromoteLowF32x4, t_v(2), t_v(3))),
+      t_op(2, @ssa.V128Convert(@ssa.I32x4TruncSatF32x4S, t_v(3), t_v(4))),
+      t_op(3, @ssa.F64x2Cmp(@ssa.Le, t_v(0), t_v(1), t_v(5))),
+    ],
+    @ssa.Yield([t_v(4)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let ctx = RuleCtx::new(f)
+  // v4 は Yield が使う。v2/v3 は連鎖の入力、v5 は未使用なので削除。
+  ctx.seed(t_v(2))
+  ctx.seed(t_v(3))
+  ctx.seed(t_v(4))
+  ctx.seed(t_v(5))
+  let out = ctx.remove_dead(f)
+  assert_eq(out.body.ops.length(), 3)
+  assert_eq(t_error_codes(out), "")
+  assert_true(t_dump(out).contains("v2 = f32x4.lt v0, v1 : v128"))
+  assert_true(t_dump(out).contains("v3 = f64x2.promote_low_f32x4 v2 : v128"))
+  assert_true(t_dump(out).contains("v4 = i32x4.trunc_sat_f32x4_s v3 : v128"))
+  assert_false(t_dump(out).contains("f64x2.le"))
+}
+
+///|
+/// S5b の比較・変換は NaN / 丸め / 飽和のため R01-R05 の簡約対象にしない。
+/// どの規則を単独・全 ON で走らせても applied 0・rejected 0・IR 不変。
+test "simd s5b pass: R01-R05 never rewrite float compare/convert ops" {
+  let f = t_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      t_op(0, @ssa.F32x4Cmp(@ssa.Eq, t_v(0), t_v(1), t_v(2))),
+      t_op(1, @ssa.F64x2Cmp(@ssa.Ne, t_v(0), t_v(1), t_v(3))),
+      t_op(2, @ssa.V128Convert(@ssa.F32x4ConvertI32x4U, t_v(2), t_v(4))),
+    ],
+    @ssa.Yield([t_v(2), t_v(3), t_v(4)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let before = t_dump(f)
+  for rule in ["r01", "r02", "r03", "r04", "r05"] {
+    let result = simplify(f, t_only(rule))
+    assert_eq(t_applied_total(result), 0)
+    assert_eq(t_applied_keys(result), "r01,r02,r03,r04,r05")
+    assert_eq(t_rejected_total(result), 0)
+    assert_eq(t_dump(result.func), before)
+    assert_eq(t_error_codes(result.func), "")
+  }
+  let all = simplify(f, PassConfig::all())
+  assert_eq(t_applied_total(all), 0)
+  assert_eq(t_rejected_total(all), 0)
+  assert_eq(t_dump(all.func), before)
+  assert_eq(t_error_codes(all.func), "")
+}

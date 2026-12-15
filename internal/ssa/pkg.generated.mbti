@@ -189,16 +189,19 @@ pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise Bui
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 pub fn Builder::v128_cmp(Self, V128CmpKind) -> Unit raise BuildError
+pub fn Builder::v128_convert(Self, V128ConvertKind) -> Unit raise BuildError
 pub fn Builder::v128_dot(Self) -> Unit raise BuildError
 pub fn Builder::v128_extadd_pairwise(Self, V128ExtAddKind) -> Unit raise BuildError
 pub fn Builder::v128_extend(Self, V128ExtendKind) -> Unit raise BuildError
 pub fn Builder::v128_extmul(Self, V128ExtMulKind) -> Unit raise BuildError
 pub fn Builder::v128_f32x4_bin(Self, F32BinOp) -> Unit raise BuildError
+pub fn Builder::v128_f32x4_cmp(Self, FloatCmpOp) -> Unit raise BuildError
 pub fn Builder::v128_f32x4_extract_lane(Self, Int32) -> Unit raise BuildError
 pub fn Builder::v128_f32x4_replace_lane(Self, Int32) -> Unit raise BuildError
 pub fn Builder::v128_f32x4_splat(Self) -> Unit raise BuildError
 pub fn Builder::v128_f32x4_un(Self, F32UnOp) -> Unit raise BuildError
 pub fn Builder::v128_f64x2_bin(Self, F64BinOp) -> Unit raise BuildError
+pub fn Builder::v128_f64x2_cmp(Self, FloatCmpOp) -> Unit raise BuildError
 pub fn Builder::v128_f64x2_extract_lane(Self, Int32) -> Unit raise BuildError
 pub fn Builder::v128_f64x2_replace_lane(Self, Int32) -> Unit raise BuildError
 pub fn Builder::v128_f64x2_splat(Self) -> Unit raise BuildError
@@ -346,6 +349,19 @@ pub(all) enum F64UnOp {
 }
 pub fn F64UnOp::mnemonic(Self) -> String
 
+#derive(Eq, @debug.Debug)
+pub(all) enum FloatCmpOp {
+  Eq
+  Ne
+  Lt
+  Gt
+  Le
+  Ge
+}
+pub fn FloatCmpOp::f32x4_mnemonic(Self) -> String
+pub fn FloatCmpOp::f64x2_mnemonic(Self) -> String
+pub fn FloatCmpOp::name(Self) -> String
+
 pub(all) struct Func {
   params : Array[SType]
   results : Array[SType]
@@ -456,6 +472,9 @@ pub(all) enum OpKind {
   F64x2Un(F64UnOp, ValueId, ValueId)
   F32x4Bin(F32BinOp, ValueId, ValueId, ValueId)
   F64x2Bin(F64BinOp, ValueId, ValueId, ValueId)
+  F32x4Cmp(FloatCmpOp, ValueId, ValueId, ValueId)
+  F64x2Cmp(FloatCmpOp, ValueId, ValueId, ValueId)
+  V128Convert(V128ConvertKind, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
@@ -652,6 +671,21 @@ pub(all) enum V128CmpKind {
 pub fn V128CmpKind::name(Self) -> String
 pub fn V128CmpKind::op_name(Self) -> String
 pub fn V128CmpKind::shape_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum V128ConvertKind {
+  F32x4DemoteF64x2Zero
+  F64x2PromoteLowF32x4
+  I32x4TruncSatF32x4S
+  I32x4TruncSatF32x4U
+  F32x4ConvertI32x4S
+  F32x4ConvertI32x4U
+  I32x4TruncSatF64x2SZero
+  I32x4TruncSatF64x2UZero
+  F64x2ConvertLowI32x4S
+  F64x2ConvertLowI32x4U
+}
+pub fn V128ConvertKind::name(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) enum V128ExtAddKind {
