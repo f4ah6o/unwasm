@@ -95,9 +95,9 @@ no	mnemonic	subopcode_hex	subopcode_dec	leb128_bytes	immediates	immediate_kind	i
 94	v128.load64_zero	0x5d	93	0x5d	m:memarg	memarg	memarg (align, offset)	i32	v128	読 8B (zero 拡張)	条件（OOB）	S3	S3	S3	未実装	S3	E49 (実装済み・実行比較)	mem-load	1	simd_load_zero.wast	v128_load64_zero	3	8	align は検証条件（2^align ≤ 自然整列）、OOB は trap
 95	f32x4.demote_f64x2_zero	0x5e	94	0x5e	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x5e (未作成)	conversion	1	simd_conversions.wast	f32x4_demote_f64x2_zero			上位 2 lane は 0
 96	f64x2.promote_low_f32x4	0x5f	95	0x5f	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x5f (未作成)	conversion	1	simd_conversions.wast	f64x2_promote_low_f32x4			下位 2 lane を昇格
-97	i8x16.abs	0x60	96	0x60	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x60 (未作成)	int-absneg	1	simd_i8x16_arith2.wast	i8x16_abs			整数の絶対値/符号反転
-98	i8x16.neg	0x61	97	0x61	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x61 (未作成)	int-absneg	2	simd_i8x16_arith.wast;simd_i8x16_sat_arith.wast	i8x16_neg			整数の絶対値/符号反転
-99	i8x16.popcnt	0x62	98	0x62	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x62 (未作成)	int-popcnt	1	simd_i8x16_arith2.wast	i8x16_popcnt			各バイトの 1 の個数
+97	i8x16.abs	0x60	96	0x60	-	none	なし	v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-absneg	1	simd_i8x16_arith2.wast	i8x16_abs			整数の絶対値/符号反転
+98	i8x16.neg	0x61	97	0x61	-	none	なし	v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-absneg	2	simd_i8x16_arith.wast;simd_i8x16_sat_arith.wast	i8x16_neg			整数の絶対値/符号反転
+99	i8x16.popcnt	0x62	98	0x62	-	none	なし	v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-popcnt	1	simd_i8x16_arith2.wast	i8x16_popcnt			各バイトの 1 の個数
 100	i8x16.all_true	0x63	99	0x63	-	none	なし	v128	i32	なし	なし	S2	S2	S2	未実装	S2	E43 (実装済み・実行比較)	bool	4	simd_boolean.wast;simd_lane.wast;simd_load.wast;simd_splat.wast	i8x16_all_true			全 lane が非ゼロなら 1
 101	i8x16.bitmask	0x64	100	0x64	-	none	なし	v128	i32	なし	なし	S2	S2	S2	未実装	S2	E43 (実装済み・実行比較)	bool	1	simd_boolean.wast	i8x16_bitmask			各 lane の MSB を i32 に集約
 102	i8x16.narrow_i16x8_s	0x65	101	0x65	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x65 (未作成)	narrow	1	simd_conversions.wast	i8x16_narrow_i16x8_s			飽和して半分の幅に
@@ -106,23 +106,23 @@ no	mnemonic	subopcode_hex	subopcode_dec	leb128_bytes	immediates	immediate_kind	i
 105	f32x4.floor	0x68	104	0x68	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x68 (未作成)	float-rounding	1	simd_f32x4_rounding.wast	f32x4_floor			IEEE round-to-nearest-even (nearest)
 106	f32x4.trunc	0x69	105	0x69	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x69 (未作成)	float-rounding	1	simd_f32x4_rounding.wast	f32x4_trunc			IEEE round-to-nearest-even (nearest)
 107	f32x4.nearest	0x6a	106	0x6a	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6a (未作成)	float-rounding	1	simd_f32x4_rounding.wast	f32x4_nearest			IEEE round-to-nearest-even (nearest)
-108	i8x16.shl	0x6b	107	0x6b	-	none	なし	v128, i32	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6b (未作成)	shift	2	simd_bit_shift.wast;simd_load.wast	i8x16_shl			shift は幅で mod
-109	i8x16.shr_s	0x6c	108	0x6c	-	none	なし	v128, i32	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6c (未作成)	shift	2	simd_bit_shift.wast;simd_splat.wast	i8x16_shr_s			shift は幅で mod
-110	i8x16.shr_u	0x6d	109	0x6d	-	none	なし	v128, i32	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6d (未作成)	shift	1	simd_bit_shift.wast	i8x16_shr_u			shift は幅で mod
-111	i8x16.add	0x6e	110	0x6e	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6e (未作成)	int-arith	4	simd_i8x16_arith.wast;simd_lane.wast;simd_load.wast;simd_splat.wast	i8x16_add			
-112	i8x16.add_sat_s	0x6f	111	0x6f	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x6f (未作成)	int-sat	2	simd_i8x16_sat_arith.wast;simd_splat.wast	i8x16_add_sat_s			飽和
-113	i8x16.add_sat_u	0x70	112	0x70	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x70 (未作成)	int-sat	1	simd_i8x16_sat_arith.wast	i8x16_add_sat_u			飽和
-114	i8x16.sub	0x71	113	0x71	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x71 (未作成)	int-arith	4	simd_i8x16_arith.wast;simd_lane.wast;simd_load.wast;simd_splat.wast	i8x16_sub			
-115	i8x16.sub_sat_s	0x72	114	0x72	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x72 (未作成)	int-sat	1	simd_i8x16_sat_arith.wast	i8x16_sub_sat_s			飽和
-116	i8x16.sub_sat_u	0x73	115	0x73	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x73 (未作成)	int-sat	2	simd_i8x16_sat_arith.wast;simd_splat.wast	i8x16_sub_sat_u			飽和
+108	i8x16.shl	0x6b	107	0x6b	-	none	なし	v128, i32	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	shift	2	simd_bit_shift.wast;simd_load.wast	i8x16_shl			shift は幅で mod
+109	i8x16.shr_s	0x6c	108	0x6c	-	none	なし	v128, i32	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	shift	2	simd_bit_shift.wast;simd_splat.wast	i8x16_shr_s			shift は幅で mod
+110	i8x16.shr_u	0x6d	109	0x6d	-	none	なし	v128, i32	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	shift	1	simd_bit_shift.wast	i8x16_shr_u			shift は幅で mod
+111	i8x16.add	0x6e	110	0x6e	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-arith	4	simd_i8x16_arith.wast;simd_lane.wast;simd_load.wast;simd_splat.wast	i8x16_add			
+112	i8x16.add_sat_s	0x6f	111	0x6f	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-sat	2	simd_i8x16_sat_arith.wast;simd_splat.wast	i8x16_add_sat_s			飽和
+113	i8x16.add_sat_u	0x70	112	0x70	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-sat	1	simd_i8x16_sat_arith.wast	i8x16_add_sat_u			飽和
+114	i8x16.sub	0x71	113	0x71	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-arith	4	simd_i8x16_arith.wast;simd_lane.wast;simd_load.wast;simd_splat.wast	i8x16_sub			
+115	i8x16.sub_sat_s	0x72	114	0x72	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-sat	1	simd_i8x16_sat_arith.wast	i8x16_sub_sat_s			飽和
+116	i8x16.sub_sat_u	0x73	115	0x73	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-sat	2	simd_i8x16_sat_arith.wast;simd_splat.wast	i8x16_sub_sat_u			飽和
 117	f64x2.ceil	0x74	116	0x74	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x74 (未作成)	float-rounding	1	simd_f64x2_rounding.wast	f64x2_ceil			IEEE round-to-nearest-even (nearest)
 118	f64x2.floor	0x75	117	0x75	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x75 (未作成)	float-rounding	1	simd_f64x2_rounding.wast	f64x2_floor			IEEE round-to-nearest-even (nearest)
-119	i8x16.min_s	0x76	118	0x76	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x76 (未作成)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_min_s			
-120	i8x16.min_u	0x77	119	0x77	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x77 (未作成)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_min_u			
-121	i8x16.max_s	0x78	120	0x78	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x78 (未作成)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_max_s			
-122	i8x16.max_u	0x79	121	0x79	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x79 (未作成)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_max_u			
+119	i8x16.min_s	0x76	118	0x76	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_min_s			
+120	i8x16.min_u	0x77	119	0x77	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_min_u			
+121	i8x16.max_s	0x78	120	0x78	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_max_s			
+122	i8x16.max_u	0x79	121	0x79	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-minmax	1	simd_i8x16_arith2.wast	i8x16_max_u			
 123	f64x2.trunc	0x7a	122	0x7a	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x7a (未作成)	float-rounding	1	simd_f64x2_rounding.wast	f64x2_trunc			IEEE round-to-nearest-even (nearest)
-124	i8x16.avgr_u	0x7b	123	0x7b	-	none	なし	v128, v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x7b (未作成)	int-avgr	1	simd_i8x16_arith2.wast	i8x16_avgr_u			(a + b + 1) >> 1
+124	i8x16.avgr_u	0x7b	123	0x7b	-	none	なし	v128, v128	v128	なし	なし	S4	S4	S4	未実装	S4	E52 (実装済み・実行比較)	int-avgr	1	simd_i8x16_arith2.wast	i8x16_avgr_u			(a + b + 1) >> 1
 125	i16x8.extadd_pairwise_i8x16_s	0x7c	124	0x7c	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x7c (未作成)	extadd	1	simd_i16x8_extadd_pairwise_i8x16.wast	i16x8_extadd_pairwise_i8x16_s			隣接 lane を加算
 126	i16x8.extadd_pairwise_i8x16_u	0x7d	125	0x7d	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x7d (未作成)	extadd	1	simd_i16x8_extadd_pairwise_i8x16.wast	i16x8_extadd_pairwise_i8x16_u			隣接 lane を加算
 127	i32x4.extadd_pairwise_i16x8_s	0x7e	126	0x7e	-	none	なし	v128	v128	なし	なし	未実装	未実装	未実装	未実装	未実装	SIMD-OP-0x7e (未作成)	extadd	1	simd_i32x4_extadd_pairwise_i16x8.wast	i32x4_extadd_pairwise_i16x8_s			隣接 lane を加算

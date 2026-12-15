@@ -736,6 +736,17 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - inventory 54/236。
 
 
+### 12.12 S4b（i8x16 整数演算 17 命令）
+
+- 追加: `i8x16.abs/neg/popcnt`、`i8x16.shl/shr_s/shr_u`、`i8x16.add/add_sat_s/add_sat_u`、
+  `i8x16.sub/sub_sat_s/sub_sat_u`、`i8x16.min_s/min_u/max_s/max_u`、`i8x16.avgr_u`。
+- IR: `UnOp::I8x16Abs/Neg/Popcnt`、`BinOp::I8x16*` 11 種、`OpKind::V128Shift(ShiftKind, shift, vec, out)`
+  （`ShiftKind { Shl; ShrS; ShrU }`、スタック順 [vec, i32]）。pure（may_trap=false、movable、DCE 可能）。
+  shift count の `& 7` は core simd library の実装内で行われ、lower は i32 をそのまま渡す。
+- lower: `@simd.i8x16_abs/neg/popcnt(v)`、`@simd.i8x16_shl/shr_s/shr_u(v, s)`、二項 11。
+  Legacy は 17 命令を明示エラー。
+- 検証: e2e E52（6 cases、trap なし、engine 一致）、wbtest A74-A76。inventory 71/236。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
