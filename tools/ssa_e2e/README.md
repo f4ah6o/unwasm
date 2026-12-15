@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a の e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -142,6 +142,28 @@ extmul は -128*-128=16384、255*255=65025、-32768*-32768、0xFFFFFFFF*0xFFFFFF
 `i32x4_extadd_pairwise_i16x8_u` / `i32x4_dot_i16x8_s` など）・引数個数
 （1 入力/2 入力）・呼び出し回数・結果を int 化しないことも静的検査で固定する。
 
+SIMD S5a は f32x4 / f64x2 の浮動小数点 36 命令（splat 2・lane 4・丸め 8・
+演算 22）の E57 系 8 ケースを追加する。data セクション不要・trap なしで、
+`E57-splat-lane-f32x4` / `E57-splat-lane-f64x2` は splat（1.5・-0.0・最小
+subnormal・±inf・NaN）、全 lane の extract_lane、extract→splat の往復、
+全 lane の replace_lane（他 lane 不変）を検証する。`E57-arith-f32x4` /
+`E57-arith-f64x2` は abs/neg の符号（-0→+0、+0→-0、-0→+0）、sqrt（0, -0, 4, 2,
+-1, ±inf, subnormal）、add/sub/mul/div（通常値・±0・±inf・subnormal・NaN・
+0 除算・overflow/underflow）を検証する。`E57-minmax-f32x4` /
+`E57-minmax-f64x2` は min/max の NaN 伝播と pmin/pmax の引数順依存
+（pmin(NaN,1) と pmin(1,NaN)、pmax も同様）および ±0 の規則差を固定する。
+`E57-rounding-f32x4` / `E57-rounding-f64x2` は ceil/floor/trunc/nearest の
+0.5 ties（nearest の ties-to-even）、負値、±0、整数境界（2^24/2^52）、±inf、
+NaN を検証する。
+NaN lane は payload が engine 間で異なるため生ビット一致を要求せず、抽出した
+scalar の `f32.ne(x,x)` / `f64.ne(x,x)` で NaN 性を検査して NaN を既知の
+canonical NaN（f32 0x7FC00000 / f64 0x7FF8000000000000）、非 NaN を生ビットへ
+正規化してから重み付き i64 チェックサムへ畳み込む（SIMD の float 比較は S5c の
+ため抽出後の scalar 比較を使う）。生成コードは実 API 名・引数個数・呼び出し
+回数に加え、extract_lane の lane 即値分布、replace_lane の `(v, x, lane)`
+引数順（第 3 引数が lane、第 2 引数が f32/f64 値）、f32/f64 ビット保持リテラルを
+静的に検査する。
+
 ## 実行
 
 ```bash
@@ -154,7 +176,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -256,7 +278,13 @@ ssa_e2e: cases=168 fixtures=59 passed=168 failed=0 cells=1668/1668
   extadd_pairwise 4、dot 1）を追加（既存 189 ケースは不変。既存分の実測は
   `cases=189 fixtures=61 cells=1836/1836`）。生成パッケージ（E56 11 ケース）は
   native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
-- 内訳: E01-E56（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f、計 173 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- SIMD S5a 追加後: `cases=208 fixtures=63 passed=208 failed=0 cells=1988/1988`、
+  `self_check=885/885`。E57 系 8 ケース（splat/lane f32x4・f64x2 各 1、arith
+  f32x4・f64x2 各 1、minmax f32x4・f64x2 各 1、rounding f32x4・f64x2 各 1）を
+  追加（既存 200 ケースは不変。既存分の実測は
+  `cases=200 fixtures=62 cells=1924/1924`）。生成パッケージ（E57 8 ケース）は
+  native/js/wasm/wasm-gc の全 target で `moon check --deny-warn` が通ることも実測済み。
+- 内訳: E01-E57（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a、計 181 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -427,6 +455,14 @@ ssa_e2e: cases=168 fixtures=59 passed=168 failed=0 cells=1668/1668
 | E56-extadd-i16x8 | `i16x8.extadd_pairwise_i8x16_s/u` の隣接ペア和（255+255、負値） | strict SSA | `OK:i64:0x5efe753886920458` |
 | E56-extadd-i32x4 | `i32x4.extadd_pairwise_i16x8_s/u` の隣接ペア和（-32768+-32768 等） | strict SSA | `OK:i64:0x91ef7a77efdd2f0c` |
 | E56-dot-i16x8 | `i32x4.dot_i16x8_s` のペア積和（-32768*-32768*2 の wrap、負値） | strict SSA | `OK:i64:0x09c8942f400e615f` |
+| E57-splat-lane-f32x4 | f32x4.splat（5 値）・extract_lane 全 lane・replace_lane 全 lane（他 lane 不変） | strict SSA | `OK:i64:0xd17f4d30ce018759` |
+| E57-splat-lane-f64x2 | f64x2.splat（5 値）・extract_lane 全 lane・replace_lane lane 0/1（他 lane 不変） | strict SSA | `OK:i64:0x7c944e61386fe187` |
+| E57-arith-f32x4 | f32x4.abs/neg/sqrt/add/sub/mul/div（±0・±inf・subnormal・NaN・0 除算） | strict SSA | `OK:i64:0x7df2837dadfd76c1` |
+| E57-arith-f64x2 | f64x2.abs/neg/sqrt/add/sub/mul/div（±0・±inf・subnormal・NaN・0 除算） | strict SSA | `OK:i64:0x73be96c231ace436` |
+| E57-minmax-f32x4 | f32x4.min/max/pmin/pmax（NaN 順序差 pmin(NaN,1)/pmin(1,NaN)・±0 規則差） | strict SSA | `OK:i64:0xc3bc7e5631800000` |
+| E57-minmax-f64x2 | f64x2.min/max/pmin/pmax（NaN 順序差・±0 規則差） | strict SSA | `OK:i64:0xcb30000000000000` |
+| E57-rounding-f32x4 | f32x4.ceil/floor/trunc/nearest（0.5 ties-to-even・負値・±0・整数境界・±inf・NaN） | strict SSA | `OK:i64:0xf63facc7898de7dc` |
+| E57-rounding-f64x2 | f64x2.ceil/floor/trunc/nearest（0.5 ties-to-even・負値・±0・2^52 境界・±inf・NaN） | strict SSA | `OK:i64:0x1f00000000000000` |
 
 - E04/E05 は Phase 4 で strict SSA の適格命令になったため、strict 経路の native 実行と
   オラクル一致で意味論・ビット保持を固定する。

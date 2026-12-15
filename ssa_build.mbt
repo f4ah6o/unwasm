@@ -117,6 +117,21 @@
 /// DCE 可能）。Legacy では従来どおり明示 TranspileError にし、SSA で不適格な
 /// SIMD 関数もフォールバックしない。
 ///
+/// SIMD S5a は f32x4 / f64x2 の浮動小数点 36 命令（splat 2・lane 4・丸め 8・
+/// 演算 22）をホワイトリストへ加える。AST は `Instr::V128SplatF(shape)` /
+/// `V128ExtractLaneF(shape, lane)` / `V128ReplaceLaneF(shape, lane)` /
+/// `V128FloatUn(shape, op)` / `V128FloatBin(shape, op)`（shape は F32x4/F64x2、
+/// lane は f32x4 0..3 / f64x2 0..1）、IR は `OpKind::F32x4Splat` /
+/// `F64x2Splat` / `F32x4ExtractLane` / `F64x2ExtractLane` /
+/// `F32x4ReplaceLane` / `F64x2ReplaceLane` / `F32x4Un` / `F64x2Un` /
+/// `F32x4Bin` / `F64x2Bin` に写す（Builder は `v128_f32x4_*` /
+/// `v128_f64x2_*`。splat は scalar を pop して V128、extract は V128 を pop して
+/// scalar、replace は [V128, scalar] を pop して V128、un は [v] を pop、bin は
+/// [a, b] を pop していずれも pure）。NaN の伝播・丸め・±0 の規則は lower が
+/// 呼ぶ core simd library の実 API が担い、NaN と丸めのため R01-R05 の簡約対象
+/// にはしない。Legacy では従来どおり明示 TranspileError にし、SSA で不適格な
+/// SIMD 関数もフォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -487,6 +502,69 @@ fn ssa_v128_extadd_kind(kind : V128ExtAddKind) -> @ssa.V128ExtAddKind {
 }
 
 ///|
+/// SIMD S5a: f32x4 の単項演算種別（AST `FloatUnOp` の 7 variant）を IR の
+/// `F32UnOp` へ写す唯一の変換点（1:1）。shape は `SsaLeaf::of` が F32x4/F64x2
+/// に分岐してから渡す（f64x2 は `ssa_float_unop_f64`）。
+fn ssa_float_unop_f32(op : FloatUnOp) -> @ssa.F32UnOp {
+  match op {
+    Abs => @ssa.Abs
+    Neg => @ssa.Neg
+    Sqrt => @ssa.Sqrt
+    Ceil => @ssa.Ceil
+    Floor => @ssa.Floor
+    Trunc => @ssa.Trunc
+    Nearest => @ssa.Nearest
+  }
+}
+
+///|
+/// SIMD S5a: f64x2 の単項演算種別（AST `FloatUnOp` の 7 variant）を IR の
+/// `F64UnOp` へ写す唯一の変換点（1:1）。f32x4 は `ssa_float_unop_f32`。
+fn ssa_float_unop_f64(op : FloatUnOp) -> @ssa.F64UnOp {
+  match op {
+    Abs => @ssa.Abs
+    Neg => @ssa.Neg
+    Sqrt => @ssa.Sqrt
+    Ceil => @ssa.Ceil
+    Floor => @ssa.Floor
+    Trunc => @ssa.Trunc
+    Nearest => @ssa.Nearest
+  }
+}
+
+///|
+/// SIMD S5a: f32x4 の二項演算種別（AST `FloatBinOp` の 8 variant）を IR の
+/// `F32BinOp` へ写す唯一の変換点（1:1）。f64x2 は `ssa_float_binop_f64`。
+fn ssa_float_binop_f32(op : FloatBinOp) -> @ssa.F32BinOp {
+  match op {
+    Add => @ssa.Add
+    Sub => @ssa.Sub
+    Mul => @ssa.Mul
+    Div => @ssa.Div
+    Min => @ssa.Min
+    Max => @ssa.Max
+    Pmin => @ssa.Pmin
+    Pmax => @ssa.Pmax
+  }
+}
+
+///|
+/// SIMD S5a: f64x2 の二項演算種別（AST `FloatBinOp` の 8 variant）を IR の
+/// `F64BinOp` へ写す唯一の変換点（1:1）。f32x4 は `ssa_float_binop_f32`。
+fn ssa_float_binop_f64(op : FloatBinOp) -> @ssa.F64BinOp {
+  match op {
+    Add => @ssa.Add
+    Sub => @ssa.Sub
+    Mul => @ssa.Mul
+    Div => @ssa.Div
+    Min => @ssa.Min
+    Max => @ssa.Max
+    Pmin => @ssa.Pmin
+    Pmax => @ssa.Pmax
+  }
+}
+
+///|
 /// SIMD S4b: i8x16 の shift 種別（shl/shr_s/shr_u）を IR の `ShiftKind` へ
 /// 写す唯一の変換点。シフト量のマスク（`count & 7`）は lower と MoonBit
 /// simd ライブラリが担い、IR では i32 のまま保持する。
@@ -748,6 +826,27 @@ priv enum SsaLeaf {
   /// SIMD S4f: `i32x4.dot_i16x8_s`（1 命令）。スタックは [a, b]（b が上）で、
   /// 結果は V128。Builder の `v128_dot` へ写す。
   DotI16x8S
+  /// SIMD S5a: f32x4.splat / f64x2.splat。スタックは [scalar]（f32/f64）で、
+  /// 結果は V128。Builder の `v128_f32x4_splat` / `v128_f64x2_splat` へ写す。
+  SplatF32
+  SplatF64
+  /// SIMD S5a: f32x4.extract_lane / f64x2.extract_lane。スタックは [v] で、
+  /// 結果は scalar（F32/F64）。Builder の `v128_*_extract_lane(lane)` へ写す。
+  ExtractLaneF32(Int32)
+  ExtractLaneF64(Int32)
+  /// SIMD S5a: f32x4.replace_lane / f64x2.replace_lane。スタックは
+  /// [v, scalar]（scalar が上）で、結果は V128。Builder の
+  /// `v128_*_replace_lane(lane)` へ写す（引数順は実 API の (v, x, lane)）。
+  ReplaceLaneF32(Int32)
+  ReplaceLaneF64(Int32)
+  /// SIMD S5a: f32x4 / f64x2 の単項演算（abs/neg/sqrt + 丸め 4）。スタックは
+  /// [v] で結果は V128。Builder の `v128_*_un(op)` へ写す。
+  UnF32(@ssa.F32UnOp)
+  UnF64(@ssa.F64UnOp)
+  /// SIMD S5a: f32x4 / f64x2 の二項演算（add/sub/mul/div/min/max/pmin/pmax）。
+  /// スタックは [a, b]（b が上）で結果は V128。Builder の `v128_*_bin(op)` へ写す。
+  BinF32(@ssa.F32BinOp)
+  BinF64(@ssa.F64BinOp)
 }
 
 ///|
@@ -939,6 +1038,35 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     V128ExtAddPairwise(kind) =>
       Some(ExtAddPairwiseV128(ssa_v128_extadd_kind(kind)))
     V128DotI16x8S => Some(DotI16x8S)
+    // SIMD S5a（0xFD）: f32x4 / f64x2 の float 36 命令。splat は [scalar]、lane
+    // extract は [v]、replace は [v, scalar]、単項は [v]、二項は [a, b]（b が上）
+    // を消費し、shape で Builder の f32x4 / f64x2 API を選び、演算種別は
+    // 1:1 の変換点で IR の enum へ写す。
+    V128SplatF(shape) =>
+      match shape {
+        F32x4 => Some(SplatF32)
+        F64x2 => Some(SplatF64)
+      }
+    V128ExtractLaneF(shape, lane) =>
+      match shape {
+        F32x4 => Some(ExtractLaneF32(lane))
+        F64x2 => Some(ExtractLaneF64(lane))
+      }
+    V128ReplaceLaneF(shape, lane) =>
+      match shape {
+        F32x4 => Some(ReplaceLaneF32(lane))
+        F64x2 => Some(ReplaceLaneF64(lane))
+      }
+    V128FloatUn(shape, op) =>
+      match shape {
+        F32x4 => Some(UnF32(ssa_float_unop_f32(op)))
+        F64x2 => Some(UnF64(ssa_float_unop_f64(op)))
+      }
+    V128FloatBin(shape, op) =>
+      match shape {
+        F32x4 => Some(BinF32(ssa_float_binop_f32(op)))
+        F64x2 => Some(BinF64(ssa_float_binop_f64(op)))
+      }
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1097,7 +1225,8 @@ fn ssa_instr_reason(
 /// S3b のメモリ残り 20 命令、S4a の論理・bitselect・shuffle/swizzle 7 命令、
 /// S4b の i8x16 整数演算 17 命令、S4c の整数比較 36 命令、S4d の i16x8
 /// 整数演算 18 命令、S4e の i32x4 整数演算 12 命令と i64x2 整数演算 8 命令、
-/// S4f の narrow 4・extend 12・extmul 12・extadd_pairwise 4・dot 1 命令を
+/// S4f の narrow 4・extend 12・extmul 12・extadd_pairwise 4・dot 1 命令、
+/// S5a の f32x4 / f64x2 浮動小数点 36 命令（splat 2・lane 4・丸め 8・演算 22）を
 /// 加えた（`instr_mnemonic` が wasm の命令名と 1 対 1 の正）。
 fn ssa_simd_mnemonic(instr : Instr) -> String? {
   match instr {
@@ -1140,7 +1269,12 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | V128Extend(_)
     | V128ExtMul(_)
     | V128ExtAddPairwise(_)
-    | V128DotI16x8S => Some(instr_mnemonic(instr))
+    | V128DotI16x8S
+    | V128SplatF(_)
+    | V128ExtractLaneF(_, _)
+    | V128ReplaceLaneF(_, _)
+    | V128FloatUn(_, _)
+    | V128FloatBin(_, _) => Some(instr_mnemonic(instr))
     _ => None
   }
 }
@@ -1863,6 +1997,63 @@ fn ssa_emit_leaf(
     }
     Some(DotI16x8S) => {
       b.v128_dot()
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S5a: splat は [scalar] を消費して V128、extract は [v] を消費して
+    // scalar、replace は [v, scalar]（scalar が上）を消費して V128 を push する。
+    // Builder が f32x4 / f64x2 の専用 API へ写し、lane 即値はそのまま渡す
+    // （範囲は decode/Builder が二重に検査する）。
+    Some(SplatF32) => {
+      b.v128_f32x4_splat()
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(SplatF64) => {
+      b.v128_f64x2_splat()
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ExtractLaneF32(lane)) => {
+      b.v128_f32x4_extract_lane(lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ExtractLaneF64(lane)) => {
+      b.v128_f64x2_extract_lane(lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ReplaceLaneF32(lane)) => {
+      b.v128_f32x4_replace_lane(lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(ReplaceLaneF64(lane)) => {
+      b.v128_f64x2_replace_lane(lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S5a: 単項（abs/neg/sqrt/ceil/floor/trunc/nearest）は [v] を消費し、
+    // 二項（add/sub/mul/div/min/max/pmin/pmax）は [a, b]（b が上）を消費して
+    // V128 を push する。op は 1:1 の変換点で IR の enum へ写し済み。
+    Some(UnF32(op)) => {
+      b.v128_f32x4_un(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(UnF64(op)) => {
+      b.v128_f64x2_un(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(BinF32(op)) => {
+      b.v128_f32x4_bin(op)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(BinF64(op)) => {
+      b.v128_f64x2_bin(op)
       stats.record_op(instr_mnemonic(instr))
       true
     }
