@@ -583,6 +583,97 @@ pub(all) enum MV128FloatBinKind {
 }
 
 ///|
+/// SIMD S5b: 浮動小数点 SIMD の比較 12 命令の種別
+/// （eq / ne / lt / gt / le / ge × f32x4 / f64x2）。
+///
+/// variant 名は「形状 + 演算子」をそのまま持ち、Printer は variant を実 API 名
+/// （`@simd.f32x4_eq` / `@simd.f32x4_ne` / `@simd.f64x2_ge` 等、
+/// `tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に写す
+/// （`v128_float_cmp_api` が唯一の対応表）。文字列の合成で演算を組み立てない。
+///
+/// 意味論は core simd library の実装（`~/.moon/lib/core/simd/simd_float.mbt`）
+/// が Wasm 仕様と一致する:
+/// - 結果は V128 の lane マスク（比較が真なら lane の全ビット 1、偽なら
+///   0）。`SimdCmp` の整数比較と同じく、Bool や i32 0/1 にはしない。
+///   core の `f32x4_compare` / `f64x2_compare` は lane ごとに Bool を
+///   `bool_to_u32_mask` / `bool_to_u64_mask` で全ビットマスクへ直す。
+/// - NaN を含む lane は eq / lt / gt / le / ge がすべて偽、ne のみ真
+///   （`x == y` / `x < y` 等の IEEE 754 比較をそのまま使う）。
+/// - `-0` と `+0` は eq / le / ge で真（IEEE 754 の数値比較で符号を区別
+///   しない）。
+/// - lt / gt / le / ge は IEEE 754 の大小順序（NaN は偽）。
+///
+/// すべて pure（may_trap=false、movable）で、未使用なら lower が式ごと落とす。
+/// NaN・±0 のため定数畳み込み・代数簡約はしない。
+pub(all) enum MV128FloatCmpKind {
+  F32x4Eq
+  F32x4Ne
+  F32x4Lt
+  F32x4Gt
+  F32x4Le
+  F32x4Ge
+  F64x2Eq
+  F64x2Ne
+  F64x2Lt
+  F64x2Gt
+  F64x2Le
+  F64x2Ge
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換 10 命令の種別。
+///
+/// variant 名は wasm 命令の `形状.演算` をそのまま持ち、Printer は variant を
+/// 実 API 名（`@simd.f32x4_demote_f64x2_zero` /
+/// `@simd.i32x4_trunc_sat_f32x4_s` / `@simd.f64x2_convert_low_i32x4_u` 等、
+/// `tools/simd_spec/moonbit_api.tsv` が正）へ 1 対 1 に写す
+/// （`v128_float_convert_api` が唯一の対応表）。文字列の合成で演算を
+/// 組み立てない。
+///
+/// 意味論は core simd library の実装（`~/.moon/lib/core/simd/simd_float.mbt`）
+/// が Wasm 仕様と一致する:
+/// - `F32x4DemoteF64x2Zero`（f32x4.demote_f64x2_zero）: 下位 2 つの f64 lane を
+///   f32 へ round-to-nearest-even で丸め（`@float.Float::from_double`）、上位
+///   2 lane は 0。オーバーフローは ±inf、subnormal は f32 の subnormal へ
+///   丸められる。NaN は NaN のまま（ペイロードは core / target の intrinsic
+///   依存で、wasm 仕様は任意の NaN を許容）。
+/// - `F64x2PromoteLowF32x4`（f64x2.promote_low_f32x4）: 下位 2 つの f32 lane を
+///   f64 へ正確に拡張（`x.to_double()`）。NaN は NaN のまま（符号・ペイロード
+///   は target 依存だが NaN 性は保つ）。上位 2 lane は破棄。
+/// - `I32x4TruncSatF32x4S` / `I32x4TruncSatF32x4U`
+///   （i32x4.trunc_sat_f32x4_s / _u）と
+///   `I32x4TruncSatF64x2SZero` / `I32x4TruncSatF64x2UZero`
+///   （i32x4.trunc_sat_f64x2_s_zero / _u_zero）: 飽和切り捨て（trap なし）。
+///   core は `f32_trunc_sat_s` / `f32_trunc_sat_u` / `f64_trunc_sat_s` /
+///   `f64_trunc_sat_u` で、NaN → 0、+inf → 対応最大（s は 0x7FFFFFFF、
+///   u は 0xFFFFFFFF）、-inf → 対応最小（s は 0x80000000、u は 0）、範囲外の
+///   有限値は飽和、`_u` は負の有限値 → 0、小数は 0 方向へ切り捨てる。
+///   f64x2 系は下位 2 lane を変換し、上位 2 lane は 0（`i32x4_const(..., 0,
+///   0)`）。
+/// - `F32x4ConvertI32x4S` / `F32x4ConvertI32x4U`
+///   （f32x4.convert_i32x4_s / _u）: i32 lane 4 本を符号付き / 符号無しとして
+///   f32 へ丸める（ties-to-even。core は `Float::from_int` / `Float::from_uint`）。
+/// - `F64x2ConvertLowI32x4S` / `F64x2ConvertLowI32x4U`
+///   （f64x2.convert_low_i32x4_s / _u）: 下位 2 つの i32 lane を符号付き /
+///   符号無しとして f64 へ正確に変換（core は `.to_double()`）。上位 2 lane は
+///   破棄。
+///
+/// すべて pure（may_trap=false、movable）で、未使用なら lower が式ごと落とす。
+/// NaN・丸め・飽和のため定数畳み込み・代数簡約はしない。
+pub(all) enum MV128FloatConvertKind {
+  F32x4DemoteF64x2Zero
+  F64x2PromoteLowF32x4
+  I32x4TruncSatF32x4S
+  I32x4TruncSatF32x4U
+  I32x4TruncSatF64x2SZero
+  I32x4TruncSatF64x2UZero
+  F32x4ConvertI32x4S
+  F32x4ConvertI32x4U
+  F64x2ConvertLowI32x4S
+  F64x2ConvertLowI32x4U
+}
+
+///|
 /// SIMD の整数 lane 幅（S2）。`replace_lane` / `splat` / `bitmask` /
 /// `all_true` は signed/unsigned の区別が無いため、この幅だけで形状を持つ。
 /// extract の signed/unsigned は `MLaneExtractKind` で区別する。
@@ -862,6 +953,18 @@ pub(all) enum MExpr {
   // スタック順 a → b。min/max の NaN 伝播と pmin/pmax の擬似 min/max の
   // 挙動差は `MV128FloatBinKind` の doc を参照。
   SimdFloatBin(MV128FloatBinKind, MExpr, MExpr)
+  // SIMD S5b: 浮動小数点 SIMD の比較 12 命令（a, b: V128 -> V128）。
+  // 結果は V128 の lane マスク（全ビット 1 / 0）で、Bool や int 化はしない。
+  // 描画は `@simd.f32x4_eq(a, b)` / `@simd.f64x2_ge(a, b)` 等の 2 引数
+  // 呼び出し（Wasm のスタック順 a → b）。NaN / ±0 の意味論は
+  // `MV128FloatCmpKind` の doc を参照。
+  SimdFloatCmp(MV128FloatCmpKind, MExpr, MExpr)
+  // SIMD S5b: 浮動小数点 SIMD の変換 10 命令（v: V128 -> V128）。
+  // 結果は変換後の V128（比較のような Bool / int 化はしない）。
+  // 描画は `@simd.f32x4_demote_f64x2_zero(v)` /
+  // `@simd.i32x4_trunc_sat_f32x4_s(v)` 等の 1 引数呼び出し。飽和・丸め・
+  // ゼロ拡張の意味論は `MV128FloatConvertKind` の doc を参照。
+  SimdFloatConvert(MV128FloatConvertKind, MExpr)
   // Phase 7-memory-1: 基本 load。形状・即値・アドレス式を保持し、
   // `rt.mem.load_*(@rt.mem_addr(addr, offset))` として描画する。
   MemLoad(MMemLoadKind, MMemArg, MExpr)
@@ -2280,6 +2383,46 @@ fn v128_float_bin_api(kind : MV128FloatBinKind) -> String {
 }
 
 ///|
+/// SIMD S5b: 浮動小数点 SIMD の比較の実 API 名
+/// （`@simd.<api>(a, b)` の `<api>`）。`tools/simd_spec/moonbit_api.tsv` の
+/// moonbit_api 列が正で、wasm mnemonic の `.` を `_` にした名前と一致する。
+fn v128_float_cmp_api(kind : MV128FloatCmpKind) -> String {
+  match kind {
+    F32x4Eq => "f32x4_eq"
+    F32x4Ne => "f32x4_ne"
+    F32x4Lt => "f32x4_lt"
+    F32x4Gt => "f32x4_gt"
+    F32x4Le => "f32x4_le"
+    F32x4Ge => "f32x4_ge"
+    F64x2Eq => "f64x2_eq"
+    F64x2Ne => "f64x2_ne"
+    F64x2Lt => "f64x2_lt"
+    F64x2Gt => "f64x2_gt"
+    F64x2Le => "f64x2_le"
+    F64x2Ge => "f64x2_ge"
+  }
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換の実 API 名
+/// （`@simd.<api>(v)` の `<api>`）。`tools/simd_spec/moonbit_api.tsv` の
+/// moonbit_api 列が正で、wasm mnemonic の `.` を `_` にした名前と一致する。
+fn v128_float_convert_api(kind : MV128FloatConvertKind) -> String {
+  match kind {
+    F32x4DemoteF64x2Zero => "f32x4_demote_f64x2_zero"
+    F64x2PromoteLowF32x4 => "f64x2_promote_low_f32x4"
+    I32x4TruncSatF32x4S => "i32x4_trunc_sat_f32x4_s"
+    I32x4TruncSatF32x4U => "i32x4_trunc_sat_f32x4_u"
+    I32x4TruncSatF64x2SZero => "i32x4_trunc_sat_f64x2_s_zero"
+    I32x4TruncSatF64x2UZero => "i32x4_trunc_sat_f64x2_u_zero"
+    F32x4ConvertI32x4S => "f32x4_convert_i32x4_s"
+    F32x4ConvertI32x4U => "f32x4_convert_i32x4_u"
+    F64x2ConvertLowI32x4S => "f64x2_convert_low_i32x4_s"
+    F64x2ConvertLowI32x4U => "f64x2_convert_low_i32x4_u"
+  }
+}
+
+///|
 /// SIMD S5a: 浮動小数点 splat の生成形。
 ///
 /// `@simd.f32x4_splat(x)` / `@simd.f64x2_splat(x)` の 1 引数呼び出し。実 API は
@@ -2390,6 +2533,44 @@ fn simd_float_bin_str(kind : MV128FloatBinKind, a : MExpr, b : MExpr) -> String 
   expr_str(a, 0, false) +
   ", " +
   expr_str(b, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の比較の生成形。
+///
+/// `@simd.f32x4_eq(a, b)` / `@simd.f64x2_ge(a, b)` 等の 2 引数呼び出し。実 API
+/// はすべて `(value : V128, other : V128) -> V128` で、引数は Wasm のスタック
+/// 順 a → b をそのまま評価する。結果は V128 の lane マスク（全ビット 1 / 0）
+/// なので、`@rt.b2i` 等の int 化・再解釈・ラッパは付けない（1 命令 = 1 呼び
+/// 出し）。NaN / ±0 / 大小の意味論は core 実装側（`MV128FloatCmpKind` の doc
+/// 参照）が担う。
+fn simd_float_cmp_str(kind : MV128FloatCmpKind, a : MExpr, b : MExpr) -> String {
+  "@simd." +
+  v128_float_cmp_api(kind) +
+  "(" +
+  expr_str(a, 0, false) +
+  ", " +
+  expr_str(b, 0, false) +
+  ")"
+}
+
+///|
+/// SIMD S5b: 浮動小数点 SIMD の変換の生成形。
+///
+/// `@simd.f32x4_demote_f64x2_zero(v)` /
+/// `@simd.i32x4_trunc_sat_f32x4_s(v)` 等の 1 引数呼び出し。実 API はすべて
+/// `(value : V128) -> V128`。V128 をそのまま渡し、再解釈・括弧・ラッパは
+/// 付けない（呼び出しは原子式）。飽和・丸め・ゼロ拡張の意味論は core 実装側
+/// （`MV128FloatConvertKind` の doc 参照）が担う。
+fn simd_float_convert_str(
+  kind : MV128FloatConvertKind,
+  value : MExpr,
+) -> String {
+  "@simd." +
+  v128_float_convert_api(kind) +
+  "(" +
+  expr_str(value, 0, false) +
   ")"
 }
 
@@ -2861,6 +3042,11 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       simd_float_replace_str(shape, value, replacement, lane)
     SimdFloatUn(kind, value) => simd_float_un_str(kind, value)
     SimdFloatBin(kind, a, b) => simd_float_bin_str(kind, a, b)
+    // SIMD S5b: 浮動小数点 SIMD の比較 12 命令と変換 10 命令。
+    // 比較は `(a, b)` の 2 引数、変換は `(v)` の 1 引数で、結果はどちらも
+    // V128 のまま（比較マスクも int 化しない）。
+    SimdFloatCmp(kind, a, b) => simd_float_cmp_str(kind, a, b)
+    SimdFloatConvert(kind, value) => simd_float_convert_str(kind, value)
     // Phase 7-memory-1: 基本 load。`rt.mem.load_*(@rt.mem_addr(addr, offset))`
     // は原子的な呼び出し式として描画する（`mem` は関数引数 `rt` のフィールド、
     // `mem_addr` は `@rt` パッケージの自由関数。Legacy と同じ形）。

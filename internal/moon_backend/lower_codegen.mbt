@@ -1087,6 +1087,45 @@ fn lower_op(
       }
       true
     }
+    // SIMD S5b: 浮動小数点 SIMD の比較 12 命令と変換 10 命令。すべて pure
+    // （may_trap=false、memory 効果なし、movable）なので、未使用なら式ごと
+    // （入力の計算ごと）落とす。比較は a → b の 2 引数で結果は V128 マスクの
+    // まま（`@rt.b2i` 等の int 化はしない）、変換は v の 1 引数で結果は
+    // V128 のまま。どちらも 1 命令 = 1 `@simd.<api>` 呼び出し。
+    @ssa.F32x4Cmp(op, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = op.f32x4_mnemonic()
+        let expr : @moon_ast.MExpr = lower_f32x4_cmp_expr(
+          op,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.F64x2Cmp(op, a, b, out) => {
+      if ctx.needed[out.index] {
+        let name = op.f64x2_mnemonic()
+        let expr : @moon_ast.MExpr = lower_f64x2_cmp_expr(
+          op,
+          use_expr(ctx, a, "\{name} a"),
+          use_expr(ctx, b, "\{name} b"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.V128Convert(kind, v, out) => {
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = lower_v128_convert_expr(
+          kind,
+          use_expr(ctx, v, "\{kind.name()} input"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。
