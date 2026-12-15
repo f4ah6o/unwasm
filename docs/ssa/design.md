@@ -769,6 +769,17 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   Legacy は 18 命令を明示エラー。
 - 検証: e2e E54（8 cases、trap なし、engine 一致）、wbtest A80-A82。inventory 125/236。
 
+### 12.15 S4e（i32x4 / i64x2 整数演算 20 命令）
+
+- i32x4 12: abs/neg/shl/shr_s/shr_u/add/sub/mul/min_s/min_u/max_s/max_u。
+  i64x2 8: abs/neg/shl/shr_s/shr_u/add/sub/mul（i64x2 に min/max/sat は仕様上ない）。
+- IR: `UnOp::I32x4Abs/Neg/I64x2Abs/Neg`、`BinOp::I32x4*` 7・`I64x2Add/Sub/Mul`、
+  `ShiftShape` に `I32x4`/`I64x2` を追加。pure（movable、DCE 可能）。
+  shift count のマスクは core simd library 内（i32x4 `& 31`、i64x2 `& 63`）。
+- lower: `@simd.i32x4_abs/neg/shl/shr_s/shr_u/add/sub/mul/min_s/min_u/max_s/max_u`、
+  `@simd.i64x2_abs/neg/shl/shr_s/shr_u/add/sub/mul`。Legacy は 20 命令を明示エラー。
+- 検証: e2e E55（13 cases、trap なし、engine 一致）、wbtest A83-A85。inventory 145/236。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v17 総数 **206**（A67 / B21 / C24 / P5 / D8 / E54 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4（A80-A82 / E54）。決定は §9。
+- v18 総数 **210**（A70 / B21 / C24 / P5 / D8 / E55 / S27）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4（A83-A85 / E55）。決定は §9。
 
 ## 1. 記法と共通前提
 
@@ -125,14 +125,14 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 
 | 分類 | 件数 | 内訳 |
 |---|---|---|
-| A Wasm 入力の正常系 | 67 | A01-A40 / A50-A53 / A60-A82 |
+| A Wasm 入力の正常系 | 70 | A01-A40 / A50-A53 / A60-A85 |
 | B Builder 負例・モード判定 | 21 | B01-B21（B05 は (a) 成功/(b) underflow、B06-B21 はモード・適格性） |
 | C Verifier 負例 | 24 | C01-C24 |
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
-| E e2e（実行） | 54 | E01-E54（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認、E51-S4a、E52-S4b、E53-S4c、E54-S4d） |
+| E e2e（実行） | 55 | E01-E55（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認、E51-S4a、E52-S4b、E53-S4c、E54-S4d、E55-S4e） |
 | S 簡約 e2e（ON/OFF/engine） | 27 | S-R01..R05 + S-ALL |
-| **合計** | **206** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4（§8） |
+| **合計** | **210** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4 / S4e 4（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -211,6 +211,9 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A80 | S4d 単項 2 + 二項 13 golden | 特殊 | 特殊 | dump/生成 golden（q15mulr_sat_s 含む）・統計 | A80 | 10 |
 | A81 | S4d shift 3 golden・型検査 | 特殊 | 特殊 | `@simd.i16x8_shl(v, s)`、マスクなし、i8x16 golden 不変 | A81 | 10 |
 | A82 | S4d decode 負例・Legacy 18 mnemonic・DCE | 特殊 | 特殊 | 未実装 subopcode、18 明示エラー、未使用 DCE | A82 | 10 |
+| A83 | S4e i32x4 12 命令 golden | 特殊 | 特殊 | dump/生成 golden、shift 型検査、`& 31` なし | A83 | 10 |
+| A84 | S4e i64x2 8 命令 golden（i64 定数描画含む） | 特殊 | 特殊 | dump/生成 golden、`& 63` なし | A84 | 10 |
+| A85 | S4e decode 負例・Legacy 20 mnemonic・DCE | 特殊 | 特殊 | 未実装 subopcode、20 明示エラー、未使用 DCE | A85 | 10 |
 
 A10 の特殊形:
 
@@ -471,6 +474,7 @@ func params=[] results=[i32] locals=[]
 | E52 | S4b i8x16 17 命令（単項/加減/飽和/minmax/avgr/shift） | strict SSA | `i64:0xb601ed8156d1c43f` 等（trap なし、engine 一致） |
 | E53 | S4c 整数比較 36 命令（s/u 境界、マスク全ビット 1/0） | strict SSA | `i64:0x5fb9a092475458a0` 等（trap なし、engine 一致） |
 | E54 | S4d i16x8 18 命令（単項/加減/飽和/mul/minmax/avgr/q15/shift） | strict SSA | `i64:0x8e6b7db4fb541b04` 等（trap なし、engine 一致） |
+| E55 | S4e i32x4 12 + i64x2 8 命令（wrap/境界/shift マスク） | strict SSA | `i64:0xeda127cbd5ad1894` 等（trap なし、engine 一致） |
 
 ### 7.3 e2e 方式の決定（design §15-7）
 
@@ -499,7 +503,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 = **206**（A67 / B21 / C24 / P5 / D8 / E54 / S27）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 = **210**（A70 / B21 / C24 / P5 / D8 / E55 / S27）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。
