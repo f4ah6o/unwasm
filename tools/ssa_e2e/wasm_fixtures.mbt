@@ -582,3 +582,132 @@ fn e2e_module_calls(
   }
   e2e_sections(sections)
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7-indirect: table / elem / global / memory 付きのモジュール（E62）。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-indirect: funcref table セクションのペイロード。`mins[i]` が table i
+/// の最小要素数（max なし、funcref）。
+fn e2e_tables_funcref(mins : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = [mins.length()]
+  for min in mins {
+    out.append([0x70, 0x00])
+    out.append(e2e_uleb(min))
+  }
+  out
+}
+
+///|
+/// Phase 7-indirect: active elem segment 1 個分（flags 2 = 明示 table index、
+/// offset は `i32.const offset`、elemkind 0x00 = funcref）。
+fn e2e_elem_active_entry(
+  table_idx : Int32,
+  offset : Int32,
+  func_indices : Array[Int32],
+) -> Array[Int32] {
+  let out : Array[Int32] = [0x02]
+  out.append(e2e_uleb(table_idx))
+  out.push(0x41)
+  out.append(e2e_sleb64(offset.to_int64()))
+  out.append([0x0B, 0x00])
+  out.append(e2e_uleb(func_indices.length()))
+  out.append(func_indices)
+  out
+}
+
+///|
+/// Phase 7-indirect: elem セクションのペイロード（`entries` は
+/// `e2e_elem_active_entry` の列）。
+fn e2e_elem_segments(entries : Array[Array[Int32]]) -> Array[Int32] {
+  let out : Array[Int32] = [entries.length()]
+  for entry in entries {
+    out.append(entry)
+  }
+  out
+}
+
+///|
+/// Phase 7-indirect: `call_indirect` 用のモジュール。`types` の添字が type
+/// index、`func_type_indices[i]` は定義関数 i の型、`bodies[i]` は関数 i の
+/// `(locals_decl, body)`（末尾 end は自動付与）、`exports` は `(名前, func
+/// index)`。`table_payload` / `globals_payload` / `elem_payload` は各セクションの
+/// 完全なペイロード（None ならセクションを出さない）。`memory_min` が Some なら
+/// 1 memory（32-bit、min のみ）を出し、`data` は active data segment の
+/// `(offset, bytes)` 列（空なら 11 セクションを出さない）。
+fn e2e_module_indirect(
+  types : Array[(Array[Int32], Array[Int32])],
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  table_payload : Array[Int32]?,
+  globals_payload : Array[Int32]?,
+  elem_payload : Array[Int32]?,
+  memory_min : Int32?,
+  data : Array[(Int32, Array[Int32])],
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (p, r) = entry
+    type_sec.append(e2e_type_entry(p, r))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(e2e_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec), (3, func_sec)]
+  match table_payload {
+    Some(payload) => sections.push((4, payload))
+    None => ()
+  }
+  match memory_min {
+    Some(min_pages) => {
+      let mem_sec : Array[Int32] = [1, 0x00]
+      mem_sec.append(e2e_uleb(min_pages))
+      sections.push((5, mem_sec))
+    }
+    None => ()
+  }
+  match globals_payload {
+    Some(payload) => sections.push((6, payload))
+    None => ()
+  }
+  sections.push((7, exp_sec))
+  match elem_payload {
+    Some(payload) => sections.push((9, payload))
+    None => ()
+  }
+  sections.push((10, code_sec))
+  if data.length() > 0 {
+    let data_payload : Array[Int32] = [data.length()]
+    for entry in data {
+      let (offset, bytes) = entry
+      data_payload.append([0x00, 0x41])
+      data_payload.append(e2e_sleb64(offset.to_int64()))
+      data_payload.push(0x0B)
+      data_payload.append(e2e_uleb(bytes.length()))
+      data_payload.append(bytes)
+    }
+    sections.push((11, data_payload))
+  }
+  e2e_sections(sections)
+}

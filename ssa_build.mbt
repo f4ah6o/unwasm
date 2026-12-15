@@ -172,10 +172,22 @@
 /// 呼び出し先の引数・戻り値は i32/i64/f32/f64/v128、結果は 0/1 個のみ適格。
 /// imported 関数呼び出しは不適格理由 `call-import`、未対応型は
 /// `call-param-type:<name>` / `call-result-type:<name>`、多値結果は
-/// `multi-value-result`、範囲外 index は `call@<instr_index>`。`call_indirect`
-/// は Phase 7 後続のため不適格のまま（`call_indirect@<instr_index>`）。
+/// `multi-value-result`、範囲外 index は `call@<instr_index>`。
 /// 直接 call された関数のシグネチャが v128 を使う場合、非 strict の Legacy
 /// フォールバックは従来どおり禁止する（Legacy の Int slot 写像で v128 を運ばない）。
+///
+/// Phase 7-indirect は funcref table 経由の `call_indirect (type $t)` を SSA
+/// 適格にする。table は定義済み funcref table（imported table は不適格理由
+/// `call_indirect-table-import`）、`typeidx` は `m.types` の範囲で、
+/// `ModulePlan.type_to_sig` が指す canonical signature の型が
+/// i32/i64/f32/f64/v128 かつ結果 0/1 個のときだけ適格。範囲外の table/type や
+/// canonical sig 欠落は `call_indirect@<instr_index>`、未対応型は
+/// `call_indirect-param-type:<name>` / `call_indirect-result-type:<name>`、
+/// 多値結果は `multi-value-result` にする。root は canonical sig の
+/// `sig_id` と型列を `b.call_indirect(tableidx, typeidx, sig_id, params, results)`
+/// へ渡す。v128 シグネチャの間接呼び出しは SSA で生成し、呼び出し側が別理由で
+/// 不適格になった場合の非 strict フォールバックは明示エラーにする（Legacy の
+/// Int slot 写像で v128 を運ばない）。
 ///
 /// 混在モード（ssa-off / ssa-on）では、明示的に未対応の命令を含む関数だけを
 /// Legacy 経路へ回し、理由と件数を統計へ記録する。内部エラー・Verifier 失敗・
@@ -937,8 +949,14 @@ priv enum SsaLeaf {
   /// Phase 7-call: 定義関数への直接呼び出し（`call $f`）。呼び出し先の
   /// `sig_id` / `slot_in_sig` とシグネチャ型は `ModulePlan` から解決する。
   /// imported 関数・未対応型・多値結果・範囲外 index は `ssa_instr_reason` が
-  /// 先に不適格にする（`call_indirect` は `SsaLeaf` に載せない）。
+  /// 先に不適格にする。
   Call(Int32)
+  /// Phase 7-indirect: funcref table 経由の間接呼び出し（`call_indirect`）。
+  /// `typeidx` / `tableidx` は `m.types` / `m.tables` から解決し、canonical
+  /// signature の `sig_id` と型列は `ModulePlan` で決まる。table/type の範囲・
+  /// funcref・imported table・未対応型・多値結果は `ssa_instr_reason` が先に
+  /// 判定する。
+  CallIndirect(Int32, Int32)
 }
 
 ///|
@@ -1176,6 +1194,10 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     // Phase 7-call: 直接呼び出し。適格性（imported / 未対応型 / 多値結果 /
     // 範囲外）は `ssa_instr_reason` が `ModulePlan` で判定する。
     Call(fidx) => Some(Call(fidx))
+    // Phase 7-indirect: 間接呼び出し。適格性（table/type の範囲・funcref・
+    // table import・シグネチャ型・多値結果）は `ssa_instr_reason` が
+    // `ModulePlan` で判定する。
+    CallIndirect(typeidx, tableidx) => Some(CallIndirect(typeidx, tableidx))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1386,8 +1408,8 @@ fn ssa_global_access_reason(
 }
 
 ///|
-/// 関数型の引数・戻り値を SSI の型配列へ写す（Phase 7-call の Builder 写像と
-/// `ssa_call_reason` が共有する）。
+/// 関数型の引数・戻り値を SSA の型配列へ写す（Phase 7-call / Phase 7-indirect の
+/// Builder 写像と `ssa_call_reason` が共有する）。
 fn ssa_func_type_stypes(
   ft : FuncType,
 ) -> (Array[@ssa.SType], Array[@ssa.SType]) {
@@ -1444,13 +1466,121 @@ fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
 }
 
 ///|
+/// imported table の個数。Wasm の table 索引空間は imported table → 定義 table の
+/// 順なので、wasm の tableidx を `m.tables` の添字へ直すために使う。
+fn ssa_imported_tables(m : WasmModule) -> Int32 {
+  let mut count = 0
+  for imp in m.imports {
+    match imp.desc {
+      Table(_, _) => count += 1
+      _ => ()
+    }
+  }
+  count
+}
+
+///|
+/// Phase 7-indirect: 定義済み funcref table の添字なら true。imported table・
+/// 範囲外・funcref 以外は false（SSA 不適格）。
+fn ssa_call_indirect_table_ok(m : WasmModule, tableidx : Int32) -> Bool {
+  if tableidx < ssa_imported_tables(m) {
+    return false
+  }
+  let def_t = tableidx - ssa_imported_tables(m)
+  def_t >= 0 &&
+  def_t.to_int() < m.tables.length() &&
+  m.tables[def_t.to_int()].elem_type == FuncRef
+}
+
+///|
+/// Phase 7-indirect: `call_indirect` の canonical signature を解決する。
+/// `typeidx` が `m.types` の範囲で `plan.type_to_sig` が valid な sig_id を指し、
+/// `plan.canonical_sigs` に存在すれば `(sig_id, canonical FuncType)`。不正
+/// （範囲外・canonical sig 欠落）は None。
+fn ssa_call_indirect_sig(
+  m : WasmModule,
+  plan : ModulePlan,
+  typeidx : Int32,
+) -> (Int32, FuncType)? {
+  if typeidx < 0 || typeidx.to_int() >= m.types.length() {
+    return None
+  }
+  let ti = typeidx.to_int()
+  if ti >= plan.type_to_sig.length() {
+    return None
+  }
+  let sid = plan.type_to_sig[ti]
+  if sid < 0 || sid.to_int() >= plan.canonical_sigs.length() {
+    return None
+  }
+  Some((sid, plan.canonical_sigs[sid.to_int()]))
+}
+
+///|
+/// Phase 7-indirect: `call_indirect` 1 命令分の不適格理由。適格なら None。
+/// - table/type 索引の範囲外・canonical sig 欠落（不正 Wasm）:
+///   `call_indirect@<instr_index>`
+/// - imported table: `call_indirect-table-import`（Legacy へフォールバック）
+/// - funcref 以外の table: `call_indirect-table-type:<name>`（Legacy へフォールバック）
+/// - シグネチャの未対応型: `call_indirect-param-type:<name>` /
+///   `call_indirect-result-type:<name>`（参照型。Legacy へフォールバック）
+/// - 多値結果: `multi-value-result`（Legacy へフォールバック）
+fn ssa_call_indirect_reason(
+  m : WasmModule,
+  plan : ModulePlan,
+  typeidx : Int32,
+  tableidx : Int32,
+  idx : Int32,
+) -> String? {
+  let invalid = Some("call_indirect@" + idx.to_string())
+  if tableidx < 0 {
+    return invalid
+  }
+  let imported = ssa_imported_tables(m)
+  if tableidx < imported {
+    return Some("call_indirect-table-import")
+  }
+  let def_t = tableidx - imported
+  if def_t.to_int() >= m.tables.length() {
+    return invalid
+  }
+  let tbl = m.tables[def_t.to_int()]
+  if tbl.elem_type != FuncRef {
+    return Some("call_indirect-table-type:" + ssa_type_name(tbl.elem_type))
+  }
+  match ssa_call_indirect_sig(m, plan, typeidx) {
+    None => invalid
+    Some((_, ft)) => {
+      for p in ft.params {
+        match p {
+          I32 | I64 | F32 | F64 | V128 => ()
+          _ => return Some("call_indirect-param-type:" + ssa_type_name(p))
+        }
+      }
+      for r in ft.results {
+        match r {
+          I32 | I64 | F32 | F64 | V128 => ()
+          _ => return Some("call_indirect-result-type:" + ssa_type_name(r))
+        }
+      }
+      if ft.results.length() > 1 {
+        return Some("multi-value-result")
+      }
+      None
+    }
+  }
+}
+
+///|
 /// 適格性走査 1 命令分の不適格理由。適格なら None。
 /// - load/store: `multi-memory` / `memory64` / `memory-absent`
 /// - global.get/set: `global-import` / `global-type:<name>` /
 ///   `global-immutable-set:<gidx>` / `<mnemonic>@<instr_index>`
 /// - call: `call-import` / `call-param-type:<name>` / `call-result-type:<name>` /
 ///   `multi-value-result` / `call@<instr_index>`
-/// - call_indirect: `call_indirect@<instr_index>`（Phase 7 後続）
+/// - call_indirect: `call_indirect@<instr_index>` / `call_indirect-table-import` /
+///   `call_indirect-table-type:<name>` / `call_indirect-param-type:<name>` /
+///   `call_indirect-result-type:<name>` / `multi-value-result`
 /// - その他: `<wasm mnemonic>@<instr_index>`
 fn ssa_instr_reason(
   m : WasmModule,
@@ -1461,6 +1591,8 @@ fn ssa_instr_reason(
 ) -> String? {
   match SsaLeaf::of(instr) {
     Some(Call(fidx)) => ssa_call_reason(plan, fidx, idx)
+    Some(CallIndirect(typeidx, tableidx)) =>
+      ssa_call_indirect_reason(m, plan, typeidx, tableidx, idx)
     Some(Load(_, _))
     | Some(Store(_, _))
     | Some(LoadLane(_, _, _))
@@ -1684,7 +1816,8 @@ fn ssa_module_first_v128_type(
 ///|
 /// 命令列が v128 を境界に出す呼び出しを含むか（シグネチャに v128 を使う
 /// 関数への直接呼び出し、または v128 型の間接呼び出し）。非 strict の Legacy
-/// フォールバックが v128 値を Int slot で運ぶ前に検出する（S2 / Phase 7-call）。
+/// フォールバックが v128 値を Int slot で運ぶ前に検出する（S2 / Phase 7-call /
+/// Phase 7-indirect）。
 ///
 /// Phase 7-call で定義関数への直接呼び出しが SSA 適格になったが、呼び出し側が
 /// 別理由で Legacy へフォールバックした場合、Legacy emitter は v128 型の関数を
@@ -1692,6 +1825,11 @@ fn ssa_module_first_v128_type(
 /// 定義関数への直接呼び出しもフォールバック禁止（安全側）にする。
 /// 呼び出し先シグネチャがスカラー型だけなら、SSA/Legacy の関数表現は互換
 /// （`rt` + スカラー引数/戻り値）なのでフォールバックを許す。
+///
+/// Phase 7-indirect で v128 シグネチャの `call_indirect` は SSA 適格になったが、
+/// 呼び出し側が別理由で不適格になった場合の非 strict フォールバックは引き続き
+/// 禁止する（Legacy の Int slot 写像で v128 を運ばない）。canonical signature は
+/// `plan.type_to_sig` から解決する。
 fn ssa_instrs_call_v128(
   m : WasmModule,
   plan : ModulePlan,
@@ -1707,10 +1845,9 @@ fn ssa_instrs_call_v128(
           }
         }
       CallIndirect(tidx, _) =>
-        if tidx >= 0 && tidx.to_int() < m.types.length() {
-          if ssa_ft_uses_v128(m.types[tidx.to_int()]) {
-            return true
-          }
+        match ssa_call_indirect_sig(m, plan, tidx) {
+          Some((_, ft)) => if ssa_ft_uses_v128(ft) { return true }
+          None => ()
         }
       Block(_, body) | Loop(_, body) =>
         if ssa_instrs_call_v128(m, plan, body) {
@@ -2206,6 +2343,10 @@ fn ssa_blocktype_build(
 /// Phase 7-global の `global.get` / `global.set` はモジュールの global 型を
 /// 解決して型付き Builder API（`global_get(gidx, ty)` / `global_set(gidx, ty)`）
 /// へ写す。
+/// Phase 7-indirect の `call_indirect` は `ModulePlan` から canonical sig の
+/// `sig_id` と型列を解決し、`call_indirect(tableidx, typeidx, sig_id, params,
+/// results)` へ写す。不適格（table/type の範囲・funcref・imported table・
+/// 未対応型・多値結果）は `ssa_instr_reason` が先に弾く。
 fn ssa_emit_leaf(
   m : WasmModule,
   plan : ModulePlan,
@@ -2444,6 +2585,28 @@ fn ssa_emit_leaf(
       stats.record_op("call")
       true
     }
+    // Phase 7-indirect: funcref table 経由の間接呼び出し。不適格（table/type
+    // の範囲・funcref・imported table・未対応型・多値結果）は `ssa_instr_reason`
+    // が先に弾くため、ここへ来るのは定義済み funcref table・i32/i64/f32/f64/v128
+    // 型・0/1 結果のシグネチャだけ。Builder が index（最上）→引数を右から pop
+    // して結果を 0/1 個 push する。
+    Some(CallIndirect(typeidx, tableidx)) =>
+      if !ssa_call_indirect_table_ok(m, tableidx) {
+        abort("internal error: invalid call_indirect table reached SSA builder")
+      } else {
+        match ssa_call_indirect_sig(m, plan, typeidx) {
+          Some((sid, ft)) => {
+            let (params, results) = ssa_func_type_stypes(ft)
+            b.call_indirect(tableidx, typeidx, sid, params, results)
+            stats.record_op("call_indirect")
+            true
+          }
+          None =>
+            abort(
+              "internal error: invalid call_indirect type reached SSA builder",
+            )
+        }
+      }
     None => false
   }
 }

@@ -15388,10 +15388,11 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
 }
 
 ///|
-/// A100: `call_indirect` は Phase 7-call の対象外で不適格のまま。非 strict は
-/// 理由 `call_indirect@1` で Legacy へフォールバックし、strict は明示エラー。
-/// Legacy 経路の生成（`_ci_fidx` / `rt.table_get`）は不変。
-test "ssa: A100 call_indirect stays ineligible and legacy output is unchanged" {
+/// A100: `call_indirect` が Phase 7-indirect で SSA 適格になった後も、
+/// 未対応命令（ここでは `table.get`）は不適格のまま。非 strict は理由
+/// `table.get@1` で Legacy へフォールバックし、strict は明示エラー。
+/// Legacy 経路の生成（`rt.table_get`）は不変。
+test "ssa: A100 table.get stays ineligible and legacy output is unchanged" {
   let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
   let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
   let bytes = ssa_test_wasm_calls_ex(
@@ -15399,7 +15400,7 @@ test "ssa: A100 call_indirect stays ineligible and legacy output is unchanged" {
     None,
     [0, 1],
     [("f", 1)],
-    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0x1A, 0x41, 0x00])],
     None,
     Some(table),
     Some(elem),
@@ -15407,19 +15408,17 @@ test "ssa: A100 call_indirect stays ineligible and legacy output is unchanged" {
   let fb = ssa_test_ssa(bytes, false)
   assert_eq(fb.stats.ssa_functions, 1)
   assert_eq(fb.stats.ssa_fallback_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("call_indirect@1", 1)])
+  assert_eq(fb.stats.ssa_fallback_reasons, [("table.get@1", 1)])
   let fb_funcs = ssa_test_find(fb.files, "chunk_000/funcs.mbt")
-  assert_true(fb_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
-  assert_true(fb_funcs.contains("rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
+  assert_true(fb_funcs.contains("rt.table_get(0, (0))"))
   let msg = ssa_test_ssa_error(bytes, true)
   assert_true(msg.contains("strict SSA"))
   assert_true(msg.contains("function #1"))
-  assert_true(msg.contains("call_indirect@1"))
+  assert_true(msg.contains("table.get@1"))
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(legacy_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
-  assert_true(legacy_funcs.contains("rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
+  assert_true(legacy_funcs.contains("rt.table_get(0, (0))"))
 }
 
 ///|
@@ -15632,6 +15631,1339 @@ test "ssa: A100 legacy direct call output is unchanged and SSA uses fn_sig" {
     "  return v_1\n" +
     "}\n",
   )
+  let nonstrict = ssa_test_ssa(bytes, false)
+  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_true(ssa_test_files_equal(off.files, out.files))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7-indirect: funcref table 経由の間接呼び出し（call_indirect）。
+//
+// A101: i32/i64/f32/f64/v128 の 5 型・0/1 結果・v128・table/elem 宣言、
+//       dump・統計・生成コード golden。
+// A102: 効果・評価順・未使用結果保持（DCE 非削除）・R01-R05 非書換え。
+// A103: 不適格/不正（範囲外 table/type、多値結果、参照型、table 無し、
+//       imported table、funcref 以外の table、v128 非 strict フォールバック
+//       禁止）、Legacy 不変。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-indirect: 型セクション 1 エントリ（`0x60 params results`）。
+fn ssa_test_ci_type_entry(
+  params : Array[Int32],
+  results : Array[Int32],
+) -> Array[Int32] {
+  let out : Array[Int32] = [0x60]
+  out.push(params.length())
+  out.append(params)
+  out.push(results.length())
+  out.append(results)
+  out
+}
+
+///|
+/// Phase 7-indirect: 複数関数・table/elem/global/import 付きモジュール。
+/// `types` の添字が type index、`func_type_indices[i]` は定義関数 i の型、
+/// `bodies[i]` は `(locals_decl, body)`（末尾 end は自動付与）、`exports` は
+/// `(名前, func index)`。セクション順は wasm の昇順（1, 2, 3, 4, 6, 7, 9, 10）。
+fn ssa_test_wasm_indirect(
+  types : Array[(Array[Int32], Array[Int32])],
+  import_payload : Array[Int32]?,
+  func_type_indices : Array[Int32],
+  exports : Array[(String, Int32)],
+  bodies : Array[(Array[Int32], Array[Int32])],
+  table_payload : Array[Int32]?,
+  globals_payload : Array[Int32]?,
+  elem_payload : Array[Int32]?,
+) -> Bytes {
+  let type_sec : Array[Int32] = [types.length()]
+  for entry in types {
+    let (params, results) = entry
+    type_sec.append(ssa_test_ci_type_entry(params, results))
+  }
+  let func_sec : Array[Int32] = [func_type_indices.length()]
+  func_sec.append(func_type_indices)
+  let exp_sec : Array[Int32] = [exports.length()]
+  for entry in exports {
+    let (name, func_idx) = entry
+    exp_sec.push(name.length())
+    for ch in name {
+      exp_sec.push(ch.to_int())
+    }
+    exp_sec.push(0x00) // kind = func
+    exp_sec.push(func_idx)
+  }
+  let code_sec : Array[Int32] = [bodies.length()]
+  for entry in bodies {
+    let (locals_decl, body) = entry
+    let body_full : Array[Int32] = []
+    body_full.append(locals_decl)
+    body_full.append(body)
+    body_full.push(0x0B)
+    code_sec.append(ssa_test_uleb(body_full.length()))
+    code_sec.append(body_full)
+  }
+  let sections : Array[(Int32, Array[Int32])] = [(1, type_sec)]
+  match import_payload {
+    Some(payload) => sections.push((2, payload))
+    None => ()
+  }
+  sections.push((3, func_sec))
+  match table_payload {
+    Some(payload) => sections.push((4, payload))
+    None => ()
+  }
+  match globals_payload {
+    Some(payload) => sections.push((6, payload))
+    None => ()
+  }
+  sections.push((7, exp_sec))
+  match elem_payload {
+    Some(payload) => sections.push((9, payload))
+    None => ()
+  }
+  sections.push((10, code_sec))
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// Phase 7-indirect: funcref table 1 個の table セクション（`mins[i]` が最小要素数）。
+fn ssa_test_ci_tables(mins : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = [mins.length()]
+  for min in mins {
+    out.append([0x70, 0x00])
+    out.append(ssa_test_uleb(min))
+  }
+  out
+}
+
+///|
+/// Phase 7-indirect: active elem segment（flags 0 = table 0、offset 0）。
+fn ssa_test_ci_elem0(func_indices : Array[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B]
+  out.append(ssa_test_uleb(func_indices.length()))
+  out.append(func_indices)
+  out
+}
+
+///|
+/// A101 用: table 0 に i32/i64/f32/f64/v128 の 1 引数 callee 5 個を置き、
+/// caller f(x:i32)->i64 が type index 0..4 で間接呼び出しして i64 へ畳む。
+fn ssa_test_a101_types_bytes() -> Bytes {
+  let add7 : Array[Int32] = [0x20, 0x00, 0x41, 0x07, 0x6A]
+  let mix64 : Array[Int32] = [0x20, 0x00, 0x42]
+  mix64.append(ssa_test_sleb64(3L))
+  mix64.append([0x7E, 0x42])
+  mix64.append(ssa_test_sleb64(0x0123456789ABCDEFL))
+  mix64.push(0x85) // i64.xor
+  let scale32 : Array[Int32] = [0x20, 0x00]
+  scale32.append(ssa_test_f32_const_bytes(0x3FC00000)) // 1.5
+  scale32.push(0x94) // f32.mul
+  let scale64 : Array[Int32] = [0x20, 0x00]
+  scale64.append(ssa_test_f64_const_bytes(0x3FD0000000000000L)) // 0.25
+  scale64.push(0xA2) // f64.mul
+  let vadd : Array[Int32] = [0x20, 0x00, 0xFD, 0x0C]
+  for lane in [1, 2, 3, 4] {
+    vadd.append(ssa_test_le32(lane))
+  }
+  vadd.append([0xFD, 0xAE, 0x01]) // i32x4.add
+  let f : Array[Int32] = []
+  // add7(x) → i64.extend_i32_s
+  f.append([0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0xAC])
+  // + mix64(i64.extend_i32_s(x)): type=1 table=0
+  f.append([0x20, 0x00, 0xAC, 0x41, 0x01, 0x11, 0x01, 0x00, 0x7C])
+  // + bits(scale32(f32.convert_i32_s(x))): type=2 table=0
+  f.append([0x20, 0x00, 0xB2, 0x41, 0x02, 0x11, 0x02, 0x00, 0xBC, 0xAD, 0x7C])
+  // + bits(scale64(f64.convert_i32_s(x))): type=3 table=0
+  f.append([0x20, 0x00, 0xB7, 0x41, 0x03, 0x11, 0x03, 0x00, 0xBD, 0x7C])
+  // + lane0(vadd(i32x4.splat(x))): type=4 table=0
+  f.append([
+    0x20, 0x00, 0xFD, 0x11, 0x41, 0x04, 0x11, 0x04, 0x00, 0xFD, 0x1B, 0x00, 0xAD,
+    0x7C,
+  ])
+  ssa_test_wasm_indirect(
+    [
+      ([0x7F], [0x7F]),
+      ([0x7E], [0x7E]),
+      ([0x7D], [0x7D]),
+      ([0x7C], [0x7C]),
+      ([0x7B], [0x7B]),
+      ([0x7F], [0x7E]),
+    ],
+    None,
+    [0, 1, 2, 3, 4, 5],
+    [("f", 5)],
+    [
+      ([0], add7),
+      ([0], mix64),
+      ([0], scale32),
+      ([0], scale64),
+      ([0], vadd),
+      ([0], f),
+    ],
+    Some(ssa_test_ci_tables([5])),
+    None,
+    Some(ssa_test_ci_elem0([0, 1, 2, 3, 4])),
+  )
+}
+
+///|
+/// A101 用: 0 結果の bump(x) と 1 結果の side(x) を table 0 の index 0/1 に置く。
+/// f(x) は bump を 0 結果の式文で呼び、side の結果を drop する（未使用結果は
+/// `let _ =` で呼び出しごと残る）。
+fn ssa_test_a101_void_bytes() -> Bytes {
+  let bump : Array[Int32] = [0x23, 0x00, 0x20, 0x00, 0x6A, 0x24, 0x00]
+  let side : Array[Int32] = [
+    0x23, 0x00, 0x20, 0x00, 0x41, 0x02, 0x6C, 0x6A, 0x24, 0x00, 0x23, 0x00,
+  ]
+  let f : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, // bump(x) type=0 (i32)->()
+     0x20, 0x00, 0x41, 0x01, 0x11, 0x01, 0x00, // side(x) type=1 (i32)->i32
+     0x1A, 0x23, 0x00,
+  ]
+  ssa_test_wasm_indirect(
+    [([0x7F], []), ([0x7F], [0x7F]), ([0x7F], [0x7F])],
+    None,
+    [0, 1, 2],
+    [("f", 2)],
+    [([0], bump), ([0], side), ([0], f)],
+    Some(ssa_test_ci_tables([2])),
+    Some(ssa_test_globals([ssa_test_global_i32(0, true)])),
+    Some(ssa_test_ci_elem0([0, 1])),
+  )
+}
+
+///|
+/// A102 用: combine(a,b)=a*100+b（type 0）と side()=global+=7; 5（type 1）を
+/// table 0 の index 0/1 に置く。f(x) は引数評価で global を 2 回書き換えてから
+/// combine を間接呼び出しし、結果を `combine*100 + g + (5 << 0)` へ畳む。
+/// 途中で未使用の i64.const 42 を drop し（lower の DCE 対象）、side の結果も
+/// drop する（call_indirect は DCE されず `let _ =` で残る）。
+fn ssa_test_a102_bytes() -> Bytes {
+  let combine : Array[Int32] = [0x20, 0x00]
+  combine.push(0x41)
+  combine.append(ssa_test_sleb64(100L))
+  combine.append([0x6C]) // i32.mul
+  combine.append([0x20, 0x01, 0x6A]) // + b
+  let side : Array[Int32] = [
+    0x23, 0x00, 0x41, 0x07, 0x6A, 0x24, 0x00, 0x41, 0x05,
+  ]
+  let f : Array[Int32] = []
+  // arg1: g = x + 1; push g
+  f.append([0x20, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00])
+  // arg2: g = x + 2; push g
+  f.append([0x20, 0x00, 0x41, 0x02, 0x6A, 0x24, 0x00, 0x23, 0x00])
+  // index 0 → combine type=0 table=0
+  f.append([0x41, 0x00, 0x11, 0x00, 0x00])
+  // * 100
+  f.push(0x41)
+  f.append(ssa_test_sleb64(100L))
+  f.push(0x6C)
+  // side(): index 1 → type=1 table=0; drop
+  f.append([0x41, 0x01, 0x11, 0x01, 0x00, 0x1A])
+  // + global.get 0
+  f.append([0x23, 0x00, 0x6A])
+  // unused i64.const 42; drop（DCE 対象）
+  f.append([0x42, 0x2A, 0x1A])
+  // + (5 << 0)（R04 対象）
+  f.append([0x41, 0x05, 0x41, 0x00, 0x74, 0x6A])
+  ssa_test_wasm_indirect(
+    [([0x7F, 0x7F], [0x7F]), ([], [0x7F]), ([0x7F], [0x7F])],
+    None,
+    [0, 1, 2],
+    [("f", 2)],
+    [([0], combine), ([0], side), ([0], f)],
+    Some(ssa_test_ci_tables([2])),
+    Some(ssa_test_globals([ssa_test_global_i32(0, true)])),
+    Some(ssa_test_ci_elem0([0, 1])),
+  )
+}
+
+///|
+/// A103 用: 範囲外 table index（table 1 は存在しない、不正 Wasm）。
+fn ssa_test_a103_oob_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([0x7F], [0x7F]), ([0x7F], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x20, 0x00]), ([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x01])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 範囲外 type index（type 5 は存在しない、不正 Wasm）。
+fn ssa_test_a103_oob_type_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([0x7F], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x05, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: table 節が無いモジュール（call_indirect table=0、不正 Wasm）。
+fn ssa_test_a103_no_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    None,
+    None,
+    None,
+  )
+}
+
+///|
+/// A103 用: 多値結果（2 個）の type を call_indirect する（type 1 は未使用定義）。
+fn ssa_test_a103_multi_result_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([], [0x7F, 0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x07])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 参照型パラメータ（funcref）の type を call_indirect する。
+fn ssa_test_a103_ref_param_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([0x70], [0x70])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 参照型結果（externref）の type を call_indirect する。
+fn ssa_test_a103_ref_result_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([], [0x6F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: imported table（funcref）経由の call_indirect（table import は
+/// Phase 7-indirect の対象外。import payload は module "e", name "t", kind 1,
+/// funcref, limits min 1）。
+fn ssa_test_a103_import_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    Some([1, 1, 0x65, 1, 0x74, 0x01, 0x70, 0x00, 0x01]),
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    None,
+    None,
+    None,
+  )
+}
+
+///|
+/// A103 用: funcref 以外（externref）の table 経由の call_indirect。
+fn ssa_test_a103_extern_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    Some([1, 0x6F, 0x00, 0x01]),
+    None,
+    None,
+  )
+}
+
+///|
+/// A103 用: v128 シグネチャ（type 0 = (v128)->v128）の call_indirect を含む
+/// 関数が、別理由（memory.size@4）で不適格になったモジュール。非 strict の
+/// Legacy フォールバックは禁止される（明示エラー）。
+fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
+  let body : Array[Int32] = [0xFD, 0x0C]
+  for _i = 0; _i < 16; _i = _i + 1 {
+    body.push(0x00)
+  }
+  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0x3F, 0x00, 0x1A, 0x41, 0x00])
+  ssa_test_wasm_indirect(
+    [([0x7B], [0x7B]), ([], [0x7F])],
+    None,
+    [1],
+    [("f", 0)],
+    [([0], body)],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([])),
+  )
+}
+
+///|
+/// A103 用: Legacy 不変検証。func 0 は ()->i32 で 7 を返し、func 1 が
+/// table 0 の index 0 を ()->i32 で call_indirect して返す。
+fn ssa_test_a103_legacy_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// A101-A103: funcref table 経由の間接呼び出し（call_indirect、Phase 7-indirect）。
+// ---------------------------------------------------------------------------
+
+///|
+/// A101: call_indirect が i32/i64/f32/f64/v128 の 5 型・0/1 結果を運び、
+/// dump・統計・生成コード golden が一致する。table/elem 宣言は boot/register の
+/// `rt.table_set` と rt の `tables` 初期化・`func_packed` / `fn_sig` 登録に現れ、
+/// strict / 非 strict / SsaOff が同じ SSA 出力になる。
+test "ssa: A101 call_indirect carries i32/i64/f32/f64/v128 with dump and generated golden" {
+  let bytes = ssa_test_a101_types_bytes()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 6)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 5)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.xor"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 7 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  yield v2\n" +
+    "\n" +
+    "// func #1 f_1\n" +
+    "func params=[i64] results=[i64] locals=[]\n" +
+    "  v0: param : i64\n" +
+    "  v1 = const 3L : i64\n" +
+    "  v2 = i64.mul v0, v1 : i64\n" +
+    "  v3 = const 81985529216486895L : i64\n" +
+    "  v4 = i64.xor v2, v3 : i64\n" +
+    "  yield v4\n" +
+    "\n" +
+    "// func #2 f_2\n" +
+    "func params=[f32] results=[f32] locals=[]\n" +
+    "  v0: param : f32\n" +
+    "  v1 = f32.const 0x3fc00000 : f32\n" +
+    "  v2 = f32.mul v0, v1 : f32\n" +
+    "  yield v2\n" +
+    "\n" +
+    "// func #3 f_3\n" +
+    "func params=[f64] results=[f64] locals=[]\n" +
+    "  v0: param : f64\n" +
+    "  v1 = f64.const 0x3fd0000000000000 : f64\n" +
+    "  v2 = f64.mul v0, v1 : f64\n" +
+    "  yield v2\n" +
+    "\n" +
+    "// func #4 f_4\n" +
+    "func params=[v128] results=[v128] locals=[]\n" +
+    "  v0: param : v128\n" +
+    "  v1 = v128.const 0x00000004000000030000000200000001 : v128\n" +
+    "  v2 = i32x4.add v0, v1 : v128\n" +
+    "  yield v2\n" +
+    "\n" +
+    "// func #5 f_5\n" +
+    "func params=[i32] results=[i64] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 0 : i32\n" +
+    "  v2 = call_indirect 0 type=0 : (i32) -> i32\n" +
+    "  v3 = i64.extend_i32_s v2 : i64\n" +
+    "  v4 = i64.extend_i32_s v0 : i64\n" +
+    "  v5 = const 1 : i32\n" +
+    "  v6 = call_indirect 0 type=1 : (i64) -> i64\n" +
+    "  v7 = i64.add v3, v6 : i64\n" +
+    "  v8 = f32.convert_i32_s v0 : f32\n" +
+    "  v9 = const 2 : i32\n" +
+    "  v10 = call_indirect 0 type=2 : (f32) -> f32\n" +
+    "  v11 = i32.reinterpret_f32 v10 : i32\n" +
+    "  v12 = i64.extend_i32_u v11 : i64\n" +
+    "  v13 = i64.add v7, v12 : i64\n" +
+    "  v14 = f64.convert_i32_s v0 : f64\n" +
+    "  v15 = const 3 : i32\n" +
+    "  v16 = call_indirect 0 type=3 : (f64) -> f64\n" +
+    "  v17 = i64.reinterpret_f64 v16 : i64\n" +
+    "  v18 = i64.add v13, v17 : i64\n" +
+    "  v19 = i32x4.splat v0 : v128\n" +
+    "  v20 = const 4 : i32\n" +
+    "  v21 = call_indirect 0 type=4 : (v128) -> v128\n" +
+    "  v22 = i32x4.extract_lane 0 v21 : i32\n" +
+    "  v23 = i64.extend_i32_u v22 : i64\n" +
+    "  v24 = i64.add v18, v23 : i64\n" +
+    "  yield v24\n" +
+    "\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 7\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int64) -> Int64 {\n" +
+    "  let v_1 = 3L\n" +
+    "  let v_2 = p_0 * v_1\n" +
+    "  let v_3 = 81985529216486895L\n" +
+    "  let v_4 = v_2 ^ v_3\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Float) -> Float {\n" +
+    "  let v_1 = Float::reinterpret_from_int(1069547520)\n" +
+    "  let v_2 = (p_0 * v_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_3(rt : @rt.Runtime, p_0 : Double) -> Double {\n" +
+    "  let v_1 = (4598175219545276416L).reinterpret_as_double()\n" +
+    "  let v_2 = (p_0 * v_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_4(rt : @rt.Runtime, p_0 : V128) -> V128 {\n" +
+    "  let v_1 = @simd.i32x4_const(0x00000001, 0x00000002, 0x00000003, 0x00000004)\n" +
+    "  let v_2 = @simd.i32x4_add(p_0, v_1)\n" +
+    "  return v_2\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_5(rt : @rt.Runtime, p_0 : Int) -> Int64 {\n" +
+    "  let v_1 = 0\n" +
+    "  if v_1.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_1)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 0 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_2 = (rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n" +
+    "  let v_3 = v_2.to_int64()\n" +
+    "  let v_4 = p_0.to_int64()\n" +
+    "  let v_5 = 1\n" +
+    "  if v_5.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_5)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 1 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_6 = (rt.fn_sig_1[_ci_p & 1048575])(rt, v_4)\n" +
+    "  let v_7 = v_3 + v_6\n" +
+    "  let v_8 = Float::from_int(p_0)\n" +
+    "  let v_9 = 2\n" +
+    "  if v_9.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_9)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 2 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_10 = (rt.fn_sig_2[_ci_p & 1048575])(rt, v_8)\n" +
+    "  let v_11 = v_10.reinterpret_as_int()\n" +
+    "  let v_12 = v_11.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_13 = v_7 + v_12\n" +
+    "  let v_14 = p_0.to_double()\n" +
+    "  let v_15 = 3\n" +
+    "  if v_15.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_15)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 3 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_16 = (rt.fn_sig_3[_ci_p & 1048575])(rt, v_14)\n" +
+    "  let v_17 = v_16.reinterpret_as_int64()\n" +
+    "  let v_18 = v_13 + v_17\n" +
+    "  let v_19 = @simd.i32x4_splat(p_0.reinterpret_as_uint())\n" +
+    "  let v_20 = 4\n" +
+    "  if v_20.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_20)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 4 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_21 = (rt.fn_sig_4[_ci_p & 1048575])(rt, v_19)\n" +
+    "  let v_22 = @simd.i32x4_extract_lane(v_21, 0).reinterpret_as_int()\n" +
+    "  let v_23 = v_22.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
+    "  let v_24 = v_18 + v_23\n" +
+    "  return v_24\n" +
+    "}\n",
+  )
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(
+    boot.contains(
+      "  rt.table_set(0, 0, 0)\n  rt.table_set(0, 1, 1)\n  rt.table_set(0, 2, 2)\n" +
+      "  rt.table_set(0, 3, 3)\n  rt.table_set(0, 4, 4)\n",
+    ),
+  )
+  assert_true(
+    boot.contains(
+      "  rt.func_packed[0] = 0\n  rt.fn_sig_0[0] = @chunk_000.f_0\n" +
+      "  rt.func_packed[1] = 1048576\n  rt.fn_sig_1[0] = @chunk_000.f_1\n",
+    ),
+  )
+  let rt = ssa_test_find(out.files, "rt/runtime.mbt")
+  assert_true(
+    rt.contains(
+      "  let tables : FixedArray[FixedArray[Int]] = [\n    FixedArray::make(5, -1),\n  ]\n",
+    ),
+  )
+  assert_true(
+    rt.contains(
+      "pub fn Runtime::table_get(self : Runtime, tidx : Int, idx : Int) -> Int {",
+    ),
+  )
+  let nonstrict = ssa_test_ssa(bytes, false)
+  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
+  assert_eq(nonstrict.ssa_dump, out.ssa_dump)
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOff,
+    strict: true,
+    simplify: [],
+  })
+  assert_true(ssa_test_files_equal(off.files, out.files))
+  assert_eq(off.ssa_dump, out.ssa_dump)
+}
+
+///|
+/// A101: 0 結果の call_indirect は式文（`let` 束縛なし）で残り、未使用の 1 結果は
+/// `let _ = (...)` で副作用ごと残る。dump は 0 結果を `call_indirect 0 type=0 :
+/// (i32) -> ()`、未使用結果を `v3 = call_indirect ...` + `drop` として記録する。
+test "ssa: A101 call_indirect zero-result statement and dropped result keep calls" {
+  let out = ssa_test_ssa(ssa_test_a101_void_bytes(), true)
+  assert_eq(out.stats.ssa_functions, 3)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 2)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32] results=[] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = global.get 0 : i32\n" +
+    "  v2 = i32.add v1, v0 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  yield\n" +
+    "\n" +
+    "// func #1 f_1\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = global.get 0 : i32\n" +
+    "  v2 = const 2 : i32\n" +
+    "  v3 = i32.mul v0, v2 : i32\n" +
+    "  v4 = i32.add v1, v3 : i32\n" +
+    "  store global.set 0 value=v4 : i32\n" +
+    "  v5 = global.get 0 : i32\n" +
+    "  yield v5\n" +
+    "\n" +
+    "// func #2 f_2\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 0 : i32\n" +
+    "  call_indirect 0 type=0 : (i32) -> ()\n" +
+    "  v2 = const 1 : i32\n" +
+    "  v3 = call_indirect 0 type=1 : (i32) -> i32\n" +
+    "  op pos=6 drop v3\n" +
+    "  v4 = global.get 0 : i32\n" +
+    "  yield v4\n" +
+    "\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n" +
+    "  let v_1 = rt.g_0\n" +
+    "  let v_2 = v_1 + p_0\n" +
+    "  rt.g_0 = v_2\n" +
+    "  return\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = rt.g_0\n" +
+    "  let v_2 = 2\n" +
+    "  let v_3 = p_0 * v_2\n" +
+    "  let v_4 = v_1 + v_3\n" +
+    "  rt.g_0 = v_4\n" +
+    "  let v_5 = rt.g_0\n" +
+    "  return v_5\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 0\n" +
+    "  if v_1.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_1)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 0 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  (rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n" +
+    "  let v_2 = 1\n" +
+    "  if v_2.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_2)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 1 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt, p_0)\n" +
+    "  let v_4 = rt.g_0\n" +
+    "  return v_4\n" +
+    "}\n",
+  )
+  assert_true(funcs.contains("\n  (rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n"))
+  assert_true(
+    funcs.contains("\n  let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt, p_0)\n"),
+  )
+  assert_true(!funcs.contains("let v_1 = (rt.fn_sig_0"))
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(
+    boot.contains("  rt.table_set(0, 0, 0)\n  rt.table_set(0, 1, 1)\n"),
+  )
+}
+
+///|
+/// A102: call_indirect は効果的（calls/may_trap）で、引数評価の副作用順
+/// （global.set → global.set → call_indirect → global.get）と引数順
+/// `(v_3, v_6)` を保持する。未使用結果でも呼び出しは `let _ =` で残り、
+/// 同時に置いた未使用の純粋 op（i64.const 42; drop）は lower の DCE で消える。
+/// R01-R05 全有効でも call_indirect/drop は書き換わらず、独立な `5 << 0` だけが
+/// R04 で `5` になる。
+test "ssa: A102 call_indirect effects, order, DCE retention and R01-R05 non-rewrite" {
+  let bytes = ssa_test_a102_bytes()
+  let plain = ssa_test_ssa(bytes, true)
+  assert_eq(plain.stats.ssa_functions, 3)
+  assert_eq(plain.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "call_indirect"), 2)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "drop"), 2)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "i32.shl"), 1)
+  assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "i64.const"), 1)
+  assert_eq(
+    plain.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32, i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : i32\n" +
+    "  v2 = const 100 : i32\n" +
+    "  v3 = i32.mul v0, v2 : i32\n" +
+    "  v4 = i32.add v3, v1 : i32\n" +
+    "  yield v4\n" +
+    "\n" +
+    "// func #1 f_1\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : i32\n" +
+    "  v1 = const 7 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = const 5 : i32\n" +
+    "  yield v3\n" +
+    "\n" +
+    "// func #2 f_2\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = global.get 0 : i32\n" +
+    "  v4 = const 2 : i32\n" +
+    "  v5 = i32.add v0, v4 : i32\n" +
+    "  store global.set 0 value=v5 : i32\n" +
+    "  v6 = global.get 0 : i32\n" +
+    "  v7 = const 0 : i32\n" +
+    "  v8 = call_indirect 0 type=0 : (i32, i32) -> i32\n" +
+    "  v9 = const 100 : i32\n" +
+    "  v10 = i32.mul v8, v9 : i32\n" +
+    "  v11 = const 1 : i32\n" +
+    "  v12 = call_indirect 0 type=1 : () -> i32\n" +
+    "  op pos=16 drop v12\n" +
+    "  v13 = global.get 0 : i32\n" +
+    "  v14 = i32.add v10, v13 : i32\n" +
+    "  v15 = const 42L : i64\n" +
+    "  op pos=20 drop v15\n" +
+    "  v16 = const 5 : i32\n" +
+    "  v17 = const 0 : i32\n" +
+    "  v18 = i32.shl v16, v17 : i32\n" +
+    "  v19 = i32.add v14, v18 : i32\n" +
+    "  yield v19\n" +
+    "\n",
+  )
+  let funcs = ssa_test_find(plain.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = 100\n" +
+    "  let v_3 = p_0 * v_2\n" +
+    "  let v_4 = v_3 + p_1\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = 7\n" +
+    "  let v_2 = v_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = 5\n" +
+    "  return v_3\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = 2\n" +
+    "  let v_5 = p_0 + v_4\n" +
+    "  rt.g_0 = v_5\n" +
+    "  let v_6 = rt.g_0\n" +
+    "  let v_7 = 0\n" +
+    "  if v_7.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_7)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 0 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_8 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)\n" +
+    "  let v_9 = 100\n" +
+    "  let v_10 = v_8 * v_9\n" +
+    "  let v_11 = 1\n" +
+    "  if v_11.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_11)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 1 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n" +
+    "  let v_13 = rt.g_0\n" +
+    "  let v_14 = v_10 + v_13\n" +
+    "  let v_16 = 5\n" +
+    "  let v_17 = 0\n" +
+    "  let v_18 = @rt.i32_shl(v_16, v_17)\n" +
+    "  let v_19 = v_14 + v_18\n" +
+    "  return v_19\n" +
+    "}\n",
+  )
+  // 効果・評価順: arg1 の global.set（g=x+1）→ arg2 の global.set（g=x+2）→
+  // call_indirect（combine）→ call_indirect（side, 結果 drop）→ 呼び出し後の
+  // global.get の順に生成コードへ現れる。
+  let p_g1 = funcs.find("rt.g_0 = v_2").unwrap()
+  let p_g2 = funcs.find("rt.g_0 = v_5").unwrap()
+  let p_call0 = funcs
+    .find("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)")
+    .unwrap()
+  let p_call1 = funcs
+    .find("let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)")
+    .unwrap()
+  let p_g3 = funcs.find("let v_13 = rt.g_0").unwrap()
+  assert_true(p_g1 < p_g2)
+  assert_true(p_g2 < p_call0)
+  assert_true(p_call0 < p_call1)
+  assert_true(p_call1 < p_g3)
+  // DCE: 未使用の i64.const 42 は生成コードから消えるが、call_indirect は残る。
+  assert_true(!funcs.contains("42L"))
+  assert_true(!funcs.contains("v_15"))
+  assert_true(funcs.contains("let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n"))
+  // R01-R05 全有効: R04 が `5 << 0` を `5` に書き換えるが、call_indirect と
+  // drop は書き換わらず、guard と `let _ =` も保持される。
+  let simp = ssa_test_ssa_rules(
+    bytes,
+    ["r01", "r02", "r03", "r04", "r05"],
+    SsaOn,
+  )
+  assert_eq(simp.stats.ssa_functions, 3)
+  assert_eq(simp.stats.ssa_fallback_functions, 0)
+  assert_eq(simp.stats.ssa_simplify_applied, [("r04", 1)])
+  assert_eq(simp.stats.ssa_simplify_rejected, [])
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "call_indirect"), 2)
+  assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "drop"), 2)
+  assert_true(!simp.ssa_dump.contains("i32.shl"))
+  assert_true(
+    simp.ssa_dump.contains(
+      "  v8 = call_indirect 0 type=0 : (i32, i32) -> i32\n",
+    ),
+  )
+  assert_true(
+    simp.ssa_dump.contains(
+      "  v12 = call_indirect 0 type=1 : () -> i32\n  op pos=16 drop v12\n",
+    ),
+  )
+  assert_eq(
+    simp.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[i32, i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1: param : i32\n" +
+    "  v2 = const 100 : i32\n" +
+    "  v3 = i32.mul v0, v2 : i32\n" +
+    "  v4 = i32.add v3, v1 : i32\n" +
+    "  yield v4\n" +
+    "\n" +
+    "// func #1 f_1\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : i32\n" +
+    "  v1 = const 7 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = const 5 : i32\n" +
+    "  yield v3\n" +
+    "\n" +
+    "// func #2 f_2\n" +
+    "func params=[i32] results=[i32] locals=[]\n" +
+    "  v0: param : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = global.get 0 : i32\n" +
+    "  v4 = const 2 : i32\n" +
+    "  v5 = i32.add v0, v4 : i32\n" +
+    "  store global.set 0 value=v5 : i32\n" +
+    "  v6 = global.get 0 : i32\n" +
+    "  v7 = const 0 : i32\n" +
+    "  v8 = call_indirect 0 type=0 : (i32, i32) -> i32\n" +
+    "  v9 = const 100 : i32\n" +
+    "  v10 = i32.mul v8, v9 : i32\n" +
+    "  v11 = const 1 : i32\n" +
+    "  v12 = call_indirect 0 type=1 : () -> i32\n" +
+    "  op pos=16 drop v12\n" +
+    "  v13 = global.get 0 : i32\n" +
+    "  v14 = i32.add v10, v13 : i32\n" +
+    "  v15 = const 42L : i64\n" +
+    "  op pos=20 drop v15\n" +
+    "  v16 = const 5 : i32\n" +
+    "  v19 = i32.add v14, v16 : i32\n" +
+    "  yield v19\n" +
+    "\n",
+  )
+  let simp_funcs = ssa_test_find(simp.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    simp_funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
+    "  let v_2 = 100\n" +
+    "  let v_3 = p_0 * v_2\n" +
+    "  let v_4 = v_3 + p_1\n" +
+    "  return v_4\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = 7\n" +
+    "  let v_2 = v_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = 5\n" +
+    "  return v_3\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = p_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = 2\n" +
+    "  let v_5 = p_0 + v_4\n" +
+    "  rt.g_0 = v_5\n" +
+    "  let v_6 = rt.g_0\n" +
+    "  let v_7 = 0\n" +
+    "  if v_7.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_7)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 0 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_8 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)\n" +
+    "  let v_9 = 100\n" +
+    "  let v_10 = v_8 * v_9\n" +
+    "  let v_11 = 1\n" +
+    "  if v_11.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_11)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 1 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n" +
+    "  let v_13 = rt.g_0\n" +
+    "  let v_14 = v_10 + v_13\n" +
+    "  let v_16 = 5\n" +
+    "  let v_19 = v_14 + v_16\n" +
+    "  return v_19\n" +
+    "}\n",
+  )
+  assert_true(!simp_funcs.contains("@rt.i32_shl"))
+  assert_true(
+    simp_funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)\n"),
+  )
+  assert_true(
+    simp_funcs.contains("let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n"),
+  )
+}
+
+///|
+/// A103: 範囲外の table index / type index と table 節の無いモジュール
+/// （いずれも不正 Wasm、decoder は受理）は SSA 不適格。理由は他の不正 Wasm と
+/// 同じく `call_indirect@<instr_index>` で、strict は明示エラー、非 strict は
+/// Legacy へフォールバックして Legacy 出力と一致する（範囲外 type の Legacy は
+/// 配列参照で panic するため strict のみ固定する）。
+test "ssa: A103 out-of-range table and type indices are ineligible with call_indirect@index" {
+  // 範囲外 table index（table 1 は存在しない）。
+  let oob_table = ssa_test_a103_oob_table_bytes()
+  let msg_t = ssa_test_ssa_error(oob_table, true)
+  assert_true(msg_t.contains("strict SSA"))
+  assert_true(msg_t.contains("function #1"))
+  assert_true(msg_t.contains("call_indirect@2"))
+  let fb_t = ssa_test_ssa(oob_table, false)
+  assert_eq(fb_t.stats.ssa_functions, 1)
+  assert_eq(fb_t.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_t.stats.ssa_fallback_reasons, [("call_indirect@2", 1)])
+  // フォールバックした関数は Legacy emitter の CallIndirect（table index 1 の
+  // `rt.table_get(1, (0))`）で生成される。
+  assert_true(
+    ssa_test_find(fb_t.files, "chunk_000/funcs.mbt").contains(
+      "let _ci_fidx = rt.table_get(1, (0))",
+    ),
+  )
+  // 範囲外 type index（type 5 は存在しない）。
+  let oob_type = ssa_test_a103_oob_type_bytes()
+  let msg_ty = ssa_test_ssa_error(oob_type, true)
+  assert_true(msg_ty.contains("strict SSA"))
+  assert_true(msg_ty.contains("function #0"))
+  assert_true(msg_ty.contains("call_indirect@2"))
+  // table 節が無いモジュール（table 0 は存在しない）。
+  let no_table = ssa_test_a103_no_table_bytes()
+  let msg_n = ssa_test_ssa_error(no_table, true)
+  assert_true(msg_n.contains("strict SSA"))
+  assert_true(msg_n.contains("function #0"))
+  assert_true(msg_n.contains("call_indirect@1"))
+  let fb_n = ssa_test_ssa(no_table, false)
+  assert_eq(fb_n.stats.ssa_functions, 0)
+  assert_eq(fb_n.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_n.stats.ssa_fallback_reasons, [("call_indirect@1", 1)])
+  let legacy_n = transpile(ssa_test_decode(no_table), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(fb_n.files, legacy_n.files))
+}
+
+///|
+/// A103: 多値結果・参照型シグネチャ・funcref 以外の table・imported table は
+/// SSA 不適格（`multi-value-result` / `call_indirect-param-type:<name>` /
+/// `call_indirect-result-type:<name>` / `call_indirect-table-type:<name>` /
+/// `call_indirect-table-import`）。strict は明示エラー、非 strict は Legacy へ
+/// フォールバックする（funcref 引数の負例は Legacy の仮想スタックが underflow
+/// するため strict のみ固定する）。
+test "ssa: A103 multi-value, reference types and non-funcref or imported tables are ineligible" {
+  // 多値結果（2 個）。
+  let multi = ssa_test_a103_multi_result_bytes()
+  let msg_m = ssa_test_ssa_error(multi, true)
+  assert_true(msg_m.contains("strict SSA"))
+  assert_true(msg_m.contains("function #0"))
+  assert_true(msg_m.contains("multi-value-result"))
+  let fb_m = ssa_test_ssa(multi, false)
+  assert_eq(fb_m.stats.ssa_functions, 0)
+  assert_eq(fb_m.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_m.stats.ssa_fallback_reasons, [("multi-value-result", 1)])
+  let legacy_m = transpile(ssa_test_decode(multi), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(fb_m.files, legacy_m.files))
+  // 参照型パラメータ（funcref）。
+  let ref_param = ssa_test_a103_ref_param_bytes()
+  let msg_rp = ssa_test_ssa_error(ref_param, true)
+  assert_true(msg_rp.contains("strict SSA"))
+  assert_true(msg_rp.contains("call_indirect-param-type:funcref"))
+  // 参照型結果（externref）。
+  let ref_result = ssa_test_a103_ref_result_bytes()
+  let msg_rr = ssa_test_ssa_error(ref_result, true)
+  assert_true(msg_rr.contains("strict SSA"))
+  assert_true(msg_rr.contains("call_indirect-result-type:externref"))
+  let fb_rr = ssa_test_ssa(ref_result, false)
+  assert_eq(fb_rr.stats.ssa_functions, 0)
+  assert_eq(fb_rr.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_rr.stats.ssa_fallback_reasons, [
+    ("call_indirect-result-type:externref", 1),
+  ])
+  let legacy_rr = transpile(ssa_test_decode(ref_result), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(fb_rr.files, legacy_rr.files))
+  // imported table。
+  let imported = ssa_test_a103_import_table_bytes()
+  let msg_i = ssa_test_ssa_error(imported, true)
+  assert_true(msg_i.contains("strict SSA"))
+  assert_true(msg_i.contains("call_indirect-table-import"))
+  let fb_i = ssa_test_ssa(imported, false)
+  assert_eq(fb_i.stats.ssa_functions, 0)
+  assert_eq(fb_i.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_i.stats.ssa_fallback_reasons, [("call_indirect-table-import", 1)])
+  let legacy_i = transpile(ssa_test_decode(imported), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(fb_i.files, legacy_i.files))
+  // funcref 以外（externref）の table。
+  let extern_t = ssa_test_a103_extern_table_bytes()
+  let msg_e = ssa_test_ssa_error(extern_t, true)
+  assert_true(msg_e.contains("strict SSA"))
+  assert_true(msg_e.contains("call_indirect-table-type:externref"))
+  let fb_e = ssa_test_ssa(extern_t, false)
+  assert_eq(fb_e.stats.ssa_functions, 0)
+  assert_eq(fb_e.stats.ssa_fallback_functions, 1)
+  assert_eq(fb_e.stats.ssa_fallback_reasons, [
+    ("call_indirect-table-type:externref", 1),
+  ])
+  let legacy_e = transpile(ssa_test_decode(extern_t), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(fb_e.files, legacy_e.files))
+}
+
+///|
+/// A103: v128 シグネチャの call_indirect を含む関数が別理由（memory.size@4）で
+/// 不適格になった場合、非 strict でも Legacy へフォールバックせず明示エラーに
+/// する（Legacy の Int slot 写像で v128 を運ばない）。strict も同理由で拒否。
+test "ssa: A103 v128 call_indirect in an ineligible function refuses legacy fallback" {
+  let bytes = ssa_test_a103_v128_fallback_bytes()
+  let msg_s = ssa_test_ssa_error(bytes, true)
+  assert_true(msg_s.contains("strict SSA"))
+  assert_true(msg_s.contains("function #0"))
+  assert_true(msg_s.contains("memory.size@4"))
+  let msg_ns = ssa_test_ssa_error(bytes, false)
+  assert_true(
+    msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
+  )
+  assert_true(msg_ns.contains("memory.size@4"))
+}
+
+///|
+/// A103: Legacy の call_indirect 生成は不変（`let _ci_fidx = rt.table_get(0, (0))`
+/// と Legacy 文言のみで明示 bounds check を持たない）。SSA は同じ Wasm を
+/// 明示 bounds check + 3 guard + `rt.fn_sig_0[_ci_p & 0xFFFFF]` へ lower し、
+/// strict / 非 strict / SsaOff が一致する。
+test "ssa: A103 legacy call_indirect output is unchanged and SSA adds bounds check" {
+  let bytes = ssa_test_a103_legacy_bytes()
+  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_eq(legacy.stats.ssa_functions, 0)
+  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    legacy_funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let mut s_i32_0 : Int = 0\n" +
+    "s_i32_0 = (7)\n" +
+    "return s_i32_0\n" +
+    "}\n" +
+    "\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let mut s_i32_0 : Int = 0\n" +
+    "let _ci_fidx = rt.table_get(0, (0))\n" +
+    "if _ci_fidx < 0 { abort(\"wasm trap: uninitialized table element\") }\n" +
+    "let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "if (_ci_p >> 20) != 0 { abort(\"wasm trap: indirect call type mismatch\") }\n" +
+    "s_i32_0 = (rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)\n" +
+    "return s_i32_0\n" +
+    "}\n" +
+    "\n",
+  )
+  assert_true(legacy_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
+  assert_true(
+    legacy_funcs.contains(
+      "if (_ci_p >> 20) != 0 { abort(\"wasm trap: indirect call type mismatch\") }",
+    ),
+  )
+  assert_true(legacy_funcs.contains("(rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
+  assert_true(!legacy_funcs.contains("out of bounds table access"))
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 2)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 7 : i32\n" +
+    "  yield v0\n" +
+    "\n" +
+    "// func #1 f_1\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = const 0 : i32\n" +
+    "  v1 = call_indirect 0 type=0 : () -> i32\n" +
+    "  yield v1\n" +
+    "\n",
+  )
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(
+    funcs,
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 7\n" +
+    "  return v_0\n" +
+    "}\n" +
+    "///|\n" +
+    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = 0\n" +
+    "  if v_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+    "    abort(\"wasm trap: out of bounds table access\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_fidx = rt.table_get(0, v_0)\n" +
+    "  if _ci_fidx < 0 {\n" +
+    "    abort(\"wasm trap: uninitialized table element\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+    "  if (_ci_p >> 20) != 0 {\n" +
+    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
+    "  } else {\n" +
+    "  }\n" +
+    "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n" +
+    "  return v_1\n" +
+    "}\n",
+  )
+  assert_true(
+    funcs.contains(
+      "  if v_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+      "    abort(\"wasm trap: out of bounds table access\")\n" +
+      "  } else {\n  }\n",
+    ),
+  )
+  assert_true(
+    funcs.contains(
+      "  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n",
+    ),
+  )
+  assert_true(
+    funcs.contains(
+      "  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n",
+    ),
+  )
+  assert_true(
+    funcs.contains("  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n"),
+  )
+  assert_true(legacy_funcs != funcs)
   let nonstrict = ssa_test_ssa(bytes, false)
   assert_true(ssa_test_files_equal(nonstrict.files, out.files))
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
