@@ -2293,6 +2293,238 @@ fn e2e_e53_i64x2_body() -> Array[Int32] {
   b
 }
 
+// SIMD S4d: i16x8 整数演算 18 命令（E54）。
+//
+// abs/neg/q15mulr_sat_s・shift 3・add/sub と飽和・mul・min/max・avgr_u を
+// data 不要の 1 関数ずつで実行し、結果の全 8 lane を `i16x8.extract_lane_u` で
+// 取り出して順序依存の i64 チェックサム（重み 131^(演算番号*8+lane+1)、
+// mod 2^64）へ畳む。i16x8 の subopcode はすべて 0x80 以上なので ULEB128 の
+// 2 バイト表記で積む。境界は -32768 (0x8000) / 32767 (0x7FFF) / 65535 /
+// 0 / 1、飽和は 32767+1・-32768-1・65535+1・0-65535、wrap は
+// 0x8000*2・0x7FFF*0x7FFF・0x8000*0x8000 を lane に割り当てる。
+// ---------------------------------------------------------------------------
+
+///|
+/// E54: i16x8 の 0xFD subopcode（すべて 0x80 以上 = ULEB128 2 バイト）を積む。
+fn e2e_e54_op(b : Array[Int32], sub : Int32) -> Unit {
+  b.push(0xFD)
+  b.append(e2e_uleb(sub))
+}
+
+///|
+/// E54-unary の入力（LE 16B, 8 lane）: -32768 (0x8000) / 32767 (0x7FFF) /
+/// -1 (0xFFFF) / 0 / 1 / -32767 (0x8001) / 0x7FFE / 2。abs と neg が
+/// -32768 を 0x8000 のまま返す（wrap）境界を含む。
+fn e2e_e54_unary_vec() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0x00, 0x01, 0x00, 0x01, 0x80, 0xFE,
+    0x7F, 0x02, 0x00,
+  ]
+}
+
+///|
+/// E54-addsub の入力 A（LE 16B）。B と組で lane ごとに add/sub の wrap と
+/// 飽和境界（32767+1、-32768+(-1)、32767+32767、65535+1、-32768+(-32768)、
+/// 0+65535、-32768-1、16384+16384）を割り当てる。
+fn e2e_e54_addsub_a() -> Array[Int32] {
+  [
+    0xFF, 0x7F, 0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0x80, 0x00, 0x00, 0x00,
+    0x80, 0x00, 0x40,
+  ]
+}
+
+///|
+/// E54-addsub の入力 B（LE 16B）。lane 0 の 32767+1 が add_sat_s で 32767、
+/// add_sat_u で 32768、lane 2 の 32767+32767 が signed 飽和、lane 3 の
+/// 65535+1 が unsigned 飽和、lane 4 の -32768+(-32768) が signed 飽和、
+/// lane 6 の -32768-1 が signed 飽和になる。
+fn e2e_e54_addsub_b() -> Array[Int32] {
+  [
+    0x01, 0x00, 0xFF, 0xFF, 0xFF, 0x7F, 0x01, 0x00, 0x00, 0x80, 0xFF, 0xFF, 0x01,
+    0x00, 0x00, 0x40,
+  ]
+}
+
+///|
+/// E54-minmax-avgr の入力 A（LE 16B）。signed/unsigned で大小が逆転する組
+/// （0x8000 vs 0x7FFF、0xFFFF vs 0x0000、0xAAAA vs 0x5555）と、avgr_u の
+/// 65535+65535 / 1+2 / 0+0 を含む。
+fn e2e_e54_minmax_a() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0xFF, 0x01, 0x00, 0xFF, 0x7F, 0xAA, 0xAA, 0xFF, 0xFF, 0x01,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E54-minmax-avgr の入力 B（LE 16B）。A と組で min_s/min_u/max_s/max_u が
+/// signed/unsigned で食い違う lane を作り、lane 5 の 65535+65535 は
+/// avgr_u が 65535、lane 6 の 1+2 は 2、lane 7 の 0+0 は 0 になる。
+fn e2e_e54_minmax_b() -> Array[Int32] {
+  [
+    0xFF, 0x7F, 0x00, 0x00, 0x00, 0x80, 0x00, 0x80, 0x55, 0x55, 0xFF, 0xFF, 0x02,
+    0x00, 0x00, 0x00,
+  ]
+}
+
+///|
+/// E54-mul の入力 A（LE 16B）。0x8000*2 / 0x7FFF*0x7FFF / 0xFFFF*0xFFFF /
+/// 0x8000*0x8000 / 0x4000*4 / 0xFFFF*2 / 0x7FFF*2 / 0x8000*0xFFFF の
+/// i16 下位 16bit wrap を固定する。
+fn e2e_e54_mul_a() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0x80, 0x00, 0x40, 0xFF, 0xFF, 0xFF,
+    0x7F, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E54-mul の入力 B（LE 16B）。A と組で 0x8000*2 = 0、0x7FFF*0x7FFF = 1、
+/// 0xFFFF*0xFFFF = 1、0x8000*0x8000 = 0、0x4000*4 = 0、0xFFFF*2 = 0xFFFE、
+/// 0x7FFF*2 = 0xFFFE、0x8000*0xFFFF = 0x8000 を作る。
+fn e2e_e54_mul_b() -> Array[Int32] {
+  [
+    0x02, 0x00, 0xFF, 0x7F, 0xFF, 0xFF, 0x00, 0x80, 0x04, 0x00, 0x02, 0x00, 0x02,
+    0x00, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E54-q15mulr の入力 A（LE 16B）。-32768 (0x8000) / 0x4000 の丸め /
+/// 1*0x4000 = 0.5 の切り上げ / 0x7FFF の正の境界 / -32768*0x7FFF の
+/// 負の境界 / -1*0x7FFF / -32768*(-1) を含む。
+fn e2e_e54_q15_a() -> Array[Int32] {
+  [
+    0x00, 0x80, 0x00, 0x40, 0x01, 0x00, 0x00, 0x40, 0xFF, 0x7F, 0x00, 0x80, 0xFF,
+    0xFF, 0x00, 0x80,
+  ]
+}
+
+///|
+/// E54-q15mulr の入力 B（LE 16B）。(-32768)*(-32768) は +32768 に丸まり
+/// 0x7FFF へ飽和する（q15mulr_sat_s で唯一の飽和入力）。0x4000*0x4000 は
+/// 0x2000、0x4000*1 は丸めで 1、0x7FFF*0x7FFF は 0x7FFE になる。
+fn e2e_e54_q15_b() -> Array[Int32] {
+  [
+    0x00, 0x80, 0x00, 0x40, 0x00, 0x40, 0x01, 0x00, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF,
+    0x7F, 0xFF, 0xFF,
+  ]
+}
+
+///|
+/// E54-shift の入力（LE 16B）。符号ビットを持つ lane（0x8000/0xFFFF/0x8001/
+/// 0xFFFE/0x5555）と持たない lane（0x7FFF/0x0001/0x0000）を混在させ、
+/// shl の桁落ち・shr_s の符号拡張・shr_u のゼロ拡張を区別する。
+fn e2e_e54_shift_vec() -> Array[Int32] {
+  [
+    0x00, 0x80, 0xFF, 0x7F, 0xFF, 0xFF, 0x01, 0x00, 0x01, 0x80, 0x00, 0x00, 0xFE,
+    0xFF, 0x55, 0x55,
+  ]
+}
+
+///|
+/// E54-shift の count。0/1/8/15（通常）と 16/17/255（仕様の `count & 15` で
+/// 0/1/15 にマスクされる境界）を含む。
+fn e2e_e54_shift_counts() -> Array[Int32] {
+  [0, 1, 8, 15, 16, 17, 255]
+}
+
+///|
+/// E54 のチェックサム畳み込み: スタック上の i16x8 結果を local 0 へ保存し、
+/// 全 8 lane を `i16x8.extract_lane_u`（0xFD 0x19）で取り出して
+/// `acc + v * 131^(op_i*8+lane+1)` にする（v は `i64.extend_i32_s`、重みは
+/// Int64 の mod 2^64）。重みが演算番号と lane に依存するため、演算順の
+/// 入れ替えや lane の取り違えでも最終値が変わる。
+fn e2e_e54_fold_i16x8(b : Array[Int32], op_i : Int32) -> Unit {
+  b.append([0x21, 0x00]) // local.set 0
+  for lane = 0; lane < 8; lane = lane + 1 {
+    b.append([0x20, 0x00, 0xFD, 0x19, lane]) // local.get 0; extract_lane_u
+    b.push(0xAC) // i64.extend_i32_s
+    b.push(0x42) // i64.const weight
+    b.append(e2e_sleb64(e2e_e51_weight(op_i * 8 + lane)))
+    b.push(0x7E) // i64.mul
+    b.push(0x7C) // i64.add
+  }
+}
+
+///|
+/// E54-unary の body: abs (0x80) / neg (0x81) を E54 の単項ベクタへ適用し、
+/// 各結果の全 8 lane を順序依存 i64 チェックサムへ畳む。
+fn e2e_e54_unary_body() -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00] // i64.const 0（acc）
+  for i, sub in [0x80, 0x81] {
+    e2e_e51_vconst(b, e2e_e54_unary_vec())
+    e2e_e54_op(b, sub)
+    e2e_e54_fold_i16x8(b, i)
+  }
+  b
+}
+
+///|
+/// E54 の二項演算 body: va/vb に subops を順に適用し、各結果の全 8 lane を
+/// 順序依存 i64 チェックサムへ畳む（演算番号が重みに載る）。
+fn e2e_e54_bin_body(
+  va : Array[Int32],
+  vb : Array[Int32],
+  subops : Array[Int32],
+) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  for i, sub in subops {
+    e2e_e51_vconst(b, va)
+    e2e_e51_vconst(b, vb)
+    e2e_e54_op(b, sub)
+    e2e_e54_fold_i16x8(b, i)
+  }
+  b
+}
+
+///|
+/// E54-addsub の body: add (0x8E) / sub (0x91) の wrap と、
+/// add_sat_s (0x8F) / add_sat_u (0x90) / sub_sat_s (0x92) / sub_sat_u (0x93)
+/// の飽和境界を同じ A/B に順に適用する。
+fn e2e_e54_addsub_body() -> Array[Int32] {
+  e2e_e54_bin_body(e2e_e54_addsub_a(), e2e_e54_addsub_b(), [
+    0x8E, 0x91, 0x8F, 0x90, 0x92, 0x93,
+  ])
+}
+
+///|
+/// E54-minmax-avgr の body: min_s (0x96) / min_u (0x97) / max_s (0x98) /
+/// max_u (0x99) / avgr_u (0x9B) を同じ A/B に順に適用する。
+fn e2e_e54_minmax_avgr_body() -> Array[Int32] {
+  e2e_e54_bin_body(e2e_e54_minmax_a(), e2e_e54_minmax_b(), [
+    0x96, 0x97, 0x98, 0x99, 0x9B,
+  ])
+}
+
+///|
+/// E54-mul の body: i16x8.mul (0x95) の i16 下位 16bit wrap を固定する。
+fn e2e_e54_mul_body() -> Array[Int32] {
+  e2e_e54_bin_body(e2e_e54_mul_a(), e2e_e54_mul_b(), [0x95])
+}
+
+///|
+/// E54-q15mulr の body: i16x8.q15mulr_sat_s (0x82) の
+/// `sat_s((a*b + 0x4000) >> 15)`（丸め・正の飽和）を固定する。
+fn e2e_e54_q15_body() -> Array[Int32] {
+  e2e_e54_bin_body(e2e_e54_q15_a(), e2e_e54_q15_b(), [0x82])
+}
+
+///|
+/// E54-shift の body: shift 入力に count 0/1/8/15/16/17/255 を i32.const で
+/// 積み、shl (0x8B) / shr_s (0x8C) / shr_u (0x8D) を適用して各結果を畳む。
+fn e2e_e54_shift_body(sub : Int32) -> Array[Int32] {
+  let b : Array[Int32] = [0x42, 0x00]
+  let v = e2e_e54_shift_vec()
+  for i, c in e2e_e54_shift_counts() {
+    e2e_e51_vconst(b, v)
+    e2e_i32_const(b, c)
+    e2e_e54_op(b, sub)
+    e2e_e54_fold_i16x8(b, i)
+  }
+  b
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -5269,6 +5501,134 @@ fn e2e_cases() -> Array[E2eCase] {
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0xd72630df3332c3b8",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-unary: i16x8.abs / neg。abs(-32768) と neg(-32768) が 0x8000 の
+    // まま（wrap）返る境界を含む全 8 lane を順序依存 i64 チェックサムで
+    // engine オラクルと比較する。
+    {
+      id: "E54-unary",
+      fixture: "E54",
+      title: "strict i16x8.abs/neg boundary lanes (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_unary_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x8e6b7db4fb541b04",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-addsub: add/sub の i16 wrap と add_sat_s/u・sub_sat_s/u の飽和境界
+    // （32767+1、-32768+(-1)、32767+32767、65535+1、-32768+(-32768)、
+    // 0+65535、-32768-1、16384+16384）。
+    {
+      id: "E54-addsub",
+      fixture: "E54",
+      title: "strict i16x8 add/sub wrap and saturating add/sub boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_addsub_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x04e20e3ea2a0a52b",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-minmax-avgr: min_s/min_u/max_s/max_u の signed/unsigned 境界と、
+    // avgr_u の (a+b+1)>>1（65535+65535=65535、1+2=2、0+0=0 を含む）。
+    {
+      id: "E54-minmax-avgr",
+      fixture: "E54",
+      title: "strict i16x8 min_s/min_u/max_s/max_u boundaries and avgr_u (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_minmax_avgr_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x019dbea405fed1cc",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-mul: 0x8000*2 / 0x7FFF*0x7FFF / 0xFFFF*0xFFFF / 0x8000*0x8000 /
+    // 0x4000*4 / 0xFFFF*2 / 0x7FFF*2 / 0x8000*0xFFFF の i16 下位 16bit wrap。
+    {
+      id: "E54-mul",
+      fixture: "E54",
+      title: "strict i16x8.mul low-16 wrap boundaries (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_mul_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x6f0cfb26a6a658dc",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-q15mulr: sat_s((a*b+0x4000)>>15)。(-32768)*(-32768) は +32768 から
+    // 32767 へ飽和、0x4000 の丸め、0x7FFF*0x7FFF=0x7FFE、負側 -32767 を含む。
+    {
+      id: "E54-q15mulr",
+      fixture: "E54",
+      title: "strict i16x8.q15mulr_sat_s rounding and +32767 saturation (i64 checksum)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_q15_body()),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x5da71a8cad592df2",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-shift-shl: i16x8.shl に count 0/1/8/15/16/17/255（count & 15 =
+    // 0/1/8/15/0/1/15）を適用し、桁落ちとマスクを engine オラクルと比較する。
+    {
+      id: "E54-shift-shl",
+      fixture: "E54",
+      title: "strict i16x8.shl counts 0/1/8/15/16/17/255 (mask count & 15)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_shift_body(0x8B)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x87098cdc3e9a57fa",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-shift-shr-s: 算術右シフトの符号拡張と count & 15 マスク。
+    {
+      id: "E54-shift-shr-s",
+      fixture: "E54",
+      title: "strict i16x8.shr_s counts 0/1/8/15/16/17/255 (sign extension, count & 15)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_shift_body(0x8C)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x3a3c6f0857083c42",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E54-shift-shr-u: 論理右シフトのゼロ拡張と count & 15 マスク。
+    {
+      id: "E54-shift-shr-u",
+      fixture: "E54",
+      title: "strict i16x8.shr_u counts 0/1/8/15/16/17/255 (zero extension, count & 15)",
+      bytes: e2e_module([], [0x7E], [1, 1, 0x7B], e2e_e54_shift_body(0x8D)),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x5e64af41f6bef1b2",
       expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
