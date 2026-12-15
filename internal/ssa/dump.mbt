@@ -779,6 +779,44 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       }
       self.sb.write_char('\n')
     }
+    // Phase 7-indirect: 行追加のみ（design §7.4、直接 Call の dump と整合）。
+    // 決定的形式:
+    //   1 結果: `v4 = call_indirect 0 type=2 : (v128) -> v128`
+    //   0 結果: `call_indirect 0 type=2 : (i32) -> ()`
+    //   多結果（不正 IR の防御描画）: `v1, v2 = call_indirect 0 type=2 : (i32) -> (i32, i64)`
+    // table_idx と type_idx と型列だけを描画する（index/args/sig_id は出さない）。
+    CallIndirect(
+      table_idx,
+      type_idx,
+      _,
+      param_types,
+      result_types,
+      _,
+      _,
+      results,
+    ) => {
+      self.indent(depth)
+      if results.length() > 0 {
+        for i, v in results {
+          if i > 0 {
+            self.sb.write_string(", ")
+          }
+          self.sb.write_string(dump_value(v))
+        }
+        self.sb.write_string(" = ")
+      }
+      self.sb.write_string("call_indirect \{table_idx} type=\{type_idx} : (")
+      self.sb.write_string(dump_types(param_types))
+      self.sb.write_string(") -> ")
+      if result_types.length() == 1 {
+        self.sb.write_string(dump_type(result_types[0]))
+      } else {
+        self.sb.write_string("(")
+        self.sb.write_string(dump_types(result_types))
+        self.sb.write_string(")")
+      }
+      self.sb.write_char('\n')
+    }
     BrIf(cond, target, args) => {
       self.indent(depth)
       self.sb.write_string(

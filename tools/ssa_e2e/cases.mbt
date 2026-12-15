@@ -5007,6 +5007,307 @@ fn e2e_e61_v128_bodies() -> Array[(Array[Int32], Array[Int32])] {
   [([0], vadd), ([0], vx), ([2, 1, 0x7B, 1, 0x7E], f)]
 }
 
+// ---------------------------------------------------------------------------
+// Phase 7-indirect: funcref table 経由の間接呼び出し（E62）。
+//
+// E62-indirect-scalar-types: i32/i64/f32/f64 の 4 シグネチャを table 0 経由で
+//   呼び分け、引数・結果型と canonical sig の取り違えを i64 チェックサムで固定する。
+// E62-indirect-v128: table 0（scalar）と table 1（v128 sig の 2 関数）を使い分け、
+//   v128 引数・v128 戻りの call_indirect を連続（table 1 index 0 → 1）で実行する。
+// E62-indirect-arg-order: 2 引数 callee への間接呼び出しで、引数評価が global を
+//   書き換える。評価順（左→右）とスタック順 [arg1, arg2, index] を値で固定する。
+// E62-indirect-recursion: 自己再帰 fact・相互再帰 even/odd を call_indirect で行い、
+//   同一 table の index 0/1/2 を使い分ける。
+// E62-indirect-callee-global-mem: 間接呼び出しした callee が mutable global と
+//   memory を更新し、caller が呼び出し後の global/load を畳み込む。
+// E62-indirect-trap-oob / oob-neg / uninitialized / mismatch: 実行時 trap を Node
+//   engine オラクルと比較する（OOB は out_of_bounds、未初期化・型不一致は V8 が
+//   同じ "function signature mismatch" を返すため indirect_call_type_mismatch）。
+// ---------------------------------------------------------------------------
+
+///|
+/// E62-indirect-scalar-types: table 0 に i32/i64/f32/f64 の 1 引数 callee 4 個
+/// （add7 / mix64 / scale32 / scale64）を置き、caller f(a,b,c,d) が各型の type
+/// index 0..3 で間接呼び出しして i64 へ畳む。
+fn e2e_e62_scalar_types_bytes() -> Bytes {
+  let add7 : Array[Int32] = [0x20, 0x00]
+  e2e_i32_const(add7, 7)
+  add7.push(0x6A) // i32.add
+  let mix64 : Array[Int32] = [0x20, 0x00]
+  e2e_i64_const(mix64, 3L)
+  mix64.push(0x7E) // i64.mul
+  e2e_i64_const(mix64, 0x0123456789ABCDEFL)
+  mix64.push(0x85) // i64.xor
+  let scale32 : Array[Int32] = [0x20, 0x00]
+  e2e_f32_const(scale32, 0x3FC00000) // 1.5
+  scale32.push(0x94) // f32.mul
+  let scale64 : Array[Int32] = [0x20, 0x00]
+  e2e_f64_const(scale64, 0x3FD0000000000000L) // 0.25
+  scale64.push(0xA2) // f64.mul
+  let f : Array[Int32] = []
+  // add7(a): local.get 0; i32.const 0; call_indirect type=0 table=0; i64.extend_i32_s
+  f.append([0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0xAC])
+  // + mix64(b): local.get 1; i32.const 1; call_indirect type=1 table=0
+  f.append([0x20, 0x01, 0x41, 0x01, 0x11, 0x01, 0x00, 0x7C])
+  // + bits(scale32(c)): local.get 2; i32.const 2; call_indirect type=2 table=0;
+  //   i32.reinterpret_f32; i64.extend_i32_u
+  f.append([0x20, 0x02, 0x41, 0x02, 0x11, 0x02, 0x00, 0xBC, 0xAD, 0x7C])
+  // + bits(scale64(d)): local.get 3; i32.const 3; call_indirect type=3 table=0;
+  //   i64.reinterpret_f64
+  f.append([0x20, 0x03, 0x41, 0x03, 0x11, 0x03, 0x00, 0xBD, 0x7C])
+  e2e_module_indirect(
+    [
+      ([0x7F], [0x7F]),
+      ([0x7E], [0x7E]),
+      ([0x7D], [0x7D]),
+      ([0x7C], [0x7C]),
+      ([0x7F, 0x7E, 0x7D, 0x7C], [0x7E]),
+    ],
+    [0, 1, 2, 3, 4],
+    [("f", 4)],
+    [([0], add7), ([0], mix64), ([0], scale32), ([0], scale64), ([0], f)],
+    Some(e2e_tables_funcref([4])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0, 1, 2, 3])])),
+    None,
+    [],
+  )
+}
+
+///|
+/// E62-indirect-v128: table 0 に scalar combine(a,b)=a*100+b、table 1 に
+/// vadd(v)=v+[1,2,3,4] と vxor(v)=v^[0x11111111,...] の 2 関数（同じ v128
+/// シグネチャ）を置く。caller f(x,y) は combine(x,y) の結果を i32x4.splat し、
+/// table 1 の index 0 → 1 を v128 シグネチャで連続間接呼び出しして 4 lane を
+/// i64 チェックサムへ畳む。
+fn e2e_e62_v128_bytes() -> Bytes {
+  let combine : Array[Int32] = [0x20, 0x00]
+  e2e_i32_const(combine, 100)
+  combine.push(0x6C) // i32.mul
+  combine.append([0x20, 0x01, 0x6A]) // local.get 1; i32.add
+  let vadd : Array[Int32] = [0x20, 0x00, 0xFD, 0x0C]
+  for lane in [1, 2, 3, 4] {
+    vadd.append(e2e_le32(lane))
+  }
+  vadd.append([0xFD, 0xAE, 0x01]) // i32x4.add
+  let vxor : Array[Int32] = [0x20, 0x00, 0xFD, 0x0C]
+  for lane in [0x11111111, 0x22222222, 0x33333333, 0x44444444] {
+    vxor.append(e2e_le32(lane))
+  }
+  vxor.append([0xFD, 0x51]) // v128.xor
+  let f : Array[Int32] = []
+  // combine(x, y) → i32x4.splat → call_indirect type=1 table=1（index 0）
+  f.append([
+    0x20, 0x00, 0x20, 0x01, 0x41, 0x00, 0x11, 0x00, 0x00, 0xFD, 0x11, 0x41, 0x00,
+    0x11, 0x01, 0x01, 0x21, 0x02,
+  ])
+  // local.get 2（vadd 結果）→ index 1 → call_indirect type=1 table=1（vxor）
+  f.append([0x20, 0x02, 0x41, 0x01, 0x11, 0x01, 0x01, 0x21, 0x02])
+  // acc = 0
+  f.append([0x42, 0x00, 0x21, 0x03])
+  for lane in [0, 1, 2, 3] {
+    f.append([0x20, 0x03])
+    e2e_i64_const(f, 131L)
+    f.push(0x7E) // i64.mul
+    f.append([0x20, 0x02, 0xFD, 0x1B, lane, 0xAD, 0x7C, 0x21, 0x03])
+  }
+  f.append([0x20, 0x03])
+  e2e_module_indirect(
+    [([0x7F, 0x7F], [0x7F]), ([0x7B], [0x7B]), ([0x7F, 0x7F], [0x7E])],
+    [0, 1, 1, 2],
+    [("f", 3)],
+    [([0], combine), ([0], vadd), ([0], vxor), ([2, 1, 0x7B, 1, 0x7E], f)],
+    Some(e2e_tables_funcref([1, 2])),
+    None,
+    Some(
+      e2e_elem_segments([
+        e2e_elem_active_entry(0, 0, [0]),
+        e2e_elem_active_entry(1, 0, [1, 2]),
+      ]),
+    ),
+    None,
+    [],
+  )
+}
+
+///|
+/// E62-indirect-arg-order: combine(a,b)=a*100+b を table 0 の index 0 に置き、
+/// caller f(x) は arg1（g=x+1 を書いて g を読む）→ arg2（g=x+2 を書いて g を
+/// 読む）→ index 0 の順に積んで call_indirect し、結果を `combine*100 + g` へ
+/// 畳む。引数評価順と index が最上位であることを値で固定する。
+fn e2e_e62_arg_order_bytes() -> Bytes {
+  let combine : Array[Int32] = [0x20, 0x00]
+  e2e_i32_const(combine, 100)
+  combine.push(0x6C) // i32.mul
+  combine.append([0x20, 0x01, 0x6A]) // local.get 1; i32.add
+  let f : Array[Int32] = []
+  // arg1: g = x + 1; push g
+  f.append([0x20, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00])
+  // arg2: g = x + 2; push g
+  f.append([0x20, 0x00, 0x41, 0x02, 0x6A, 0x24, 0x00, 0x23, 0x00])
+  // index 0 → call_indirect type=0 table=0
+  f.append([0x41, 0x00, 0x11, 0x00, 0x00])
+  // combine*100 + g
+  e2e_i32_const(f, 100)
+  f.push(0x6C)
+  f.append([0x23, 0x00, 0x6A])
+  e2e_module_indirect(
+    [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], combine), ([0], f)],
+    Some(e2e_tables_funcref([1])),
+    Some(e2e_globals([e2e_global_i32(0, true)])),
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    None,
+    [],
+  )
+}
+
+///|
+/// E62-indirect-recursion: fact（自己再帰）・even・odd（相互再帰）の 3 関数を
+/// 同じ (i32)->i32 シグネチャで table 0 の index 0/1/2 に置き、各関数は
+/// call_indirect で再帰する。caller f(a,b) も 3 つを間接呼び出しして
+/// `fact(a)*10000 + even(b)*100 + odd(b)` を返す。
+fn e2e_e62_recursion_bytes() -> Bytes {
+  let fact : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x01, 0x4C, 0x04, 0x7F, // n <= 1
+     0x41, 0x01, 0x05, // then 1; else
+     0x20, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x41, 0x00, 0x11, 0x00, 0x00, 0x6C, // n * call_indirect(type 0, table 0, index 0)
+     0x0B,
+  ]
+  let even : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, // n == 0
+     0x41, 0x01, 0x05, // then 1; else
+     0x20, 0x00, 0x41, 0x01, 0x6B, 0x41, 0x02, 0x11, 0x00, 0x00, // odd(n-1)
+     0x0B,
+  ]
+  let odd : Array[Int32] = [
+    0x20, 0x00, 0x45, 0x04, 0x7F, // n == 0
+     0x41, 0x00, 0x05, // then 0; else
+     0x20, 0x00, 0x41, 0x01, 0x6B, 0x41, 0x01, 0x11, 0x00, 0x00, // even(n-1)
+     0x0B,
+  ]
+  let f : Array[Int32] = []
+  f.append([0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0xAC]) // fact(a) → i64
+  e2e_i64_const(f, 10000L)
+  f.append([0x7E]) // * 10000
+  f.append([0x20, 0x01, 0x41, 0x01, 0x11, 0x00, 0x00, 0xAC]) // even(b) → i64
+  e2e_i64_const(f, 100L)
+  f.append([0x7E, 0x7C]) // * 100; +
+  f.append([0x20, 0x01, 0x41, 0x02, 0x11, 0x00, 0x00, 0xAC, 0x7C]) // + odd(b)
+  e2e_module_indirect(
+    [([0x7F], [0x7F]), ([0x7F, 0x7F], [0x7E])],
+    [0, 0, 0, 1],
+    [("f", 3)],
+    [([0], fact), ([0], even), ([0], odd), ([0], f)],
+    Some(e2e_tables_funcref([3])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0, 1, 2])])),
+    None,
+    [],
+  )
+}
+
+///|
+/// E62-indirect-callee-global-mem: touch(addr,val) は mutable global 0 に val を
+/// 加算し、memory[addr] へ i32.store して新しい global 0 を返す。caller f(x) は
+/// touch(x, 11) → touch(x+4, 22) を call_indirect し、その後 i32.load(x)・
+/// i32.load(x+4)・global 0 を順に i64 チェックサムへ畳む。
+fn e2e_e62_callee_global_mem_bytes() -> Bytes {
+  let touch : Array[Int32] = [
+    0x23, 0x00, 0x20, 0x01, 0x6A, 0x24, 0x00, // g += val
+     0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, // i32.store align=2 offset=0
+     0x23, 0x00,
+  ]
+  let f : Array[Int32] = []
+  // acc = touch(x, 11)
+  f.append([0x20, 0x00])
+  e2e_i32_const(f, 11)
+  f.append([0x41, 0x00, 0x11, 0x00, 0x00, 0xAD, 0x21, 0x01])
+  // acc = acc*1000 + touch(x+4, 22)
+  f.append([0x20, 0x01])
+  e2e_i64_const(f, 1000L)
+  f.push(0x7E) // i64.mul
+  f.append([0x20, 0x00])
+  e2e_i32_const(f, 4)
+  f.push(0x6A) // i32.add
+  e2e_i32_const(f, 22)
+  f.append([0x41, 0x00, 0x11, 0x00, 0x00, 0xAD, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + i32.load(x)
+  f.append([0x20, 0x01])
+  e2e_i64_const(f, 1000L)
+  f.push(0x7E)
+  f.append([0x20, 0x00, 0x28, 0x02, 0x00, 0xAD, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + i32.load(x+4)
+  f.append([0x20, 0x01])
+  e2e_i64_const(f, 1000L)
+  f.push(0x7E)
+  f.append([0x20, 0x00])
+  e2e_i32_const(f, 4)
+  f.push(0x6A) // i32.add
+  f.append([0x28, 0x02, 0x00, 0xAD, 0x7C, 0x21, 0x01])
+  // acc = acc*1000 + global.get 0
+  f.append([0x20, 0x01])
+  e2e_i64_const(f, 1000L)
+  f.push(0x7E)
+  f.append([0x23, 0x00, 0xAD, 0x7C, 0x21, 0x01])
+  f.append([0x20, 0x01])
+  e2e_module_indirect(
+    [([0x7F, 0x7F], [0x7F]), ([0x7F], [0x7E])],
+    [0, 1],
+    [("f", 1)],
+    [([0], touch), ([1, 1, 0x7E], f)],
+    Some(e2e_tables_funcref([1])),
+    Some(e2e_globals([e2e_global_i32(10, true)])),
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    Some(1),
+    [],
+  )
+}
+
+///|
+/// E62-indirect-trap-oob / oob-neg / uninitialized 用の共通モジュール:
+/// type 0 = ()->i32 の target を func 0、type 1 = (i32)->i32 の caller f を
+/// func 1 とし、table 0（min 2）の index 0 だけに elem [0] を置く。caller は
+/// 引数 x を table index として `call_indirect type=0 table=0` する。
+/// x=2 / -1 は OOB、x=1 は未初期化要素になる。
+fn e2e_e62_trap_bytes() -> Bytes {
+  let target : Array[Int32] = [0x41, 0x01] // () -> i32 = 1
+  let f : Array[Int32] = [0x20, 0x00, 0x11, 0x00, 0x00] // x; call_indirect type=0 table=0
+  e2e_module_indirect(
+    [([], [0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], target), ([0], f)],
+    Some(e2e_tables_funcref([2])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    None,
+    [],
+  )
+}
+
+///|
+/// E62-indirect-trap-mismatch: func 0 は type 0 = (i64)->i64、caller f は
+/// type 1 = (i32)->i32 で、table 0 の index 0 に func 0 を置いて
+/// `call_indirect type=1 table=0` する。実行時シグネチャ検査で trap する。
+fn e2e_e62_mismatch_bytes() -> Bytes {
+  let callee : Array[Int32] = [0x20, 0x00] // (i64) -> i64
+  let f : Array[Int32] = [0x20, 0x00, 0x41, 0x00, 0x11, 0x01, 0x00]
+  e2e_module_indirect(
+    [([0x7E], [0x7E]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], callee), ([0], f)],
+    Some(e2e_tables_funcref([1])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    None,
+    [],
+  )
+}
+
 ///|
 fn e2e_cases() -> Array[E2eCase] {
   [
@@ -9389,6 +9690,156 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000274caf4574f4",
       expected_ssa_functions: 3,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-scalar-types: funcref table 0 に i32/i64/f32/f64 の 1 引数
+    // callee 4 個を置き、caller が各型の type index で call_indirect する。
+    // 引数・結果の型、table index、canonical sig の取り違えを i64 チェックサムで固定。
+    {
+      id: "E62-indirect-scalar-types",
+      fixture: "E62",
+      title: "strict call_indirect dispatches i32/i64/f32/f64 callees from a funcref table",
+      bytes: e2e_e62_scalar_types_bytes(),
+      mode: Strict,
+      arg_specs: [
+        "i32:0xffffffd6", "i64:0x0000000000000064", "f32:0x40400000", "f64:0x4008000000000000",
+      ],
+      expected_status: "ok",
+      expected_value: "i64:0x410b4567ca3bcca0",
+      expected_ssa_functions: 5,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-v128: table 0（scalar combine）と table 1（v128 sig の 2 関数）を
+    // 使い分け、i32→i32x4.splat→v128 引数/戻りの call_indirect 2 回（table 1 の
+    // 同一シグネチャ index 0/1）を経由して 4 lane チェックサムを返す。
+    {
+      id: "E62-indirect-v128",
+      fixture: "E62",
+      title: "strict call_indirect carries v128 across two funcref tables and folds lanes",
+      bytes: e2e_e62_v128_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000007", "i32:0x00000005"],
+      expected_status: "ok",
+      expected_value: "i64:0x0002527bb3985a90",
+      expected_ssa_functions: 4,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-arg-order: 2 引数 callee への call_indirect で、引数 1・引数 2 の
+    // 評価がそれぞれ global を書き換える。Wasm の評価順（左→右）と stack 順
+    // `[arg1, arg2, index]` が値に現れる。
+    {
+      id: "E62-indirect-arg-order",
+      fixture: "E62",
+      title: "strict call_indirect evaluates arguments left-to-right with side effects and index last",
+      bytes: e2e_e62_arg_order_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000003"],
+      expected_status: "ok",
+      expected_value: "i32:0x00009e39",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-recursion: 自己再帰 fact と相互再帰 even/odd が同じ funcref table
+    // の index 0/1/2 を call_indirect で呼び合い、caller も 3 つを間接呼び出しする。
+    {
+      id: "E62-indirect-recursion",
+      fixture: "E62",
+      title: "strict call_indirect recursive and mutually recursive calls select table entries",
+      bytes: e2e_e62_recursion_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000005", "i32:0x00000007"],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000000124f81",
+      expected_ssa_functions: 4,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-callee-global-mem: 間接呼び出しした callee が mutable global と
+    // memory を更新し、caller が呼び出し後の global と 2 つの load を畳み込む。
+    {
+      id: "E62-indirect-callee-global-mem",
+      fixture: "E62",
+      title: "strict call_indirect callee updates mutable global and memory in order",
+      bytes: e2e_e62_callee_global_mem_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000010"],
+      expected_status: "ok",
+      expected_value: "i64:0x0000132375326cdb",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-trap-oob: table 長 2 に対し index 2 は範囲外。Node engine の
+    // "table index is out of bounds" と同じ trap:out_of_bounds。
+    {
+      id: "E62-indirect-trap-oob",
+      fixture: "E62",
+      title: "strict call_indirect out-of-bounds table index traps",
+      bytes: e2e_e62_trap_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000002"],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-trap-oob-neg: index -1 も範囲外（明示 bounds check の符号なし比較を
+    // 通して trap:out_of_bounds。生配列アクセスの target 依存 panic では通らない）。
+    {
+      id: "E62-indirect-trap-oob-neg",
+      fixture: "E62",
+      title: "strict call_indirect negative table index traps as out of bounds",
+      bytes: e2e_e62_trap_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0xffffffff"],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-trap-uninitialized: table の index 1 は未初期化（elem は index 0 のみ）。
+    // Node engine は "function signature mismatch" として分類するため、runner の
+    // "wasm trap: uninitialized table element" と同じ trap:indirect_call_type_mismatch。
+    {
+      id: "E62-indirect-trap-uninitialized",
+      fixture: "E62",
+      title: "strict call_indirect uninitialized table element traps",
+      bytes: e2e_e62_trap_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000001"],
+      expected_status: "trap",
+      expected_value: "trap:indirect_call_type_mismatch",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E62-indirect-trap-mismatch: callee は (i64)->i64 だが call site の type index は
+    // (i32)->i32。実行時シグネチャ検査が trap:indirect_call_type_mismatch になる。
+    {
+      id: "E62-indirect-trap-mismatch",
+      fixture: "E62",
+      title: "strict call_indirect signature mismatch traps",
+      bytes: e2e_e62_mismatch_bytes(),
+      mode: Strict,
+      arg_specs: ["i32:0x00000007"],
+      expected_status: "trap",
+      expected_value: "trap:indirect_call_type_mismatch",
+      expected_ssa_functions: 2,
       expected_fallback: 0,
       expected_reason: None,
       expected_error: None,

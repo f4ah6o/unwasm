@@ -162,6 +162,23 @@
 /// 1 個ずつ生成されること、ヘルパ不要の既存 E57 ケースにヘルパが付かないことを
 /// 静的に検査する。
 ///
+/// Phase 7-indirect の E62 は funcref table 経由の `call_indirect (type $t)` を
+/// 9 ケースで検証する。正常系は i32/i64/f32/f64 の 4 シグネチャを table 0 から
+/// 呼び分ける `E62-indirect-scalar-types`、table 0（scalar）と table 1（v128
+/// シグネチャ 2 関数）を使い分けて v128 引数・戻り値を運ぶ `E62-indirect-v128`、
+/// 2 引数 callee の引数評価順と index 最上位を固定する `E62-indirect-arg-order`、
+/// 自己再帰 fact と相互再帰 even/odd を同一 table の index 0/1/2 で行う
+/// `E62-indirect-recursion`、callee が mutable global と memory を更新する
+/// `E62-indirect-callee-global-mem`。trap 系は範囲外 index（2 と -1）、未初期化
+/// 要素、シグネチャ不一致を Node engine オラクルと比較する（Node/V8 は未初期化
+/// 要素を "function signature mismatch" に正規化するため、runner の
+/// `wasm trap: uninitialized table element` も `trap:indirect_call_type_mismatch`
+/// として比較し、区別は生成コードの abort 文言で静的に固定する）。生成コードは
+/// 明示 bounds check（`index.reinterpret_as_uint() >= rt.tables[T].length()...` →
+/// `wasm trap: out of bounds table access`）→ `rt.table_get` → 未初期化・型不一致の
+/// abort → `rt.func_packed` → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`
+/// の順に現れ、table/sig 別の呼び出し回数・guard 順序・引数順を静的に検査する。
+///
 /// 決定論的: 乱数・時刻・並列実行を使わない。作業ディレクトリは `--work-root`
 /// （既定 `.local/ssa_e2e`、環境変数 `W2M_SSA_E2E_WORK`）配下でケースごとに
 /// 再作成する。
@@ -923,6 +940,32 @@ fn e2e_expected_ops(id : String) -> Array[String] {
         "f64x2.pmin", "f64x2.pmax", "v128.const", "local.set", "local.get", "i64x2.extract_lane",
         "i64.const", "i64.mul", "i64.add",
       ]
+    // E62: Phase 7-indirect の call_indirect。各ケースで実行される命令と
+    // チェックサム畳み込み・trap 前の命令を固定する。
+    "E62-indirect-scalar-types" =>
+      [
+        "call_indirect", "i32.add", "i64.add", "i64.mul", "i64.xor", "f32.mul", "f64.mul",
+        "i64.extend_i32_s", "i64.extend_i32_u", "i32.reinterpret_f32", "i64.reinterpret_f64",
+      ]
+    "E62-indirect-v128" =>
+      [
+        "call_indirect", "i32x4.splat", "i32x4.add", "v128.xor", "v128.const", "i32x4.extract_lane",
+        "i64.extend_i32_u", "i64.mul", "i64.add",
+      ]
+    "E62-indirect-arg-order" =>
+      ["call_indirect", "global.set", "global.get", "i32.mul", "i32.add"]
+    "E62-indirect-recursion" =>
+      [
+        "call_indirect", "if", "i32.eqz", "i32.le_s", "i32.mul", "i32.sub", "i64.mul",
+      ]
+    "E62-indirect-callee-global-mem" =>
+      [
+        "call_indirect", "i32.store", "i32.load", "global.set", "global.get", "i64.mul",
+      ]
+    "E62-indirect-trap-oob"
+    | "E62-indirect-trap-oob-neg"
+    | "E62-indirect-trap-uninitialized" => ["call_indirect", "local.get"]
+    "E62-indirect-trap-mismatch" => ["call_indirect", "local.get"]
     _ => []
   }
 }
@@ -2881,6 +2924,236 @@ fn e2e_e61_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// E62: 文字列 `needle` の出現回数（重なりなし）。
+fn e2e_e62_count(src : String, needle : String) -> Int32 {
+  if needle.length() == 0 {
+    return 0
+  }
+  let mut rest = src
+  let mut n = 0
+  while true {
+    match rest.find(needle) {
+      Some(idx) => {
+        n += 1
+        rest = rest.unsafe_substring(
+          start=idx + needle.length(),
+          end=rest.length(),
+        )
+      }
+      None => break
+    }
+  }
+  n
+}
+
+///|
+/// E62: 各ケースで期待する call_indirect lower の集計
+/// `(table_idx, sig_id, 呼び出し回数)`。sig_id は type index 順に canonical
+/// signature へ写した番号（`ModulePlan.type_to_sig`）。
+fn e2e_e62_sites(id : String) -> Array[(Int32, Int32, Int32)] {
+  match id {
+    "E62-indirect-scalar-types" => [(0, 0, 1), (0, 1, 1), (0, 2, 1), (0, 3, 1)]
+    "E62-indirect-v128" => [(0, 0, 1), (1, 1, 2)]
+    "E62-indirect-arg-order" => [(0, 0, 1)]
+    "E62-indirect-recursion" => [(0, 0, 6)]
+    "E62-indirect-callee-global-mem" => [(0, 0, 2)]
+    "E62-indirect-trap-oob"
+    | "E62-indirect-trap-oob-neg"
+    | "E62-indirect-trap-uninitialized" => [(0, 0, 1)]
+    "E62-indirect-trap-mismatch" => [(0, 1, 1)]
+    _ => []
+  }
+}
+
+///|
+/// E62: 1 つの call_indirect サイト分の生成コード文字列（self-check 用）。
+/// 生成コードと同じく OOB 明示 bounds check → `rt.table_get` → 未初期化検査 →
+/// `rt.func_packed` → 型不一致検査 → `fn_sig_<sid>[_ci_p & 0xFFFFF]` 呼び出しの
+/// 順に並べる。
+fn e2e_e62_site_src(
+  table_idx : Int32,
+  sig_id : Int32,
+  index_expr : String,
+  call_result : String,
+  args_csv : String,
+) -> String {
+  let args_suffix = if args_csv == "" { "" } else { ", " + args_csv }
+  let call_expr = "(rt.fn_sig_" +
+    sig_id.to_string() +
+    "[_ci_p & 1048575])(rt" +
+    args_suffix +
+    ")"
+  let call_line = if call_result == "" {
+    "  " + call_expr + "\n"
+  } else {
+    "  let " + call_result + " = " + call_expr + "\n"
+  }
+  "  if " +
+  index_expr +
+  ".reinterpret_as_uint() >= rt.tables[" +
+  table_idx.to_string() +
+  "].length().reinterpret_as_uint() {\n" +
+  "    abort(\"wasm trap: out of bounds table access\")\n" +
+  "  } else {\n  }\n" +
+  "  let _ci_fidx = rt.table_get(" +
+  table_idx.to_string() +
+  ", " +
+  index_expr +
+  ")\n" +
+  "  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n" +
+  "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+  "  if (_ci_p >> 20) != " +
+  sig_id.to_string() +
+  " {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n" +
+  call_line
+}
+
+///|
+/// E62: Phase 7-indirect の生成コード契約の静的検査。
+/// - 各 call_indirect サイトが table ごとの明示 bounds check
+///   （`index.reinterpret_as_uint() >= rt.tables[T].length()...` →
+///   `abort("wasm trap: out of bounds table access")`）→
+///   `let _ci_fidx = rt.table_get(T, index)` → `if _ci_fidx < 0` →
+///   `abort("wasm trap: uninitialized table element")` →
+///   `let _ci_p = rt.func_packed[_ci_fidx]` → `if (_ci_p >> 20) != SID` →
+///   `abort("wasm trap: indirect call type mismatch")` →
+///   `(rt.fn_sig_SID[_ci_p & 0xFFFFF])(rt, args...)` の形で lower される
+///   （table/sig/回数の集計と guard 順序を検査）。
+/// - 引数順・各サイトの index 値（E62-indirect-arg-order / scalar-types /
+///   v128 / callee-global-mem / recursion の golden 部分一致）。
+fn e2e_e62_generated_ok(id : String, funcs : String) -> Bool {
+  let sites = e2e_e62_sites(id)
+  if sites.length() == 0 {
+    return true
+  }
+  let table_seen : Map[Int32, Bool] = Map([])
+  let mut total = 0
+  for s in sites {
+    let (tbl, sid, n) = s
+    // table ごとの集計は、同じ table を指す最初のエントリで合計回数に対して 1 回だけ
+    // 検査する（同じ table の複数シグネチャサイトを合算する）。
+    if !table_seen.contains(tbl) {
+      table_seen[tbl] = true
+      let mut tbl_total = 0
+      for s2 in sites {
+        let (tbl2, _, n2) = s2
+        if tbl2 == tbl {
+          tbl_total += n2
+        }
+      }
+      if e2e_e62_count(funcs, "rt.table_get(" + tbl.to_string() + ", ") !=
+        tbl_total {
+        return false
+      }
+      if e2e_e62_count(
+          funcs,
+          ">= rt.tables[" + tbl.to_string() + "].length().reinterpret_as_uint()",
+        ) !=
+        tbl_total {
+        return false
+      }
+    }
+    if e2e_e62_count(funcs, "if (_ci_p >> 20) != " + sid.to_string() + " {") !=
+      n {
+      return false
+    }
+    if e2e_e62_count(
+        funcs,
+        "(rt.fn_sig_" + sid.to_string() + "[_ci_p & 1048575])(rt",
+      ) !=
+      n {
+      return false
+    }
+    total += n
+  }
+  if total == 0 {
+    return false
+  }
+  if e2e_e62_count(funcs, "let _ci_fidx = ") != total {
+    return false
+  }
+  if e2e_e62_count(funcs, "let _ci_p = rt.func_packed[_ci_fidx]") != total {
+    return false
+  }
+  if e2e_e62_count(funcs, "if _ci_fidx < 0 {") != total {
+    return false
+  }
+  if e2e_e62_count(funcs, "abort(\"wasm trap: out of bounds table access\")") !=
+    total {
+    return false
+  }
+  if e2e_e62_count(funcs, "abort(\"wasm trap: uninitialized table element\")") !=
+    total {
+    return false
+  }
+  if e2e_e62_count(funcs, "abort(\"wasm trap: indirect call type mismatch\")") !=
+    total {
+    return false
+  }
+  if e2e_e62_count(funcs, "rt.table_get(") != total {
+    return false
+  }
+  // 各サイトの guard 順序（OOB → table_get → 未初期化 → func_packed →
+  // 型不一致 → 呼び出し）。
+  let p_oob = match funcs.find("wasm trap: out of bounds table access") {
+    Some(i) => i
+    None => return false
+  }
+  let p_get = match funcs.find("rt.table_get(") {
+    Some(i) => i
+    None => return false
+  }
+  let p_uninit = match funcs.find("wasm trap: uninitialized table element") {
+    Some(i) => i
+    None => return false
+  }
+  let p_packed = match funcs.find("rt.func_packed[_ci_fidx]") {
+    Some(i) => i
+    None => return false
+  }
+  let p_mismatch = match funcs.find("wasm trap: indirect call type mismatch") {
+    Some(i) => i
+    None => return false
+  }
+  let p_call = match funcs.find("(rt.fn_sig_") {
+    Some(i) => i
+    None => return false
+  }
+  if !(p_oob < p_get &&
+    p_get < p_uninit &&
+    p_uninit < p_packed &&
+    p_packed < p_mismatch &&
+    p_mismatch < p_call) {
+    return false
+  }
+  match id {
+    "E62-indirect-arg-order" =>
+      funcs.contains("let _ci_fidx = rt.table_get(0, v_7)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)\n") &&
+      !funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_6, v_3)")
+    "E62-indirect-scalar-types" =>
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, p_1)\n") &&
+      funcs.contains("(rt.fn_sig_2[_ci_p & 1048575])(rt, p_2)\n") &&
+      funcs.contains("(rt.fn_sig_3[_ci_p & 1048575])(rt, p_3)\n")
+    "E62-indirect-v128" =>
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0, p_1)\n") &&
+      funcs.contains("let _ci_fidx = rt.table_get(1, v_7)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_6)\n") &&
+      funcs.contains("let _ci_fidx = rt.table_get(1, v_9)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_8)\n")
+    "E62-indirect-callee-global-mem" =>
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0, v_2)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_9, v_10)\n")
+    "E62-indirect-recursion" =>
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_5)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_1)\n")
+    _ => true
+  }
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -3252,6 +3525,20 @@ fn e2e_run_exec(
       "generated code for " +
       c.id +
       " matches the S6b quiet/pminpmax helper contract",
+    )
+  }
+  // E62: Phase 7-indirect の生成コード契約（OOB bounds check・`rt.table_get`・
+  // 未初期化/型不一致 abort 文言・`rt.func_packed`・`fn_sig` 呼び出し・
+  // table/sig 集計と guard 順序・引数順）の静的検査。
+  if c.id.has_prefix("E62-") {
+    o.check(
+      e2e_e62_generated_ok(
+        c.id,
+        e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
+      ),
+      "generated indirect-call code for " +
+      c.id +
+      " matches the Phase 7-indirect contract",
     )
   }
 }
@@ -4655,6 +4942,130 @@ fn e2e_self_check(
           if !e2e_e61_generated_ok(
               "E61-call-arg-order", "  let v_7 = (rt.fn_sig_0[0])(rt, v_3)\n",
             ) {
+            detected += 1
+          }
+        }
+        // (s) Phase 7-indirect: E62 の call_indirect 生成コード契約（明示 bounds
+        // check・`rt.table_get`・未初期化/型不一致 abort 文言・`rt.func_packed`・
+        // `fn_sig` 呼び出し・table/sig 集計・guard 順序・引数順）が改ざんを
+        // 検出できること。
+        if c.id == "E62-indirect-arg-order" {
+          let good = e2e_e62_site_src(0, 0, "v_7", "v_8", "v_3, v_6")
+          total += 1
+          if e2e_e62_generated_ok("E62-indirect-arg-order", good) {
+            detected += 1
+          }
+          // 引数順を入れ替えた生成コードは不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-arg-order",
+              e2e_e62_site_src(0, 0, "v_7", "v_8", "v_6, v_3"),
+            ) {
+            detected += 1
+          }
+          // sig_id の取り違えは不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-arg-order",
+              e2e_e62_site_src(0, 1, "v_7", "v_8", "v_3, v_6"),
+            ) {
+            detected += 1
+          }
+          // table index の取り違えは不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-arg-order",
+              e2e_e62_site_src(1, 0, "v_7", "v_8", "v_3, v_6"),
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E62-indirect-v128" {
+          let good = e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
+            e2e_e62_site_src(1, 1, "v_7", "v_8", "v_6") +
+            e2e_e62_site_src(1, 1, "v_9", "v_10", "v_8")
+          total += 1
+          if e2e_e62_generated_ok("E62-indirect-v128", good) {
+            detected += 1
+          }
+          // 3 サイト目（table 1 の 2 回目）の欠落は不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-v128",
+              e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
+              e2e_e62_site_src(1, 1, "v_7", "v_8", "v_6"),
+            ) {
+            detected += 1
+          }
+          // table 1 のサイトを table 0 へ取り違えた生成コードは不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-v128",
+              e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
+              e2e_e62_site_src(0, 1, "v_7", "v_8", "v_6") +
+              e2e_e62_site_src(1, 1, "v_9", "v_10", "v_8"),
+            ) {
+            detected += 1
+          }
+        }
+        if c.id == "E62-indirect-trap-mismatch" {
+          let good = e2e_e62_site_src(0, 1, "v_1", "v_2", "p_0")
+          total += 1
+          if e2e_e62_generated_ok("E62-indirect-trap-mismatch", good) {
+            detected += 1
+          }
+          // 型不一致の sig_id を 0 に化けさせた生成コードは不合格。
+          total += 1
+          if !e2e_e62_generated_ok(
+              "E62-indirect-trap-mismatch",
+              e2e_e62_site_src(0, 0, "v_1", "v_2", "p_0"),
+            ) {
+            detected += 1
+          }
+          // bounds check を消した生成コードは不合格（"if false" で代用）。
+          total += 1
+          let no_bounds = "  if false {\n" +
+            "    abort(\"wasm trap: out of bounds table access\")\n" +
+            "  } else {\n  }\n" +
+            "  let _ci_fidx = rt.table_get(0, v_1)\n" +
+            "  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n" +
+            "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+            "  if (_ci_p >> 20) != 1 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n" +
+            "  let v_2 = (rt.fn_sig_1[_ci_p & 1048575])(rt, p_0)\n"
+          if !e2e_e62_generated_ok("E62-indirect-trap-mismatch", no_bounds) {
+            detected += 1
+          }
+          // 未初期化 abort を消した生成コードは不合格。
+          total += 1
+          let no_uninit = "  if v_1.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+            "    abort(\"wasm trap: out of bounds table access\")\n" +
+            "  } else {\n  }\n" +
+            "  let _ci_fidx = rt.table_get(0, v_1)\n" +
+            "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
+            "  if (_ci_p >> 20) != 1 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n" +
+            "  let v_2 = (rt.fn_sig_1[_ci_p & 1048575])(rt, p_0)\n"
+          if !e2e_e62_generated_ok("E62-indirect-trap-mismatch", no_uninit) {
+            detected += 1
+          }
+        }
+        if c.id == "E62-indirect-trap-oob" {
+          // 正常な site（bounds check あり）は合格（対照）。
+          let good = e2e_e62_site_src(0, 0, "p_0", "v_1", "")
+          total += 1
+          if e2e_e62_generated_ok("E62-indirect-trap-oob", good) {
+            detected += 1
+          }
+          // `func_packed` の参照 index を化けさせた生成コードは不合格。
+          total += 1
+          let bad_packed = "  if p_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
+            "    abort(\"wasm trap: out of bounds table access\")\n" +
+            "  } else {\n  }\n" +
+            "  let _ci_fidx = rt.table_get(0, p_0)\n" +
+            "  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n" +
+            "  let _ci_p = rt.func_packed[0]\n" +
+            "  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n" +
+            "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n"
+          if !e2e_e62_generated_ok("E62-indirect-trap-oob", bad_packed) {
             detected += 1
           }
         }

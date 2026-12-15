@@ -87,6 +87,15 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
       } else {
         None
       }
+    // Phase 7-indirect: 間接呼び出しは 1 結果なら単一出力、0 結果は出力なし。
+    // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
+    // 防御的に None（規則の対象にもしない）。
+    @ssa.CallIndirect(_, _, _, _, _, _, _, results) =>
+      if results.length() == 1 {
+        Some(results[0])
+      } else {
+        None
+      }
     // SIMD S4a: bitselect / shuffle は単一出力。
     @ssa.V128Bitselect(_, _, _, out) => Some(out)
     @ssa.I8x16Shuffle(_, _, _, out) => Some(out)
@@ -185,6 +194,15 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.StoreLane(_, _, _, addr, vec) => [addr, vec]
     // Phase 7-call: 引数はすべて使用として辿る（呼び出し自体は効果 op）。
     @ssa.Call(_, _, _, _, _, args, _) => args.copy()
+    // Phase 7-indirect: 引数（左→右）と table 要素索引を入力として辿る。
+    @ssa.CallIndirect(_, _, _, _, _, index, args, _) => {
+      let out : Array[@ssa.ValueId] = []
+      for v in args {
+        out.push(v)
+      }
+      out.push(index)
+      out
+    }
     @ssa.Const(_, _) | @ssa.LocalGet(_, _) => []
   }
 }
@@ -211,6 +229,9 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     // Phase 7-call: 呼び出しは calls/may_trap 等の効果を持ち、結果が未使用でも
     // 呼び出し自体と引数評価を保持する（DCE 不可）。
     @ssa.Call(_, _, _, _, _, _, _) => false
+    // Phase 7-indirect: 間接呼び出しは calls/may_trap 等の効果を持ち、結果が
+    // 未使用でも呼び出し自体と index/引数評価を保持する（DCE 不可）。
+    @ssa.CallIndirect(_, _, _, _, _, _, _, _) => false
     // SIMD S4a: 論理・bitselect・shuffle/swizzle は pure（may_trap=false、
     // 副作用なし）なので movable として DCE で削除できる。
     @ssa.V128Bitselect(_, _, _, _) | @ssa.I8x16Shuffle(_, _, _, _) => true
@@ -588,6 +609,28 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
         slot,
         param_types,
         result_types,
+        self.resolve_array(args),
+        results,
+      )
+    // Phase 7-indirect: index と引数だけを置換写像で解決する
+    // （table_idx/type_idx/sig_id/型列/出力 ValueId は不変）。
+    @ssa.CallIndirect(
+      table_idx,
+      type_idx,
+      sig_id,
+      param_types,
+      result_types,
+      index,
+      args,
+      results,
+    ) =>
+      @ssa.CallIndirect(
+        table_idx,
+        type_idx,
+        sig_id,
+        param_types,
+        result_types,
+        self.resolve(index),
         self.resolve_array(args),
         results,
       )

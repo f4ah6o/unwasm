@@ -3416,10 +3416,11 @@ test "printer: global get/set function golden" {
 }
 
 ///|
-/// Phase 7-call: Runtime の関数テーブル要素を callee にする直接呼び出しは
-/// `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)` と描画する（callee が `Var`
-/// 以外なので括弧で包む）。通常の識別子 callee（`@rt.*` / 同一パッケージ
-/// 関数）は従来どおり括弧なし。
+/// Phase 7-call / Phase 7-indirect: Runtime の関数テーブル要素を callee にする
+/// 呼び出し（直接呼び出しの `rt.fn_sig_<sig_id>[<slot>]` と間接呼び出しの
+/// `rt.fn_sig_<sig_id>[_ci_p & mask]`）は `(rt.fn_sig_<sig_id>[...])(rt, args...)`
+/// と描画する（callee が `Var` 以外なので括弧で包む）。通常の識別子 callee
+/// （`@rt.*` / 同一パッケージ関数）は従来どおり括弧なし。
 test "printer: runtime function table call is parenthesized" {
   let callee : MExpr = Index(Field(Var("rt"), "fn_sig_2"), Lit(MI32(1)))
   assert_eq(
@@ -3441,4 +3442,68 @@ test "printer: runtime function table call is parenthesized" {
     "  let _ = (rt.fn_sig_2[1])(rt, p_0)",
   )
   assert_eq(render_expr(Call(callee, [Var("rt")])), "  (rt.fn_sig_2[1])(rt)")
+  // call_indirect の callee は `_ci_p & 0xFFFFF`（十進で 1048575）で引く。
+  let ci_callee : MExpr = Index(
+    Field(Var("rt"), "fn_sig_0"),
+    Bin(And, Var("_ci_p"), Lit(MI32(0xFFFFF))),
+  )
+  assert_eq(
+    render_expr(Call(ci_callee, [Var("rt"), Var("p_0")])),
+    "  (rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)",
+  )
+}
+
+///|
+/// Phase 7-indirect: call_indirect の trap 文と OOB bounds check の描画 golden。
+/// 既存 MStmt の `If` / `Expr` / `Abort` と `Cmp` / `MethodCall` だけで
+/// 表現し、AST variant は追加しない。
+test "printer: call_indirect trap statements golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: indirect"],
+    name: "f_0",
+    params: [("p_0", Int)],
+    result: Int,
+    body: [
+      If(
+        Cmp(
+          I32GeU,
+          Var("p_0"),
+          MethodCall(
+            Index(Field(Var("rt"), "tables"), Lit(MI32(0))),
+            "length",
+            [],
+          ),
+        ),
+        [Expr(Abort(Lit(MStr("wasm trap: out of bounds table access"))))],
+        [],
+      ),
+      Let("_ci_fidx", Call(Var("rt.table_get"), [Lit(MI32(0)), Var("p_0")])),
+      If(
+        Cmp(I32LtS, Var("_ci_fidx"), Lit(MI32(0))),
+        [Expr(Abort(Lit(MStr("wasm trap: uninitialized table element"))))],
+        [],
+      ),
+      Let("_ci_p", Index(Field(Var("rt"), "func_packed"), Var("_ci_fidx"))),
+      If(
+        Cmp(I32Ne, Bin(ShrS, Var("_ci_p"), Lit(MI32(20))), Lit(MI32(2))),
+        [Expr(Abort(Lit(MStr("wasm trap: indirect call type mismatch"))))],
+        [],
+      ),
+      Return(
+        Some(
+          Call(
+            Index(
+              Field(Var("rt"), "fn_sig_2"),
+              Bin(And, Var("_ci_p"), Lit(MI32(0xFFFFF))),
+            ),
+            [Var("rt"), Var("p_0")],
+          ),
+        ),
+      ),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: indirect\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  if p_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, p_0)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 2 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  return (rt.fn_sig_2[_ci_p & 1048575])(rt, p_0)\n}\n",
+  )
 }

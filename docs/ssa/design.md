@@ -886,6 +886,30 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   307 module blocks 中 Transpile/Compile **306/307**、assert_return **24,261/24,281**、trap **54/54**、
   overall **24,315/24,335**。残り 20 assert は `call_indirect` の 1 module（次 PR）。
 
+### 12.22 Phase 7-indirect（call_indirect の SSA 対応）
+
+- IR: `OpKind::CallIndirect(table_idx, type_idx, sig_id, param_types, result_types, index, args, results)`。
+  `index` は I32、型は I32/I64/F32/F64/V128、結果 0/1（多結果は `E_SSA_UNSUPPORTED_SHAPE`、参照型は TypeMismatch）。
+  Builder は `call_indirect(table_idx, type_idx, sig_id, params, results)`（Wasm のスタック `[args..., index]` を
+  index → args の順に pop）。効果は Call と同じ保守的モデル（calls/may_trap/memory/global/table/host_reentry/nan、
+  `orders_ops=true`）。DCE 不可、R01-R05 非書換え。dump は `v4 = call_indirect 0 type=2 : (v128) -> v128` /
+  `call_indirect 0 type=2 : (i32) -> ()`。
+- Root: table が `m.tables` の範囲・non-imported・funcref、typeidx が `m.types` の範囲、
+  `plan.type_to_sig[typeidx]` の canonical sig が 5 型・結果 0/1 のとき SSA 適格。理由キーは
+  `call_indirect@<idx>`、`call_indirect-table-import`、`call_indirect-table-type:<name>`、
+  `call_indirect-param-type:<name>`、`call_indirect-result-type:<name>`、`multi-value-result`。
+  v128 シグネチャの間接呼び出しは SSA 適格（別理由で不適格時は非 strict も Legacy フォールバック禁止）。
+- Lower: 明示 bounds check（`index.reinterpret_as_uint() >= rt.tables[tidx].length()` なら
+  `abort("wasm trap: out of bounds table access")`）→ `rt.table_get` → 未初期化 `-1` なら
+  `abort("wasm trap: uninitialized table element")` → `rt.func_packed` → `(_ci_p >> 20) != sig_id` なら
+  `abort("wasm trap: indirect call type mismatch")` → `(rt.fn_sig_<sig_id>[_ci_p & 1048575])(rt, args...)`。
+  0 結果は式文、未使用 1 結果は `let _ = ...`。引数・index の評価順は Wasm どおり args → index。
+- 検証: e2e E62（9 cases: 5 型、v128、引数順、再帰、global/mem callee、trap 4 種）、wbtest A101-A103。
+  モジュール宣言の table/elem は既存の `register_all` が初期化し、SSA 経路でもそのまま動く。
+- S6 SIMD spec 再実測（main + 本 PR、`--ssa on --target native`）: 307/307 modules、assert_return
+  **24,281/24,281**、assert_trap **54/54**、OVERALL **24,335/24,335**（100%）。js は 24,280/24,281（既知差分 1）。
+  残りは assert_invalid 669 件中 621 件の受理（validation 層、別 PR）。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

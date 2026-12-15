@@ -936,6 +936,24 @@ fn validate_op(
       validate_call_op(
         ctx, func_idx, sig_id, slot, param_types, result_types, args, results,
       )
+    // Phase 7-indirect: funcref table 経由の間接呼び出し。table_idx /
+    // type_idx / sig_id の非負、index=I32、args と param_types、results と
+    // result_types の型・arity、値 ID の範囲、型の lower 可能性、結果数 0/1 を
+    // 検証する。
+    @ssa.CallIndirect(
+      table_idx,
+      type_idx,
+      sig_id,
+      param_types,
+      result_types,
+      index,
+      args,
+      results,
+    ) =>
+      validate_call_indirect_op(
+        ctx, table_idx, type_idx, sig_id, param_types, result_types, index, args,
+        results,
+      )
     @ssa.BrIf(cond, target, args) => {
       check_value_id(cond, ctx.n_values, "br_if cond in \{ctx.fname}")
       check_value_type(ctx.fname, ctx.f, cond, I32, "br_if cond")
@@ -1507,6 +1525,18 @@ fn analyze_op(
       for i, arg in args {
         ctx.mark_needed(arg, "call argument \{i}")
       }
+    // Phase 7-indirect: 間接呼び出しは calls / may_trap（memory・global・
+    // table・host を触れ得る）の効果を持ち、結果が未使用でも呼び出しと
+    // index・引数の評価を残す（DCE しない）。Wasm は args を左から右に評価した
+    // 後に index を評価するため、args と index の両方を無条件に needed にする
+    // （op 配列順がそのまま評価順）。結果は使用時に後続 op が needed を立て、
+    // 未使用時は codegen が `let _ =` で呼び出しを残す。
+    @ssa.CallIndirect(_, _, _, _, _, index, args, _) => {
+      for i, arg in args {
+        ctx.mark_needed(arg, "call_indirect argument \{i}")
+      }
+      ctx.mark_needed(index, "call_indirect index")
+    }
     @ssa.BrIf(cond, target, args) => {
       ctx.mark_needed(cond, "br_if cond")
       analyze_branch_args(ctx, target, args, stack)

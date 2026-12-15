@@ -277,10 +277,22 @@ fn oracle_classify_runner(
   if combined.contains("wasm trap: out of bounds memory access") {
     return { status: "trap", value: "trap:out_of_bounds", host_calls, }
   }
+  // Phase 7-indirect: call_indirect の table index 範囲外は、SSA lower が
+  // 明示 bounds check で `wasm trap: out of bounds table access` を出す
+  // （Node engine の "table index is out of bounds" と同じ trap:out_of_bounds）。
+  if combined.contains("wasm trap: out of bounds table access") {
+    return { status: "trap", value: "trap:out_of_bounds", host_calls, }
+  }
   if combined.contains("wasm trap: unreachable") {
     return { status: "trap", value: "trap:unreachable", host_calls, }
   }
-  if combined.contains("wasm trap: indirect call type mismatch") {
+  // Phase 7-indirect: Node engine（V8）は未初期化要素もシグネチャ不一致も
+  // "function signature mismatch" に正規化するため、runner の
+  // `wasm trap: uninitialized table element` も同じ
+  // trap:indirect_call_type_mismatch に揃える（区別は生成コードの abort 文言の
+  // 静的検査で固定する）。
+  if combined.contains("wasm trap: indirect call type mismatch") ||
+    combined.contains("wasm trap: uninitialized table element") {
     return {
       status: "trap",
       value: "trap:indirect_call_type_mismatch",

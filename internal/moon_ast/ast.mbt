@@ -840,8 +840,9 @@ pub(all) enum MExpr {
   Cmp(MCmpOp, MExpr, MExpr)
   Abort(MExpr)
   // 自由関数呼び出し: callee, args（@rt.* / 同一パッケージ関数 / Runtime の
-  // 関数テーブル要素）。callee が `Var` 以外なら Printer が括弧で包む
-  // （例: `(rt.fn_sig_0[1])(rt, p_0)`）。
+  // 関数テーブル要素）。Phase 7-call の直接呼び出しと Phase 7-indirect の
+  // 間接呼び出し（`rt.fn_sig_<sig_id>[<slot>]`）は callee が `Var` 以外に
+  // なるため、Printer が callee を括弧で包む（例: `(rt.fn_sig_0[1])(rt, p_0)`）。
   Call(MExpr, Array[MExpr])
   If(MExpr, MExpr, MExpr) // 値返し if: 条件, then, else
   MethodCall(MExpr, String, Array[MExpr]) // レシーバ, メソッド名, 引数
@@ -2932,9 +2933,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // 自由関数呼び出し（`@rt.i32_div_s(a, b)` 等）。callee は識別子パス
     // （`Var("@rt.i32_div_s")`）を渡す。演算文字列の組み立ては行わない。
     // 呼び出しは原子的な式として描画し、外側の括弧は付けない。
-    // Phase 7-call: callee が識別子以外（`Index(Field(Var("rt"), "fn_sig_0"),
-    // slot)` 等の関数値）のときは括弧で包む。Legacy の直接呼び出しと同じ
-    // `(rt.fn_sig_0[1])(rt, ...)` 表記になる。
+    // Phase 7-call / Phase 7-indirect: callee が識別子以外（`Index(Field(Var("rt"),
+    // "fn_sig_0"), slot)` 等の関数値）のときは括弧で包む。Legacy の直接呼び出し・
+    // 間接呼び出しと同じ `(rt.fn_sig_0[1])(rt, ...)` 表記になる。
     Call(callee, args) => {
       let sb = StringBuilder()
       match callee {

@@ -1553,6 +1553,88 @@ pub fn Builder::call(
 }
 
 ///|
+/// Phase 7-indirect の間接呼び出し（`call_indirect (type $t)`）。table
+/// `table_idx` の要素索引 `index`（I32）で callee を選び、シグネチャは
+/// `type_idx` と canonical signature の `sig_id`、型列は `params`/`results`
+/// で受け取る（`sig_id` は Runtime の `rt.fn_sig_{sig_id}[slot]` 用）。
+///
+/// Wasm のスタックは `[args..., index]`（index が最上）なので、`index`（I32）を
+/// pop し、引数を右（最後の引数）から順に pop して型検査した上で、`args` を
+/// Wasm の引数順（左から右）に並べる。結果は `results` の型ごとに新しい
+/// `ValueId` を作って左から順に stack に push する（0/1 結果）。
+/// 型は I32/I64/F32/F64/V128 のみ許可し、参照型と 2 個以上の結果は
+/// E_SSA_BUILD_TYPE_MISMATCH（多値は現行対象外）、スタック不足は
+/// E_SSA_BUILD_STACK_UNDERFLOW、index/引数型不一致は
+/// E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::call_indirect(
+  self : Builder,
+  table_idx : Int32,
+  type_idx : Int32,
+  sig_id : Int32,
+  params : Array[SType],
+  results : Array[SType],
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let what = "call_indirect table=\{table_idx} type=\{type_idx}"
+  for ty in params {
+    if !is_call_type(ty) {
+      raise build_err(
+        TypeMismatch,
+        "\{what}: unsupported parameter type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  for ty in results {
+    if !is_call_type(ty) {
+      raise build_err(
+        TypeMismatch,
+        "\{what}: unsupported result type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
+      )
+    }
+  }
+  if results.length() > 1 {
+    raise build_err(
+      TypeMismatch,
+      "\{what}: multi-value results are not supported (got \{results.length()} result(s); 0 or 1 only)",
+    )
+  }
+  // stack の最上は table 要素索引（i32）。引数より後に積まれる。
+  let index = self.pop_typed(I32)
+  let n = params.length()
+  let popped : Array[ValueId] = Array(capacity=n)
+  for i = 0; i < n; i = i + 1 {
+    popped.push(self.pop_typed(params[n - 1 - i]))
+  }
+  let args : Array[ValueId] = Array(capacity=n)
+  for i = n - 1; i >= 0; i = i - 1 {
+    args.push(popped[i])
+  }
+  let result_values : Array[ValueId] = []
+  for ty in results {
+    result_values.push(self.fresh(ty))
+  }
+  // 呼び出し側の配列と IR 内の配列を共有しない（op はイミュータブルに扱う）。
+  let param_types : Array[SType] = []
+  for ty in params {
+    param_types.push(ty)
+  }
+  let result_types : Array[SType] = []
+  for ty in results {
+    result_types.push(ty)
+  }
+  self.push_op(
+    pos,
+    CallIndirect(
+      table_idx, type_idx, sig_id, param_types, result_types, index, args, result_values,
+    ),
+  )
+  for out in result_values {
+    self.stack.push(out)
+  }
+}
+
+///|
 /// 領域出口の結果値をスタック上から取り、残余は捨てる（Wasm の分岐規則どおり）。
 fn Builder::pop_results(self : Builder) -> Array[ValueId] raise BuildError {
   let n = self.results.length()
