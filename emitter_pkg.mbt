@@ -1817,6 +1817,12 @@ pub fn transpile_with_ssa(
       None => ()
     }
   }
+  // Phase 7-validation: SSA 経路（SsaOn / SsaOff）では DCE・emission の前に
+  // 全定義関数を検証する。Legacy（--ssa なし）は既存挙動を維持する。
+  match ssa.mode {
+    Legacy => ()
+    SsaOff | SsaOn => ssa_validate_module(m, plan, ssa.strict)
+  }
   let files : Array[GeneratedFile] = []
 
   // Root moon.mod

@@ -481,3 +481,85 @@ test "aggregate_report collects skip reasons and clone_base preserves them" {
   assert_eq(st.ret_skip_reasons[0], ("multivalue-v128", 1))
   assert_eq(st.trap_skip_reasons[0], ("arg-v128-unsupported", 1))
 }
+
+///|
+test "parse_args supports --check-negative and --negative-details" {
+  match parse_args([]) {
+    Ok(a) => {
+      assert_eq(a.check_negative, false)
+      assert_eq(a.negative_details, false)
+    }
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+  match parse_args(["--check-negative", "--negative-details"]) {
+    Ok(a) => {
+      assert_eq(a.check_negative, true)
+      assert_eq(a.negative_details, true)
+    }
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+  match parse_args(["--negative-details"]) {
+    Ok(a) => {
+      assert_eq(a.check_negative, false)
+      assert_eq(a.negative_details, true)
+    }
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+}
+
+///|
+test "negative_kind_label maps the three negative check outcomes" {
+  assert_eq(negative_kind_label(0), "decode-reject")
+  assert_eq(negative_kind_label(1), "transpile-reject")
+  assert_eq(negative_kind_label(2), "accepted")
+}
+
+///|
+test "format_negative_detail includes kind, location, expected text and error" {
+  assert_eq(
+    format_negative_detail(
+      "simd_lane/simd_lane.24.wasm", 112, "invalid lane index", 0, "invalid lane index 16 at 45",
+    ),
+    "[decode-reject] simd_lane/simd_lane.24.wasm (L112, expected \"invalid lane index\"): invalid lane index 16 at 45",
+  )
+  assert_eq(
+    format_negative_detail(
+      "simd_align/simd_align.44.wasm", 54, "alignment must not be larger than natural",
+      1, "invalid wasm: alignment must not be larger than natural alignment: v128.load align=32 (natural max 4) (function #0)",
+    ),
+    "[transpile-reject] simd_align/simd_align.44.wasm (L54, expected \"alignment must not be larger than natural\"): invalid wasm: alignment must not be larger than natural alignment: v128.load align=32 (natural max 4) (function #0)",
+  )
+  // accepted（負例として失敗）はエラー文言を付けず、line が無ければ L 表示を省く。
+  assert_eq(
+    format_negative_detail(
+      "simd_load/simd_load.19.wasm", 0, "type mismatch", 2, "ignored",
+    ),
+    "[accepted] simd_load/simd_load.19.wasm (expected \"type mismatch\")",
+  )
+}
+
+///|
+test "negative_case_label strips the spec_json_dir prefix and keeps others" {
+  assert_eq(
+    negative_case_label(
+      "/tmp/spec_json", "/tmp/spec_json/simd_align/simd_align.44.wasm",
+    ),
+    "simd_align/simd_align.44.wasm",
+  )
+  assert_eq(
+    negative_case_label(
+      "/tmp/spec_json/", "/tmp/spec_json/simd_align/simd_align.44.wasm",
+    ),
+    "simd_align/simd_align.44.wasm",
+  )
+  assert_eq(
+    negative_case_label(
+      "/tmp/spec_json", "/other/simd_align/simd_align.44.wasm",
+    ),
+    "/other/simd_align/simd_align.44.wasm",
+  )
+  assert_eq(
+    negative_case_label("", "/tmp/spec_json/simd_align/simd_align.44.wasm"),
+    "/tmp/spec_json/simd_align/simd_align.44.wasm",
+  )
+}

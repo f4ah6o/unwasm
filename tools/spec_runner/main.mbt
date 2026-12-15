@@ -8,6 +8,7 @@ struct RunnerArgs {
   batch_size : Int32
   external_data_threshold : Int32
   check_negative : Bool
+  negative_details : Bool
   fail_on_target_diff : Bool
   strict_f32_snan : Bool
   out_json : String
@@ -19,7 +20,7 @@ struct RunnerArgs {
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--ssa off|on|strict] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
+    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--ssa off|on|strict] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--negative-details] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
   )
 }
 
@@ -58,6 +59,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   let mut batch_size = 16
   let mut external_data_threshold = 2147483647
   let mut check_negative = false
+  let mut negative_details = false
   let mut fail_on_target_diff = false
   let mut strict_f32_snan = false
   let mut out_json = ""
@@ -129,6 +131,8 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       }
     } else if a == "--check-negative" {
       check_negative = true
+    } else if a == "--negative-details" {
+      negative_details = true
     } else if a == "--fail-on-target-diff" {
       fail_on_target_diff = true
     } else if a == "--strict-f32-snan" {
@@ -166,6 +170,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     batch_size,
     external_data_threshold,
     check_negative,
+    negative_details,
     fail_on_target_diff,
     strict_f32_snan,
     out_json,
@@ -1628,42 +1633,139 @@ fn run_batches_for_target(
 }
 
 ///|
+/// `--check-negative` の対象 1 件（binary の assert_invalid / assert_malformed）。
+struct NegativeCase {
+  path : String
+  line : Int32
+  expected : String
+}
+
+///|
+/// 負例検査の結果（区分ごとの件数と、`--negative-details` 用の各件の結末）。
+struct NegativeCheckResult {
+  decode_rejected : Int32
+  transpile_rejected : Int32
+  accepted : Int32
+  outcomes : Array[(Int32, String)]
+}
+
+///|
 /// 負例モジュール 1 件を検査し、`0` = decode 拒否、`1` = transpile 拒否、
-/// `2` = 受理（負例として失敗）を返す。decode と transpile を分けるのは、
+/// `2` = 受理（負例として失敗）を返す。あわせて拒否時のエラー文字列
+/// （受理なら空文字列）を返す。decode と transpile を分けるのは、
 /// SSA モードでの拒否理由（Legacy の SIMD 拒否など）の取り違えを避けるため。
 fn classify_negative_module(
   path : String,
   index : Int32,
   ssa : @w2m.SsaOptions,
-) -> Int32 {
+) -> (Int32, String) {
   let raw = @sys.read_file(path)
-  let m = @w2m.decode(raw) catch { _ => return 0 }
+  let m = @w2m.decode(raw) catch { e => return (0, "\{e}") }
   let cfg : @w2m.TranspileConfig = {
     ..@w2m.TranspileConfig::default("spec/neg_\{index}"),
     external_data_threshold: 2147483647,
   }
-  let _ = @w2m.transpile_with_ssa(m, cfg, ssa) catch { _ => return 1 }
-  2
+  let _ = @w2m.transpile_with_ssa(m, cfg, ssa) catch { e => return (1, "\{e}") }
+  (2, "")
 }
 
 ///|
-/// 負例の集計 `(decode 拒否, transpile 拒否, 受理)`。`--ssa` と同じ設定で
-/// `decode` → `transpile_with_ssa` を実行する。
+/// 負例の集計。`--ssa` と同じ設定で `decode` → `transpile_with_ssa` を実行する。
 fn check_negative_modules(
-  paths : Array[String],
+  cases : Array[NegativeCase],
   ssa : @w2m.SsaOptions,
-) -> (Int32, Int32, Int32) {
+) -> NegativeCheckResult {
   let mut decode_rejected = 0
   let mut transpile_rejected = 0
   let mut accepted = 0
-  for i = 0; i < paths.length(); i = i + 1 {
-    match classify_negative_module(paths[i], i, ssa) {
+  let outcomes : Array[(Int32, String)] = []
+  for i = 0; i < cases.length(); i = i + 1 {
+    let (kind, err) = classify_negative_module(cases[i].path, i, ssa)
+    outcomes.push((kind, err))
+    match kind {
       0 => decode_rejected += 1
       1 => transpile_rejected += 1
       _ => accepted += 1
     }
   }
-  (decode_rejected, transpile_rejected, accepted)
+  { decode_rejected, transpile_rejected, accepted, outcomes, }
+}
+
+///|
+/// 負例検査の区分ラベル（`--negative-details` の表示用）。
+fn negative_kind_label(kind : Int32) -> String {
+  match kind {
+    0 => "decode-reject"
+    1 => "transpile-reject"
+    _ => "accepted"
+  }
+}
+
+///|
+/// `--negative-details` の 1 行を組み立てる。
+/// 例: `[transpile-reject] simd_align/simd_align.44.wasm (L54, expected "..."): invalid wasm: ...`
+/// 受理（負例として失敗）のときはエラー文言を付けない。
+fn format_negative_detail(
+  label : String,
+  line : Int32,
+  expected : String,
+  kind : Int32,
+  error : String,
+) -> String {
+  let loc = if line > 0 {
+    " (L\{line}, expected \"\{expected}\")"
+  } else {
+    " (expected \"\{expected}\")"
+  }
+  let head = "[\{negative_kind_label(kind)}] \{label}\{loc}"
+  if kind == 2 {
+    head
+  } else {
+    head + ": " + error
+  }
+}
+
+///|
+/// `path` から `spec_json_dir` の前置きを除いた表示用ラベル。
+fn negative_case_label(base : String, path : String) -> String {
+  if base.length() > 0 && path.has_prefix(base) {
+    let rest = path[base.length():]
+    if base.has_suffix("/") {
+      return rest.to_owned()
+    }
+    if rest.has_prefix("/") {
+      return rest[1:].to_owned()
+    }
+  }
+  path.to_string()
+}
+
+///|
+/// `--negative-details` の一覧を出力する。
+fn print_negative_details(
+  title : String,
+  spec_json_dir : String,
+  cases : Array[NegativeCase],
+  outcomes : Array[(Int32, String)],
+) -> Unit {
+  if cases.length() == 0 {
+    return
+  }
+  println("")
+  println("--- \{title} details (\{cases.length()} case(s)) ---")
+  for i = 0; i < cases.length() && i < outcomes.length(); i = i + 1 {
+    let c = cases[i]
+    let (kind, err) = outcomes[i]
+    println(
+      format_negative_detail(
+        negative_case_label(spec_json_dir, c.path),
+        c.line,
+        c.expected,
+        kind,
+        err,
+      ),
+    )
+  }
 }
 
 ///|
@@ -2094,8 +2196,8 @@ fn main {
   json_entries.sort_by(fn(a, b) { a.0.compare(b.0) })
 
   let tasks : Array[ModuleTask] = []
-  let neg_malformed : Array[String] = []
-  let neg_invalid : Array[String] = []
+  let neg_malformed : Array[NegativeCase] = []
+  let neg_invalid : Array[NegativeCase] = []
   let mut neg_malformed_text = 0
 
   for entry in json_entries {
@@ -2165,7 +2267,14 @@ fn main {
         if json_get_string(c, "module_type") == Some("binary") {
           match json_get_string(c, "filename") {
             Some(fn_name) =>
-              neg_malformed.push(@common.path_join(jdir, fn_name))
+              neg_malformed.push({
+                path: @common.path_join(jdir, fn_name),
+                line: json_get_int(c, "line"),
+                expected: match json_get_string(c, "text") {
+                  Some(t) => t
+                  None => ""
+                },
+              })
             None => ()
           }
         } else {
@@ -2180,7 +2289,15 @@ fn main {
         }
         if mtype == "binary" {
           match json_get_string(c, "filename") {
-            Some(fn_name) => neg_invalid.push(@common.path_join(jdir, fn_name))
+            Some(fn_name) =>
+              neg_invalid.push({
+                path: @common.path_join(jdir, fn_name),
+                line: json_get_int(c, "line"),
+                expected: match json_get_string(c, "text") {
+                  Some(t) => t
+                  None => ""
+                },
+              })
             None => ()
           }
         }
@@ -2274,12 +2391,14 @@ fn main {
   let mut neg_i_pass = 0
   let mut neg_i_fail = 0
   if args.check_negative {
-    let (m_decode, m_transpile, m_accepted) = check_negative_modules(
-      neg_malformed, ssa_opts,
-    )
-    let (i_decode, i_transpile, i_accepted) = check_negative_modules(
-      neg_invalid, ssa_opts,
-    )
+    let mres = check_negative_modules(neg_malformed, ssa_opts)
+    let ires = check_negative_modules(neg_invalid, ssa_opts)
+    let m_decode = mres.decode_rejected
+    let m_transpile = mres.transpile_rejected
+    let m_accepted = mres.accepted
+    let i_decode = ires.decode_rejected
+    let i_transpile = ires.transpile_rejected
+    let i_accepted = ires.accepted
     neg_m_pass = m_decode + m_transpile
     neg_m_fail = m_accepted
     neg_i_pass = i_decode + i_transpile
@@ -2300,6 +2419,20 @@ fn main {
     if it > 0 {
       println(
         "assert_invalid (ssa=\{args.ssa}): \{neg_i_pass}/\{it} (\{format_pct(neg_i_pass, it)}) [decode-reject=\{i_decode}, transpile-reject=\{i_transpile}, fail=\{neg_i_fail}]",
+      )
+    }
+    if args.negative_details {
+      print_negative_details(
+        "assert_malformed (bin, ssa=\{args.ssa})",
+        args.spec_json_dir,
+        neg_malformed,
+        mres.outcomes,
+      )
+      print_negative_details(
+        "assert_invalid (ssa=\{args.ssa})",
+        args.spec_json_dir,
+        neg_invalid,
+        ires.outcomes,
       )
     }
   }

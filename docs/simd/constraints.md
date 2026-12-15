@@ -310,4 +310,4 @@ S1 の推奨:
   Float が JS Number のため、エクスポート関数の f32 引数として sNaN payload を運べない。
   native/wasm/wasm-gc は 102/102。
 - 位置付け: wasm2moon の lowering ではなく JS target のスカラー Float 境界の制約。S6 の native 適合は
-  24,256/24,281（残りは直接 call 25 件）。js は 24,255/24,281 で、この 1 件を既知差分として記録する。
+  24,281/24,281（assert_trap 54/54、assert_invalid 669/669）。js は 24,280/24,281 で、この 1 件を既知差分として記録する。
