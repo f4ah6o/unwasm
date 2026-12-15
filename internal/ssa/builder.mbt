@@ -1043,6 +1043,158 @@ pub fn Builder::v128_dot(self : Builder) -> Unit raise BuildError {
 }
 
 ///|
+/// SIMD S5a の `f32x4.splat` / `f64x2.splat`。スタックからスカラー
+/// （f32 / f64）を 1 つ pop し、`F32x4Splat` / `F64x2Splat` を発行して
+/// 結果の v128 を push する。効果は pure（nan=true、movable）。
+pub fn Builder::v128_f32x4_splat(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let scalar = self.pop_typed(F32)
+  let out = self.fresh(V128)
+  self.push_op(pos, F32x4Splat(scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の `f64x2.splat`。f64 を pop して v128 を push する。
+pub fn Builder::v128_f64x2_splat(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let scalar = self.pop_typed(F64)
+  let out = self.fresh(V128)
+  self.push_op(pos, F64x2Splat(scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の `f32x4.extract_lane` / `f64x2.extract_lane`。v128 を pop し、
+/// lane 番号の lane（f32x4 は 0..3、f64x2 は 0..1）をスカラー
+/// （f32 / f64）として push する。lane 範囲外は E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::v128_f32x4_extract_lane(
+  self : Builder,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("f32x4.extract_lane", 4, lane)
+  let v = self.pop_typed(V128)
+  let out = self.fresh(F32)
+  self.push_op(pos, F32x4ExtractLane(lane, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の `f64x2.extract_lane`。v128 を pop して f64 を push する。
+pub fn Builder::v128_f64x2_extract_lane(
+  self : Builder,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("f64x2.extract_lane", 2, lane)
+  let v = self.pop_typed(V128)
+  let out = self.fresh(F64)
+  self.push_op(pos, F64x2ExtractLane(lane, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の `f32x4.replace_lane` / `f64x2.replace_lane`。Wasm のスタックは
+/// `[v128, scalar]`（scalar が上）なので scalar（f32 / f64）を先に pop し、
+/// 次に v128 を pop して `F32x4ReplaceLane` / `F64x2ReplaceLane` を発行し、
+/// 結果の v128 を push する。lane 範囲外は E_SSA_BUILD_TYPE_MISMATCH。
+pub fn Builder::v128_f32x4_replace_lane(
+  self : Builder,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("f32x4.replace_lane", 4, lane)
+  let scalar = self.pop_typed(F32)
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F32x4ReplaceLane(lane, v, scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の `f64x2.replace_lane`。f64 と v128 を pop して v128 を push する。
+pub fn Builder::v128_f64x2_replace_lane(
+  self : Builder,
+  lane : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  check_lane_range("f64x2.replace_lane", 2, lane)
+  let scalar = self.pop_typed(F64)
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F64x2ReplaceLane(lane, v, scalar, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の f32x4 単項演算（abs/neg/sqrt/ceil/floor/trunc/nearest）。
+/// v128 を pop して `F32x4Un(op, v, out)` を発行し、v128 を push する。
+pub fn Builder::v128_f32x4_un(
+  self : Builder,
+  op : F32UnOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F32x4Un(op, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の f64x2 単項演算（abs/neg/sqrt/ceil/floor/trunc/nearest）。
+pub fn Builder::v128_f64x2_un(
+  self : Builder,
+  op : F64UnOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F64x2Un(op, v, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の f32x4 二項演算（add/sub/mul/div/min/max/pmin/pmax）。
+/// Wasm のスタックは `[a, b]`（b が上）なので b を先に pop し、次に a を pop
+/// して `F32x4Bin(op, a, b, out)` を発行し、v128 を push する。
+pub fn Builder::v128_f32x4_bin(
+  self : Builder,
+  op : F32BinOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F32x4Bin(op, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S5a の f64x2 二項演算（add/sub/mul/div/min/max/pmin/pmax）。
+pub fn Builder::v128_f64x2_bin(
+  self : Builder,
+  op : F64BinOp,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let b = self.pop_typed(V128)
+  let a = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, F64x2Bin(op, a, b, out))
+  self.stack.push(out)
+}
+
+///|
 /// Phase 7-memory-1 の基本 load（`i32.load` 等 14 種）と SIMD S3a の
 /// `v128.load`。
 ///

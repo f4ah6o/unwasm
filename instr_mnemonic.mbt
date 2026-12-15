@@ -288,6 +288,46 @@ fn v128_extadd_mnemonic(kind : V128ExtAddKind) -> String {
 }
 
 ///|
+/// S5a の浮動小数点ベクタ命令の shape 名（wasm 命令の接頭辞 "f32x4"/"f64x2"）。
+fn v128_float_shape_name(shape : V128FloatShape) -> String {
+  match shape {
+    F32x4 => "f32x4"
+    F64x2 => "f64x2"
+  }
+}
+
+///|
+/// S5a の浮動小数点ベクタ単項演算の wasm mnemonic 接尾辞
+/// （`f32x4.abs` の `abs` 部分）。
+fn float_un_op_name(op : FloatUnOp) -> String {
+  match op {
+    Abs => "abs"
+    Neg => "neg"
+    Sqrt => "sqrt"
+    Ceil => "ceil"
+    Floor => "floor"
+    Trunc => "trunc"
+    Nearest => "nearest"
+  }
+}
+
+///|
+/// S5a の浮動小数点ベクタ二項演算の wasm mnemonic 接尾辞
+/// （`f32x4.add` の `add` 部分）。
+fn float_bin_op_name(op : FloatBinOp) -> String {
+  match op {
+    Add => "add"
+    Sub => "sub"
+    Mul => "mul"
+    Div => "div"
+    Min => "min"
+    Max => "max"
+    Pmin => "pmin"
+    Pmax => "pmax"
+  }
+}
+
+///|
 /// Wasm 命令の mnemonic（統計・フォールバック理由・strict エラー用）。
 ///
 /// `ast.mbt` の `Instr` 全 variant に対応する。SIMD は S1 の 3 命令
@@ -613,5 +653,13 @@ fn instr_mnemonic(instr : Instr) -> String {
     V128ExtMul(kind) => v128_extmul_mnemonic(kind)
     V128ExtAddPairwise(kind) => v128_extadd_mnemonic(kind)
     V128DotI16x8S => "i32x4.dot_i16x8_s"
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令 36 命令。
+    V128SplatF(shape) => v128_float_shape_name(shape) + ".splat"
+    V128ExtractLaneF(shape, _) => v128_float_shape_name(shape) + ".extract_lane"
+    V128ReplaceLaneF(shape, _) => v128_float_shape_name(shape) + ".replace_lane"
+    V128FloatUn(shape, op) =>
+      v128_float_shape_name(shape) + "." + float_un_op_name(op)
+    V128FloatBin(shape, op) =>
+      v128_float_shape_name(shape) + "." + float_bin_op_name(op)
   }
 }

@@ -932,6 +932,58 @@ fn Reader::read_instrs(
           0xDF => V128ExtMul(I64x2HighI32x4U)
           // dot（1）: i32x4.dot_i16x8_s。
           0xBA => V128DotI16x8S
+          // SIMD S5a: f32x4 / f64x2 浮動小数点命令 36 命令。
+          // splat 2（f32x4 0x13 / f64x2 0x14）。
+          0x13 => V128SplatF(F32x4)
+          0x14 => V128SplatF(F64x2)
+          // lane 4（extract 0x1F/0x21、replace 0x20/0x22）。lane 即値は 1 バイトで、
+          // f32x4 は 0..3、f64x2 は 0..1。範囲外・欠落は `read_lane` が DecodeError。
+          0x1F =>
+            V128ExtractLaneF(F32x4, self.read_lane("f32x4.extract_lane", 4))
+          0x20 =>
+            V128ReplaceLaneF(F32x4, self.read_lane("f32x4.replace_lane", 4))
+          0x21 =>
+            V128ExtractLaneF(F64x2, self.read_lane("f64x2.extract_lane", 2))
+          0x22 =>
+            V128ReplaceLaneF(F64x2, self.read_lane("f64x2.replace_lane", 2))
+          // 丸め（f32x4: ceil 0x67 / floor 0x68 / trunc 0x69 / nearest 0x6A、
+          // f64x2: ceil 0x74 / floor 0x75 / trunc 0x7A / nearest 0x94）。
+          0x67 => V128FloatUn(F32x4, Ceil)
+          0x68 => V128FloatUn(F32x4, Floor)
+          0x69 => V128FloatUn(F32x4, Trunc)
+          0x6A => V128FloatUn(F32x4, Nearest)
+          0x74 => V128FloatUn(F64x2, Ceil)
+          0x75 => V128FloatUn(F64x2, Floor)
+          0x7A => V128FloatUn(F64x2, Trunc)
+          0x94 => V128FloatUn(F64x2, Nearest)
+          // f32x4 単項（abs 0xE0 / neg 0xE1 / sqrt 0xE3）と二項
+          // （add 0xE4 / sub 0xE5 / mul 0xE6 / div 0xE7 / min 0xE8 /
+          // max 0xE9 / pmin 0xEA / pmax 0xEB）。
+          0xE0 => V128FloatUn(F32x4, Abs)
+          0xE1 => V128FloatUn(F32x4, Neg)
+          0xE3 => V128FloatUn(F32x4, Sqrt)
+          0xE4 => V128FloatBin(F32x4, Add)
+          0xE5 => V128FloatBin(F32x4, Sub)
+          0xE6 => V128FloatBin(F32x4, Mul)
+          0xE7 => V128FloatBin(F32x4, Div)
+          0xE8 => V128FloatBin(F32x4, Min)
+          0xE9 => V128FloatBin(F32x4, Max)
+          0xEA => V128FloatBin(F32x4, Pmin)
+          0xEB => V128FloatBin(F32x4, Pmax)
+          // f64x2 単項（abs 0xEC / neg 0xED / sqrt 0xEF）と二項
+          // （add 0xF0 / sub 0xF1 / mul 0xF2 / div 0xF3 / min 0xF4 /
+          // max 0xF5 / pmin 0xF6 / pmax 0xF7）。
+          0xEC => V128FloatUn(F64x2, Abs)
+          0xED => V128FloatUn(F64x2, Neg)
+          0xEF => V128FloatUn(F64x2, Sqrt)
+          0xF0 => V128FloatBin(F64x2, Add)
+          0xF1 => V128FloatBin(F64x2, Sub)
+          0xF2 => V128FloatBin(F64x2, Mul)
+          0xF3 => V128FloatBin(F64x2, Div)
+          0xF4 => V128FloatBin(F64x2, Min)
+          0xF5 => V128FloatBin(F64x2, Max)
+          0xF6 => V128FloatBin(F64x2, Pmin)
+          0xF7 => V128FloatBin(F64x2, Pmax)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

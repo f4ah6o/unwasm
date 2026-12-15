@@ -590,6 +590,91 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
     }
+    // SIMD S5a: f32x4 / f64x2 浮動小数点命令。wasm mnemonic 形式で、
+    // splat は `vN = f32x4.splat vM : v128`、
+    // extract_lane は `vN = f32x4.extract_lane L vM : f32`、
+    // replace_lane は `vN = f32x4.replace_lane L vM, vK : v128`、
+    // 単項は `vN = f32x4.abs vM : v128`、二項は `vN = f32x4.add vM, vK : v128`。
+    F32x4Splat(scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f32x4.splat \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2Splat(scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f64x2.splat \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F32x4ExtractLane(lane, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f32x4.extract_lane \{lane} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2ExtractLane(lane, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f64x2.extract_lane \{lane} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F32x4ReplaceLane(lane, v, scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f32x4.replace_lane \{lane} \{dump_value(v)}, \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2ReplaceLane(lane, v, scalar, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = f64x2.replace_lane \{lane} \{dump_value(v)}, \{dump_value(scalar)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F32x4Un(op, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.mnemonic()} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2Un(op, v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.mnemonic()} \{dump_value(v)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F32x4Bin(op, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.mnemonic()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    F64x2Bin(op, a, b, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{op.mnemonic()} \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
     // Phase 7-memory-1: 行追加のみ（design §7.4）。pos は表示せず、memarg は
     // wasm テキストと同じ `offset=`/`align=`（u32 10進）で描画する。
     Load(kind, memarg, addr, out) => {
