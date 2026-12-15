@@ -1221,7 +1221,7 @@ fn lower_op(
     }
     // SIMD S3b: lane store。may_trap なので常に式文で残す。評価順は
     // addr → vec（Wasm のスタック順）。Printer は
-    // `@simd.v128_store<幅>_lane(rt.mem.data, rt.mem.check_bytes(...), vec, lane)`
+    // `@simd.v128_store<幅>_lane(_w2m_mem_data, rt.mem.check_bytes(...), vec, lane)`
     // を出す。
     @ssa.StoreLane(kind, memarg, lane, addr, vec) => {
       let name = kind.mnemonic()

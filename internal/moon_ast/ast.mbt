@@ -726,7 +726,7 @@ pub(all) struct MMemArg {
 /// - `I32S8` 等: `i32.load8_s` / `i32.load16_u` 等。結果は `Int`。
 /// - `I64S8` 等: `i64.load8_s` / `i64.load32_u` 等。結果は `Int64`。
 /// - `V128`（SIMD S3a）: `v128.load`。結果は `V128`、アクセス幅は 16B。
-///   Printer は `@simd.v128_load(rt.mem.data, rt.mem.check_v128(...))` として
+///   Printer は `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(...))` として
 ///   描画する（境界検査は 16B 幅込みで rt の `Memory::check_v128` が行う）。
 /// - `V128Load8x8S` 等（SIMD S3b）: `v128.load8x8_s` / `v128.load8x8_u` /
 ///   `v128.load16x4_s` / `v128.load16x4_u` / `v128.load32x2_s` /
@@ -737,7 +737,7 @@ pub(all) struct MMemArg {
 /// - `V128Load32Zero` / `V128Load64Zero`（SIMD S3b）: `v128.load32_zero` /
 ///   `v128.load64_zero`。結果は `V128`、アクセス幅は 4/8B。
 ///   SIMD S3b の 12 命令は Printer が
-///   `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`
+///   `@simd.<api>(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`
 ///   として描画する（境界検査は幅込みで rt の `Memory::check_bytes` が行う）。
 pub(all) enum MMemLoadKind {
   I32
@@ -783,7 +783,7 @@ pub(all) enum MMemLoadKind {
 ///   `.to_int()`（下位 32bit の truncate）を付ける。
 /// - `V128`（SIMD S3a）: `v128.store`。値は `V128`、書き込み幅は 16B。
 ///   Printer は
-///   `@simd.v128_store(rt.mem.data, rt.mem.check_v128(...), value)` として
+///   `@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(...), value)` として
 ///   描画する（境界検査は 16B 幅込みで rt の `Memory::check_v128` が行う）。
 pub(all) enum MMemStoreKind {
   I32
@@ -985,13 +985,13 @@ pub(all) enum MExpr {
   // （アドレス → 値の順。sub-width の i64 は Legacy と同じ `.to_int()`）。
   MemStore(MMemStoreKind, MMemArg, MExpr, MExpr)
   // SIMD S3b: lane load。形状・即値・lane 即値・アドレス式・ベクタ式を保持し、
-  // `@simd.v128_load<幅>_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr,
+  // `@simd.v128_load<幅>_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr,
   // offset), <幅>B), vec, lane)` として描画する。実 API の引数順は
   // bytes → offset → value → lane で、生成式は addr → vec → lane の順に
   // 評価される（lane は即値）。
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
   // SIMD S3b: lane store。形状・即値・lane 即値・アドレス式・ベクタ式を保持し、
-  // `@simd.v128_store<幅>_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr,
+  // `@simd.v128_store<幅>_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr,
   // offset), <幅>B), vec, lane)` として描画する。評価順は addr → vec → lane。
   MemStoreLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
   // Phase 7-global: 定義 global の読み出し（`global.get`）。global index と
@@ -2693,7 +2693,7 @@ fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
 ///|
 /// SIMD S3a: `v128.load` の生成形（確定）。
 ///
-/// `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
 ///
 /// - 実アクセスは `@simd.v128_load`（`FixedArray[Byte]` + `Int32` offset）。
 /// - `Memory::check_v128(addr : Int) -> Int32` は 16B 幅込みの境界検査
@@ -2710,7 +2710,7 @@ fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
 ///|
 /// SIMD S3a: `v128.store` の生成形（確定）。
 ///
-/// `@simd.v128_store(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
+/// `@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)), value)`
 ///
 /// 引数は「データ → 検査済みアドレス → 値」の順に並べる。MoonBit の関数引数は
 /// 左→右評価なので、アドレスの trap が値の評価より先に起きる（Wasm の
@@ -2749,7 +2749,7 @@ fn mem_simd_load_info(kind : MMemLoadKind) -> (String, Int32) {
 ///|
 /// SIMD S3b: 拡張 load / splat / zero の生成形（確定）。
 ///
-/// `@simd.<api>(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`
+/// `@simd.<api>(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>))`
 ///
 /// - 実アクセスは `@simd.<api>`（`FixedArray[Byte]` + `Int32` offset）。
 /// - `Memory::check_bytes(addr : Int, width : Int) -> Int32` は幅込みの境界
@@ -2787,7 +2787,7 @@ fn mem_lane_info(kind : MMemLaneKind) -> (Int32, Int32, String) {
 ///|
 /// SIMD S3b: lane load の生成形（確定）。
 ///
-/// `@simd.v128_load<8|16|32|64>_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
+/// `@simd.v128_load<8|16|32|64>_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
 ///
 /// 実 API の引数順は bytes → offset → value → lane。生成式の引数は
 /// データ → 検査済みアドレス → ベクタ → lane の順に並び、addr → vec → lane の
@@ -2819,7 +2819,7 @@ fn mem_lane_load_str(
 ///|
 /// SIMD S3b: lane store の生成形（確定）。
 ///
-/// `@simd.v128_store<8|16|32|64>_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
+/// `@simd.v128_store<8|16|32|64>_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), <幅>), vec, lane)`
 ///
 /// 実 API の引数順・評価順は lane load と同じ（bytes → offset → value → lane、
 /// addr → vec → lane）。境界検査が addr 側に付くため、addr の trap が vec の

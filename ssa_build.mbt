@@ -30,7 +30,7 @@
 /// ホワイトリストへ加える。IR は `@ssa.LoadKind::V128Load` /
 /// `@ssa.StoreKind::V128Store`（結果/値型 V128、幅 16）で、Verifier は
 /// Phase 7 と同じ addr i32・効果順序検査を行う。lower は
-/// `@simd.v128_load(rt.mem.data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
+/// `@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(addr, offset)))`
 /// の形で、境界検査だけを rt の `Memory::check_v128`（16B 幅込み）に担わせる
 /// （`@simd` 側のロードは境界検査を持たないため、addr→値の評価順と trap は
 /// Phase 7 と同じ）。Legacy 経路では v128 を生成できないため、S1/S2 と同じ
@@ -41,7 +41,7 @@
 /// すべて 8B 読みで、`LoadKind` の 12 種（`V128Load8x8S` 〜 `V128Load64Zero`）に
 /// 写す。lane は `@ssa.OpKind::LoadLane` / `StoreLane`（`LoadLaneKind` /
 /// `StoreLaneKind`、lane 即値付き）で、読み書き幅は 1/2/4/8B。lower は
-/// `@simd.v128_load*(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), width))`
+/// `@simd.v128_load*(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(addr, offset), width))`
 /// と lane 系（`check_bytes(..., width), vec, lane`）で、境界検査だけを rt の
 /// `Memory::check_bytes`（可変幅）に担わせる。20 命令すべて Legacy では明示
 /// TranspileError にし、SSA で不適格な SIMD 関数もフォールバックしない。
