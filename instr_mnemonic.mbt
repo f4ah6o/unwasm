@@ -88,6 +88,36 @@ fn i8x16_bin_op_name(op : I8x16BinOp) -> String {
 }
 
 ///|
+/// S4d の i16x8 単項演算の wasm mnemonic 接尾辞（`i16x8.abs` の `abs` 部分）。
+fn i16x8_un_op_name(op : I16x8UnOp) -> String {
+  match op {
+    Abs => "abs"
+    Neg => "neg"
+  }
+}
+
+///|
+/// S4d の i16x8 二項整数演算の wasm mnemonic 接尾辞（`i16x8.add_sat_s` の
+/// `add_sat_s` 部分）。
+fn i16x8_bin_op_name(op : I16x8BinOp) -> String {
+  match op {
+    Q15MulrSatS => "q15mulr_sat_s"
+    Add => "add"
+    AddSatS => "add_sat_s"
+    AddSatU => "add_sat_u"
+    Sub => "sub"
+    SubSatS => "sub_sat_s"
+    SubSatU => "sub_sat_u"
+    Mul => "mul"
+    MinS => "min_s"
+    MinU => "min_u"
+    MaxS => "max_s"
+    MaxU => "max_u"
+    AvgrU => "avgr_u"
+  }
+}
+
+///|
 /// S4c の整数比較の shape 名（wasm 命令の接頭辞 "i8x16"/"i16x8"/"i32x4"/
 /// "i64x2"）。
 fn v128_cmp_shape_name(kind : V128CmpKind) -> String {
@@ -458,5 +488,9 @@ fn instr_mnemonic(instr : Instr) -> String {
     I8x16Bin(op) => "i8x16." + i8x16_bin_op_name(op)
     // SIMD S4c: 整数比較 36 命令。
     V128Cmp(kind) => v128_cmp_mnemonic(kind)
+    // SIMD S4d: i16x8 整数演算 18 命令（比較以外）。
+    I16x8Unary(op) => "i16x8." + i16x8_un_op_name(op)
+    I16x8Shift(kind) => "i16x8." + shift_kind_suffix(kind)
+    I16x8Bin(op) => "i16x8." + i16x8_bin_op_name(op)
   }
 }

@@ -559,8 +559,8 @@ fn collect_defs(
         record_def(ctx, out, path, op_index, "v128.bitselect output")
       I8x16Shuffle(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "i8x16.shuffle output")
-      // SIMD S4b: shift は出力 1。
-      V128Shift(_, _, _, out) =>
+      // SIMD S4b/S4d: shift は出力 1。
+      V128Shift(_, _, _, _, out) =>
         record_def(ctx, out, path, op_index, "v128.shift output")
       // SIMD S4c: 整数比較は出力 1（v128 のマスク）。
       V128Cmp(_, _, _, out) =>
@@ -1682,12 +1682,14 @@ fn verify_i8x16_shuffle(
 }
 
 ///|
-/// `V128Shift(kind, shift, vec, out)`: vec は v128、shift は i32、out は v128。
-/// シフト量のマスク（`count & 7`）は lower が呼ぶ core simd library
-/// （`@simd.i8x16_shl/shr_s/shr_u`）が実装内で行うため、IR では i32 のまま
-/// 型だけを検査する。
+/// `V128Shift(shape, kind, shift, vec, out)`: vec は v128、shift は i32、out は
+/// v128。シフト量のマスク（i8x16 は `count & 7`、i16x8 は `count & 15`）は
+/// lower が呼ぶ core simd library（`@simd.i8x16_shl` / `@simd.i16x8_shl` 等）が
+/// 実装内で行うため、IR では i32 のまま型だけを検査する。エラー文言は wasm
+/// mnemonic（`i16x8.shl` 等）を使う。
 fn verify_v128_shift(
   ctx : VerifyCtx,
+  shape : ShiftShape,
   kind : ShiftKind,
   shift : ValueId,
   vec : ValueId,
@@ -1695,7 +1697,7 @@ fn verify_v128_shift(
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
-  let what = "i8x16." + kind.name()
+  let what = shape.mnemonic(kind)
   use_value(ctx, vec, Some(V128), TypeMismatch, path, op_index, what + " vec")
   use_value(
     ctx,
@@ -1951,8 +1953,8 @@ fn verify_op(
       verify_v128_bitselect(ctx, a, b, mask, out, path, op_index)
     I8x16Shuffle(lanes, a, b, out) =>
       verify_i8x16_shuffle(ctx, lanes, a, b, out, path, op_index)
-    V128Shift(kind, shift, vec, out) =>
-      verify_v128_shift(ctx, kind, shift, vec, out, path, op_index)
+    V128Shift(shape, kind, shift, vec, out) =>
+      verify_v128_shift(ctx, shape, kind, shift, vec, out, path, op_index)
     V128Cmp(kind, a, b, out) =>
       verify_v128_cmp(ctx, kind, a, b, out, path, op_index)
     Load(kind, _, addr, out) =>

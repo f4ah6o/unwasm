@@ -367,10 +367,11 @@ pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
 }
 
 ///|
-/// SIMD S4b: ベクタ shift の種別（`i8x16.shl` / `i8x16.shr_s` / `i8x16.shr_u`）。
-/// ShiftKind は幅を持たない（shift 命令の shape は op 名が決める。S4b は
-/// i8x16 のみ）。シフト量は i32 で、Wasm 仕様どおり `count & 7` にマスクされる
-/// （lower が呼ぶ core simd library の `i8x16_shl/shr_s/shr_u` が実装内で行う）。
+/// SIMD S4b: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
+/// ShiftKind は lane 幅を持たない（幅は隣の `ShiftShape` が表す）。シフト量は
+/// i32 で、Wasm 仕様どおり lane 幅でマスクされる（i8x16 は `count & 7`、
+/// i16x8 は `count & 15`。lower が呼ぶ core simd library の
+/// `i8x16_shl`/`i16x8_shl` 等が実装内で行う）。
 #derive(Eq, Debug)
 pub(all) enum ShiftKind {
   Shl
@@ -379,13 +380,42 @@ pub(all) enum ShiftKind {
 }
 
 ///|
-/// shift 種別の mnemonic 接尾辞（`i8x16.` に続く "shl"/"shr_s"/"shr_u"）。
+/// shift 種別の mnemonic 接尾辞（shape 名の後に続く "shl"/"shr_s"/"shr_u"）。
 pub fn ShiftKind::name(self : ShiftKind) -> String {
   match self {
     Shl => "shl"
     ShrS => "shr_s"
     ShrU => "shr_u"
   }
+}
+
+///|
+/// SIMD S4d: ベクタ shift の lane 幅（shape）。
+///
+/// S4b の `V128Shift` は i8x16 を暗黙に前提していたが、i16x8 の shift は
+/// 同じ `ShiftKind` で lane 幅だけが異なる（マスク幅も `& 7` と `& 15` で
+/// 違う）ため、IR は shape を明示的に持つ。S4d では i8x16（S4b）と
+/// i16x8（S4d）の 2 形状を扱い、i32x4/i64x2 は未実装。
+#derive(Eq, Debug)
+pub(all) enum ShiftShape {
+  I8x16
+  I16x8
+}
+
+///|
+/// shift の shape 名（wasm mnemonic の接頭辞 "i8x16"/"i16x8"）。
+pub fn ShiftShape::name(self : ShiftShape) -> String {
+  match self {
+    I8x16 => "i8x16"
+    I16x8 => "i16x8"
+  }
+}
+
+///|
+/// shift の wasm mnemonic 全体（`"i8x16.shl"` / `"i16x8.shr_s"` 等）。
+/// dump・Verifier のエラー文言・lower の診断に使う。
+pub fn ShiftShape::mnemonic(self : ShiftShape, kind : ShiftKind) -> String {
+  self.name() + "." + kind.name()
 }
 
 ///|
@@ -581,6 +611,20 @@ pub(all) enum BinOp {
   I8x16MaxS
   I8x16MaxU
   I8x16AvgrU
+  // SIMD（S4d）: i16x8 整数演算（v128, v128 -> v128）。
+  I16x8Q15MulrSatS
+  I16x8Add
+  I16x8AddSatS
+  I16x8AddSatU
+  I16x8Sub
+  I16x8SubSatS
+  I16x8SubSatU
+  I16x8Mul
+  I16x8MinS
+  I16x8MinU
+  I16x8MaxS
+  I16x8MaxU
+  I16x8AvgrU
 }
 
 ///|
@@ -638,6 +682,20 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     | I8x16MaxS
     | I8x16MaxU
     | I8x16AvgrU => false
+    // SIMD（S4d）: 純粋（trap なし）。
+    I16x8Q15MulrSatS
+    | I16x8Add
+    | I16x8AddSatS
+    | I16x8AddSatU
+    | I16x8Sub
+    | I16x8SubSatS
+    | I16x8SubSatU
+    | I16x8Mul
+    | I16x8MinS
+    | I16x8MinU
+    | I16x8MaxS
+    | I16x8MaxU
+    | I16x8AvgrU => false
   }
 }
 
@@ -817,6 +875,9 @@ pub(all) enum UnOp {
   I8x16Abs
   I8x16Neg
   I8x16Popcnt
+  // SIMD（S4d）: v128 -> v128 の i16x8 単項演算。
+  I16x8Abs
+  I16x8Neg
 }
 
 ///|
@@ -881,7 +942,9 @@ pub fn UnOp::may_trap(self : UnOp) -> Bool {
     | V128Not
     | I8x16Abs
     | I8x16Neg
-    | I8x16Popcnt => false
+    | I8x16Popcnt
+    | I16x8Abs
+    | I16x8Neg => false
   }
 }
 
@@ -1022,10 +1085,13 @@ pub(all) enum OpKind {
   // 効果は pure（may_trap=false、副作用なし、movable）。
   V128Bitselect(ValueId, ValueId, ValueId, ValueId)
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
-  // SIMD S4b: ベクタ shift。`shift`（i32）と `vec`（v128）を入力に出力 1
-  // （v128）。Wasm のスタック順は [vec, i32] で shift が上。`kind` は
-  // Shl/ShrS/ShrU。効果は pure（may_trap=false、副作用なし、movable）。
-  V128Shift(ShiftKind, ValueId, ValueId, ValueId)
+  // SIMD S4b/S4d: ベクタ shift。`shift`（i32）と `vec`（v128）を入力に出力 1
+  // （v128）。Wasm のスタック順は [vec, i32] で shift が上。`shape` は
+  // i8x16（S4b）/i16x8（S4d）で、`kind` は Shl/ShrS/ShrU。shape は dump の
+  // wasm mnemonic（`i16x8.shl`）と lower の core simd API
+  // （`@simd.i16x8_shl`）の選択に使う（i8x16 の dump は従来どおり）。
+  // 効果は pure（may_trap=false、副作用なし、movable）。
+  V128Shift(ShiftShape, ShiftKind, ValueId, ValueId, ValueId)
   // SIMD S4c: 整数比較。a, b（v128, v128）-> 出力 1（v128 のマスク）。
   // Wasm のスタック順は [a, b] で b が上。結果は lane ごとに全ビット 1/0
   // （スカラー比較の i32 0/1 とは異なる）。効果は pure（may_trap=false、
@@ -1207,7 +1273,7 @@ fn op_effect(kind : OpKind) -> Effect {
     | AnyTrue(_, _)
     | V128Bitselect(_, _, _, _)
     | I8x16Shuffle(_, _, _, _)
-    | V128Shift(_, _, _, _)
+    | V128Shift(_, _, _, _, _)
     | V128Cmp(_, _, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。

@@ -116,6 +116,29 @@ pub(all) struct GlobalDef {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum I16x8BinOp {
+  Q15MulrSatS
+  Add
+  AddSatS
+  AddSatU
+  Sub
+  SubSatS
+  SubSatU
+  Mul
+  MinS
+  MinU
+  MaxS
+  MaxU
+  AvgrU
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum I16x8UnOp {
+  Abs
+  Neg
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum I8x16BinOp {
   Add
   AddSatS
@@ -445,6 +468,9 @@ pub(all) enum Instr {
   I8x16Shift(ShiftKind)
   I8x16Bin(I8x16BinOp)
   V128Cmp(V128CmpKind)
+  I16x8Unary(I16x8UnOp)
+  I16x8Shift(ShiftKind)
+  I16x8Bin(I16x8BinOp)
 }
 
 #derive(Eq, @debug.Debug)

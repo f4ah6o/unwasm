@@ -77,6 +77,18 @@
 /// Legacy では従来どおり明示 TranspileError にし、SSA で不適格な SIMD 関数も
 /// フォールバックしない。
 ///
+/// SIMD S4d は i16x8 整数演算 18 命令（`abs` / `neg` / `q15mulr_sat_s`、
+/// `shl` / `shr_s` / `shr_u`、`add` / `add_sat_s` / `add_sat_u` / `sub` /
+/// `sub_sat_s` / `sub_sat_u` / `mul` / `min_s` / `min_u` / `max_s` / `max_u` /
+/// `avgr_u`）をホワイトリストへ加える。単項 2 は `UnOp::I16x8Abs/Neg`、
+/// 二項 13 は `BinOp::I16x8Q15MulrSatS` 〜 `I16x8AvgrU`、shift 3 は
+/// `OpKind::V128Shift(ShiftShape::I16x8, kind, shift, vec, out)`（スタック順
+/// [vec, i32]、`ShiftKind::Shl/ShrS/ShrU`、Builder は `v128_shift_w(I16x8,
+/// kind)`）に写す。すべて pure。shift の `count & 15` は lower と MoonBit
+/// simd ライブラリ（`i16x8_shl` 等の実装内 `shift & 15`）が担い、root は
+/// i32 値をそのまま渡す。Legacy では従来どおり明示 TranspileError にし、
+/// SSA で不適格な SIMD 関数もフォールバックしない。
+///
 /// SIMD S1 は最小縦断の 3 命令（`v128.const` / `v128.xor` /
 /// `i32x4.extract_lane`）をホワイトリストへ追加した。SIMD S2 は v128 の
 /// 引数・戻り値・宣言 local と整数 lane 命令を加える。v128 を型に使う関数も
@@ -291,6 +303,39 @@ fn ssa_i8x16_binop(op : I8x16BinOp) -> @ssa.BinOp {
     MaxS => @ssa.I8x16MaxS
     MaxU => @ssa.I8x16MaxU
     AvgrU => @ssa.I8x16AvgrU
+  }
+}
+
+///|
+/// SIMD S4d: i16x8 の単項整数演算（abs/neg）を IR の `UnOp` へ写す唯一の
+/// 変換点。2 命令とも v128 -> v128 の pure 演算（abs(-32768) と
+/// neg(-32768) は 0x8000 のまま wrap する）。
+fn ssa_i16x8_unop(op : I16x8UnOp) -> @ssa.UnOp {
+  match op {
+    Abs => @ssa.I16x8Abs
+    Neg => @ssa.I16x8Neg
+  }
+}
+
+///|
+/// SIMD S4d: i16x8 の二項整数演算 13 命令を IR の `BinOp` へ写す唯一の
+/// 変換点。すべて (v128, v128) -> v128 の pure 演算（q15 丸め飽和・
+/// wrap/飽和の add/sub・mul・min/max・avgr）。
+fn ssa_i16x8_binop(op : I16x8BinOp) -> @ssa.BinOp {
+  match op {
+    Q15MulrSatS => @ssa.I16x8Q15MulrSatS
+    Add => @ssa.I16x8Add
+    AddSatS => @ssa.I16x8AddSatS
+    AddSatU => @ssa.I16x8AddSatU
+    Sub => @ssa.I16x8Sub
+    SubSatS => @ssa.I16x8SubSatS
+    SubSatU => @ssa.I16x8SubSatU
+    Mul => @ssa.I16x8Mul
+    MinS => @ssa.I16x8MinS
+    MinU => @ssa.I16x8MinU
+    MaxS => @ssa.I16x8MaxS
+    MaxU => @ssa.I16x8MaxU
+    AvgrU => @ssa.I16x8AvgrU
   }
 }
 
@@ -524,6 +569,11 @@ priv enum SsaLeaf {
   /// SIMD S4b: ベクタ shift（`i8x16.shl` / `shr_s` / `shr_u`）。スタックは
   /// [vec, i32]（i32 が上）で、Builder が shift を先に pop して v128 を push する。
   Shift(@ssa.ShiftKind)
+  /// SIMD S4d: i16x8 のベクタ shift（`i16x8.shl` / `shr_s` / `shr_u`）。
+  /// スタックは [vec, i32]（i32 が上）で、Builder の形状付き
+  /// `v128_shift_w(ShiftShape::I16x8, kind)` へ写す（shape で `& 15` の
+  /// マスク幅と lower の `@simd.i16x8_*` 呼び出しが決まる）。
+  Shift16(@ssa.ShiftKind)
   /// SIMD S4c: 整数比較（36 命令）。スタックは [a, b]（b が上）で、結果は
   /// V128 のマスク（各 lane 全ビット 1/0）。Builder の `v128_cmp` へ写す。
   CmpV128(@ssa.V128CmpKind)
@@ -694,6 +744,12 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     // SIMD S4c（0xFD）: 整数比較 36 命令。結果は V128 のマスクで、既存の
     // スカラー比較 `Cmp`（i32 0/1）とは別の経路（Builder::v128_cmp）へ写す。
     V128Cmp(kind) => Some(CmpV128(ssa_v128_cmp_kind(kind)))
+    // SIMD S4d（0xFD）: i16x8 整数演算 18 命令。単項 2・二項 13 は既存の
+    // Un/Bin 経路、shift 3 は i16x8 形状の専用 Shift16 から Builder の
+    // v128_shift_w(I16x8, kind) へ写す。
+    I16x8Unary(op) => Some(Un(ssa_i16x8_unop(op)))
+    I16x8Bin(op) => Some(Bin(ssa_i16x8_binop(op)))
+    I16x8Shift(kind) => Some(Shift16(ssa_shift_kind(kind)))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -879,6 +935,9 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
     | I8x16Unary(_)
     | I8x16Bin(_)
     | I8x16Shift(_)
+    | I16x8Unary(_)
+    | I16x8Bin(_)
+    | I16x8Shift(_)
     | V128Cmp(_) => Some(instr_mnemonic(instr))
     _ => None
   }
@@ -1544,6 +1603,14 @@ fn ssa_emit_leaf(
     // する。Builder が shift を先に pop し、施す shift 種別は kind で決まる。
     Some(Shift(kind)) => {
       b.v128_shift(kind)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // SIMD S4d: i16x8 の shift もスタック [vec, i32]（i32 が上）を消費して
+    // v128 を push する。形状付き Builder API で i8x16 と区別する
+    // （lower は `@simd.i16x8_shl` 等を選び、マスク幅は `& 15`）。
+    Some(Shift16(kind)) => {
+      b.v128_shift_w(@ssa.I16x8, kind)
       stats.record_op(instr_mnemonic(instr))
       true
     }

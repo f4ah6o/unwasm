@@ -757,6 +757,18 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - lower: `@simd.<shape>_<op>(a, b)`（全 API が `(V128, V128) -> V128`）。Legacy は 36 命令を明示エラー。
 - 検証: e2e E53（4 cases、s/u 境界、マスク全ビット 1/0、engine 一致）、wbtest A77-A79。inventory 107/236。
 
+### 12.14 S4d（i16x8 整数演算 18 命令）
+
+- 追加: `i16x8.abs/neg`、`i16x8.q15mulr_sat_s`、`i16x8.shl/shr_s/shr_u`、
+  `i16x8.add/add_sat_s/add_sat_u`、`i16x8.sub/sub_sat_s/sub_sat_u`、`i16x8.mul`、
+  `i16x8.min_s/min_u/max_s/max_u`、`i16x8.avgr_u`。
+- IR: `UnOp::I16x8Abs/Neg`、`BinOp::I16x8*` 13 種、`OpKind::V128Shift(ShiftShape, ShiftKind, shift, vec, out)`
+  （`ShiftShape { I8x16; I16x8 }`、i8x16 の既存 dump は不変）。pure（movable、DCE 可能）。
+  shift count の `& 15` は core simd library 内で行い、lower は i32 をそのまま渡す。
+- lower: `@simd.i16x8_abs/neg/q15mulr_sat_s`、`@simd.i16x8_shl/shr_s/shr_u(v, s)`、二項 13。
+  Legacy は 18 命令を明示エラー。
+- 検証: e2e E54（8 cases、trap なし、engine 一致）、wbtest A80-A82。inventory 125/236。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

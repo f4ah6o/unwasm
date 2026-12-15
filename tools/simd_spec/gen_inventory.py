@@ -103,7 +103,27 @@ S4C_MNEMONICS = {
     "i64x2.le_s",
     "i64x2.ge_s",
 }
-S4_STATUS = {m: ("S4", "S4", "S4", "未実装", "S4") for m in (S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS)}
+S4D_MNEMONICS = {
+    "i16x8.abs",
+    "i16x8.neg",
+    "i16x8.q15mulr_sat_s",
+    "i16x8.shl",
+    "i16x8.shr_s",
+    "i16x8.shr_u",
+    "i16x8.add",
+    "i16x8.add_sat_s",
+    "i16x8.add_sat_u",
+    "i16x8.sub",
+    "i16x8.sub_sat_s",
+    "i16x8.sub_sat_u",
+    "i16x8.mul",
+    "i16x8.min_s",
+    "i16x8.min_u",
+    "i16x8.max_s",
+    "i16x8.max_u",
+    "i16x8.avgr_u",
+}
+S4_STATUS = {m: ("S4", "S4", "S4", "未実装", "S4") for m in (S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS | S4D_MNEMONICS)}
 S4_STATUS.update(S3_STATUS)
 
 BASE_SHA = "c7585c24af7c2a843d7b6b8dfbc31e0fb9e4b39b"
@@ -438,7 +458,7 @@ def main() -> int:
             "ssa": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[2],
             "scalar": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[3],
             "native": S4_STATUS.get(mnemonic, ("未実装", "未実装", "未実装", "未実装", "未実装"))[4],
-            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else ("E51 (実装済み・実行比較)" if mnemonic in S4A_MNEMONICS else ("E52 (実装済み・実行比較)" if mnemonic in S4B_MNEMONICS else ("E53 (実装済み・実行比較)" if mnemonic in S4C_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)"))))))),
+            "test_id": ("E41 (実装済み・実行比較)" if mnemonic in S1_MNEMONICS else ("E43 (実装済み・実行比較)" if mnemonic in S2_LANE else ("E48 (実装済み・実行比較)" if mnemonic in S3A_MNEMONICS else ("E49 (実装済み・実行比較)" if mnemonic in S3B_MNEMONICS else ("E51 (実装済み・実行比較)" if mnemonic in S4A_MNEMONICS else ("E52 (実装済み・実行比較)" if mnemonic in S4B_MNEMONICS else ("E53 (実装済み・実行比較)" if mnemonic in S4C_MNEMONICS else ("E54 (実装済み・実行比較)" if mnemonic in S4D_MNEMONICS else f"SIMD-OP-0x{sub:02x} (未作成)")))))))),
             "group": info["group"],
             "spec_test_count": test["file_count"],
             "spec_test_files": test["files"],
@@ -520,12 +540,12 @@ def main() -> int:
         )
     md_table = "\n".join(md_rows)
 
-    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS | S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS)
+    implemented = len(S1_MNEMONICS | S2_MNEMONICS | S3_MNEMONICS | S4A_MNEMONICS | S4B_MNEMONICS | S4C_MNEMONICS | S4D_MNEMONICS)
     header = f"""# 標準固定幅 Wasm SIMD 命令インベントリ（S0）
 
 > **これは S0（対象と基準の固定）の成果物である。以下の §2 は S0 時点の実測（historical）で、**
 > **現在の実装状態は冒頭の S3 注記と命令表・§4/§6.3 を正とする。**
-> **S4c 時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4a の 7 + S4b の 17 + S4c の 36）。
+> **S4d 時点: 236 命令のうち {implemented} 命令を実装済み**（S1/S2 の 25 + S3 の 22 + S4a の 7 + S4b の 17 + S4c の 36 + S4d の 18）。
 > 残り {len(rows) - implemented} 命令は未実装である。「実装済み」は SSA strict 経路の decode/検証/SSA/lower/native 実行を指し、
 > Legacy の scalar 経路は明示エラー（未実装列）。v128 の global は Phase 7 まで明示エラー。
 > 将来の実装対象を固定するための台帳であり、対応状況の報告ではない。
@@ -675,7 +695,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 - メモリ効果を持つ命令: {mem_ops} 件（load 17 / store 5）
 - lane index 即値を持つ命令: {lane_imm_total} 件（extract/replace 14、load/store lane 8、
   shuffle 1 は 16 個の lane index）
-- 実装状態: S1/S2/S3/S4a/S4b/S4c で {implemented} 命令（整数 lane 22 / SIMD メモリ 22 / 論理・bitselect・shuffle/swizzle 7 / i8x16 整数演算 17 / 整数比較 36）を実装。残り {len(rows) - implemented} 件は
+- 実装状態: S1/S2/S3/S4a/S4b/S4c/S4d で {implemented} 命令（整数 lane 22 / SIMD メモリ 22 / 論理・bitselect・shuffle/swizzle 7 / i8x16 整数演算 17 / 整数比較 36 / i16x8 整数演算 18）を実装。残り {len(rows) - implemented} 件は
   decode / 検証 / SSA / scalar / native の全列が未実装
 - テスト ID: 各 subopcode に `SIMD-OP-0xNN` を予約。実装済み 47 命令は E41/E42/E43/E48/E49 で実行比較し、
   残りは未作成（表の `テストID` 列が正）。
@@ -824,6 +844,17 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
   **結果は V128 のマスク**（lane 全ビット 1/0、int 化しない）。dump `v3 = i8x16.lt_s v0, v1 : v128`。
 - lower: `@simd.<shape>_<op>(a, b)`（すべて V128 返し）。Legacy は 36 命令を明示エラー。
 - 検証: e2e E53（4 cases、s/u 境界、マスク全ビット 1/0、engine 一致）、wbtest A77-A79。
+
+## 6.7 S4d（i16x8 整数演算 18 命令）
+
+- `i16x8.abs/neg`、`i16x8.q15mulr_sat_s`、`i16x8.shl/shr_s/shr_u`、`i16x8.add/add_sat_s/add_sat_u`、
+  `i16x8.sub/sub_sat_s/sub_sat_u`、`i16x8.mul`、`i16x8.min_s/min_u/max_s/max_u`、`i16x8.avgr_u`。
+- IR: `UnOp::I16x8Abs/Neg`、`BinOp::I16x8*` 13 種、shift は `OpKind::V128Shift(ShiftShape, ShiftKind, shift, vec, out)`。
+  `ShiftShape {{ I8x16; I16x8 }}` で形状を明示（i8x16 の既存 dump は不変）。すべて pure（movable、DCE 可能）。
+  shift count の `& 15` は core simd library 内で行う。
+- lower: `@simd.i16x8_abs/neg/q15mulr_sat_s`、`@simd.i16x8_shl/shr_s/shr_u(v, s)`、二項 13。
+  Legacy は 18 命令を明示エラー。
+- 検証: e2e E54（8 cases、trap なし、engine 一致）、wbtest A80-A82。inventory 125/236。
 
 ## 7. 未解決事項
 

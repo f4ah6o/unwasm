@@ -837,6 +837,32 @@ fn Reader::read_instrs(
           0xD9 => V128Cmp(I64x2GtS)
           0xDA => V128Cmp(I64x2LeS)
           0xDB => V128Cmp(I64x2GeS)
+          // SIMD S4d: i16x8 整数演算 18 命令（比較 10 は S4c で実装済み）。
+          // subopcode 0x80 以上は u32 LEB128 なので、バイト列は 0x80 0x01 等
+          // の 2 バイトになる（`read_u32` が復号する）。
+          // 単項 2（abs/neg）。
+          0x80 => I16x8Unary(Abs)
+          0x81 => I16x8Unary(Neg)
+          // q15mulr_sat_s（二項 1）。
+          0x82 => I16x8Bin(Q15MulrSatS)
+          // shift 3（shl/shr_s/shr_u）。shift 量は実行時の i32 で即値なし。
+          0x8B => I16x8Shift(Shl)
+          0x8C => I16x8Shift(ShrS)
+          0x8D => I16x8Shift(ShrU)
+          // 二項 12（add/add_sat_s/add_sat_u/sub/sub_sat_s/sub_sat_u/mul/
+          // min_s/min_u/max_s/max_u/avgr_u。q15mulr_sat_s は 0x82）。
+          0x8E => I16x8Bin(Add)
+          0x8F => I16x8Bin(AddSatS)
+          0x90 => I16x8Bin(AddSatU)
+          0x91 => I16x8Bin(Sub)
+          0x92 => I16x8Bin(SubSatS)
+          0x93 => I16x8Bin(SubSatU)
+          0x95 => I16x8Bin(Mul)
+          0x96 => I16x8Bin(MinS)
+          0x97 => I16x8Bin(MinU)
+          0x98 => I16x8Bin(MaxS)
+          0x99 => I16x8Bin(MaxU)
+          0x9B => I16x8Bin(AvgrU)
           _ =>
             raise DecodeError(
               "unsupported 0xFD sub-opcode \{sub} at \{self.pos}",

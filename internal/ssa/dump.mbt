@@ -122,6 +122,20 @@ fn dump_bin(op : BinOp) -> String {
     I8x16MaxS => "i8x16.max_s"
     I8x16MaxU => "i8x16.max_u"
     I8x16AvgrU => "i8x16.avgr_u"
+    // SIMD S4d: i16x8 整数二項演算（wasm mnemonic）。
+    I16x8Q15MulrSatS => "i16x8.q15mulr_sat_s"
+    I16x8Add => "i16x8.add"
+    I16x8AddSatS => "i16x8.add_sat_s"
+    I16x8AddSatU => "i16x8.add_sat_u"
+    I16x8Sub => "i16x8.sub"
+    I16x8SubSatS => "i16x8.sub_sat_s"
+    I16x8SubSatU => "i16x8.sub_sat_u"
+    I16x8Mul => "i16x8.mul"
+    I16x8MinS => "i16x8.min_s"
+    I16x8MinU => "i16x8.min_u"
+    I16x8MaxS => "i16x8.max_s"
+    I16x8MaxU => "i16x8.max_u"
+    I16x8AvgrU => "i16x8.avgr_u"
   }
 }
 
@@ -186,6 +200,9 @@ fn dump_un(op : UnOp) -> String {
     I8x16Abs => "i8x16.abs"
     I8x16Neg => "i8x16.neg"
     I8x16Popcnt => "i8x16.popcnt"
+    // SIMD S4d: i16x8 単項演算。
+    I16x8Abs => "i16x8.abs"
+    I16x8Neg => "i16x8.neg"
   }
 }
 
@@ -492,12 +509,14 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
     }
-    // SIMD S4b: ベクタ shift。Wasm のスタック順は [vec, i32] だが、
+    // SIMD S4b/S4d: ベクタ shift。Wasm のスタック順は [vec, i32] だが、
     // dump は `v5 = i8x16.shl v0, v2 : v128` の形で vec, shift の順に描画する。
-    V128Shift(kind, shift, vec, out) => {
+    // shape は i8x16（S4b）と i16x8（S4d）を wasm mnemonic で区別する
+    // （i8x16 の既存 dump 行は不変）。
+    V128Shift(shape, kind, shift, vec, out) => {
       self.indent(depth)
       self.sb.write_string(
-        "\{dump_value(out)} = i8x16.\{kind.name()} \{dump_value(vec)}, \{dump_value(shift)} : ",
+        "\{dump_value(out)} = \{shape.mnemonic(kind)} \{dump_value(vec)}, \{dump_value(shift)} : ",
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')

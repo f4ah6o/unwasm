@@ -630,11 +630,13 @@ fn validate_op(
         }
       }
     }
-    // SIMD S4b: ベクタ shift。vec=V128、shift=I32、out=V128 を検証する。
-    // シフト量の mod 8 は MoonBit simd ライブラリ側（`shift & 7`）が行う
-    // ため、IR の i32 値をそのまま渡す（lower で追加のマスクはしない）。
-    @ssa.V128Shift(kind, shift, vec, out) => {
-      let name = "i8x16." + kind.name()
+    // SIMD S4b/S4d: ベクタ shift。shape（i8x16/i16x8）と kind から wasm
+    // mnemonic を作り、vec=V128、shift=I32、out=V128 を検証する。
+    // シフト量の mod は MoonBit simd ライブラリ側（i8x16 は `shift & 7`、
+    // i16x8 は `shift & 15`）が行うため、IR の i32 値をそのまま渡す
+    // （lower で追加のマスクはしない）。
+    @ssa.V128Shift(shape, kind, shift, vec, out) => {
+      let name = shape.mnemonic(kind)
       check_value_id(shift, ctx.n_values, "\{name} shift in \{ctx.fname}")
       check_value_id(vec, ctx.n_values, "\{name} vector in \{ctx.fname}")
       check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
@@ -1139,11 +1141,11 @@ fn analyze_op(
         ctx.mark_needed(a, "i8x16.shuffle a")
         ctx.mark_needed(b, "i8x16.shuffle b")
       }
-    // SIMD S4b: shift も純粋演算。結果が使われる場合だけ vec と shift を
+    // SIMD S4b/S4d: shift も純粋演算。結果が使われる場合だけ vec と shift を
     // 実体化する（未使用なら式ごと落とす）。
-    @ssa.V128Shift(kind, shift, vec, out) =>
+    @ssa.V128Shift(shape, kind, shift, vec, out) =>
       if ctx.needed[out.index] {
-        let name = "i8x16." + kind.name()
+        let name = shape.mnemonic(kind)
         ctx.mark_needed(shift, "\{name} shift")
         ctx.mark_needed(vec, "\{name} vector")
       }

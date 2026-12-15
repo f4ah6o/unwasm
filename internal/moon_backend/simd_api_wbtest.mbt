@@ -482,3 +482,186 @@ test "simd api: v128 integer comparisons produce all-bits masks at s/u boundarie
     assert_true(s4c_i64_mask_ok(@simd.i64x2_gt_s(va64, va64), i, false))
   }
 }
+
+///|
+/// SIMD S4d: i16x8 lane を符号なし 0..65535 で取り出す（独立モデル用）。
+fn s4d_lane_u(v : V128, i : Int32) -> Int32 {
+  @simd.i16x8_extract_lane_u(v, i).reinterpret_as_int()
+}
+
+///|
+/// SIMD S4d: i16x8 lane を符号付き -32768..32767 で取り出す。
+fn s4d_lane_s(v : V128, i : Int32) -> Int32 {
+  @simd.i16x8_extract_lane_s(v, i).reinterpret_as_int()
+}
+
+///|
+/// 16bit の 2 の補数 wrap（Int の値を u16 の 0..65535 へ）。
+fn s4d_u16(x : Int32) -> Int32 {
+  x & 0xffff
+}
+
+///|
+/// 飽和（閉区間 [lo, hi] への clamp）。
+fn s4d_clamp(x : Int32, lo : Int32, hi : Int32) -> Int32 {
+  if x < lo {
+    lo
+  } else if x > hi {
+    hi
+  } else {
+    x
+  }
+}
+
+///|
+/// SIMD S4d: core simd の i16x8_shl / shr_s / shr_u が shift 量を自前で
+/// `& 15`（mod 16）することを固定する。lower はこの前提で呼び出し側マスクを
+/// 付けず `@simd.i16x8_shl(v, s)` を生成する。count 0/1/8/15/16/17/255 の
+/// マスクと、各 lane の期待値をスカラー独立計算（wrap / 算術右シフト /
+/// 論理右シフト）で全 4 target にわたり照合する。
+test "simd api: i16x8 shift counts are masked modulo 16 by the library" {
+  let v = @simd.i16x8_const(
+    0x0001, 0x8001, 0x7fff, 0xffff, 0x0002, 0x4000, 0xc000, 0x00ff,
+  )
+  for c in [0, 1, 8, 15, 16, 17, 255] {
+    let k : Int32 = c & 15
+    // ライブラリ側のマスク（mod 16）を固定する。
+    assert_true(@simd.i16x8_shl(v, c) == @simd.i16x8_shl(v, k))
+    assert_true(@simd.i16x8_shr_s(v, c) == @simd.i16x8_shr_s(v, k))
+    assert_true(@simd.i16x8_shr_u(v, c) == @simd.i16x8_shr_u(v, k))
+    let shl = @simd.i16x8_shl(v, c)
+    let shr_s = @simd.i16x8_shr_s(v, c)
+    let shr_u = @simd.i16x8_shr_u(v, c)
+    // 独立なスカラー計算と全 lane で比較する。
+    for i in 0..<8 {
+      let x = s4d_lane_u(v, i)
+      assert_eq(s4d_lane_u(shl, i), s4d_u16(x << k))
+      assert_eq(s4d_lane_u(shr_u, i), x >> k)
+      assert_eq(s4d_lane_s(shr_s, i), s4c_s16(s4c_s16(x) >> k))
+    }
+  }
+  // 具体値: lane0=0x0001 は shl 15 で 0x8000、shl 16 は恒等（count&15=0）、
+  // shl 17 は count&15=1 で 0x0002、shl 255 は count&15=15 で 0x8000。
+  assert_eq(s4d_lane_u(@simd.i16x8_shl(v, 15), 0), 0x8000)
+  assert_eq(s4d_lane_u(@simd.i16x8_shl(v, 16), 0), 0x0001)
+  assert_eq(s4d_lane_u(@simd.i16x8_shl(v, 17), 0), 0x0002)
+  assert_eq(s4d_lane_u(@simd.i16x8_shl(v, 255), 0), 0x8000)
+  // lane1=0x8001 (-32767): shr_s 15 は符号拡張で 0xffff、shr_s 16 は恒等、
+  // shr_u 15 は 0x0001、shr_u 1 は 0x4000。
+  assert_eq(s4d_lane_u(@simd.i16x8_shr_s(v, 15), 1), 0xffff)
+  assert_eq(s4d_lane_u(@simd.i16x8_shr_s(v, 16), 1), 0x8001)
+  assert_eq(s4d_lane_u(@simd.i16x8_shr_u(v, 15), 1), 0x0001)
+  assert_eq(s4d_lane_u(@simd.i16x8_shr_u(v, 1), 1), 0x4000)
+  // shift 0 は恒等。
+  assert_true(@simd.i16x8_shl(v, 0) == v)
+  assert_true(@simd.i16x8_shr_s(v, 0) == v)
+  assert_true(@simd.i16x8_shr_u(v, 0) == v)
+}
+
+///|
+/// SIMD S4d: i16x8 の単項 2・二項 13 命令の生成形が実 API として存在し、
+/// wasm 仕様の境界（abs/neg の -32768、add/sub の wrap、飽和 32767/32768/
+/// 65535/0、mul の wrap、min/max の s/u、avgr_u の 65535+65535、
+/// q15mulr_sat_s の -32768*-32768→32767・丸め・負値境界）で独立なスカラー
+/// モデルと一致することを全 4 target で固定する。
+test "simd api: i16x8 integer ops match wasm boundary semantics" {
+  // 単項: abs(-32768) = -32768 (0x8000)、neg(-32768) = -32768。
+  let un = @simd.i16x8_const(
+    0x8000, 0xffff, 0x7fff, 0x0000, 0x0001, 0xc000, 0x4000, 0x8123,
+  )
+  let abs = @simd.i16x8_abs(un)
+  let neg = @simd.i16x8_neg(un)
+  let abs_expect : Array[Int32] = [
+    0x8000, 0x0001, 0x7fff, 0x0000, 0x0001, 0x4000, 0x4000, 0x7edd,
+  ]
+  let neg_expect : Array[Int32] = [
+    0x8000, 0x0001, 0x8001, 0x0000, 0xffff, 0x4000, 0xc000, 0x7edd,
+  ]
+  for i in 0..<8 {
+    assert_eq(s4d_lane_u(abs, i), abs_expect[i])
+    assert_eq(s4d_lane_u(neg, i), neg_expect[i])
+    // 独立モデル: abs/neg は 16bit の 2 の補数 wrap。
+    let x = s4c_s16(s4d_lane_u(un, i))
+    assert_eq(s4d_lane_s(abs, i), if x < 0 { s4c_s16(s4d_u16(-x)) } else { x })
+    assert_eq(s4d_lane_s(neg, i), s4c_s16(s4d_u16(-x)))
+  }
+
+  // 二項: wrap / 飽和 / min/max / avgr の境界を 1 命令ずつ固定する。
+  let a = @simd.i16x8_const(
+    0x7fff, 0x8000, 0x0001, 0xffff, 0x8000, 0x7fff, 0x0100, 0x4000,
+  )
+  let b = @simd.i16x8_const(
+    0x0001, 0xffff, 0x0002, 0x0001, 0x8000, 0x8000, 0x0100, 0x4000,
+  )
+  let add = @simd.i16x8_add(a, b)
+  let add_sat_s = @simd.i16x8_add_sat_s(a, b)
+  let add_sat_u = @simd.i16x8_add_sat_u(a, b)
+  let sub = @simd.i16x8_sub(a, b)
+  let sub_sat_s = @simd.i16x8_sub_sat_s(a, b)
+  let sub_sat_u = @simd.i16x8_sub_sat_u(a, b)
+  let mul = @simd.i16x8_mul(a, b)
+  let min_s = @simd.i16x8_min_s(a, b)
+  let min_u = @simd.i16x8_min_u(a, b)
+  let max_s = @simd.i16x8_max_s(a, b)
+  let max_u = @simd.i16x8_max_u(a, b)
+  let avgr_u = @simd.i16x8_avgr_u(a, b)
+  let q15 = @simd.i16x8_q15mulr_sat_s(a, b)
+  for i in 0..<8 {
+    let ua = s4d_lane_u(a, i)
+    let ub = s4d_lane_u(b, i)
+    let sa = s4c_s16(ua)
+    let sb = s4c_s16(ub)
+    // add/sub は 2 の補数 wrap。
+    assert_eq(s4d_lane_u(add, i), s4d_u16(sa + sb))
+    assert_eq(s4d_lane_u(sub, i), s4d_u16(sa - sb))
+    // 飽和: signed は [-32768, 32767]、unsigned は [0, 65535]。
+    assert_eq(
+      s4d_lane_u(add_sat_s, i),
+      s4d_u16(s4d_clamp(sa + sb, -32768, 32767)),
+    )
+    assert_eq(
+      s4d_lane_u(sub_sat_s, i),
+      s4d_u16(s4d_clamp(sa - sb, -32768, 32767)),
+    )
+    assert_eq(s4d_lane_u(add_sat_u, i), s4d_clamp(ua + ub, 0, 65535))
+    assert_eq(s4d_lane_u(sub_sat_u, i), s4d_clamp(ua - ub, 0, 65535))
+    // mul は下位 16bit の wrap。
+    assert_eq(s4d_lane_u(mul, i), s4d_u16(sa * sb))
+    // min/max は符号付き/符号なしで別命令。
+    assert_eq(s4d_lane_u(min_s, i), s4d_u16(if sa < sb { sa } else { sb }))
+    assert_eq(s4d_lane_u(max_s, i), s4d_u16(if sa > sb { sa } else { sb }))
+    assert_eq(s4d_lane_u(min_u, i), if ua < ub { ua } else { ub })
+    assert_eq(s4d_lane_u(max_u, i), if ua > ub { ua } else { ub })
+    // avgr_u は (a + b + 1) >> 1（Int で桁あふれしない）。
+    assert_eq(s4d_lane_u(avgr_u, i), (ua + ub + 1) >> 1)
+    // q15mulr_sat_s は (sa*sb + 0x4000) >> 15 を [-32768, 32767] に飽和。
+    assert_eq(
+      s4d_lane_u(q15, i),
+      s4d_u16(s4d_clamp((sa * sb + 0x4000) >> 15, -32768, 32767)),
+    )
+  }
+  // 代表的な境界の具体値。
+  assert_eq(s4d_lane_u(add, 0), 0x8000) // 0x7fff + 1 の wrap
+  assert_eq(s4d_lane_u(add_sat_s, 0), 0x7fff) // 32767 + 1 → 32767
+  assert_eq(s4d_lane_u(add_sat_s, 1), 0x8000) // -32768 + (-1) → -32768
+  assert_eq(s4d_lane_u(add_sat_u, 3), 0xffff) // 65535 + 1 → 65535
+  assert_eq(s4d_lane_u(sub, 1), 0x8001) // -32768 - (-1) = -32767
+  assert_eq(s4d_lane_u(sub_sat_s, 5), 0x7fff) // 32767 - (-32768) → 32767
+  assert_eq(s4d_lane_u(sub_sat_u, 3), 0xfffe) // 65535 - 1 = 65534
+  assert_eq(s4d_lane_u(min_s, 1), 0x8000) // min_s(-32768, -1)
+  assert_eq(s4d_lane_u(min_u, 1), 0x8000) // min_u(32768, 65535)
+  assert_eq(s4d_lane_u(max_s, 1), 0xffff) // max_s(-32768, -1)
+  assert_eq(s4d_lane_u(max_u, 1), 0xffff) // max_u(32768, 65535)
+  assert_eq(s4d_lane_u(q15, 4), 0x7fff) // -32768 * -32768 → 32768 → 32767
+  assert_eq(s4d_lane_u(q15, 5), 0x8001) // 32767 * -32768 → (…+0x4000)>>15 = -32767
+  assert_eq(s4d_lane_u(q15, 1), 0x0001) // -32768 * -1 → (32768+16384)>>15 = 1
+  assert_eq(s4d_lane_u(q15, 7), 0x2000) // 0x4000 * 0x4000 → 丸め 8192
+  // 全 lane 0xFFFF の avgr_u は 0xFFFF のまま。
+  let all_ff = @simd.i16x8_const(
+    0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+  )
+  let avg_ff = @simd.i16x8_avgr_u(all_ff, all_ff)
+  for i in 0..<8 {
+    assert_eq(s4d_lane_u(avg_ff, i), 0xffff)
+  }
+}
