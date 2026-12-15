@@ -630,6 +630,19 @@ fn validate_op(
         }
       }
     }
+    // SIMD S4b: ベクタ shift。vec=V128、shift=I32、out=V128 を検証する。
+    // シフト量の mod 8 は MoonBit simd ライブラリ側（`shift & 7`）が行う
+    // ため、IR の i32 値をそのまま渡す（lower で追加のマスクはしない）。
+    @ssa.V128Shift(kind, shift, vec, out) => {
+      let name = "i8x16." + kind.name()
+      check_value_id(shift, ctx.n_values, "\{name} shift in \{ctx.fname}")
+      check_value_id(vec, ctx.n_values, "\{name} vector in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, shift, I32, "\{name} shift")
+      check_value_type(ctx.fname, ctx.f, vec, V128, "\{name} vector")
+      check_value_type(ctx.fname, ctx.f, out, V128, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", V128)
+    }
     // Phase 7-memory-1: 基本 load。addr は i32、out は kind の結果型
     // （i32/i64/f32/f64）。型・幅の情報源は @ssa.LoadKind 側
     // （`result_type()`）で、lower は再実装しない。
@@ -1112,6 +1125,14 @@ fn analyze_op(
       if ctx.needed[out.index] {
         ctx.mark_needed(a, "i8x16.shuffle a")
         ctx.mark_needed(b, "i8x16.shuffle b")
+      }
+    // SIMD S4b: shift も純粋演算。結果が使われる場合だけ vec と shift を
+    // 実体化する（未使用なら式ごと落とす）。
+    @ssa.V128Shift(kind, shift, vec, out) =>
+      if ctx.needed[out.index] {
+        let name = "i8x16." + kind.name()
+        ctx.mark_needed(shift, "\{name} shift")
+        ctx.mark_needed(vec, "\{name} vector")
       }
     // Phase 7-memory-1: load は may_trap のため常に文を出し、addr を無条件に
     // 実体化する（結果が未使用でも境界検査を消さない）。store も may_trap で

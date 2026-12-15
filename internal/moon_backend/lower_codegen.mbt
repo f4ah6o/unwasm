@@ -881,6 +881,22 @@ fn lower_op(
       }
       true
     }
+    // SIMD S4b: ベクタ shift。vec（V128）と shift（i32）を Wasm のスタック順
+    // vec → shift で AST へ写す。シフト量の mod 8 は MoonBit simd ライブラリ
+    // 実装（`shift & 7`）が行うため、i32 値をそのまま第 2 引数に渡す。
+    // 純粋演算なので未使用なら式ごと落とす（入力も要求しない）。
+    @ssa.V128Shift(kind, shift, vec, out) => {
+      if ctx.needed[out.index] {
+        let name = "i8x16." + kind.name()
+        let expr : @moon_ast.MExpr = @moon_ast.SimdI8x16Shift(
+          lower_shift_kind(kind),
+          use_expr(ctx, vec, "\{name} vector"),
+          use_expr(ctx, shift, "\{name} shift"),
+        )
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
     // Phase 7-memory-1: 基本 load。全 load は may_trap（実効アドレス計算と
     // 幅込み境界検査）なので、結果が未使用でも文を残す（DCE 対象外）。
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。
@@ -1045,7 +1061,7 @@ fn lower_body_region(
 ///|
 /// SSI Func → 型付き MoonBit AST。
 ///
-/// # 対応範囲（Phase 1-4 / Phase 6 / SIMD S2）
+/// # 対応範囲（Phase 1-4 / Phase 6 / SIMD S2-S4b）
 /// - 対応型: `i32` / `i64` / `f32` / `f64` / `v128`（関数 params/results、
 ///   mutable local、領域 params/results、分岐引数、`Cmp` の結果）。`f32` は
 ///   `Float`、`f64` は `Double`、`v128` は MoonBit builtin の `V128` へ lower
@@ -1060,7 +1076,9 @@ fn lower_body_region(
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable` /
 ///   SIMD: `v128.const` / `v128.xor` / `v128.any_true` / 整数 lane 23 命令
-///   （i8x16・i16x8・i32x4・i64x2 の extract/replace/splat/bitmask/all_true）。
+///   （i8x16・i16x8・i32x4・i64x2 の extract/replace/splat/bitmask/all_true）/
+///   SIMD S4a の論理・bitselect・shuffle/swizzle 7 命令 / SIMD S4b の
+///   i8x16 整数演算 17 命令（abs/neg/popcnt・shift 3・二項 11）。
 /// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の
 ///   多値 block/loop/if を運搬できる。
 ///
