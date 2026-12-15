@@ -791,6 +791,18 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - 検証: e2e E56（11 cases、trap なし、engine 一致）、wbtest A86-A88。inventory 178/236。
 - 残り 58 命令は S5（f32x4/f64x2 の演算・比較・丸め・変換、i32x4.trunc_sat_* 4 を含む）。
 
+### 12.17 S5a（f32x4 / f64x2 演算・丸め・splat/lane 36 命令）
+
+- splat 2、extract_lane/replace_lane 4（lane 0..3 / 0..1）、arith 22（abs/neg/sqrt/add/sub/mul/div/min/max/pmin/pmax）、
+  rounding 8（ceil/floor/trunc/nearest、nearest は ties-to-even）。
+- IR: `F32x4Splat/F64x2Splat`、`F32x4ExtractLane/F64x2ExtractLane`、`F32x4ReplaceLane/F64x2ReplaceLane`、
+  `F32x4Un/F64x2Un`、`F32x4Bin/F64x2Bin`。pure（may_trap=false、movable）だが NaN/丸めのため R01-R05 対象外。
+  min/max は NaN 伝播と ±0 のビット OR/AND、pmin/pmax は第 1 オペランド優先（core simd 実装で確認）。
+- lower: `@simd.f32x4_splat(x)`、`@simd.f32x4_extract_lane(v, lane)`、
+  `@simd.f32x4_replace_lane(v, x, lane)`（API は value, replacement, lane の順）、arith/rounding 各 API。
+  Legacy は 36 命令を明示エラー。
+- 検証: e2e E57（8 cases、NaN は NaN 性・非 NaN はビット一致で engine 比較）、wbtest A89-A91。inventory 214/236。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
