@@ -255,3 +255,22 @@ S1 の推奨:
    trap 位置を設計する。
 6. `core/simd` は `#internal(experimental)` のため、`moon info` の公開 API に出ない。
    `.mbti` に依存した互換性判定はできない。
+
+## 7. 既知の MoonBit toolchain 問題（S5b で発見）
+
+### 7.1 native `--release` の `@simd.i32x4_trunc_sat_*` 定数伝播
+
+- 環境: `moon 0.1.20261207 (454d7df 2026-12-07)`、`moonc v1.0.0-rc2+ca74ebe6d (2026-12-04)`。
+- 事象: 同じ関数内で **定数 `V128`** を `@simd.i32x4_trunc_sat_f64x2_s_zero` 等
+  （`_s` 系一般。f32x4 でも発現）へ複数回渡すと、native `--release` のみ 2 回目以降が飽和せず
+  `0x80000000`（`-2147483648`）を返すことがある。debug native・js・wasm・wasm-gc は正しい。
+  単一呼び出し・同じ定数の反復・実行時値（引数/メモリ由来）は release でも正しい。
+- 最小再現と実測: `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`（git 管理外）。
+  例: `w6 = i32x4.const(...); w7 = i32x4.const(...); r6 = trunc_sat_f64x2_s_zero(w6); r7 = trunc_sat_f64x2_s_zero(w7)`
+  → debug/js は `2147483647,2147483647`、release は `r7 = -2147483648,-2147483648`。
+- 影響: wasm2moon の lower は 1 命令 = 1 実 API 呼び出しで仕様どおりだが、`v128.const` を直接
+  `i32x4.trunc_sat_*` へ渡すモジュールを native `--release` で実行すると影響を受け得る。
+- 回避: E58 の trunc_sat 2 ケースは入力に i32 引数 0 を `i32x4.splat` + `v128.xor` で混ぜて実行時値化した
+  （意味論・期待値は不変）。生成コード自体は変更しない。
+- 追跡: S6 の公式 SIMD テスト（`simd_i32x4_trunc_sat_f32x4.wast` / `simd_i32x4_trunc_sat_f64x2.wast`）を
+  native release で実行する場合、同じ toolchain 問題に当たり得るため、S6 では target 別に切り分けて記録する。
