@@ -881,12 +881,14 @@ fn lower_op(
       }
       true
     }
-    // SIMD S4b/S4d: ベクタ shift。vec（V128）と shift（i32）を Wasm のスタック順
-    // vec → shift で AST へ写す。shape（i8x16/i16x8）は AST の形状付きノードで
-    // 表し、`@simd.i8x16_*` / `@simd.i16x8_*` の生成形を確定する。シフト量の
-    // mod は MoonBit simd ライブラリ実装（i8x16 は `shift & 7`、i16x8 は
-    // `shift & 15`）が行うため、i32 値をそのまま第 2 引数に渡す。純粋演算なの
-    // で未使用なら式ごと落とす（入力も要求しない）。
+    // SIMD S4b/S4d/S4e: ベクタ shift。vec（V128）と shift（i32）を Wasm の
+    // スタック順 vec → shift で AST へ写す。shape（i8x16/i16x8/i32x4/i64x2）は
+    // AST の形状付きノードで表し、`@simd.i8x16_*` / `@simd.i16x8_*` /
+    // `@simd.i32x4_*` / `@simd.i64x2_*` の生成形を確定する。シフト量の mod は
+    // MoonBit simd ライブラリ実装（i8x16 は `shift & 7`、i16x8 は `shift & 15`、
+    // i32x4 は `shift & 31`、i64x2 は `shift & 63`）が行うため、i32 値をその
+    // まま第 2 引数に渡す。純粋演算なので未使用なら式ごと落とす（入力も要求
+    // しない）。
     @ssa.V128Shift(shape, kind, shift, vec, out) => {
       if ctx.needed[out.index] {
         let name = shape.mnemonic(kind)

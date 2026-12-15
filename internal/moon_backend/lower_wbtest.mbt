@@ -5797,3 +5797,349 @@ test "lower simd-s4d: i16x8 shift type errors are LowerError" {
     ),
   )
 }
+
+///|
+/// SIMD S4e: 20 命令（i32x4 の単項 2・shift 3・二項 7、i64x2 の単項 2・
+/// shift 3・二項 3）を含む関数。各結果を次の入力へ連ねて、全 20 命令が実際に
+/// 使われる形にする。p_0 = v128, p_1 = v128, p_2 = i32（shift count）。
+fn simd_s4e_func() -> @ssa.Func {
+  test_func(
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Un(@ssa.I32x4Abs, test_v(0), test_v(3))),
+      test_op(1, @ssa.Un(@ssa.I32x4Neg, test_v(3), test_v(4))),
+      test_op(
+        2,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.Shl, test_v(2), test_v(4), test_v(5)),
+      ),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.ShrS, test_v(2), test_v(5), test_v(6)),
+      ),
+      test_op(
+        4,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.ShrU, test_v(2), test_v(6), test_v(7)),
+      ),
+      test_op(5, @ssa.Bin(@ssa.I32x4Add, test_v(7), test_v(1), test_v(8))),
+      test_op(6, @ssa.Bin(@ssa.I32x4Sub, test_v(8), test_v(1), test_v(9))),
+      test_op(7, @ssa.Bin(@ssa.I32x4Mul, test_v(9), test_v(1), test_v(10))),
+      test_op(8, @ssa.Bin(@ssa.I32x4MinS, test_v(10), test_v(1), test_v(11))),
+      test_op(9, @ssa.Bin(@ssa.I32x4MinU, test_v(11), test_v(1), test_v(12))),
+      test_op(10, @ssa.Bin(@ssa.I32x4MaxS, test_v(12), test_v(1), test_v(13))),
+      test_op(11, @ssa.Bin(@ssa.I32x4MaxU, test_v(13), test_v(1), test_v(14))),
+      test_op(12, @ssa.Un(@ssa.I64x2Abs, test_v(14), test_v(15))),
+      test_op(13, @ssa.Un(@ssa.I64x2Neg, test_v(15), test_v(16))),
+      test_op(
+        14,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.Shl, test_v(2), test_v(16), test_v(17)),
+      ),
+      test_op(
+        15,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.ShrS, test_v(2), test_v(17), test_v(18)),
+      ),
+      test_op(
+        16,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.ShrU, test_v(2), test_v(18), test_v(19)),
+      ),
+      test_op(17, @ssa.Bin(@ssa.I64x2Add, test_v(19), test_v(1), test_v(20))),
+      test_op(18, @ssa.Bin(@ssa.I64x2Sub, test_v(20), test_v(1), test_v(21))),
+      test_op(19, @ssa.Bin(@ssa.I64x2Mul, test_v(21), test_v(1), test_v(22))),
+    ],
+    @ssa.Return([test_v(22)]),
+  )
+}
+
+///|
+/// SIMD S4e: 20 命令の lower golden。単項は `@simd.i32x4_abs/neg(v)` /
+/// `@simd.i64x2_abs/neg(v)`、二項は `@simd.i32x4_<op>(a, b)` /
+/// `@simd.i64x2_<op>(a, b)`、shift は
+/// `@simd.i32x4_shl/shr_s/shr_u(v, s)` / `@simd.i64x2_shl/shr_s/shr_u(v, s)`。
+/// シフト量はライブラリが `shift & 31` / `shift & 63` を行うため、呼び出し側の
+/// マスクなしで i32 値 p_2 をそのまま渡す。
+test "lower simd-s4e: 20 i32x4/i64x2 ops golden" {
+  let expected = "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  let v_3 = @simd.i32x4_abs(p_0)\n  let v_4 = @simd.i32x4_neg(v_3)\n  let v_5 = @simd.i32x4_shl(v_4, p_2)\n  let v_6 = @simd.i32x4_shr_s(v_5, p_2)\n  let v_7 = @simd.i32x4_shr_u(v_6, p_2)\n  let v_8 = @simd.i32x4_add(v_7, p_1)\n  let v_9 = @simd.i32x4_sub(v_8, p_1)\n  let v_10 = @simd.i32x4_mul(v_9, p_1)\n  let v_11 = @simd.i32x4_min_s(v_10, p_1)\n  let v_12 = @simd.i32x4_min_u(v_11, p_1)\n  let v_13 = @simd.i32x4_max_s(v_12, p_1)\n  let v_14 = @simd.i32x4_max_u(v_13, p_1)\n  let v_15 = @simd.i64x2_abs(v_14)\n  let v_16 = @simd.i64x2_neg(v_15)\n  let v_17 = @simd.i64x2_shl(v_16, p_2)\n  let v_18 = @simd.i64x2_shr_s(v_17, p_2)\n  let v_19 = @simd.i64x2_shr_u(v_18, p_2)\n  let v_20 = @simd.i64x2_add(v_19, p_1)\n  let v_21 = @simd.i64x2_sub(v_20, p_1)\n  let v_22 = @simd.i64x2_mul(v_21, p_1)\n  return v_22\n}\n"
+  assert_eq(lower_printed(simd_s4e_func()), expected)
+  // 決定性。
+  assert_eq(lower_printed(simd_s4e_func()), lower_printed(simd_s4e_func()))
+}
+
+///|
+/// SIMD S4e: shift の形状は IR の `ShiftShape` が決める。同じ入力・同じ
+/// `ShiftKind` でも i32x4 は `@simd.i32x4_*`、i64x2 は `@simd.i64x2_*` へ
+/// 分かれる。Wasm のスタック順 vec → shift のまま生成し、count は i32 の
+/// 計算結果をそのまま渡す（呼び出し側の `& 31` / `& 63` マスクは付けない）。
+test "lower simd-s4e: shift shape selects i32x4/i64x2 API without extra mask" {
+  let f = test_func(
+    [@ssa.V128, @ssa.I32, @ssa.I32],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Bin(@ssa.I32Add, test_v(1), test_v(2), test_v(3))),
+      test_op(
+        1,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.Shl, test_v(3), test_v(0), test_v(4)),
+      ),
+      test_op(
+        2,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.ShrS, test_v(3), test_v(4), test_v(5)),
+      ),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.ShrU, test_v(3), test_v(5), test_v(6)),
+      ),
+      test_op(
+        4,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.Shl, test_v(3), test_v(6), test_v(7)),
+      ),
+      test_op(
+        5,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.ShrS, test_v(3), test_v(7), test_v(8)),
+      ),
+      test_op(
+        6,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.ShrU, test_v(3), test_v(8), test_v(9)),
+      ),
+    ],
+    @ssa.Return([test_v(9)]),
+  )
+  let s = lower_printed(f)
+  assert_eq(
+    s, "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : Int, p_2 : Int) -> V128 {\n  let v_3 = p_1 + p_2\n  let v_4 = @simd.i32x4_shl(p_0, v_3)\n  let v_5 = @simd.i32x4_shr_s(v_4, v_3)\n  let v_6 = @simd.i32x4_shr_u(v_5, v_3)\n  let v_7 = @simd.i64x2_shl(v_6, v_3)\n  let v_8 = @simd.i64x2_shr_s(v_7, v_3)\n  let v_9 = @simd.i64x2_shr_u(v_8, v_3)\n  return v_9\n}\n",
+  )
+  // 呼び出し側マスクを付けない（API 側が mod 32 / mod 64）。
+  assert_true(s.contains("@simd.i32x4_shl(p_0, v_3)"))
+  assert_true(s.contains("@simd.i64x2_shr_u(v_8, v_3)"))
+  assert_false(s.contains("& 31"))
+  assert_false(s.contains("& 63"))
+  assert_false(s.contains("& 7"))
+  assert_false(s.contains("& 15"))
+}
+
+///|
+/// SIMD S4e: 20 命令は pure。未使用の値は入力（i32 count の計算も含む）ごと
+/// DCE され、戻り値のパラメータだけが残る。使われている命令は残り、使われて
+/// いない兄弟の計算だけが落ちる。
+test "lower simd-s4e: unused pure i32x4/i64x2 ops are dropped" {
+  let f = test_func(
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+    ],
+    [
+      test_op(0, @ssa.Bin(@ssa.I32Add, test_v(2), test_v(2), test_v(3))),
+      test_op(1, @ssa.Un(@ssa.I32x4Abs, test_v(0), test_v(4))),
+      test_op(2, @ssa.Bin(@ssa.I32x4Add, test_v(0), test_v(1), test_v(5))),
+      test_op(
+        3,
+        @ssa.V128Shift(@ssa.I32x4, @ssa.Shl, test_v(3), test_v(0), test_v(6)),
+      ),
+      test_op(4, @ssa.Un(@ssa.I64x2Neg, test_v(5), test_v(7))),
+      test_op(5, @ssa.Bin(@ssa.I64x2Mul, test_v(0), test_v(1), test_v(8))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128, p_2 : Int) -> V128 {\n  return p_0\n}\n",
+  )
+  // 使われている命令は残り、未使用の兄弟計算は落ちる。
+  let used = test_func(
+    [@ssa.V128, @ssa.V128],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128],
+    [
+      test_op(0, @ssa.Bin(@ssa.I32x4Add, test_v(0), test_v(1), test_v(2))),
+      test_op(1, @ssa.Bin(@ssa.I32x4Sub, test_v(0), test_v(1), test_v(3))),
+      test_op(2, @ssa.Bin(@ssa.I64x2Mul, test_v(2), test_v(0), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(used),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.i32x4_add(p_0, p_1)\n  let v_4 = @simd.i64x2_mul(v_2, p_0)\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// SIMD S4e: 単項・二項の型エラー（v128 入力・出力）。i32x4 / i64x2 の全
+/// variant が同じ規則（V128→V128 / V128,V128→V128）で検査される。
+test "lower simd-s4e: unary and binary type errors are LowerError" {
+  // abs の入力が v128 でない。
+  let bad_un_input = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.V128],
+    [test_op(0, @ssa.Un(@ssa.I32x4Abs, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_un_input),
+    "un input v_0 has type i32, expected v128 (in f_0)",
+  )
+  // neg の出力が v128 でない。
+  let bad_un_output = test_func(
+    [@ssa.V128],
+    [],
+    [@ssa.V128, @ssa.I64],
+    [test_op(0, @ssa.Un(@ssa.I64x2Neg, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_un_output),
+    "un result v_1 has type i64, expected v128 (in f_0)",
+  )
+  // i32x4.add の lhs が v128 でない。
+  let bad_bin_lhs = test_func(
+    [@ssa.I32, @ssa.V128],
+    [],
+    [@ssa.I32, @ssa.V128, @ssa.V128],
+    [test_op(0, @ssa.Bin(@ssa.I32x4Add, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_lhs),
+    "bin lhs v_0 has type i32, expected v128 (in f_0)",
+  )
+  // i64x2.mul の rhs が v128 でない。
+  let bad_bin_rhs = test_func(
+    [@ssa.V128, @ssa.F64],
+    [],
+    [@ssa.V128, @ssa.F64, @ssa.V128],
+    [test_op(0, @ssa.Bin(@ssa.I64x2Mul, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_rhs),
+    "bin rhs v_1 has type f64, expected v128 (in f_0)",
+  )
+  // i32x4.max_u の出力が v128 でない。
+  let bad_bin_output = test_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.I32],
+    [test_op(0, @ssa.Bin(@ssa.I32x4MaxU, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_output),
+    "bin result v_2 has type i32, expected v128 (in f_0)",
+  )
+  // i64x2.sub の出力が v128 でない。
+  let bad_bin_output64 = test_func(
+    [@ssa.V128, @ssa.V128],
+    [],
+    [@ssa.V128, @ssa.V128, @ssa.F32],
+    [test_op(0, @ssa.Bin(@ssa.I64x2Sub, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_error(bad_bin_output64),
+    "bin result v_2 has type f32, expected v128 (in f_0)",
+  )
+}
+
+///|
+/// SIMD S4e: i32x4 / i64x2 shift の型エラー。vec=V128・shift=I32・out=V128 の
+/// 3 箇所を両形状・3 種で検査する。診断は shape + kind の wasm mnemonic
+/// （`i32x4.shl` / `i64x2.shr_s` 等）を含む。
+test "lower simd-s4e: i32x4/i64x2 shift type errors are LowerError" {
+  let make = fn(
+    shape : @ssa.ShiftShape,
+    kind : @ssa.ShiftKind,
+    vec_ty : @ssa.SType,
+    shift_ty : @ssa.SType,
+    out_ty : @ssa.SType,
+  ) -> @ssa.Func {
+    test_func(
+      [vec_ty, shift_ty],
+      [],
+      [vec_ty, shift_ty, out_ty],
+      [test_op(0, @ssa.V128Shift(shape, kind, test_v(1), test_v(0), test_v(2)))],
+      @ssa.Return([]),
+    )
+  }
+  // shift が i32 でない（i32x4.shl）。
+  assert_eq(
+    lower_error(make(@ssa.I32x4, @ssa.Shl, @ssa.V128, @ssa.V128, @ssa.V128)),
+    "i32x4.shl shift v_1 has type v128, expected i32 (in f_0)",
+  )
+  // vec が v128 でない（i64x2.shr_s）。
+  assert_eq(
+    lower_error(make(@ssa.I64x2, @ssa.ShrS, @ssa.I32, @ssa.I32, @ssa.V128)),
+    "i64x2.shr_s vector v_0 has type i32, expected v128 (in f_0)",
+  )
+  // out が v128 でない（i32x4.shr_u）。
+  assert_eq(
+    lower_error(make(@ssa.I32x4, @ssa.ShrU, @ssa.V128, @ssa.I32, @ssa.I32)),
+    "i32x4.shr_u output v_2 has type i32, expected v128 (in f_0)",
+  )
+  // out が v128 でない（i64x2.shr_u）。
+  assert_eq(
+    lower_error(make(@ssa.I64x2, @ssa.ShrU, @ssa.V128, @ssa.I32, @ssa.F64)),
+    "i64x2.shr_u output v_2 has type f64, expected v128 (in f_0)",
+  )
+  // 正常形（vec=V128, shift=I32, out=V128）は lower できる。
+  let ok = test_func(
+    [@ssa.V128, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.V128, @ssa.I32, @ssa.V128],
+    [
+      test_op(
+        0,
+        @ssa.V128Shift(@ssa.I64x2, @ssa.ShrS, test_v(1), test_v(0), test_v(2)),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_printed(ok).contains(
+      "  let v_2 = @simd.i64x2_shr_s(p_0, p_1)\n  return v_2",
+    ),
+  )
+}

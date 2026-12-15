@@ -151,6 +151,29 @@
 /// - Verifier: 単項・二項は V128→V128 / V128,V128→V128、shift は
 ///   vec=V128・shift=I32・out=V128。不正は LowerError。
 ///
+/// SIMD S4e の範囲（i32x4 / i64x2 整数演算 20 命令）:
+/// - i32x4 の単項 2（abs/neg）は `UnOp::I32x4Abs/Neg` を `MUnOp` へ、
+///   二項 7（add/sub/mul/min_s/min_u/max_s/max_u）は `BinOp` を対応する
+///   `MBinOp` へ 1 対 1 で写す。生成形は `@simd.i32x4_abs/neg(v)` と
+///   `@simd.i32x4_<op>(a, b)`。add/sub は 2 の補数 wrap、mul は下位 32bit の
+///   wrap、min/max は符号付き/符号なしで variant を分ける。
+/// - i64x2 の単項 2（abs/neg）と二項 3（add/sub/mul）も同様に 1 対 1 で
+///   写す。生成形は `@simd.i64x2_abs/neg(v)` と `@simd.i64x2_<op>(a, b)`。
+///   i64x2 には仕様上 min/max/sat はない。
+/// - shift 3（shl/shr_s/shr_u）は両形状とも `OpKind::V128Shift(shape, kind,
+///   shift, vec, out)`（スタック順 [vec, i32]）を形状付き AST ノード
+///   `MExpr::SimdI32x4Shift` / `MExpr::SimdI64x2Shift` へ写す。生成形は
+///   `@simd.i32x4_shl/shr_s/shr_u(vec, shift)` と
+///   `@simd.i64x2_shl/shr_s/shr_u(vec, shift)`。
+///   シフト量の mod は MoonBit simd ライブラリの実装
+///   （`~/.moon/lib/core/simd/simd_int_shift.mbt` の `i32x4_shl` 等は
+///   `let shift = shift & 31`、`i64x2_shl` 等は `let shift = shift & 63`）が
+///   行うため、呼び出し側でマスクを重ねず i32 の値をそのまま渡す。
+/// - 20 命令はすべて pure（may_trap=false、memory 効果なし）なので、
+///   結果が未使用なら式ごと落とす（DCE 対象）。
+/// - Verifier: 単項・二項は V128→V128 / V128,V128→V128、shift は
+///   vec=V128・shift=I32・out=V128。不正は LowerError。
+///
 /// Phase 3 の範囲（継続）:
 /// - `block` / `loop` / `if` を MoonBit の構造化制御（ラベル付き block /
 ///   ラベル付き `while true` / 文 `if`）へ lower する。
@@ -610,7 +633,19 @@ fn bin_operand_types(op : @ssa.BinOp) -> (@ssa.SType, @ssa.SType, @ssa.SType) {
     | I16x8MinU
     | I16x8MaxS
     | I16x8MaxU
-    | I16x8AvgrU => (V128, V128, V128)
+    | I16x8AvgrU
+    // SIMD S4e: i32x4 の二項 7 命令と i64x2 の二項 3 命令も
+    // v128, v128 -> v128。
+    | I32x4Add
+    | I32x4Sub
+    | I32x4Mul
+    | I32x4MinS
+    | I32x4MinU
+    | I32x4MaxS
+    | I32x4MaxU
+    | I64x2Add
+    | I64x2Sub
+    | I64x2Mul => (V128, V128, V128)
   }
 }
 
@@ -654,13 +689,16 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
     I8x16Abs | I8x16Neg | I8x16Popcnt => (V128, V128)
     // SIMD S4d: i16x8 の単項整数演算 2 命令も v128 -> v128。
     I16x8Abs | I16x8Neg => (V128, V128)
+    // SIMD S4e: i32x4 / i64x2 の単項整数演算 4 命令も v128 -> v128。
+    I32x4Abs | I32x4Neg | I64x2Abs | I64x2Neg => (V128, V128)
   }
 }
 
 ///|
 /// SIMD S4b: `@ssa.ShiftKind` → `@moon_ast.MShiftKind` の 1 対 1 写像。
-/// シフト量の mod（i8x16 は 8、i16x8 は 16）はライブラリ側で行うため、
-/// Printer は `@simd.<shape>_shl/shr_s/shr_u(vec, shift)` を直接描画する。
+/// シフト量の mod（i8x16 は 8、i16x8 は 16、i32x4 は 32、i64x2 は 64）は
+/// ライブラリ側で行うため、Printer は
+/// `@simd.<shape>_shl/shr_s/shr_u(vec, shift)` を直接描画する。
 fn lower_shift_kind(kind : @ssa.ShiftKind) -> @moon_ast.MShiftKind {
   match kind {
     Shl => @moon_ast.Shl
@@ -670,10 +708,11 @@ fn lower_shift_kind(kind : @ssa.ShiftKind) -> @moon_ast.MShiftKind {
 }
 
 ///|
-/// SIMD S4b/S4d: 形状付きベクタ shift を AST の形状付きノードへ写す。
-/// `@ssa.ShiftShape` が i8x16 / i16x8 を区別するため、生成形は
-/// `@simd.i8x16_shl(...)` / `@simd.i16x8_shl(...)` に確定する。シフト量は
-/// i32 のまま渡し、幅 mod のマスクはライブラリ実装に任せる。
+/// SIMD S4b/S4d/S4e: 形状付きベクタ shift を AST の形状付きノードへ写す。
+/// `@ssa.ShiftShape` が i8x16 / i16x8 / i32x4 / i64x2 を区別するため、生成形は
+/// `@simd.i8x16_shl(...)` / `@simd.i16x8_shl(...)` / `@simd.i32x4_shl(...)` /
+/// `@simd.i64x2_shl(...)` に確定する。シフト量は i32 のまま渡し、幅 mod の
+/// マスク（`& 7` / `& 15` / `& 31` / `& 63`）はライブラリ実装に任せる。
 fn lower_v128_shift_expr(
   shape : @ssa.ShiftShape,
   kind : @ssa.ShiftKind,
@@ -683,6 +722,8 @@ fn lower_v128_shift_expr(
   match shape {
     I8x16 => @moon_ast.SimdI8x16Shift(lower_shift_kind(kind), value, shift)
     I16x8 => @moon_ast.SimdI16x8Shift(lower_shift_kind(kind), value, shift)
+    I32x4 => @moon_ast.SimdI32x4Shift(lower_shift_kind(kind), value, shift)
+    I64x2 => @moon_ast.SimdI64x2Shift(lower_shift_kind(kind), value, shift)
   }
 }
 
@@ -957,6 +998,19 @@ fn lower_bin_expr(
     I16x8MaxS => @moon_ast.Bin(@moon_ast.I16x8MaxS, lhs, rhs)
     I16x8MaxU => @moon_ast.Bin(@moon_ast.I16x8MaxU, lhs, rhs)
     I16x8AvgrU => @moon_ast.Bin(@moon_ast.I16x8AvgrU, lhs, rhs)
+    // SIMD S4e: i32x4 の二項 7 命令と i64x2 の二項 3 命令。実 API 名は
+    // variant 名に対応する `@simd.i32x4_*` / `@simd.i64x2_*` で、Printer が
+    // 確定する。
+    I32x4Add => @moon_ast.Bin(@moon_ast.I32x4Add, lhs, rhs)
+    I32x4Sub => @moon_ast.Bin(@moon_ast.I32x4Sub, lhs, rhs)
+    I32x4Mul => @moon_ast.Bin(@moon_ast.I32x4Mul, lhs, rhs)
+    I32x4MinS => @moon_ast.Bin(@moon_ast.I32x4MinS, lhs, rhs)
+    I32x4MinU => @moon_ast.Bin(@moon_ast.I32x4MinU, lhs, rhs)
+    I32x4MaxS => @moon_ast.Bin(@moon_ast.I32x4MaxS, lhs, rhs)
+    I32x4MaxU => @moon_ast.Bin(@moon_ast.I32x4MaxU, lhs, rhs)
+    I64x2Add => @moon_ast.Bin(@moon_ast.I64x2Add, lhs, rhs)
+    I64x2Sub => @moon_ast.Bin(@moon_ast.I64x2Sub, lhs, rhs)
+    I64x2Mul => @moon_ast.Bin(@moon_ast.I64x2Mul, lhs, rhs)
   }
 }
 
@@ -1030,6 +1084,11 @@ fn lower_un_expr(op : @ssa.UnOp, operand : @moon_ast.MExpr) -> @moon_ast.MExpr {
     // SIMD S4d: i16x8 の単項整数演算 2 命令。
     I16x8Abs => @moon_ast.I16x8Abs
     I16x8Neg => @moon_ast.I16x8Neg
+    // SIMD S4e: i32x4 / i64x2 の単項整数演算 4 命令。
+    I32x4Abs => @moon_ast.I32x4Abs
+    I32x4Neg => @moon_ast.I32x4Neg
+    I64x2Abs => @moon_ast.I64x2Abs
+    I64x2Neg => @moon_ast.I64x2Neg
   }
   @moon_ast.Un(unop, operand)
 }
