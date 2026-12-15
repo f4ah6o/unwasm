@@ -833,8 +833,12 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - Lower/emitter: `rt.g_N` 参照と `rt.g_N = value` 代入。v128 global は `Runtime` の `g_N : V128`、
   `v128.const` 初期化を `@simd.i32x4_const(...)` でビット保持し、`rt/moon.pkg` と `boot/moon.pkg` に必要な
   `@simd` import / experimental オプションを v128 global があるときだけ追加。Snapshot の V128 直列化も追加。
-- 検証: e2e E59（6 cases、scalar/v128 global、Node engine 一致）、wbtest A95-A97。S6 の SIMD spec では
-  v128 global 起因の 7 module が解消（call と sNaN 等は別件）。
+- 検証: e2e E59（6 cases、scalar/v128 global、Node engine 一致）、wbtest A95-A97。
+- S6 再実測（main + 本 PR、`--ssa on --target native --check-negative`、spec_runner の boot/moon.pkg 重複追加も冪等化）:
+  58 ファイル・307 module blocks で Transpile/Compile **305/307**、assert_return **24,080/24,281**、trap **54/54**、
+  overall **24,134/24,335**。v128 global 起因の失敗は解消（S6a 基準 299/307・23,952 から +6 module・+128 assert）。
+  残りは直接 call 2 module（25 assert、Phase 7-call）、sNaN quieting 4 module（176 assert、SIMD 意味論）、
+  assert_invalid 621 件（validation 層）で、それぞれ別 PR。詳細は `docs/simd/s6.md`。
 
 ## 13. 未決事項
 
