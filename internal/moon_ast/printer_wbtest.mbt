@@ -3320,3 +3320,97 @@ test "printer: simd-s5b function golden" {
     "// wasm func #0: simds5b\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128, p_1 : V128) -> V128 {\n  let v_2 = @simd.f32x4_eq(p_0, p_1)\n  let v_3 = @simd.f32x4_ne(v_2, p_1)\n  let v_4 = @simd.f32x4_lt(v_3, p_0)\n  let v_5 = @simd.f32x4_gt(v_4, p_1)\n  let v_6 = @simd.f32x4_le(v_5, p_0)\n  let v_7 = @simd.f32x4_ge(v_6, p_1)\n  let v_8 = @simd.f64x2_eq(v_7, p_0)\n  let v_9 = @simd.f64x2_ne(v_8, p_1)\n  let v_10 = @simd.f64x2_lt(v_9, p_0)\n  let v_11 = @simd.f64x2_gt(v_10, p_1)\n  let v_12 = @simd.f64x2_le(v_11, p_0)\n  let v_13 = @simd.f64x2_ge(v_12, p_1)\n  let v_14 = @simd.f32x4_demote_f64x2_zero(v_13)\n  let v_15 = @simd.f64x2_promote_low_f32x4(v_14)\n  let v_16 = @simd.i32x4_trunc_sat_f32x4_s(v_15)\n  let v_17 = @simd.i32x4_trunc_sat_f32x4_u(v_16)\n  let v_18 = @simd.i32x4_trunc_sat_f64x2_s_zero(v_17)\n  let v_19 = @simd.i32x4_trunc_sat_f64x2_u_zero(v_18)\n  let v_20 = @simd.f32x4_convert_i32x4_s(v_19)\n  let v_21 = @simd.f32x4_convert_i32x4_u(v_20)\n  let v_22 = @simd.f64x2_convert_low_i32x4_s(v_21)\n  let v_23 = @simd.f64x2_convert_low_i32x4_u(v_22)\n  return v_23\n}\n",
   )
 }
+
+///|
+/// Phase 7-global: `global.get` は `rt.g_<idx>` のフィールド参照として
+/// 描画する。型（i32/i64/f32/f64/v128）を保持するが、描画文字列は型に
+/// 依存しない（生成コードの `Runtime` フィールド型が型を決める）。
+test "printer: global.get renders rt.g_N for every global type" {
+  assert_eq(render_expr(GlobalGet(0, Int)), "  rt.g_0")
+  assert_eq(render_expr(GlobalGet(1, Int64)), "  rt.g_1")
+  assert_eq(render_expr(GlobalGet(2, Float)), "  rt.g_2")
+  assert_eq(render_expr(GlobalGet(3, Double)), "  rt.g_3")
+  assert_eq(render_expr(GlobalGet(4, V128)), "  rt.g_4")
+  // 2 桁以上の添字もそのまま 10 進で付く。
+  assert_eq(render_expr(GlobalGet(12, Int)), "  rt.g_12")
+  assert_eq(render_stmt(Let("v_0", GlobalGet(7, Int64))), "  let v_0 = rt.g_7")
+  assert_eq(render_stmt(Return(Some(GlobalGet(0, Int)))), "  return rt.g_0")
+}
+
+///|
+/// Phase 7-global: `global.get` は原子的な式（フィールド参照）。二項演算子の
+/// オペランドや呼び出し引数に置いても残余の括弧を付けず、優先順位規則は
+/// 既存のまま（`Var` と同じ扱い）。
+test "printer: global.get composes as an atomic expression" {
+  assert_eq(
+    render_expr(Bin(Add, GlobalGet(0, Int), Lit(MI32(1)))),
+    "  rt.g_0 + 1",
+  )
+  assert_eq(
+    render_expr(Bin(Mul, GlobalGet(0, Int), GlobalGet(1, Int))),
+    "  rt.g_0 * rt.g_1",
+  )
+  assert_eq(
+    render_expr(
+      Call(Var("@rt.b2i"), [Cmp(I32Eq, GlobalGet(2, Int), Lit(MI32(0)))]),
+    ),
+    "  @rt.b2i(rt.g_2 == 0)",
+  )
+  assert_eq(
+    render_expr(
+      SimdExtract(I32x4, Bin(V128Xor, GlobalGet(3, V128), Var("p_0")), 1),
+    ),
+    "  @simd.i32x4_extract_lane(@simd.v128_xor(rt.g_3, p_0), 1).reinterpret_as_int()",
+  )
+}
+
+///|
+/// Phase 7-global: `global.set` は `rt.g_<idx> = <value>` の代入文として
+/// 描画する。右辺は文脈なしの式（括弧規則は既存の代入文と同じ）。
+test "printer: global.set renders assignment statements" {
+  assert_eq(render_stmt(GlobalSet(0, Int, Var("v_0"))), "  rt.g_0 = v_0")
+  assert_eq(
+    render_stmt(GlobalSet(11, Int64, Lit(MI64(42L)))),
+    "  rt.g_11 = 42L",
+  )
+  assert_eq(
+    render_stmt(GlobalSet(2, Float, Bin(F32Add, Var("v_0"), Var("v_1")))),
+    "  rt.g_2 = (v_0 + v_1)",
+  )
+  assert_eq(render_stmt(GlobalSet(3, Double, Var("v_2"))), "  rt.g_3 = v_2")
+  assert_eq(
+    render_stmt(GlobalSet(4, V128, SimdSplat(I32x4, Var("p_0")))),
+    "  rt.g_4 = @simd.i32x4_splat(p_0.reinterpret_as_uint())",
+  )
+  // 負のリテラルは文頭では括弧を付けない（Let / Return と同じ規則）。
+  assert_eq(render_stmt(GlobalSet(5, Int, Lit(MI32(-1)))), "  rt.g_5 = -1")
+}
+
+///|
+/// Phase 7-global: get/set が混在する関数全体の golden。文の並び（get →
+/// set → get → set）を Printer が並べ替えないこと、v128 global の
+/// `rt.g_N` 参照とスカラー global の代入が同じ形で出ることを固定する。
+test "printer: global get/set function golden" {
+  let f : MFunc = {
+    doc: ["// wasm func #0: globals"],
+    name: "f_0",
+    params: [("p_0", Int)],
+    result: V128,
+    body: [
+      Let("v_0", GlobalGet(0, Int)),
+      GlobalSet(1, Int, Bin(Add, Var("v_0"), Var("p_0"))),
+      Let("v_1", GlobalGet(2, V128)),
+      GlobalSet(
+        3,
+        V128,
+        SimdBitselect(Var("v_1"), GlobalGet(2, V128), Var("v_1")),
+      ),
+      GlobalSet(0, Int, Lit(MI32(7))),
+      Return(Some(GlobalGet(4, V128))),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "// wasm func #0: globals\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> V128 {\n  let v_0 = rt.g_0\n  rt.g_1 = v_0 + p_0\n  let v_1 = rt.g_2\n  rt.g_3 = @simd.v128_bitselect(v_1, rt.g_2, v_1)\n  rt.g_0 = 7\n  return rt.g_4\n}\n",
+  )
+}

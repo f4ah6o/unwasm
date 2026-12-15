@@ -7,12 +7,46 @@ fn eval_const_i32(expr : Array[Instr]) -> Int32 {
 }
 
 ///|
+/// `UInt32` の 32bit 値を 16 進 8 桁（小文字・ゼロ埋め）で描画する
+/// （`internal/moon_ast` の `hex32_str` と同じ形式。v128.const の lane は
+/// 常に同じ桁数で出す）。
+fn eval_const_hex32_u32(value : UInt32) -> String {
+  let hex = value.to_string(radix=16)
+  let sb = StringBuilder()
+  sb.write_string("0x")
+  for i = hex.length(); i < 8; i = i + 1 {
+    sb.write_char('0')
+  }
+  sb.write_string(hex)
+  sb.to_string()
+}
+
+///|
+/// Phase 7-global: `v128.const` の 16 バイト（LE 2 ワード `(lo, hi)`）を
+/// `@simd.i32x4_const` の 4 個の UInt32 lane へ分解する（ビット保持）。
+/// lane 順は `w0 = bits[31:0]`, `w1 = bits[63:32]`, `w2 = bits[95:64]`,
+/// `w3 = bits[127:96]` で、`internal/moon_ast` の `v128_lit_str` と同じ。
+fn v128_bits_mbt(lo : Int64, hi : Int64) -> String {
+  "@simd.i32x4_const(" +
+  eval_const_hex32_u32(lo.to_uint()) +
+  ", " +
+  eval_const_hex32_u32((lo >> 32).to_uint()) +
+  ", " +
+  eval_const_hex32_u32(hi.to_uint()) +
+  ", " +
+  eval_const_hex32_u32((hi >> 32).to_uint()) +
+  ")"
+}
+
+///|
 fn eval_const_expr_mbt(expr : Array[Instr], vt : ValType) -> String {
   match expr {
     [I32Const(v)] => v.to_string()
     [I64Const(v)] => v.to_string() + "L"
     [F32Const(v)] => "Float::reinterpret_from_int(\{v.reinterpret_as_int()})"
     [F64Const(v)] => "(\{v.reinterpret_as_int64()}L).reinterpret_as_double()"
+    // Phase 7-global: v128 global の初期化（ビット保持）。
+    [V128Const(lo, hi)] => v128_bits_mbt(lo, hi)
     [RefNull(_)] => "-1"
     [RefFunc(idx)] => idx.to_string()
     [GlobalGet(idx)] => "rt.g_\{idx}"
@@ -316,9 +350,11 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   // Snapshot struct & Runtime::snapshot / Runtime::restore / Snapshot serialization
   let schema_hash = compute_snapshot_schema_hash(m, plan)
   let mut has_64bit_global = false
+  let mut has_v128_global = false
   for vt in plan.global_types {
     match vt {
       I64 | F64 => has_64bit_global = true
+      V128 => has_v128_global = true
       _ => ()
     }
   }
@@ -473,6 +509,53 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       ),
     )
   }
+  if has_v128_global {
+    // Phase 7-global: v128 global の Snapshot 直列化。16 バイトを 4 個の
+    // i32 lane（LE 順）として書き出し、読み出し時に `i32x4_const` で
+    // ビット等価に再構成する。V128 値そのものはバイト列へ直接置けないため、
+    // `@simd.i32x4_extract_lane` / `i32x4_const` を使う（rt パッケージは
+    // v128 global があるとき `@simd` を import する）。
+    sb.write_string(
+      (
+        #|///|
+        #|fn snap_push_v128(out : Array[Byte], v : V128) -> Unit {
+        #|  snap_push_i32(out, @simd.i32x4_extract_lane(v, 0).reinterpret_as_int())
+        #|  snap_push_i32(out, @simd.i32x4_extract_lane(v, 1).reinterpret_as_int())
+        #|  snap_push_i32(out, @simd.i32x4_extract_lane(v, 2).reinterpret_as_int())
+        #|  snap_push_i32(out, @simd.i32x4_extract_lane(v, 3).reinterpret_as_int())
+        #|}
+        #|
+        #|///|
+        #|fn snap_read_v128(raw : Bytes, pos : Ref[Int]) -> V128? {
+        #|  let w0 = match snap_read_i32(raw, pos) {
+        #|    Some(v) => v
+        #|    None => return None
+        #|  }
+        #|  let w1 = match snap_read_i32(raw, pos) {
+        #|    Some(v) => v
+        #|    None => return None
+        #|  }
+        #|  let w2 = match snap_read_i32(raw, pos) {
+        #|    Some(v) => v
+        #|    None => return None
+        #|  }
+        #|  let w3 = match snap_read_i32(raw, pos) {
+        #|    Some(v) => v
+        #|    None => return None
+        #|  }
+        #|  Some(
+        #|    @simd.i32x4_const(
+        #|      w0.reinterpret_as_uint(),
+        #|      w1.reinterpret_as_uint(),
+        #|      w2.reinterpret_as_uint(),
+        #|      w3.reinterpret_as_uint(),
+        #|    ),
+        #|  )
+        #|}
+        #|
+      ),
+    )
+  }
 
   sb.write_string(
     "///|\npub fn Snapshot::to_bytes(self : Snapshot) -> Bytes {\n",
@@ -536,7 +619,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  }\n")
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     match plan.global_types[i] {
-      I32 | FuncRef | ExternRef | V128 =>
+      I32 | FuncRef | ExternRef =>
         sb.write_string("  snap_push_i32(out, self.g_\{i})\n")
       I64 => sb.write_string("  snap_push_i64(out, self.g_\{i})\n")
       F32 =>
@@ -547,6 +630,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
         sb.write_string(
           "  snap_push_i64(out, self.g_\{i}.reinterpret_as_int64())\n",
         )
+      V128 => sb.write_string("  snap_push_v128(out, self.g_\{i})\n")
     }
   }
   sb.write_string("  Bytes::from_array(out)\n}\n\n")
@@ -647,7 +731,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  }\n")
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     match plan.global_types[i] {
-      I32 | FuncRef | ExternRef | V128 =>
+      I32 | FuncRef | ExternRef =>
         sb.write_string(
           "  let g_\{i} = match snap_read_i32(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
         )
@@ -662,6 +746,10 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       F64 =>
         sb.write_string(
           "  let g_\{i} = match snap_read_i64(raw, pos) {\n    Some(v) => v.reinterpret_as_double()\n    None => return None\n  }\n",
+        )
+      V128 =>
+        sb.write_string(
+          "  let g_\{i} = match snap_read_v128(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
         )
     }
   }
@@ -684,16 +772,6 @@ fn emit_boot_files(
   m : WasmModule,
   plan : ModulePlan,
 ) -> (String, String, String, Bytes?) {
-  // boot/moon.pkg
-  let pkg_sb = StringBuilder(capacity=512)
-  pkg_sb.write_string("import {\n")
-  pkg_sb.write_string("  \"\{plan.mod_name}/rt\" @rt,\n")
-  for c = 0; c < plan.num_chunks; c = c + 1 {
-    let cname = chunk_pkg_name(c)
-    pkg_sb.write_string("  \"\{plan.mod_name}/\{cname}\" @\{cname},\n")
-  }
-  pkg_sb.write_string("}\n")
-
   // Pack external data.bin if needed
   let data_offsets : Array[(Int32, Int32)] = Array(capacity=m.datas.length())
   let data_bin : Bytes? = if plan.use_external_data {
@@ -1003,7 +1081,29 @@ fn emit_boot_files(
     }
   }
 
-  (pkg_sb.to_string(), reg.to_string(), mod_sb.to_string(), data_bin)
+  let reg_src = reg.to_string()
+  let boot_has_simd = reg_src.contains("@simd.")
+  // boot/moon.pkg: v128 global 初期化（`@simd.i32x4_const`）を `register_all` に
+  // 出すときだけ `@simd` import と実験的パッケージの許可・警告抑制を追加する。
+  // それ以外は従来とバイト単位で同一（既存生成物を変えない）。
+  let pkg_sb = StringBuilder(capacity=512)
+  pkg_sb.write_string("import {\n")
+  pkg_sb.write_string("  \"\{plan.mod_name}/rt\" @rt,\n")
+  for c = 0; c < plan.num_chunks; c = c + 1 {
+    let cname = chunk_pkg_name(c)
+    pkg_sb.write_string("  \"\{plan.mod_name}/\{cname}\" @\{cname},\n")
+  }
+  if boot_has_simd {
+    pkg_sb.write_string("  \"moonbitlang/core/simd\" @simd,\n")
+  }
+  pkg_sb.write_string("}\n")
+  if boot_has_simd {
+    pkg_sb.write_string(
+      "\noptions(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n",
+    )
+    pkg_sb.write_string("warnings = \"-alert_experimental\"\n")
+  }
+  (pkg_sb.to_string(), reg_src, mod_sb.to_string(), data_bin)
 }
 
 ///|
@@ -1486,6 +1586,32 @@ fn chunk_pkg_template(mod_name : String, has_simd : Bool) -> String {
 }
 
 ///|
+/// 生成 rt パッケージの `moon.pkg`。Phase 7-global: v128 global があるとき、
+/// `Runtime::new` の `g_N` ゼロ値（`@simd.i32x4_const(0, 0, 0, 0)`）と
+/// `Snapshot` の V128 直列化・復元が `@simd` を使うため、`@simd` import と
+/// 実験的パッケージの許可・警告抑制を追加する。v128 global が無いときは
+/// 従来とバイト単位で同一（`"\n"`）。
+fn rt_pkg_template(has_v128_global : Bool) -> String {
+  if !has_v128_global {
+    return "\n"
+  }
+  "import {\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
+  "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+  "warnings = \"-alert_experimental\"\n"
+}
+
+///|
+/// モジュールの global 型（imported + defined）に v128 を含むか。
+fn plan_has_v128_global(plan : ModulePlan) -> Bool {
+  for vt in plan.global_types {
+    if vt == V128 {
+      return true
+    }
+  }
+  false
+}
+
+///|
 pub fn transpile(
   m : WasmModule,
   cfg : TranspileConfig,
@@ -1503,16 +1629,31 @@ pub fn transpile_with_ssa(
   // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
-  // v128 グローバルは S2 ではまだ lower できない（SSA IR は global の get/set を
-  // Phase 7 まで持たない）。Legacy のゼロ値写像・SSA の未対応 lower のどちらでも
-  // 黙って誤生成しないよう、両経路で明示エラーにする。
-  match ssa_module_first_global_v128(m, plan) {
-    Some((gidx, detail)) =>
-      raise TranspileError(
-        "SIMD S2: v128 globals are not supported yet (Phase 7): " +
-        "global #\{gidx} (\{detail})",
-      )
-    None => ()
+  // Phase 7-global: v128 global は SSA で get/set/初期化を lower する。Legacy
+  // は v128 を Int に写像するため扱えず、Legacy モードのときだけ従来どおり
+  // 明示エラーにする（SsaOn / SsaOff では許可）。
+  if ssa.mode is Legacy {
+    match ssa_module_first_global_v128(m, plan) {
+      Some((gidx, detail)) => raise ssa_legacy_global_v128_error(gidx, detail)
+      None => ()
+    }
+  }
+  // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
+  // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
+  // SSA でも明示エラーにする（Legacy は上で拒否済み）。
+  for i = 0; i < m.globals.length(); i = i + 1 {
+    let g = m.globals[i]
+    if g.val_type != V128 {
+      match ssa_find_simd_mnemonic(g.init) {
+        Some(op) => {
+          let gidx = plan.num_imported_globals + i
+          raise TranspileError(
+            "SSA build failed: global #\{gidx} initializer uses \{op} for non-v128 global",
+          )
+        }
+        None => ()
+      }
+    }
   }
   // Legacy（--ssa なし）は SIMD 命令を意味論どおりに lower できない。v128→
   // スカラー写像で黙って誤生成する前に、到達関数の SIMD を明示エラーにする。
@@ -1540,7 +1681,10 @@ pub fn transpile_with_ssa(
   files.push({ path: "moon.mod", content: moon_mod, })
 
   // rt/ package
-  files.push({ path: "rt/moon.pkg", content: "\n", })
+  files.push({
+    path: "rt/moon.pkg",
+    content: rt_pkg_template(plan_has_v128_global(plan)),
+  })
   files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
   files.push({ path: "rt/ops.mbt", content: emit_rt_ops(), })
   files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })

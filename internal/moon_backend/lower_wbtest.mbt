@@ -7713,3 +7713,202 @@ fn count_substr(haystack : String, needle : String) -> Int32 {
   }
   count
 }
+
+// ---------------------------------------------------------------------------
+// Phase 7-global: 定義 global の get / set（scalar + v128）。
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 7-global: i32 global の get → 演算 → set → get の golden。
+/// get は `let v_N = rt.g_<idx>`、set は `rt.g_<idx> = <value>` の代入文。
+test "lower: global.get/global.set i32 golden" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.GlobalGet(0, @ssa.I32, test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.I32Add, test_v(1), test_v(0), test_v(2))),
+      test_op(3, @ssa.GlobalSet(0, @ssa.I32, test_v(2))),
+      test_op(4, @ssa.GlobalGet(0, @ssa.I32, test_v(3))),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = rt.g_0\n  let v_2 = v_1 + p_0\n  rt.g_0 = v_2\n  let v_3 = rt.g_0\n  return v_3\n}\n",
+  )
+}
+
+///|
+/// Phase 7-global: i64 / f32 / f64 global の get/set は `Int64` / `Float` /
+/// `Double` 型のまま `rt.g_N` 参照と代入文になる（型変換・再解釈を付けない）。
+test "lower: global.get/global.set i64/f32/f64 golden" {
+  let f = test_func(
+    [@ssa.I64, @ssa.F32, @ssa.F64],
+    [@ssa.I64, @ssa.F32, @ssa.F64],
+    [@ssa.I64, @ssa.F32, @ssa.F64, @ssa.I64, @ssa.F32, @ssa.F64],
+    [
+      test_op(1, @ssa.GlobalGet(1, @ssa.I64, test_v(3))),
+      test_op(2, @ssa.GlobalSet(1, @ssa.I64, test_v(3))),
+      test_op(3, @ssa.GlobalGet(2, @ssa.F32, test_v(4))),
+      test_op(4, @ssa.GlobalSet(2, @ssa.F32, test_v(4))),
+      test_op(5, @ssa.GlobalGet(3, @ssa.F64, test_v(5))),
+      test_op(6, @ssa.GlobalSet(3, @ssa.F64, test_v(5))),
+    ],
+    @ssa.Return([test_v(3), test_v(4), test_v(5)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64, p_1 : Float, p_2 : Double) -> (Int64, Float, Double) {\n  let v_3 = rt.g_1\n  rt.g_1 = v_3\n  let v_4 = rt.g_2\n  rt.g_2 = v_4\n  let v_5 = rt.g_3\n  rt.g_3 = v_5\n  return (v_3, v_4, v_5)\n}\n",
+  )
+}
+
+///|
+/// Phase 7-global: v128 global は `V128` 型の `rt.g_N` として読み書きし、
+/// SIMD 演算の入力・出力にそのまま渡せる（`@simd.*` 呼び出しと同じ形）。
+test "lower: global.get/global.set v128 golden" {
+  let f = test_func(
+    [@ssa.V128],
+    [@ssa.I32],
+    [@ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      test_op(1, @ssa.GlobalGet(0, @ssa.V128, test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.V128Xor, test_v(1), test_v(0), test_v(2))),
+      test_op(3, @ssa.GlobalSet(0, @ssa.V128, test_v(2))),
+      test_op(4, @ssa.GlobalGet(0, @ssa.V128, test_v(3))),
+      test_op(5, @ssa.ExtractLane(@ssa.I32x4, 0, test_v(3), test_v(4))),
+    ],
+    @ssa.Return([test_v(4)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : V128) -> Int {\n  let v_1 = rt.g_0\n  let v_2 = @simd.v128_xor(v_1, p_0)\n  rt.g_0 = v_2\n  let v_3 = rt.g_0\n  let v_4 = @simd.i32x4_extract_lane(v_3, 0).reinterpret_as_int()\n  return v_4\n}\n",
+  )
+}
+
+///|
+/// Phase 7-global: 複数 global への set / get は ops 配列の順序を保つ
+/// （lower は並べ替えない）。同じ global への連続 set も順序どおりに出る。
+test "lower: global.set order is preserved" {
+  let f = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(1), test_v(0))),
+      test_op(1, @ssa.GlobalSet(0, @ssa.I32, test_v(0))),
+      test_op(2, @ssa.Const(@ssa.I32(2), test_v(1))),
+      test_op(3, @ssa.GlobalSet(0, @ssa.I32, test_v(1))),
+      test_op(4, @ssa.GlobalSet(1, @ssa.I32, test_v(0))),
+      test_op(5, @ssa.GlobalGet(0, @ssa.I32, test_v(2))),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 1\n  rt.g_0 = v_0\n  let v_1 = 2\n  rt.g_0 = v_1\n  rt.g_1 = v_0\n  let v_2 = rt.g_0\n  return v_2\n}\n",
+  )
+}
+
+///|
+/// Phase 7-global: 未使用の global.get は DCE で落とす。ただし global.set の
+/// 値として使われる get は残す（set は削除不可、値式も実体化する）。
+test "lower: unused global.get is eliminated, global.set value is kept" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.GlobalGet(0, @ssa.I32, test_v(1))),
+      test_op(2, @ssa.GlobalGet(1, @ssa.I32, test_v(2))),
+      test_op(3, @ssa.GlobalSet(2, @ssa.I32, test_v(2))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_2 = rt.g_1\n  rt.g_2 = v_2\n  return p_0\n}\n",
+  )
+  assert_true(!lower_printed(f).contains("rt.g_0"))
+}
+
+///|
+/// Phase 7-global: global.set の値式は未使用でも実体化する（値の計算を DCE
+/// しない）。set 自体も文として残る。
+test "lower: global.set materializes its value expression" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(1, @ssa.Const(@ssa.I32(3), test_v(1))),
+      test_op(2, @ssa.Bin(@ssa.I32Mul, test_v(0), test_v(1), test_v(2))),
+      test_op(3, @ssa.GlobalSet(0, @ssa.I32, test_v(2))),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = 3\n  let v_2 = p_0 * v_1\n  rt.g_0 = v_2\n  return p_0\n}\n",
+  )
+}
+
+///|
+/// Phase 7-global: global op の型検証。
+/// - get の出力型 / set の値型が op の `ty` と一致しない → LowerError
+/// - ref 型 global（lower 対象外）→ LowerError
+/// - 負の global 添字 → LowerError
+test "lower: global op type and index errors" {
+  let get_mismatch = test_func(
+    [],
+    [],
+    [@ssa.I64],
+    [test_op(0, @ssa.GlobalGet(0, @ssa.I32, test_v(0)))],
+    @ssa.Return([]),
+  )
+  let msg_get = lower_error(get_mismatch)
+  assert_true(
+    msg_get.contains("global.get result v_0 has type i64, expected i32"),
+  )
+  let set_mismatch = test_func(
+    [@ssa.I64],
+    [],
+    [@ssa.I64],
+    [test_op(1, @ssa.GlobalSet(0, @ssa.I32, test_v(0)))],
+    @ssa.Return([]),
+  )
+  let msg_set = lower_error(set_mismatch)
+  assert_true(
+    msg_set.contains("global.set value v_0 has type i64, expected i32"),
+  )
+  let ref_global = test_func(
+    [],
+    [],
+    [@ssa.FuncRef],
+    [test_op(0, @ssa.GlobalGet(0, @ssa.FuncRef, test_v(0)))],
+    @ssa.Return([]),
+  )
+  let msg_ref = lower_error(ref_global)
+  assert_true(
+    msg_ref.contains("does not lower funcref typed global.get result"),
+  )
+  let neg_get = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.GlobalGet(-1, @ssa.I32, test_v(0)))],
+    @ssa.Return([]),
+  )
+  let msg_neg_get = lower_error(neg_get)
+  assert_true(msg_neg_get.contains("global index -1 is out of range"))
+  let neg_set = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32],
+    [test_op(1, @ssa.GlobalSet(-2, @ssa.I32, test_v(0)))],
+    @ssa.Return([]),
+  )
+  let msg_neg_set = lower_error(neg_set)
+  assert_true(msg_neg_set.contains("global index -2 is out of range"))
+}

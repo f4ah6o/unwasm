@@ -982,6 +982,11 @@ pub(all) enum MExpr {
   // `@simd.v128_store<幅>_lane(rt.mem.data, rt.mem.check_bytes(@rt.mem_addr(addr,
   // offset), <幅>B), vec, lane)` として描画する。評価順は addr → vec → lane。
   MemStoreLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
+  // Phase 7-global: 定義 global の読み出し（`global.get`）。global index と
+  // 値型（`I32` / `I64` / `F32` / `F64` / `V128`）を保持し、`rt.g_<idx>` を
+  // 原子的な式として描画する。型は生成コードの `Runtime` フィールド
+  // `mut g_<idx>` と一致する（lower が型検証する）。
+  GlobalGet(Int32, MType)
 }
 
 ///|
@@ -1011,6 +1016,11 @@ pub(all) enum MStmt {
   LabeledWhile(String, Array[MStmt]) // <lbl>~: while true { ... }
   LabeledBlock(String, Array[MStmt]) // <lbl>~: { ... }
   Return(MExpr?)
+  // Phase 7-global: 定義 global への書き込み（`global.set`）。global index・
+  // 値型（`I32` / `I64` / `F32` / `F64` / `V128`）・代入する値式を保持し、
+  // `rt.g_<idx> = <value>` の代入文として描画する。GlobalSet は副作用を
+  // 持つため lower は削除せず ops 順のまま出力する。
+  GlobalSet(Int32, MType, MExpr)
 }
 
 ///|
@@ -2825,6 +2835,33 @@ fn mem_lane_store_str(
 }
 
 ///|
+/// Phase 7-global: global ノードの型・添字の検査。lower は型検証と LowerError を
+/// 契約するが、AST を直接組み立てるテスト・将来経路が不正なコードを黙って
+/// 出さないよう、Printer でも負の添字と対象外の型を明示的に失敗させる。
+/// 対象型は `I32` / `I64` / `F32` / `F64` / `V128`（wasm の scalar + v128）。
+fn check_global_node(idx : Int32, ty : MType) -> Unit {
+  if idx < 0 {
+    abort("moon_ast: global index \{idx} is negative")
+  }
+  match ty {
+    Int | Int64 | Float | Double | V128 => ()
+    _ =>
+      abort(
+        "moon_ast: global #\{idx} has unsupported type \{mtype_str(ty)} (expected i32/i64/f32/f64/v128)",
+      )
+  }
+}
+
+///|
+/// Phase 7-global: `global.get` の生成形（`rt.g_<idx>`）。`rt` は関数引数
+/// `rt : @rt.Runtime`、`g_<idx>` は `Runtime` の mutable フィールド。
+/// フィールド参照なので原子的な式として描画する（外側の括弧は付けない）。
+fn global_get_str(idx : Int32, ty : MType) -> String {
+  check_global_node(idx, ty)
+  "rt.g_" + idx.to_string()
+}
+
+///|
 /// 子式の描画。必要最小限の括弧だけを付ける（契約 §7.3）。
 ///
 /// 規則:
@@ -3100,6 +3137,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
       mem_lane_load_str(kind, memarg, lane, addr, vec)
     MemStoreLane(kind, memarg, lane, addr, vec) =>
       mem_lane_store_str(kind, memarg, lane, addr, vec)
+    // Phase 7-global: `global.get` は `rt.g_<idx>` のフィールド参照として
+    // 描画する（原子的な式。括弧・評価順は既存規則のまま）。
+    GlobalGet(idx, ty) => global_get_str(idx, ty)
   }
 }
 
@@ -3178,6 +3218,13 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
     Return(None) => sb.write_string(pad + "return\n")
     Return(Some(expr)) =>
       sb.write_string(pad + "return " + expr_str(expr, 0, false) + "\n")
+    // Phase 7-global: `global.set` は `rt.g_<idx> = <value>` の代入文として
+    // 描画する。右辺は文脈なしの式（`expr_str(value, 0, false)`）で、
+    // 評価順・括弧規則は既存の代入文と同じ。
+    GlobalSet(idx, ty, value) =>
+      sb.write_string(
+        pad + global_get_str(idx, ty) + " = " + expr_str(value, 0, false) + "\n",
+      )
   }
 }
 
