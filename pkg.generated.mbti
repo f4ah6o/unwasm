@@ -116,6 +116,28 @@ pub(all) struct GlobalDef {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum I8x16BinOp {
+  Add
+  AddSatS
+  AddSatU
+  Sub
+  SubSatS
+  SubSatU
+  MinS
+  MinU
+  MaxS
+  MaxU
+  AvgrU
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum I8x16UnOp {
+  Abs
+  Neg
+  Popcnt
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct Import {
   module_name : String
   name : String
@@ -419,6 +441,9 @@ pub(all) enum Instr {
   V128Bitselect
   I8x16Shuffle(Array[Int32])
   I8x16Swizzle
+  I8x16Unary(I8x16UnOp)
+  I8x16Shift(ShiftKind)
+  I8x16Bin(I8x16BinOp)
 }
 
 #derive(Eq, @debug.Debug)
@@ -451,6 +476,13 @@ pub(all) struct Limits {
 pub(all) struct MemArg {
   align : Int32
   offset : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShiftKind {
+  Shl
+  ShrS
+  ShrU
 }
 
 pub(all) enum SsaMode {

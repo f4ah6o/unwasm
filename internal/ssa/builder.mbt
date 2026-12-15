@@ -92,7 +92,22 @@ fn bin_types(op : BinOp) -> (SType, SType) {
       (F32, F32)
     F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign =>
       (F64, F64)
-    V128Xor | V128And | V128AndNot | V128Or | I8x16Swizzle => (V128, V128)
+    V128Xor
+    | V128And
+    | V128AndNot
+    | V128Or
+    | I8x16Swizzle
+    | I8x16Add
+    | I8x16AddSatS
+    | I8x16AddSatU
+    | I8x16Sub
+    | I8x16SubSatS
+    | I8x16SubSatU
+    | I8x16MinS
+    | I8x16MinU
+    | I8x16MaxS
+    | I8x16MaxU
+    | I8x16AvgrU => (V128, V128)
   }
 }
 
@@ -134,7 +149,7 @@ fn un_types(op : UnOp) -> (SType, SType) {
     I64ReinterpretF64 => (F64, I64)
     F32ReinterpretI32 => (I32, F32)
     F64ReinterpretI64 => (I64, F64)
-    V128Not => (V128, V128)
+    V128Not | I8x16Abs | I8x16Neg | I8x16Popcnt => (V128, V128)
   }
 }
 
@@ -855,6 +870,26 @@ pub fn Builder::shuffle(
     lanes_copy.push(lane)
   }
   self.push_op(pos, I8x16Shuffle(lanes_copy, a, b, out))
+  self.stack.push(out)
+}
+
+///|
+/// SIMD S4b のベクタ shift（`i8x16.shl` / `i8x16.shr_s` / `i8x16.shr_u`）。
+/// Wasm のスタックは `[vec(v128), shift(i32)]`（shift が上）なので、shift を
+/// 先に pop し、次に vec を pop して `V128Shift(kind, shift, vec, out)` を
+/// 発行し、結果の v128 を push する。シフト量のマスク（`count & 7`）は
+/// lower が呼ぶ core simd library（`@simd.i8x16_shl/shr_s/shr_u`）が実装内で
+/// 行うため、lower は i32 をそのまま渡す（IR でも i32 のまま保持する）。
+pub fn Builder::v128_shift(
+  self : Builder,
+  kind : ShiftKind,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let shift = self.pop_typed(I32)
+  let vec = self.pop_typed(V128)
+  let out = self.fresh(V128)
+  self.push_op(pos, V128Shift(kind, shift, vec, out))
   self.stack.push(out)
 }
 

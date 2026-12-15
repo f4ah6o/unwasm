@@ -165,6 +165,45 @@ pub(all) enum LaneWidth {
 }
 
 ///|
+/// SIMD S4b: i8x16 単項演算の種別（`i8x16.abs` / `i8x16.neg` /
+/// `i8x16.popcnt`）。入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I8x16UnOp {
+  Abs
+  Neg
+  Popcnt
+}
+
+///|
+/// SIMD S4b: ベクタ shift の種別（`i8x16.shl` / `i8x16.shr_s` /
+/// `i8x16.shr_u`）。シフト量は i32 で、Wasm 仕様どおり `count & 7` に
+/// マスクされる（core simd library の `i8x16_shl` 等が実装内で行う）。
+#derive(Eq, Debug)
+pub(all) enum ShiftKind {
+  Shl
+  ShrS
+  ShrU
+}
+
+///|
+/// SIMD S4b: i8x16 二項整数演算の種別（`i8x16.add` 〜 `i8x16.avgr_u` の
+/// 11 命令）。入力・出力とも v128。
+#derive(Eq, Debug)
+pub(all) enum I8x16BinOp {
+  Add
+  AddSatS
+  AddSatU
+  Sub
+  SubSatS
+  SubSatU
+  MinS
+  MinU
+  MaxS
+  MaxU
+  AvgrU
+}
+
+///|
 #derive(Debug)
 pub(all) enum Instr {
   // Control
@@ -512,6 +551,14 @@ pub(all) enum Instr {
   V128Bitselect
   I8x16Shuffle(Array[Int32])
   I8x16Swizzle
+
+  // SIMD (0xFD) S4b: i8x16 整数演算 17 命令（比較 10 命令は対象外）。
+  // 単項 3（abs/neg/popcnt）、shift 3（shl/shr_s/shr_u）、二項 11
+  // （add/add_sat_s/add_sat_u/sub/sub_sat_s/sub_sat_u/min_s/min_u/max_s/
+  // max_u/avgr_u）。既存 variant は不変。
+  I8x16Unary(I8x16UnOp)
+  I8x16Shift(ShiftKind)
+  I8x16Bin(I8x16BinOp)
 }
 
 ///|

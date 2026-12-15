@@ -68,6 +68,17 @@ pub(all) enum BinOp {
   V128AndNot
   V128Or
   I8x16Swizzle
+  I8x16Add
+  I8x16AddSatS
+  I8x16AddSatU
+  I8x16Sub
+  I8x16SubSatS
+  I8x16SubSatU
+  I8x16MinS
+  I8x16MinU
+  I8x16MaxS
+  I8x16MaxU
+  I8x16AvgrU
 }
 pub fn BinOp::may_trap(Self) -> Bool
 
@@ -154,6 +165,7 @@ pub fn Builder::store(Self, StoreKind, MemArg) -> Unit raise BuildError
 pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
+pub fn Builder::v128_shift(Self, ShiftKind) -> Unit raise BuildError
 
 pub(all) struct BuilderFrame {
   kind : BuilderRegionKind
@@ -337,6 +349,7 @@ pub(all) enum OpKind {
   AnyTrue(ValueId, ValueId)
   V128Bitselect(ValueId, ValueId, ValueId, ValueId)
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
+  V128Shift(ShiftKind, ValueId, ValueId, ValueId)
   Load(LoadKind, MemArg, ValueId, ValueId)
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
@@ -368,6 +381,14 @@ pub(all) enum SType {
   FuncRef
   ExternRef
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShiftKind {
+  Shl
+  ShrS
+  ShrU
+}
+pub fn ShiftKind::name(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) enum StoreKind {
@@ -461,6 +482,9 @@ pub(all) enum UnOp {
   F32ReinterpretI32
   F64ReinterpretI64
   V128Not
+  I8x16Abs
+  I8x16Neg
+  I8x16Popcnt
 }
 pub fn UnOp::may_trap(Self) -> Bool
 

@@ -367,6 +367,28 @@ pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
 }
 
 ///|
+/// SIMD S4b: ベクタ shift の種別（`i8x16.shl` / `i8x16.shr_s` / `i8x16.shr_u`）。
+/// ShiftKind は幅を持たない（shift 命令の shape は op 名が決める。S4b は
+/// i8x16 のみ）。シフト量は i32 で、Wasm 仕様どおり `count & 7` にマスクされる
+/// （lower が呼ぶ core simd library の `i8x16_shl/shr_s/shr_u` が実装内で行う）。
+#derive(Eq, Debug)
+pub(all) enum ShiftKind {
+  Shl
+  ShrS
+  ShrU
+}
+
+///|
+/// shift 種別の mnemonic 接尾辞（`i8x16.` に続く "shl"/"shr_s"/"shr_u"）。
+pub fn ShiftKind::name(self : ShiftKind) -> String {
+  match self {
+    Shl => "shl"
+    ShrS => "shr_s"
+    ShrU => "shr_u"
+  }
+}
+
+///|
 /// 二項演算（Phase 4: i32/i64 の全二項命令）。オペランドと結果は同じ幅
 /// （i32 系は i32、i64 系は i64、f32 系は f32、f64 系は f64）で、結果は常に 1 値。
 ///
@@ -433,6 +455,18 @@ pub(all) enum BinOp {
   V128AndNot
   V128Or
   I8x16Swizzle
+  // SIMD（S4b）: i8x16 整数演算（v128, v128 -> v128）。
+  I8x16Add
+  I8x16AddSatS
+  I8x16AddSatU
+  I8x16Sub
+  I8x16SubSatS
+  I8x16SubSatU
+  I8x16MinS
+  I8x16MinU
+  I8x16MaxS
+  I8x16MaxU
+  I8x16AvgrU
 }
 
 ///|
@@ -478,6 +512,18 @@ pub fn BinOp::may_trap(self : BinOp) -> Bool {
     V128Xor => false
     // SIMD（S4a）: 純粋（trap なし）。
     V128And | V128AndNot | V128Or | I8x16Swizzle => false
+    // SIMD（S4b）: 純粋（trap なし）。
+    I8x16Add
+    | I8x16AddSatS
+    | I8x16AddSatU
+    | I8x16Sub
+    | I8x16SubSatS
+    | I8x16SubSatU
+    | I8x16MinS
+    | I8x16MinU
+    | I8x16MaxS
+    | I8x16MaxU
+    | I8x16AvgrU => false
   }
 }
 
@@ -653,6 +699,10 @@ pub(all) enum UnOp {
   F64ReinterpretI64
   // SIMD（S4a）: v128 -> v128 の論理否定。
   V128Not
+  // SIMD（S4b）: v128 -> v128 の i8x16 単項演算。
+  I8x16Abs
+  I8x16Neg
+  I8x16Popcnt
 }
 
 ///|
@@ -714,7 +764,10 @@ pub fn UnOp::may_trap(self : UnOp) -> Bool {
     | I64ReinterpretF64
     | F32ReinterpretI32
     | F64ReinterpretI64
-    | V128Not => false
+    | V128Not
+    | I8x16Abs
+    | I8x16Neg
+    | I8x16Popcnt => false
   }
 }
 
@@ -855,6 +908,10 @@ pub(all) enum OpKind {
   // 効果は pure（may_trap=false、副作用なし、movable）。
   V128Bitselect(ValueId, ValueId, ValueId, ValueId)
   I8x16Shuffle(Array[Int32], ValueId, ValueId, ValueId)
+  // SIMD S4b: ベクタ shift。`shift`（i32）と `vec`（v128）を入力に出力 1
+  // （v128）。Wasm のスタック順は [vec, i32] で shift が上。`kind` は
+  // Shl/ShrS/ShrU。効果は pure（may_trap=false、副作用なし、movable）。
+  V128Shift(ShiftKind, ValueId, ValueId, ValueId)
   // Phase 7-memory-1: memory 0 の基本 load/store（SIMD S3a の
   // v128.load/v128.store と S3b の widen/splat/zero load を含む）。
   // load は kind, memarg, addr -> 出力 1、
@@ -1030,7 +1087,8 @@ fn op_effect(kind : OpKind) -> Effect {
     | AllTrue(_, _, _)
     | AnyTrue(_, _)
     | V128Bitselect(_, _, _, _)
-    | I8x16Shuffle(_, _, _, _) => pure
+    | I8x16Shuffle(_, _, _, _)
+    | V128Shift(_, _, _, _) => pure
     // Phase 4: ゼロ除算を起こし得る div/rem のみ may_trap（§4.5）。
     // Phase 6: float 二項は trap しないが `nan` フラグを付ける（folding 制約）。
     Bin(op, _, _, _) =>

@@ -559,6 +559,9 @@ fn collect_defs(
         record_def(ctx, out, path, op_index, "v128.bitselect output")
       I8x16Shuffle(_, _, _, out) =>
         record_def(ctx, out, path, op_index, "i8x16.shuffle output")
+      // SIMD S4b: shift は出力 1。
+      V128Shift(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "v128.shift output")
       // Phase 7-memory-1: load は出力 1、store は出力なし。
       Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
       Store(_, _, _, _) => ()
@@ -1676,6 +1679,34 @@ fn verify_i8x16_shuffle(
 }
 
 ///|
+/// `V128Shift(kind, shift, vec, out)`: vec は v128、shift は i32、out は v128。
+/// シフト量のマスク（`count & 7`）は lower が呼ぶ core simd library
+/// （`@simd.i8x16_shl/shr_s/shr_u`）が実装内で行うため、IR では i32 のまま
+/// 型だけを検査する。
+fn verify_v128_shift(
+  ctx : VerifyCtx,
+  kind : ShiftKind,
+  shift : ValueId,
+  vec : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "i8x16." + kind.name()
+  use_value(ctx, vec, Some(V128), TypeMismatch, path, op_index, what + " vec")
+  use_value(
+    ctx,
+    shift,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " shift",
+  )
+  define_value(ctx, out, Some(V128), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// `Load(kind, memarg, addr, out)`: addr は i32、out は kind の結果型。
 /// memarg（align/offset）は decode/Root が作る即値で、境界検査・truncate は
 /// lower の checked wrapper（Legacy と同じ `rt.mem.load_*`）が担う。
@@ -1898,6 +1929,8 @@ fn verify_op(
       verify_v128_bitselect(ctx, a, b, mask, out, path, op_index)
     I8x16Shuffle(lanes, a, b, out) =>
       verify_i8x16_shuffle(ctx, lanes, a, b, out, path, op_index)
+    V128Shift(kind, shift, vec, out) =>
+      verify_v128_shift(ctx, kind, shift, vec, out, path, op_index)
     Load(kind, _, addr, out) =>
       verify_load(ctx, kind, addr, out, path, op_index)
     Store(kind, _, addr, val) =>

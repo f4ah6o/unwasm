@@ -110,6 +110,18 @@ fn dump_bin(op : BinOp) -> String {
     V128AndNot => "v128.andnot"
     V128Or => "v128.or"
     I8x16Swizzle => "i8x16.swizzle"
+    // SIMD S4b: i8x16 整数二項演算（wasm mnemonic）。
+    I8x16Add => "i8x16.add"
+    I8x16AddSatS => "i8x16.add_sat_s"
+    I8x16AddSatU => "i8x16.add_sat_u"
+    I8x16Sub => "i8x16.sub"
+    I8x16SubSatS => "i8x16.sub_sat_s"
+    I8x16SubSatU => "i8x16.sub_sat_u"
+    I8x16MinS => "i8x16.min_s"
+    I8x16MinU => "i8x16.min_u"
+    I8x16MaxS => "i8x16.max_s"
+    I8x16MaxU => "i8x16.max_u"
+    I8x16AvgrU => "i8x16.avgr_u"
   }
 }
 
@@ -170,6 +182,10 @@ fn dump_un(op : UnOp) -> String {
     F32ReinterpretI32 => "f32.reinterpret_i32"
     F64ReinterpretI64 => "f64.reinterpret_i64"
     V128Not => "v128.not"
+    // SIMD S4b: i8x16 単項演算。
+    I8x16Abs => "i8x16.abs"
+    I8x16Neg => "i8x16.neg"
+    I8x16Popcnt => "i8x16.popcnt"
   }
 }
 
@@ -472,6 +488,16 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.indent(depth)
       self.sb.write_string(
         "\{dump_value(out)} = i8x16.shuffle [\{dump_lanes(lanes)}] \{dump_value(a)}, \{dump_value(b)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    // SIMD S4b: ベクタ shift。Wasm のスタック順は [vec, i32] だが、
+    // dump は `v5 = i8x16.shl v0, v2 : v128` の形で vec, shift の順に描画する。
+    V128Shift(kind, shift, vec, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = i8x16.\{kind.name()} \{dump_value(vec)}, \{dump_value(shift)} : ",
       )
       self.sb.write_string(dump_type(self.f.values[out.index]))
       self.sb.write_char('\n')
