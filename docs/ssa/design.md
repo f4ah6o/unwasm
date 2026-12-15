@@ -939,6 +939,28 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   到達不能命令（return/br/unreachable 以降）の型・スタック不正は設計 §5.5 の break により未検証、
   SSA 不適格関数は alignment と local 索引のみ検査、alignment スキャンは eligibility より先。
 
+### 12.24 SIMD S7b（`rt.mem.data` のローカル束縛）
+
+- SSA の lower は v128 系メモリ AST（`LoadKind` の `V128Load*` 13 種、`StoreKind::V128Store`、
+  `LoadLane`/`StoreLane`）を含む関数で、**関数本体先頭**（既存 local の `let mut` 宣言の後）に
+  メモリのデータ配列を束縛する。
+  - Call/CallIndirect を含まない関数: `let _w2m_mem_data = rt.mem.data`（immutable）。
+  - Call/CallIndirect を含む関数: `let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data` とし、
+    各 Call / CallIndirect を lower した文の直後（結果使用・未使用・0 結果・if/loop/block 内のその位置）に
+    `_w2m_mem_data = rt.mem.data` を出力して再読込する。callee や Legacy フォールバック callee の
+    `memory.grow` が data 配列を差し替えても後続の v128 メモリが新配列を読む。
+- Printer は `@simd.v128_load*` / `@simd.v128_store*` / lane の第 1 引数のみ `_w2m_mem_data` に変更。
+  `rt.mem.check_v128` / `check_bytes` / `@rt.mem_addr`、スカラー `rt.mem.load_*` / `store_*` は不変。
+  v128 メモリ式を含まない関数は束縛・再読込を出さず従来とバイト同一。
+- 動機: 式ごとに `rt.mem.data` を読み直すと FixedArray の RC 増減とフィールド再読込がアクセスごとに
+  入り、S7 ベンチマークで約 1.7–3.0 倍の速度差になっていた（docs/simd/s7.md）。
+- `@moon_ast.MType` に `FixedArrayByte`（`FixedArray[Byte]` 描画）を追加（mutable 束縛の型注釈用）。
+- 検証: wbtest A108（6 tests: immutable/mutable、call/call_indirect 直後の再読込、v128 非含有関数の不変、
+  grow callee フォールバック）、lower_wbtest 3 tests、e2e E63 4 cases（call-free ループ、grow callee 経由の
+  call/call_indirect 後再読込、Node engine オラクル一致、4 target check/実行一致）。
+- 既知の制限: SSA IR に `MemGrow` が無いため同一関数内 `memory.grow` は SSA 不適格のまま（再読込トリガは
+  Call/CallIndirect のみ）。offset 0 の `@rt.mem_addr` 省略と BCE は行わない（S9/S10 の候補）。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
