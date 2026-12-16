@@ -578,7 +578,8 @@ pub fn transpile_with_ssa(
   r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
   DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
   （Verifier も通さない）で、dump・生成コード・`TranspileStats` の簡約配列が従来と完全一致する。
-  CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示する（OFF でも 9 キー）。
+  Phase 9 時点では CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示していた。
+  Phase 10 で `load-fwd,store-elim,licm,addr,bce` を加えた 14 パス固定順（OFF でも 14 キー）へ拡張した（§12.30）。
 
 ## 11. テスト・計測
 
@@ -1183,7 +1184,7 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `--ssa-simplify` は `r01..r05` に加えて `constprop,cse,dce,range` を受け付ける。
   `none` は空、`all` は 9 規則すべて、未知規則は明示エラー、`--ssa=legacy` /
   `--no-opt` / `--no-recover` / `--recover` との既存制約は不変。CLI サマリの
-  `ssa_simplify=[...]` は 9 パスの適用件数を固定順で表示する。統計は関数横断で加算し、
+  `ssa_simplify=[...]` は 9 パスの適用件数を固定順で表示する（Phase 10 で 14 パスへ拡張、§12.30）。統計は関数横断で加算し、
   適用 0 のキーは記録しない。
 - **DCE（`dce.mbt`）**: 関数全体（block/loop/if 子領域・スコープ跨ぎ）の使用回数を数え、
   使用回数 0 の movable（`op_is_removable` = 純粋・非 trap・副作用なし）な定義を削除し、
@@ -1267,7 +1268,8 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `licm` は lower 時の解析・コード生成フラグで、`simplify` では同じ規則名で
   計画・適用件数を観測する（IR は解析のみで不変）。root は `ModulePlan` の
   `has_memory` / `mem_min` を `PassConfig` と lower オプションへ渡す。
-  規則 OFF の dump・生成コード・統計は完全一致。
+  規則 OFF の dump・生成コード・`TranspileStats` の非ゼロ配列は従来と一致する
+  （`applied` は 14 キー固定順で新規則が 0 件のまま、CLI サマリも 14 キー）。
 - **アドレス簡約・BCE の計画（`memopt.mbt`）**: `plan_memory(f, MemPlanInfo)` が
   `analyze_ranges(f)` の `ValueFact` と初期メモリ下限から、op `pos` ごとの
   `MemOpPlan { elide_addr, unchecked }` を返す（IR 不変）。
@@ -1348,18 +1350,20 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   が即分岐する場合も対象は非 trap・副作用なし（NaN 自由度も除外）なので
   余分な評価は観測不能。trap を早める移動・call/grow/atomic/別名 store で値が
   変わり得る移動は行わない。
-- **証明と未証明範囲**: 新しい `moon prove` 補題は本環境に SMT ソルバ
-  （z3 等）が無く機械検証できなかったため追加していない（CI ratchet は
-  **42 goals のまま**）。未証明の範囲: (a) `analyze_ranges` のデータフロー
-  健全性と `ValueFact` の上界性（特にループ・join は ⊤）、(b) BCE 条件
-  `umax + offset + width <= min_pages*65536` が実メモリ・実加算・
-  `@rt.mem_addr` の trap 不在を導くこと、(c) checked wrapper の境界検査が
-  offset=0 の `mem_addr` trap を包含すること（`byte_len <= 0x7FFF0000`）、
-  (d) LICM の入力支配・純粋性・trap 非発生、(e) 生成コードとモデルの一致。
+- **証明と未証明範囲**: `internal/lemmas/p10` に 6 補題を追加し、`moon prove`
+  は div_guard 1 + lemmas 11 + lemmas/p5 15 + lemmas/p9 15 + lemmas/p10 6 =
+  **48 goals**（CI ratchet は 42→48 へ引き上げ）。p10 補題は offset=0 の
+  checked wrapper 境界検査による `mem_addr` trap 包含（`byte_len <= 0x7FFF0000`）、
+  offset 即値化の wrap なし、BCE 条件 `umax + offset + width <= pages*65536`
+  からの非 trap、ページ上限 32767 の `mem_addr` 上限、非縮小メモリでの
+  load 継続安全、上書き store の trap 保存を値レベルで証明する。
+  未証明の範囲: (a) `analyze_ranges` のデータフロー健全性と `ValueFact` の
+  上界性（特にループ・join は ⊤）、(b) 実メモリ・実加算・実装コードとの
+  対応とホスト再入・単一スレッド前提、(c) 同一 SSA 値/同一定数を超える
+  別名解析とバイト単位のメモリ内容、(d) LICM の入力支配・純粋性・trap 非発生
+  のプログラム全体への持ち上げ、(e) 生成コードとモデルの一致。
   これらは反例テスト（OOB / 符号なし wrap / min_pages=0 / 別名 / 部分幅 /
   call / grow / atomic / ゼロ回・即脱出ループ）と差分 e2e で固定している。
-  追加予定補題: BCE の非 trap 定理、offset=0 アドレス省略の trap 等価、
-  offset 即値化の wrap なし定理（Z3 環境で追加し ratchet を引き上げる）。
 - **P10-5 / P10-6 の判断**: P10-5 直接 call 化（同一 chunk・非 override 定義
   関数を `(rt.fn_sig_*[...])(rt, ...)` から直接呼び出しへ）は、call オーバー
   ヘッド計測（S7 K1-K4）と override/import/再帰/多値の契約変更を伴うため

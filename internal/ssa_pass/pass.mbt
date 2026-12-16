@@ -91,6 +91,9 @@ pub fn PassConfig::default() -> PassConfig {
 
 ///|
 /// 全規則 ON（テスト・`--ssa-simplify=all` 相当）。実運用の既定には使わない。
+/// `has_memory=false` / `mem_min_pages=0` のため、BCE / store-elim のメモリ依存
+/// 証明はこの config 単体では効かない。CLI の `all` と同等にするには
+/// `ModulePlan` のメモリ情報（`has_memory` / `mem_min_pages`）を設定すること。
 pub fn PassConfig::all() -> PassConfig {
   {
     enable_r01: true,
@@ -115,8 +118,8 @@ pub fn PassConfig::all() -> PassConfig {
 ///|
 /// 1 関数分の簡約結果。
 /// - `func`: 簡約後 IR（規則 OFF なら入力と同一）。
-/// - `applied`: 規則別適用回数（常に 9 要素: r01..r05, constprop, cse, dce,
-///   range の固定順。0 件も含む）。
+/// - `applied`: 規則別適用回数（常に 14 要素: r01..r05, constprop, cse, dce,
+///   range, load-fwd, store-elim, licm, addr, bce の固定順。0 件も含む）。
 /// - `rejected`: 不適用理由キー別件数（件数 > 0 のみ、キー昇順）。
 ///
 /// 件数は Int32。root は関数横断で加算して `TranspileStats` に記録する。

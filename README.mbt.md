@@ -2,7 +2,7 @@
 ## Proving optimization guards
 
 Run `moon prove` from the module root with Z3 on PATH (Ubuntu: `sudo apt install z3`).
-Linux CI requires a successful run with at least 42 proved goals (ratchet). Z3 is only
+Linux CI requires a successful run with at least 48 proved goals (ratchet). Z3 is only
 needed for proofs, not for normal builds, tests, or generated programs.
 
 `internal/div_guard` checks the shared i32/i64 signed division guard: success
@@ -64,19 +64,32 @@ arithmetic low-bits bound is the proved instance), arbitrary shift amounts, trap
 preservation of the whole program, or that generated code matches the model.
 See `docs/ssa/design.md` §12.29.
 
-Phase 10 (`addr` / `bce` / `load-fwd` / `store-elim` / `licm`) adds **no new
-`moon prove` lemmas** in this change: no SMT solver was available in the
-implementation environment, so the proof package was not extended and the CI
-ratchet remains **42 proved goals**. The unproved assumptions are listed in
-`docs/ssa/design.md` §12.30 and `docs/ssa/memory-effects.md` §13: soundness of
-the range facts, the BCE bound `umax + offset + width <= min_pages * 65536`
-implying no trap, trap inclusion of the checked wrapper for offset=0
-`mem_addr` elision, LICM purity/dominance, and generated-code correspondence.
-They are covered by counterexample tests (OOB, u32 wrap, 0-page memory, alias,
+`internal/lemmas/p10/*.mbtp` adds the Phase 10 value-level lemmas for the memory
+and loop optimizations `addr`, `bce`, `load-fwd`, `store-elim`, and `licm`
+(another separate proof-only package, 6 goals; CI ratchet **48 proved goals**):
+
+- **address elision / folding** (`p10_addr_zero_offset_trap_inclusion`,
+  `p10_offset_no_wrap`, `p10_bce_pages_bound`): when the checked access's bounds
+  check is active, an address above `mem_addr`'s 0x7FFFFFF0 limit is
+  out-of-bounds for every runtime memory (byte length at most 0x7FFF0000), so
+  omitting `mem_addr(addr, 0)` preserves the trap; `umax + offset <= 0x7FFFFFF0`
+  implies the folded `addr + offset` does not wrap; the 1..32767 page range
+  keeps all effective addresses under the limit.
+- **BCE non-trap** (`p10_bce_non_trap`): `umax + offset + width <= pages * 65536`
+  implies the effective address is in bounds and under the `mem_addr` limit.
+- **load-fwd / store-elim** (`p10_mem_non_shrinking_load_safe`,
+  `p10_store_elim_trap_free`): a non-shrinking memory keeps a same-width access
+  in bounds; a non-trapping wider same-address store covers the non-trapping
+  narrower store.
+
+Still unproved: soundness of the whole dataflow (range facts across joins and
+loops), alias analysis beyond the same SSA value / same i32 constant, exact
+byte-level memory contents, host re-entry behavior, LICM purity/dominance
+lifted to the whole program, and generated-code correspondence. These are
+covered by counterexample tests (OOB, u32 wrap, 0-page memory, alias,
 partial-width stores, call/grow/atomic barriers, zero-trip/early-exit loops) and
-by the differential e2e suite. Pending lemmas (to be added when a solver is
-available, raising the ratchet at that time): BCE non-trap, offset=0 address
-elision trap equivalence, and offset folding without wrap.
+the differential e2e suite; see `docs/ssa/design.md` §12.30 and
+`docs/ssa/memory-effects.md` §13.
 
 These are **value-level models**: they do not prove that the generated code
 matches the model, that operands are evaluated exactly once, that

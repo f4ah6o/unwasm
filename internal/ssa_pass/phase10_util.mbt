@@ -93,6 +93,46 @@ fn phase10_op_transparent(kind : @ssa.OpKind) -> Bool {
 }
 
 ///|
+/// LICM で hoist してよい二項演算か。整数（i32/i64）と整数 SIMD の BinOp は
+/// 決定的・非 trap・NaN 自由度なし。浮動小数点（f32/f64）は NaN 自由度を持つ
+/// ため除外する。
+fn phase10_binop_hoistable(op : @ssa.BinOp) -> Bool {
+  if op.may_trap() {
+    false
+  } else if binop_is_int(op) {
+    true
+  } else {
+    // BinOp の残りは整数 SIMD（V128Xor..I64x2Mul）で、float 系だけを除外する。
+    !binop_is_float(op)
+  }
+}
+
+///|
+/// LICM で hoist してよい単項演算か。整数（i32/i64）と整数 SIMD の UnOp は
+/// 決定的・非 trap・NaN 自由度なし。浮動小数点・trunc・reinterpret 等は除外する。
+fn phase10_unop_hoistable(op : @ssa.UnOp) -> Bool {
+  if op.may_trap() {
+    false
+  } else if unop_is_int(op) {
+    true
+  } else {
+    match op {
+      @ssa.V128Not
+      | @ssa.I8x16Abs
+      | @ssa.I8x16Neg
+      | @ssa.I8x16Popcnt
+      | @ssa.I16x8Abs
+      | @ssa.I16x8Neg
+      | @ssa.I32x4Abs
+      | @ssa.I32x4Neg
+      | @ssa.I64x2Abs
+      | @ssa.I64x2Neg => true
+      _ => false
+    }
+  }
+}
+
+///|
 /// LICM でループ外へ hoist してよい演算か（決定的・非 trap・副作用なし・
 /// メモリ読み書きなし・NaN 自由度なし）。
 ///
@@ -101,8 +141,8 @@ fn phase10_op_transparent(kind : @ssa.OpKind) -> Bool {
 /// ループ内の書き込みや状態更新で値が変わり得るため除外する。
 fn phase10_op_hoistable(kind : @ssa.OpKind) -> Bool {
   match kind {
-    @ssa.Bin(op, _, _, _) => binop_is_int(op) && !op.may_trap()
-    @ssa.Un(op, _, _) => unop_is_int(op) && !op.may_trap()
+    @ssa.Bin(op, _, _, _) => phase10_binop_hoistable(op)
+    @ssa.Un(op, _, _) => phase10_unop_hoistable(op)
     @ssa.Cmp(op, _, _, _) => cmpop_is_int(op)
     @ssa.Select(_, _, _, _) => true
     @ssa.ExtractLane(_, _, _, _)
@@ -136,7 +176,7 @@ fn phase10_licm_exclusion_reason(kind : @ssa.OpKind) -> String? {
     @ssa.Bin(op, _, _, _) =>
       if op.may_trap() {
         Some("trap")
-      } else if !binop_is_int(op) {
+      } else if binop_is_float(op) {
         Some("float-nan")
       } else {
         Some("unsupported")
@@ -144,7 +184,7 @@ fn phase10_licm_exclusion_reason(kind : @ssa.OpKind) -> String? {
     @ssa.Un(op, _, _) =>
       if op.may_trap() {
         Some("trap")
-      } else if !unop_is_int(op) {
+      } else if unop_is_float(op) {
         Some("float-nan")
       } else {
         Some("unsupported")

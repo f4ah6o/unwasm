@@ -639,6 +639,68 @@ test "phase10 licm: load and call in a loop are excluded with reasons" {
 }
 
 ///|
+/// 整数 SIMD の Bin/Un は hoist 対象であり、float/NaN 理由へ誤分類しない。
+test "phase10 licm: integer SIMD Bin/Un are hoistable and classified separately from float" {
+  let b = @ssa.Builder::new_with_mutable_locals([@ssa.V128, @ssa.I32], [], [], [])
+  b.loop_([], [])
+  b.local_get(0)
+  b.local_get(0)
+  b.bin(@ssa.V128Xor)
+  b.drop()
+  b.local_get(1)
+  b.br_if(0)
+  b.end_loop()
+  b.fallthrough()
+  let f = b.finish()
+  assert_eq(t_error_codes(f), "")
+  let plan = plan_licm(f, true)
+  assert_eq(plan.applied, 1)
+  assert_eq(t_rejected_licm(plan, "licm:float-nan"), 0)
+
+  let b2 = @ssa.Builder::new_with_mutable_locals(
+    [@ssa.V128, @ssa.I32],
+    [],
+    [],
+    [],
+  )
+  b2.loop_([], [])
+  b2.local_get(0)
+  b2.un(@ssa.V128Not)
+  b2.drop()
+  b2.local_get(1)
+  b2.br_if(0)
+  b2.end_loop()
+  b2.fallthrough()
+  let g = b2.finish()
+  assert_eq(t_error_codes(g), "")
+  let plan2 = plan_licm(g, true)
+  assert_eq(plan2.applied, 1)
+  assert_eq(t_rejected_licm(plan2, "licm:float-nan"), 0)
+
+  // 浮動小数点 SIMD は引き続き float-nan として除外される。
+  let b3 = @ssa.Builder::new_with_mutable_locals(
+    [@ssa.V128, @ssa.I32],
+    [],
+    [],
+    [],
+  )
+  b3.loop_([], [])
+  b3.local_get(0)
+  b3.local_get(0)
+  b3.v128_f32x4_bin(@ssa.Add)
+  b3.drop()
+  b3.local_get(1)
+  b3.br_if(0)
+  b3.end_loop()
+  b3.fallthrough()
+  let h = b3.finish()
+  assert_eq(t_error_codes(h), "")
+  let plan3 = plan_licm(h, true)
+  assert_eq(plan3.applied, 0)
+  assert_eq(t_rejected_licm(plan3, "licm:float-nan"), 1)
+}
+
+///|
 /// const addr + offset の i32.load 1 個を持つ関数（plan_memory の境界テスト用）。
 fn p10_plan_load(addr_val : Int32, offset : Int32) -> @ssa.Func {
   t_func(

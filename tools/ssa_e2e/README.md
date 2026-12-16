@@ -473,8 +473,9 @@ ssa_e2e: cases=297 fixtures=75 passed=297 failed=0 cells=2782/2782
   S10 の適用件数は `addr=4, bce=1, load-fwd=2, store-elim=1, licm=1`（非適用ケースは 0）、
   不適用理由には `addr:unproven` / `bce:not-provable` / `bce:no-min-memory` /
   `load-fwd:kind-mismatch` / `load-fwd:no-prior` / `store-elim:trap-preserved` /
-  `store-elim:observed` / `store-elim:not-overwritten` / `licm:trap` / `licm:memory` /
-  `licm:not-invariant` / `licm:state` が現れる。E47/E48/E49 の OOB/trap 回帰は全セル PASS。
+  `store-elim:observed` / `store-elim:not-overwritten` / `licm:trap` /
+  `licm:not-invariant` / `licm:state` が現れる（`licm:memory` は load/store を
+  含む一般ケースの分類で、S10 の rejected には現れない）。E47/E48/E49 の OOB/trap 回帰は全セル PASS。
   S10 生成コードの静的計数（`chunk_000/funcs.mbt`、OFF→ON）:
   S-ADDR-pos は `@rt.mem_addr` 1→0 かつ 119→102 bytes、S-ADDR-const-off は `@rt.mem_addr` 1→0
   （`v_0 + 4` 化）かつ 122→109 bytes、S-BCE-pos は `load_i32`→`load_i32_unchecked`（check 1→0）、
