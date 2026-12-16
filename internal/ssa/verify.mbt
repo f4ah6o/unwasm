@@ -618,6 +618,20 @@ fn collect_defs(
       LoadLane(_, _, _, _, _, out) =>
         record_def(ctx, out, path, op_index, "load_lane output")
       StoreLane(_, _, _, _, _) => ()
+      // Phase 8: atomic load / rmw / cmpxchg / wait / notify は出力 1、
+      // atomic store / fence は出力なし。
+      AtomicLoad(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "atomic load output")
+      AtomicStore(_, _, _, _) => ()
+      AtomicRmw(_, _, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "atomic rmw output")
+      AtomicCmpxchg(_, _, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "atomic cmpxchg output")
+      AtomicWait(_, _, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "atomic wait output")
+      AtomicNotify(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "atomic notify output")
+      AtomicFence => ()
       // Phase 7-bulk: memory.size / memory.grow は出力 1、bulk 系は出力なし。
       MemorySize(_, out) =>
         record_def(ctx, out, path, op_index, "memory.size output")
@@ -2155,6 +2169,230 @@ fn verify_store_lane(
 }
 
 ///|
+/// Phase 8: atomic 命令の memarg align 検査。threads 仕様では atomic 命令の
+/// memarg align（log2 指数）が自然アラインメントに一致しなければならない
+/// （`align <= natural` ではない）。
+fn verify_atomic_memarg(
+  ctx : VerifyCtx,
+  what : String,
+  expected_align : Int32,
+  memarg : MemArg,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if memarg.align != expected_align {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what} alignment \{memarg.align} must equal natural alignment \{expected_align}",
+    )
+  }
+}
+
+///|
+/// Phase 8: `AtomicLoad(shape, memarg, addr, out)`: addr は i32、out は
+/// shape の結果型、memarg align は自然アラインメントに一致。
+fn verify_atomic_load(
+  ctx : VerifyCtx,
+  shape : AtomicShape,
+  memarg : MemArg,
+  addr : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = shape.load_mnemonic()
+  verify_atomic_memarg(ctx, what, shape.align_exp(), memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  define_value(
+    ctx,
+    out,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what,
+  )
+}
+
+///|
+/// Phase 8: `AtomicStore(shape, memarg, addr, val)`: addr は i32、val は
+/// shape の結果型（元の i32/i64。sub-width の切り詰めは lower）、出力なし。
+fn verify_atomic_store(
+  ctx : VerifyCtx,
+  shape : AtomicShape,
+  memarg : MemArg,
+  addr : ValueId,
+  val : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = shape.store_mnemonic()
+  verify_atomic_memarg(ctx, what, shape.align_exp(), memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    val,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " value",
+  )
+}
+
+///|
+/// Phase 8: `AtomicRmw(op, shape, memarg, addr, val, out)`: addr は i32、
+/// val / out は shape の結果型、memarg align は自然アラインメントに一致。
+fn verify_atomic_rmw(
+  ctx : VerifyCtx,
+  op : AtomicRmwOp,
+  shape : AtomicShape,
+  memarg : MemArg,
+  addr : ValueId,
+  val : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = shape.rmw_mnemonic(op)
+  verify_atomic_memarg(ctx, what, shape.align_exp(), memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    val,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " value",
+  )
+  define_value(
+    ctx,
+    out,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what,
+  )
+}
+
+///|
+/// Phase 8: `AtomicCmpxchg(shape, memarg, addr, expected, replacement, out)`:
+/// addr は i32、expected / replacement / out は shape の結果型、memarg align は
+/// 自然アラインメントに一致。
+fn verify_atomic_cmpxchg(
+  ctx : VerifyCtx,
+  shape : AtomicShape,
+  memarg : MemArg,
+  addr : ValueId,
+  expected : ValueId,
+  replacement : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = shape.cmpxchg_mnemonic()
+  verify_atomic_memarg(ctx, what, shape.align_exp(), memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    expected,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " expected",
+  )
+  use_value(
+    ctx,
+    replacement,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " replacement",
+  )
+  define_value(
+    ctx,
+    out,
+    Some(shape.result_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what,
+  )
+}
+
+///|
+/// Phase 8: `AtomicWait(kind, memarg, addr, expected, timeout, out)`: addr は
+/// i32、expected は wait32=i32 / wait64=i64、timeout は i64、out は i32。
+/// memarg align はアクセス幅の自然アラインメントに一致。
+fn verify_atomic_wait(
+  ctx : VerifyCtx,
+  kind : AtomicWaitKind,
+  memarg : MemArg,
+  addr : ValueId,
+  expected : ValueId,
+  timeout : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = kind.mnemonic()
+  verify_atomic_memarg(ctx, what, kind.align_exp(), memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    expected,
+    Some(kind.expected_type()),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " expected",
+  )
+  use_value(
+    ctx,
+    timeout,
+    Some(I64),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " timeout",
+  )
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, what)
+}
+
+///|
+/// Phase 8: `AtomicNotify(memarg, addr, count, out)`: addr / count / out は
+/// すべて i32。memarg align は 4B の自然アラインメント指数 2 に一致。
+fn verify_atomic_notify(
+  ctx : VerifyCtx,
+  memarg : MemArg,
+  addr : ValueId,
+  count : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "memory.atomic.notify"
+  verify_atomic_memarg(ctx, what, 2, memarg, path, op_index)
+  use_value(ctx, addr, Some(I32), TypeMismatch, path, op_index, what + " addr")
+  use_value(
+    ctx,
+    count,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " count",
+  )
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, what)
+}
+
+///|
 /// Phase 7-bulk: memory.size / memory.grow / bulk memory の型検査。
 fn verify_memory0(
   ctx : VerifyCtx,
@@ -3042,6 +3280,23 @@ fn verify_op(
       verify_load_lane(ctx, kind, lane, addr, vec, out, path, op_index)
     StoreLane(kind, _, lane, addr, vec) =>
       verify_store_lane(ctx, kind, lane, addr, vec, path, op_index)
+    AtomicLoad(shape, memarg, addr, out) =>
+      verify_atomic_load(ctx, shape, memarg, addr, out, path, op_index)
+    AtomicStore(shape, memarg, addr, val) =>
+      verify_atomic_store(ctx, shape, memarg, addr, val, path, op_index)
+    AtomicRmw(op, shape, memarg, addr, val, out) =>
+      verify_atomic_rmw(ctx, op, shape, memarg, addr, val, out, path, op_index)
+    AtomicCmpxchg(shape, memarg, addr, expected, replacement, out) =>
+      verify_atomic_cmpxchg(
+        ctx, shape, memarg, addr, expected, replacement, out, path, op_index,
+      )
+    AtomicWait(kind, memarg, addr, expected, timeout, out) =>
+      verify_atomic_wait(
+        ctx, kind, memarg, addr, expected, timeout, out, path, op_index,
+      )
+    AtomicNotify(memarg, addr, count, out) =>
+      verify_atomic_notify(ctx, memarg, addr, count, out, path, op_index)
+    AtomicFence => ()
     MemorySize(mem_idx, out) =>
       verify_memory_size(ctx, mem_idx, out, path, op_index)
     MemoryGrow(mem_idx, delta, out) =>

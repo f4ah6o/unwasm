@@ -5,7 +5,8 @@
 /// 対象は次の 3 つ:
 /// (1) alignment 検査: 全関数の全 Load/Store/LoadLane/StoreLane で
 ///     `MemArg.align` が自然 alignment（アクセス幅 1/2/4/8/16 バイト →
-///     指数 0/1/2/3/4）以下であること。SSA 適格性に関係なく全関数を走査する。
+///     指数 0/1/2/3/4）以下であること、および atomic 67 命令で自然
+///     alignment に一致すること。SSA 適格性に関係なく全関数を走査する。
 /// (2) SSA 適格な関数: Builder で検証構築し、型不一致・スタック不足・構造不正・
 ///     関数末の余分スタックを BuildError として検出する（`build_ssa_func` と同じ
 ///     構築経路だが、簡約・統計・emission は行わない）。
@@ -124,7 +125,8 @@ fn ssa_validate_eligible_func(
 ///|
 /// アクセス幅（バイト数）から自然 alignment の指数（log2）を返す。
 /// Load/Store/LoadLane/StoreLane の全種別は `width()` が 1/2/4/8/16 のいずれかを
-/// 返すため、この対応表で全 variant を網羅できる（atomic は未対応で対象外）。
+/// 返すため、この対応表で全 variant を網羅できる（atomic は
+/// `ssa_check_atomic_memarg_align` が自然 alignment への一致を検査する）。
 fn ssa_natural_align_exp(width : Int32) -> Int32 {
   match width {
     1 => 0
@@ -164,7 +166,31 @@ fn ssa_check_memarg_align(
 }
 
 ///|
-/// 命令列（block/loop/if を再帰）の全 load/store/lane 命令の alignment を検査する。
+/// Phase 8: atomic 命令の memarg alignment 検査。threads 仕様は atomic 命令の
+/// align 指数が自然 alignment に **一致** することを要求する（非 atomic の
+/// 「自然 alignment 以下」とは異なる。`2^align = access width`）。
+/// 不正 Wasm は `invalid wasm: ...` の明示エラーにする。
+fn ssa_check_atomic_memarg_align(
+  mnemonic : String,
+  ma : @ssa.MemArg,
+  natural : Int32,
+  fidx : Int32,
+) -> Unit raise TranspileError {
+  if ma.align != natural {
+    let shown = if ma.align < 0 {
+      ma.align.reinterpret_as_uint().to_string()
+    } else {
+      ma.align.to_string()
+    }
+    raise TranspileError(
+      "invalid wasm: atomic alignment must equal natural alignment: " +
+      "\{mnemonic} align=\{shown} (natural \{natural}) (function #\{fidx})",
+    )
+  }
+}
+
+///|
+/// 命令列（block/loop/if を再帰）の全 load/store/lane/atomic 命令の alignment を検査する。
 /// 到達不能コード・入れ子ブロックもすべて走査する。
 fn ssa_validate_alignment(
   instrs : Array[Instr],
@@ -207,6 +233,44 @@ fn ssa_validate_alignment(
               kind.width(),
               fidx,
             )
+          // Phase 8: atomic 67 命令。自然 alignment への一致を要求する。
+          Some(AtomicLoad(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicStore(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicRmw(_, shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicCmpxchg(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicWait(kind, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              kind.align_exp(),
+              fidx,
+            )
+          Some(AtomicNotify(ma)) =>
+            ssa_check_atomic_memarg_align(instr_mnemonic(instr), ma, 2, fidx)
           _ => ()
         }
     }

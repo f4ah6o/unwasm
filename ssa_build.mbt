@@ -868,6 +868,16 @@ priv enum SsaLeaf {
   /// 幅・lane は `kind` と即値で決まり、メモリゲートは Load/Store と同じ。
   LoadLane(@ssa.LoadLaneKind, @ssa.MemArg, Int32)
   StoreLane(@ssa.StoreLaneKind, @ssa.MemArg, Int32)
+  /// Phase 8: atomic 命令（67 命令）。memory 0 の適格性は呼び出し側
+  /// （`ssa_instr_reason`）が確認してから Builder へ渡す。`AtomicFence` は
+  /// メモリを必要としないため memory ゲートを通さない。
+  AtomicLoad(@ssa.AtomicShape, @ssa.MemArg)
+  AtomicStore(@ssa.AtomicShape, @ssa.MemArg)
+  AtomicRmw(@ssa.AtomicRmwOp, @ssa.AtomicShape, @ssa.MemArg)
+  AtomicCmpxchg(@ssa.AtomicShape, @ssa.MemArg)
+  AtomicWait(@ssa.AtomicWaitKind, @ssa.MemArg)
+  AtomicNotify(@ssa.MemArg)
+  AtomicFence
   /// SIMD S4a: 3 入力 bitselect（スタック a, b, mask を消費）と
   /// i8x16.shuffle（16 lane 即値、スタック a, b を消費）。どちらも pure。
   Bitselect
@@ -1281,6 +1291,130 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
       Some(LoadLane(ssa_load_lane_kind(width), ssa_memarg(ma), lane))
     V128StoreLane(width, lane, ma) =>
       Some(StoreLane(ssa_store_lane_kind(width), ssa_memarg(ma), lane))
+    // Phase 8: atomic 命令（0xFE）67 命令。wasm mnemonic（instr_mnemonic）と
+    // IR の shape / op / wait kind を 1:1 で対応付ける。
+    // - load 7 / store 7 / wait 2 / notify 1 / fence 1
+    I32AtomicLoad(ma) => Some(AtomicLoad(@ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicLoad(ma) => Some(AtomicLoad(@ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicLoad8U(ma) => Some(AtomicLoad(@ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicLoad16U(ma) => Some(AtomicLoad(@ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicLoad8U(ma) => Some(AtomicLoad(@ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicLoad16U(ma) => Some(AtomicLoad(@ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicLoad32U(ma) => Some(AtomicLoad(@ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicStore(ma) => Some(AtomicStore(@ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicStore(ma) => Some(AtomicStore(@ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicStore8(ma) => Some(AtomicStore(@ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicStore16(ma) =>
+      Some(AtomicStore(@ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicStore8(ma) => Some(AtomicStore(@ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicStore16(ma) =>
+      Some(AtomicStore(@ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicStore32(ma) =>
+      Some(AtomicStore(@ssa.AtomicI64_32U, ssa_memarg(ma)))
+    MemoryAtomicNotify(ma) => Some(AtomicNotify(ssa_memarg(ma)))
+    MemoryAtomicWait32(ma) => Some(AtomicWait(@ssa.Wait32, ssa_memarg(ma)))
+    MemoryAtomicWait64(ma) => Some(AtomicWait(@ssa.Wait64, ssa_memarg(ma)))
+    AtomicFence => Some(AtomicFence)
+    // - atomic RMW add/sub/and/or/xor/xchg（6 演算 × 7 形状 = 42 命令）
+    I32AtomicRmwAdd(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwAdd(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8AddU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16AddU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8AddU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16AddU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32AddU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAdd, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicRmwSub(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwSub(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8SubU(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16SubU(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8SubU(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16SubU(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32SubU(ma) =>
+      Some(AtomicRmw(@ssa.RmwSub, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicRmwAnd(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwAnd(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8AndU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16AndU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8AndU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16AndU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32AndU(ma) =>
+      Some(AtomicRmw(@ssa.RmwAnd, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicRmwOr(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwOr(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8OrU(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16OrU(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8OrU(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16OrU(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32OrU(ma) =>
+      Some(AtomicRmw(@ssa.RmwOr, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicRmwXor(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwXor(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8XorU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16XorU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8XorU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16XorU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32XorU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXor, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    I32AtomicRmwXchg(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwXchg(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8XchgU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16XchgU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8XchgU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16XchgU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32XchgU(ma) =>
+      Some(AtomicRmw(@ssa.RmwXchg, @ssa.AtomicI64_32U, ssa_memarg(ma)))
+    // - atomic cmpxchg（7 命令）
+    I32AtomicRmwCmpxchg(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI32, ssa_memarg(ma)))
+    I64AtomicRmwCmpxchg(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI64, ssa_memarg(ma)))
+    I32AtomicRmw8CmpxchgU(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI32_8U, ssa_memarg(ma)))
+    I32AtomicRmw16CmpxchgU(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI32_16U, ssa_memarg(ma)))
+    I64AtomicRmw8CmpxchgU(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI64_8U, ssa_memarg(ma)))
+    I64AtomicRmw16CmpxchgU(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI64_16U, ssa_memarg(ma)))
+    I64AtomicRmw32CmpxchgU(ma) =>
+      Some(AtomicCmpxchg(@ssa.AtomicI64_32U, ssa_memarg(ma)))
     _ => None
   }
 }
@@ -1617,6 +1751,19 @@ fn ssa_instr_reason(
     | Some(Store(_, _))
     | Some(LoadLane(_, _, _))
     | Some(StoreLane(_, _, _)) => ssa_memory_gate(m)
+    // Phase 8: atomic 命令は memory 0（32-bit）を要求する。threads 仕様の
+    // 検証規則は shared かどうかを検証条件にしない（atomic は shared /
+    // unshared の両方で有効。wait は unshared で実行時に trap する仕様だが、
+    // 既存 Legacy runtime は単一スレッド近似で shared を検査しないため、SSA
+    // も同じ Runtime メソッドを呼んで Legacy と挙動を一致させる。Q3/Q17）。
+    // atomic.fence は memory を必要としない（memory 無しでも適格）。
+    Some(AtomicLoad(_, _))
+    | Some(AtomicStore(_, _))
+    | Some(AtomicRmw(_, _, _))
+    | Some(AtomicCmpxchg(_, _))
+    | Some(AtomicWait(_, _))
+    | Some(AtomicNotify(_)) => ssa_memory_gate(m)
+    Some(AtomicFence) => None
     Some(GetGlobal(gidx)) => ssa_global_access_reason(m, gidx, false, idx)
     Some(SetGlobal(gidx)) => ssa_global_access_reason(m, gidx, true, idx)
     Some(MemorySize(memidx))
@@ -2447,6 +2594,45 @@ fn ssa_emit_leaf(
     }
     Some(StoreLane(kind, ma, lane)) => {
       b.store_lane(kind, ma, lane)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    // Phase 8: atomic 命令（67 命令）。Builder が Wasm のスタック順に
+    // オペランドを pop して結果を push する（root では結果を捨ててよい。
+    // 未使用結果でも trap/順序は lower が保持する）。統計キーは wasm
+    // mnemonic で、SIMD 命令とは別の名前空間で個別に集計される。
+    Some(AtomicLoad(shape, ma)) => {
+      let _ = b.atomic_load(shape, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicStore(shape, ma)) => {
+      b.atomic_store(shape, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicRmw(op, shape, ma)) => {
+      let _ = b.atomic_rmw(op, shape, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicCmpxchg(shape, ma)) => {
+      let _ = b.atomic_cmpxchg(shape, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicWait(kind, ma)) => {
+      let _ = b.atomic_wait(kind, ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicNotify(ma)) => {
+      let _ = b.atomic_notify(ma)
+      stats.record_op(instr_mnemonic(instr))
+      true
+    }
+    Some(AtomicFence) => {
+      b.atomic_fence()
       stats.record_op(instr_mnemonic(instr))
       true
     }

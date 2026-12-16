@@ -328,6 +328,22 @@ fn e2e_stats_match(stats : @w2m.TranspileStats, c : E2eCase) -> Bool {
 }
 
 ///|
+/// E67-atomic-rmw が実行する 42 命令の wasm mnemonic 一覧。
+fn e2e_e67_rmw_expected_ops() -> Array[String] {
+  let out : Array[String] = []
+  for op_name in ["add", "sub", "and", "or", "xor", "xchg"] {
+    out.push("i32.atomic.rmw." + op_name)
+    out.push("i64.atomic.rmw." + op_name)
+    out.push("i32.atomic.rmw8." + op_name + "_u")
+    out.push("i32.atomic.rmw16." + op_name + "_u")
+    out.push("i64.atomic.rmw8." + op_name + "_u")
+    out.push("i64.atomic.rmw16." + op_name + "_u")
+    out.push("i64.atomic.rmw32." + op_name + "_u")
+  }
+  out
+}
+
+///|
 /// Phase 4 の各ケースで `ssa_op_counts` に載るべき op 名（plan §4:
 /// 統計に新 op 名が載ることを assert する）。空配列は「特に断言しない」。
 fn e2e_expected_ops(id : String) -> Array[String] {
@@ -1004,6 +1020,32 @@ fn e2e_expected_ops(id : String) -> Array[String] {
       [
         "call_indirect", "v128.const", "v128.store", "v128.load", "i32x4.extract_lane",
         "i64.extend_i32_u", "i64.mul", "i64.add",
+      ]
+    // E67: atomic 67 命令の統計（SIMD とは別の mnemonic 群として集計される）。
+    "E67-atomic-load-store" =>
+      [
+        "i32.atomic.load", "i64.atomic.load", "i32.atomic.load8_u", "i32.atomic.load16_u",
+        "i64.atomic.load8_u", "i64.atomic.load16_u", "i64.atomic.load32_u", "i32.atomic.store",
+        "i64.atomic.store", "i32.atomic.store8", "i32.atomic.store16", "i64.atomic.store8",
+        "i64.atomic.store16", "i64.atomic.store32",
+      ]
+    "E67-atomic-rmw" => e2e_e67_rmw_expected_ops()
+    "E67-atomic-cmpxchg" =>
+      [
+        "i32.atomic.rmw.cmpxchg", "i64.atomic.rmw.cmpxchg", "i32.atomic.rmw8.cmpxchg_u",
+        "i32.atomic.rmw16.cmpxchg_u", "i64.atomic.rmw8.cmpxchg_u", "i64.atomic.rmw16.cmpxchg_u",
+        "i64.atomic.rmw32.cmpxchg_u",
+      ]
+    "E67-atomic-wait-notify-fence" =>
+      [
+        "memory.atomic.wait32", "memory.atomic.wait64", "memory.atomic.notify", "atomic.fence",
+      ]
+    "E67-atomic-trap-unaligned" | "E67-atomic-trap-oob" => ["i32.atomic.load"]
+    "E67-atomic-unshared" =>
+      [
+        "i32.atomic.store", "i32.atomic.load", "i32.atomic.rmw.add", "i32.atomic.rmw8.xor_u",
+        "i32.atomic.load8_u", "i32.atomic.rmw.cmpxchg", "i64.atomic.store", "i64.atomic.rmw.xchg",
+        "i64.atomic.load", "memory.atomic.notify", "atomic.fence",
       ]
     _ => []
   }
@@ -3302,6 +3344,98 @@ fn e2e_e63_generated_ok(id : String, src : String) -> Bool {
 }
 
 ///|
+/// Phase 8: atomic 67 命令の生成コード契約。
+/// - すべて `rt.mem.atomic_*`（Legacy フォールバックなし）を呼ぶ。
+/// - スカラー atomic のみの関数なので `_w2m_mem_data` 束縛を出さない。
+/// - shared memory は `MEM_SHARED = true`、unshared は `false`。
+/// - i64 sub-width の store/rmw/cmpxchg は Legacy と同じ `.to_int()` /
+///   `.to_int64()` 変換を含む。
+/// - wait/notify と trap 系は runtime の整列検査（`wasm trap: unaligned atomic`）
+///   と境界検査を経由する。
+fn e2e_e67_generated_ok(id : String, files : Array[@w2m.GeneratedFile]) -> Bool {
+  let funcs = e2e_generated_or_empty(files, "chunk_000/funcs.mbt")
+  let rt = e2e_generated_or_empty(files, "rt/runtime.mbt")
+  let mem = e2e_generated_or_empty(files, "rt/memory.mbt")
+  if !funcs.contains("rt.mem.atomic_") {
+    return false
+  }
+  if funcs.contains("_w2m_mem_data") {
+    return false
+  }
+  if id == "E67-atomic-unshared" {
+    if !rt.contains("pub const MEM_SHARED : Bool = false") {
+      return false
+    }
+  } else if !rt.contains("pub const MEM_SHARED : Bool = true") {
+    return false
+  }
+  if !mem.contains("wasm trap: unaligned atomic") {
+    return false
+  }
+  if id == "E67-atomic-load-store" {
+    for
+      m in [
+        "atomic_load_i32", "atomic_load_i64", "atomic_load_i8_u", "atomic_load_i16_u",
+        "atomic_load_i64_8_u", "atomic_load_i64_16_u", "atomic_load_i64_32_u", "atomic_store_i32",
+        "atomic_store_i64", "atomic_store_8", "atomic_store_16",
+      ] {
+      if !funcs.contains("rt.mem." + m + "(") {
+        return false
+      }
+    }
+    // i64.store8/16/32 の `.to_int()` 切り詰め。
+    if !funcs.contains(".to_int()") {
+      return false
+    }
+    if !funcs.contains("@rt.mem_addr(") {
+      return false
+    }
+  }
+  if id == "E67-atomic-rmw" {
+    if !funcs.contains("rt.mem.atomic_rmw_add_i32(") ||
+      !funcs.contains("rt.mem.atomic_rmw32_xchg_u(") {
+      return false
+    }
+    if !funcs.contains(".to_int()") || !funcs.contains(".to_int64()") {
+      return false
+    }
+  }
+  if id == "E67-atomic-cmpxchg" {
+    if !funcs.contains("rt.mem.atomic_rmw_cmpxchg_i32(") ||
+      !funcs.contains("rt.mem.atomic_rmw32_cmpxchg_u(") {
+      return false
+    }
+    if !funcs.contains(".to_int()") || !funcs.contains(".to_int64()") {
+      return false
+    }
+  }
+  if id == "E67-atomic-wait-notify-fence" {
+    if !funcs.contains("rt.mem.atomic_wait32(") ||
+      !funcs.contains("rt.mem.atomic_wait64(") ||
+      !funcs.contains("rt.mem.atomic_notify(") ||
+      !funcs.contains("rt.mem.atomic_fence()") {
+      return false
+    }
+  }
+  if id == "E67-atomic-trap-unaligned" || id == "E67-atomic-trap-oob" {
+    if !funcs.contains("rt.mem.atomic_load_i32(@rt.mem_addr(") {
+      return false
+    }
+    if !mem.contains("pub fn Memory::atomic_load_i32(") {
+      return false
+    }
+  }
+  if id == "E67-atomic-unshared" {
+    if !funcs.contains("rt.mem.atomic_rmw8_xor_u(") ||
+      !funcs.contains("rt.mem.atomic_rmw_xchg_i64(") ||
+      !funcs.contains("rt.mem.atomic_notify(") {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn e2e_run_exec(
   c : E2eCase,
   o : CaseOutcome,
@@ -3698,6 +3832,14 @@ fn e2e_run_exec(
         e2e_generated_or_empty(out.files, "chunk_000/funcs.mbt"),
       ),
       "generated memory data binding for " + c.id + " matches the S7b contract",
+    )
+  }
+  // E67: atomic 67 命令の生成コード契約（runtime 呼び出し・変換・shared flag・
+  // 整列 trap ガード）の静的検査。
+  if c.id.has_prefix("E67-") {
+    o.check(
+      e2e_e67_generated_ok(c.id, out.files),
+      "generated atomic code for " + c.id + " matches the Phase 8 contract",
     )
   }
 }

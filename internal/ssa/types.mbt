@@ -398,6 +398,305 @@ pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
 }
 
 ///|
+/// Phase 8: atomic 命令のアクセス形状（幅・値型・自然アラインメント）。
+///
+/// 7 種の形状が load/store/RMW/cmpxchg の 63 命令を覆う（wait32/wait64、
+/// notify、fence の 4 命令は別種別）:
+/// - `AtomicI32` / `AtomicI64`: フルワード（4B / 8B）。
+/// - `AtomicI32_8U` / `AtomicI32_16U`: i32 結果の sub-width（1B / 2B）。
+/// - `AtomicI64_8U` / `AtomicI64_16U` / `AtomicI64_32U`: i64 結果の
+///   sub-width（1B / 2B / 4B。ゼロ拡張）。
+///
+/// `width` はアクセス幅（1/2/4/8）、`result_type` は式の値型（i32 または
+/// i64）、`align_exp` は wasm の memarg align に要求される自然アラインメント
+/// の指数（log2 width）。threads 仕様は atomic 命令の memarg align が自然
+/// アラインメントに **一致** することを要求する（`<=` ではない）。
+#derive(Eq, Debug)
+pub(all) enum AtomicShape {
+  AtomicI32
+  AtomicI64
+  AtomicI32_8U
+  AtomicI32_16U
+  AtomicI64_8U
+  AtomicI64_16U
+  AtomicI64_32U
+}
+
+///|
+/// atomic アクセスのアクセス幅（バイト数: 1/2/4/8）。
+pub fn AtomicShape::width(self : AtomicShape) -> Int32 {
+  match self {
+    AtomicI32 | AtomicI64_32U => 4
+    AtomicI64 => 8
+    AtomicI32_8U | AtomicI64_8U => 1
+    AtomicI32_16U | AtomicI64_16U => 2
+  }
+}
+
+///|
+/// atomic 命令の結果型（および値型）。sub-width でも元の i32/i64 を返す。
+pub fn AtomicShape::result_type(self : AtomicShape) -> SType {
+  match self {
+    AtomicI32 | AtomicI32_8U | AtomicI32_16U => I32
+    AtomicI64 | AtomicI64_8U | AtomicI64_16U | AtomicI64_32U => I64
+  }
+}
+
+///|
+/// memarg align に要求する自然アラインメントの指数（log2 width）。
+pub fn AtomicShape::align_exp(self : AtomicShape) -> Int32 {
+  match self.width() {
+    1 => 0
+    2 => 1
+    4 => 2
+    _ => 3
+  }
+}
+
+///|
+/// atomic 命令の型接頭辞（`i32` / `i64`）。
+fn AtomicShape::type_prefix(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 | AtomicI32_8U | AtomicI32_16U => "i32"
+    AtomicI64 | AtomicI64_8U | AtomicI64_16U | AtomicI64_32U => "i64"
+  }
+}
+
+///|
+/// atomic load の mnemonic 接尾辞。
+fn AtomicShape::load_suffix(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 | AtomicI64 => "load"
+    AtomicI32_8U | AtomicI64_8U => "load8_u"
+    AtomicI32_16U | AtomicI64_16U => "load16_u"
+    AtomicI64_32U => "load32_u"
+  }
+}
+
+///|
+/// atomic store の mnemonic 接尾辞。
+fn AtomicShape::store_suffix(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 | AtomicI64 => "store"
+    AtomicI32_8U | AtomicI64_8U => "store8"
+    AtomicI32_16U | AtomicI64_16U => "store16"
+    AtomicI64_32U => "store32"
+  }
+}
+
+///|
+/// atomic RMW / cmpxchg の mnemonic 中間部（`rmw` / `rmw8` / ...）。
+fn AtomicShape::rmw_mid(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 | AtomicI64 => "rmw"
+    AtomicI32_8U | AtomicI64_8U => "rmw8"
+    AtomicI32_16U | AtomicI64_16U => "rmw16"
+    AtomicI64_32U => "rmw32"
+  }
+}
+
+///|
+/// atomic RMW / cmpxchg の sub-width `_u` 接尾辞を持つか。
+fn AtomicShape::rmw_unsigned(self : AtomicShape) -> Bool {
+  match self {
+    AtomicI32 | AtomicI64 => false
+    _ => true
+  }
+}
+
+///|
+/// atomic load の wasm mnemonic（例 `i32.atomic.load`, `i64.atomic.load32_u`）。
+pub fn AtomicShape::load_mnemonic(self : AtomicShape) -> String {
+  self.type_prefix() + ".atomic." + self.load_suffix()
+}
+
+///|
+/// atomic store の wasm mnemonic（例 `i32.atomic.store`, `i64.atomic.store32`）。
+pub fn AtomicShape::store_mnemonic(self : AtomicShape) -> String {
+  self.type_prefix() + ".atomic." + self.store_suffix()
+}
+
+///|
+/// atomic RMW の wasm mnemonic（例 `i32.atomic.rmw.add`,
+/// `i64.atomic.rmw32.xchg_u`）。
+pub fn AtomicShape::rmw_mnemonic(
+  self : AtomicShape,
+  op : AtomicRmwOp,
+) -> String {
+  let base = self.type_prefix() + ".atomic." + self.rmw_mid() + "." + op.name()
+  if self.rmw_unsigned() {
+    base + "_u"
+  } else {
+    base
+  }
+}
+
+///|
+/// atomic cmpxchg の wasm mnemonic（例 `i64.atomic.rmw32.cmpxchg_u`）。
+pub fn AtomicShape::cmpxchg_mnemonic(self : AtomicShape) -> String {
+  let base = self.type_prefix() + ".atomic." + self.rmw_mid() + ".cmpxchg"
+  if self.rmw_unsigned() {
+    base + "_u"
+  } else {
+    base
+  }
+}
+
+///|
+/// atomic load が呼ぶ Runtime メソッド名（Legacy `emitter_func.mbt` の
+/// `emit_atomic_load_opt` と 1:1。`rt.mem.<method>(addr)`）。
+pub fn AtomicShape::load_method(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 => "atomic_load_i32"
+    AtomicI64 => "atomic_load_i64"
+    AtomicI32_8U => "atomic_load_i8_u"
+    AtomicI32_16U => "atomic_load_i16_u"
+    AtomicI64_8U => "atomic_load_i64_8_u"
+    AtomicI64_16U => "atomic_load_i64_16_u"
+    AtomicI64_32U => "atomic_load_i64_32_u"
+  }
+}
+
+///|
+/// atomic store が呼ぶ Runtime メソッド名。i64 の sub-width store は
+/// Legacy と同じく `atomic_store_8` / `atomic_store_16` / `atomic_store_i32`
+/// を使い、値を `.to_int()` で切り詰める。
+pub fn AtomicShape::store_method(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 => "atomic_store_i32"
+    AtomicI64 => "atomic_store_i64"
+    AtomicI32_8U | AtomicI64_8U => "atomic_store_8"
+    AtomicI32_16U | AtomicI64_16U => "atomic_store_16"
+    AtomicI64_32U => "atomic_store_i32"
+  }
+}
+
+///|
+/// atomic RMW（add/sub/and/or/xor/xchg）が呼ぶ Runtime メソッド名。
+pub fn AtomicShape::rmw_method(self : AtomicShape, op : AtomicRmwOp) -> String {
+  let name = op.name()
+  match self {
+    AtomicI32 => "atomic_rmw_" + name + "_i32"
+    AtomicI64 => "atomic_rmw_" + name + "_i64"
+    AtomicI32_8U | AtomicI64_8U => "atomic_rmw8_" + name + "_u"
+    AtomicI32_16U | AtomicI64_16U => "atomic_rmw16_" + name + "_u"
+    AtomicI64_32U => "atomic_rmw32_" + name + "_u"
+  }
+}
+
+///|
+/// atomic cmpxchg が呼ぶ Runtime メソッド名。
+pub fn AtomicShape::cmpxchg_method(self : AtomicShape) -> String {
+  match self {
+    AtomicI32 => "atomic_rmw_cmpxchg_i32"
+    AtomicI64 => "atomic_rmw_cmpxchg_i64"
+    AtomicI32_8U | AtomicI64_8U => "atomic_rmw8_cmpxchg_u"
+    AtomicI32_16U | AtomicI64_16U => "atomic_rmw16_cmpxchg_u"
+    AtomicI64_32U => "atomic_rmw32_cmpxchg_u"
+  }
+}
+
+///|
+/// i64 の sub-width（8/16 ビット）atomic RMW/cmpxchg は、Runtime メソッドが
+/// `Int` 入出力のため値に `.to_int()`、結果に `.to_int64()` を適用する
+/// （Legacy `emit_atomic_rmw` / `emit_atomic_cmpxchg` の `i64_subword`）。
+/// i64.atomic.rmw32.* は Runtime メソッド自体が Int64 入出力なので対象外。
+pub fn AtomicShape::is_i64_subword(self : AtomicShape) -> Bool {
+  match self {
+    AtomicI64_8U | AtomicI64_16U => true
+    _ => false
+  }
+}
+
+///|
+/// i64 の sub-width store（8/16/32 ビット）は Runtime が `Int` 値を受けるため
+/// 値を `.to_int()` で切り詰める（Legacy `emit_atomic_store_opt` の `to_int`）。
+pub fn AtomicShape::store_needs_to_int(self : AtomicShape) -> Bool {
+  match self {
+    AtomicI64_8U | AtomicI64_16U | AtomicI64_32U => true
+    _ => false
+  }
+}
+
+///|
+/// Phase 8: atomic RMW の演算種別（xchg を含む 6 種）。cmpxchg は
+/// 2 入力（expected, replacement）のため `AtomicCmpxchg` として別に扱う。
+#derive(Eq, Debug)
+pub(all) enum AtomicRmwOp {
+  RmwAdd
+  RmwSub
+  RmwAnd
+  RmwOr
+  RmwXor
+  RmwXchg
+}
+
+///|
+/// atomic RMW 演算の wasm mnemonic 断片（`add` / `sub` / ... / `xchg`）。
+pub fn AtomicRmwOp::name(self : AtomicRmwOp) -> String {
+  match self {
+    RmwAdd => "add"
+    RmwSub => "sub"
+    RmwAnd => "and"
+    RmwOr => "or"
+    RmwXor => "xor"
+    RmwXchg => "xchg"
+  }
+}
+
+///|
+/// Phase 8: `memory.atomic.wait32` / `wait64` の種別。
+#derive(Eq, Debug)
+pub(all) enum AtomicWaitKind {
+  Wait32
+  Wait64
+}
+
+///|
+pub fn AtomicWaitKind::mnemonic(self : AtomicWaitKind) -> String {
+  match self {
+    Wait32 => "memory.atomic.wait32"
+    Wait64 => "memory.atomic.wait64"
+  }
+}
+
+///|
+/// wait の expected 引数型（wait32 は i32、wait64 は i64）。
+pub fn AtomicWaitKind::expected_type(self : AtomicWaitKind) -> SType {
+  match self {
+    Wait32 => I32
+    Wait64 => I64
+  }
+}
+
+///|
+/// wait のアクセス幅（wait32 は 4B、wait64 は 8B）。
+pub fn AtomicWaitKind::width(self : AtomicWaitKind) -> Int32 {
+  match self {
+    Wait32 => 4
+    Wait64 => 8
+  }
+}
+
+///|
+/// wait の自然アラインメント指数（memarg align はこれに一致すること）。
+pub fn AtomicWaitKind::align_exp(self : AtomicWaitKind) -> Int32 {
+  match self {
+    Wait32 => 2
+    Wait64 => 3
+  }
+}
+
+///|
+/// wait が呼ぶ Runtime メソッド名（Legacy `emitter_func.mbt` と 1:1）。
+pub fn AtomicWaitKind::runtime_method(self : AtomicWaitKind) -> String {
+  match self {
+    Wait32 => "atomic_wait32"
+    Wait64 => "atomic_wait64"
+  }
+}
+
+///|
 /// SIMD S4b: ベクタ shift の種別（`shl` / `shr_s` / `shr_u`）。
 /// ShiftKind は lane 幅を持たない（幅は隣の `ShiftShape` が表す）。シフト量は
 /// i32 で、Wasm 仕様どおり lane 幅でマスクされる（i8x16 は `count & 7`、
@@ -1567,6 +1866,29 @@ pub(all) enum OpKind {
   // nan=false、pos 順序固定（memory-effects.md §1/§3）。
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
   StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
+  // Phase 8: atomic 命令（threads proposal の 67 命令）。すべて memory 0 固定。
+  // - AtomicLoad: shape, memarg, addr(i32) -> 出力 1（shape.result_type()）。
+  // - AtomicStore: shape, memarg, addr(i32), val(shape.result_type()) -> 出力なし。
+  // - AtomicRmw: op, shape, memarg, addr(i32), val(shape.result_type()) ->
+  //   出力 1（旧値。shape.result_type()）。
+  // - AtomicCmpxchg: shape, memarg, addr(i32), expected, replacement ->
+  //   出力 1（旧値。shape.result_type()）。
+  // - AtomicWait: kind, memarg, addr(i32), expected(kind.expected_type()),
+  //   timeout(i64) -> 出力 1（i32。1=not-equal / 2=timed-out）。
+  // - AtomicNotify: memarg, addr(i32), count(i32) -> 出力 1（i32）。
+  // - AtomicFence: 入力・出力なし。memory 無しのモジュールでも適格。
+  //
+  // 効果は sync=true、load/store/rmw/cmpxchg/wait/notify は may_trap、
+  // load/rmw/cmpxchg/wait/notify は reads_memory、store/rmw/cmpxchg は
+  // writes_memory、wait/notify は host_reentry。fence は sync のみ。
+  // すべて orders_ops=true で DCE 不可（memory-effects.md §11）。
+  AtomicLoad(AtomicShape, MemArg, ValueId, ValueId)
+  AtomicStore(AtomicShape, MemArg, ValueId, ValueId)
+  AtomicRmw(AtomicRmwOp, AtomicShape, MemArg, ValueId, ValueId, ValueId)
+  AtomicCmpxchg(AtomicShape, MemArg, ValueId, ValueId, ValueId, ValueId)
+  AtomicWait(AtomicWaitKind, MemArg, ValueId, ValueId, ValueId, ValueId)
+  AtomicNotify(MemArg, ValueId, ValueId, ValueId)
+  AtomicFence
   // Phase 7-bulk: memory.size / memory.grow / bulk memory（memory 0 固定）。
   // - MemorySize: memidx -> 出力 1（i32, pages）。
   // - MemoryGrow: memidx, delta（i32）-> 出力 1（i32, 旧 pages。-1 は失敗）。
@@ -1862,6 +2184,33 @@ fn op_effect(kind : OpKind) -> Effect {
     LoadLane(_, _, _, _, _, _) =>
       { ..pure, may_trap: true, reads_memory: true, }
     StoreLane(_, _, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
+    // Phase 8: atomic 命令は順序固定（sync=true）・DCE 不可。threads 仕様の
+    // 逐次一貫性を single-thread runtime で近似するため、load/store/rmw/
+    // cmpxchg/wait/notify は境界・整列検査の trap とメモリ読み書きを持つ。
+    // wait/notify はホスト再入の可能性（wait のブロック・notify の起床）を
+    // 効果として保守的に立てる。fence は trap/メモリ操作を持たず sync のみ
+    // （memory 無しでも適格）。memory-effects.md §11。
+    AtomicLoad(_, _, _, _) =>
+      { ..pure, may_trap: true, reads_memory: true, sync: true, }
+    AtomicStore(_, _, _, _) =>
+      { ..pure, may_trap: true, writes_memory: true, sync: true, }
+    AtomicRmw(_, _, _, _, _, _) | AtomicCmpxchg(_, _, _, _, _, _) =>
+      {
+        ..pure,
+        may_trap: true,
+        reads_memory: true,
+        writes_memory: true,
+        sync: true,
+      }
+    AtomicWait(_, _, _, _, _, _) | AtomicNotify(_, _, _, _) =>
+      {
+        ..pure,
+        may_trap: true,
+        reads_memory: true,
+        host_reentry: true,
+        sync: true,
+      }
+    AtomicFence => { ..pure, sync: true, }
     // Phase 7-bulk: memory.size は pages を読む（順序固定）。memory.grow は
     // メモリを書き換える（trap しない）。bulk 系は境界検査で trap し得る
     // メモリ書き込み。data.drop はセグメント状態を変えるため保守的に

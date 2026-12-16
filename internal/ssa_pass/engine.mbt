@@ -78,6 +78,14 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S3b: lane load は単一出力、lane store は出力なし。
     @ssa.LoadLane(_, _, _, _, _, out) => Some(out)
     @ssa.StoreLane(_, _, _, _, _) => None
+    // Phase 8: atomic は load/rmw/cmpxchg/wait/notify が単一出力、
+    // store/fence は出力なし。
+    @ssa.AtomicLoad(_, _, _, out) => Some(out)
+    @ssa.AtomicRmw(_, _, _, _, _, out) => Some(out)
+    @ssa.AtomicCmpxchg(_, _, _, _, _, out) => Some(out)
+    @ssa.AtomicWait(_, _, _, _, _, out) => Some(out)
+    @ssa.AtomicNotify(_, _, _, out) => Some(out)
+    @ssa.AtomicStore(_, _, _, _) | @ssa.AtomicFence => None
     // Phase 7-bulk: memory.size / memory.grow は単一出力、bulk 系は出力なし。
     @ssa.MemorySize(_, out) => Some(out)
     @ssa.MemoryGrow(_, _, out) => Some(out)
@@ -208,6 +216,16 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // SIMD S3b: lane load/store も移動不可。addr と vec を入力として辿る。
     @ssa.LoadLane(_, _, _, addr, vec, _) => [addr, vec]
     @ssa.StoreLane(_, _, _, addr, vec) => [addr, vec]
+    // Phase 8: atomic の入力値（DCE の依存方向）。順序固定・DCE 不可。
+    @ssa.AtomicLoad(_, _, addr, _) => [addr]
+    @ssa.AtomicStore(_, _, addr, val) => [addr, val]
+    @ssa.AtomicRmw(_, _, _, addr, val, _) => [addr, val]
+    @ssa.AtomicCmpxchg(_, _, addr, expected, replacement, _) =>
+      [addr, expected, replacement]
+    @ssa.AtomicWait(_, _, addr, expected, timeout, _) =>
+      [addr, expected, timeout]
+    @ssa.AtomicNotify(_, addr, count, _) => [addr, count]
+    @ssa.AtomicFence => []
     // Phase 7-bulk: 入力を辿る（出力なしの op は効果保持のため削除しない）。
     @ssa.MemorySize(_, _) => []
     @ssa.MemoryGrow(_, delta, _) => [delta]
@@ -260,6 +278,15 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
     @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => false
+    // Phase 8: atomic 命令は sync 効果・メモリ読み書き・trap を持ち、結果が
+    // 未使用でも順序と副作用を保持するため DCE 不可。
+    @ssa.AtomicLoad(_, _, _, _)
+    | @ssa.AtomicStore(_, _, _, _)
+    | @ssa.AtomicRmw(_, _, _, _, _, _)
+    | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
+    | @ssa.AtomicWait(_, _, _, _, _, _)
+    | @ssa.AtomicNotify(_, _, _, _)
+    | @ssa.AtomicFence => false
     // Phase 7-bulk: memory.size は純粋な読み取りのみで未使用なら削除可。
     // memory.grow は副作用、bulk 系は書き込み・trap 効果のため削除しない。
     @ssa.MemorySize(_, _) => true
@@ -653,6 +680,42 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       )
     @ssa.StoreLane(kind, memarg, lane, addr, vec) =>
       @ssa.StoreLane(kind, memarg, lane, self.resolve(addr), self.resolve(vec))
+    // Phase 8: atomic は入力値だけを置換写像で解決する（memarg・shape・op・
+    // 入出力の形は変えない）。
+    @ssa.AtomicLoad(shape, memarg, addr, out) =>
+      @ssa.AtomicLoad(shape, memarg, self.resolve(addr), out)
+    @ssa.AtomicStore(shape, memarg, addr, val) =>
+      @ssa.AtomicStore(shape, memarg, self.resolve(addr), self.resolve(val))
+    @ssa.AtomicRmw(op, shape, memarg, addr, val, out) =>
+      @ssa.AtomicRmw(
+        op,
+        shape,
+        memarg,
+        self.resolve(addr),
+        self.resolve(val),
+        out,
+      )
+    @ssa.AtomicCmpxchg(shape, memarg, addr, expected, replacement, out) =>
+      @ssa.AtomicCmpxchg(
+        shape,
+        memarg,
+        self.resolve(addr),
+        self.resolve(expected),
+        self.resolve(replacement),
+        out,
+      )
+    @ssa.AtomicWait(kind, memarg, addr, expected, timeout, out) =>
+      @ssa.AtomicWait(
+        kind,
+        memarg,
+        self.resolve(addr),
+        self.resolve(expected),
+        self.resolve(timeout),
+        out,
+      )
+    @ssa.AtomicNotify(memarg, addr, count, out) =>
+      @ssa.AtomicNotify(memarg, self.resolve(addr), self.resolve(count), out)
+    @ssa.AtomicFence => @ssa.AtomicFence
     // Phase 7-bulk: 入力だけを置換写像で解決する。
     @ssa.MemorySize(memidx, out) => @ssa.MemorySize(memidx, out)
     @ssa.MemoryGrow(memidx, delta, out) =>

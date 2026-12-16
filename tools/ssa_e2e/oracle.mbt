@@ -110,6 +110,7 @@ fn oracle_run_engine(
     "  const msg = String(e && e.message ? e.message : e);\n" +
     "  if (/divide by zero|division by zero/i.test(msg)) return 'trap:divide_by_zero';\n" +
     "  if (/integer overflow|remainder by zero|unrepresentable/i.test(msg)) return 'trap:integer_overflow';\n" +
+    "  if (/unaligned/i.test(msg)) return 'trap:unaligned_atomic';\n" +
     "  if (/out of bounds/i.test(msg)) return 'trap:out_of_bounds';\n" +
     "  if (/unreachable/i.test(msg)) return 'trap:unreachable';\n" +
     "  if (/indirect call|signature mismatch|type mismatch/i.test(msg)) return 'trap:indirect_call_type_mismatch';\n" +
@@ -276,6 +277,12 @@ fn oracle_classify_runner(
   }
   if combined.contains("wasm trap: out of bounds memory access") {
     return { status: "trap", value: "trap:out_of_bounds", host_calls, }
+  }
+  // Phase 8: atomic の整列検査（Runtime の check_atomic_align）。Node engine は
+  // "operation does not support unaligned accesses" を返すため、両者を
+  // trap:unaligned_atomic に正規化する。
+  if combined.contains("wasm trap: unaligned atomic") {
+    return { status: "trap", value: "trap:unaligned_atomic", host_calls, }
   }
   // Phase 7-indirect: call_indirect の table index 範囲外は、SSA lower が
   // 明示 bounds check で `wasm trap: out of bounds table access` を出す
