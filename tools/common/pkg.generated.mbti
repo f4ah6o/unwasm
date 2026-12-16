@@ -80,6 +80,7 @@ pub(all) struct ChunkFunc {
   name : String
   params : String
   ret_type : String
+  raises : Bool
 }
 
 #derive(Eq, @debug.Debug)

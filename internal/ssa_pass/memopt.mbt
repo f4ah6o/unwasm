@@ -255,6 +255,12 @@ fn mem_plan_region(ctx : MemPlanCtx, region : @ssa.Region) -> Unit {
         mem_plan_region(ctx, then_region)
         mem_plan_region(ctx, else_region)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        mem_plan_region(ctx, body)
+        for c in catches {
+          mem_plan_region(ctx, c.region)
+        }
+      }
       _ => ()
     }
   }

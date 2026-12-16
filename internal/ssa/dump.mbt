@@ -979,6 +979,20 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       }
       self.sb.write_char('\n')
     }
+    LegacyTry(entry, body, catches, delegate_skip, out) => {
+      self.indent(depth)
+      let del_str = match delegate_skip {
+        Some(skip) => " delegate_skip=\{skip}"
+        None => ""
+      }
+      self.sb.write_string(
+        "op pos=\{op.pos} legacy_try entry=[\{dump_values(entry)}]\{del_str} out=[\{dump_values(out)}]\n",
+      )
+      self.region(body, depth + 1)
+      for c in catches {
+        self.region(c.region, depth + 1)
+      }
+    }
     BrIf(cond, target, args) => {
       self.indent(depth)
       self.sb.write_string(
@@ -1029,6 +1043,10 @@ fn DumpState::term(self : DumpState, term : Terminator, depth : Int32) -> Unit {
         "br_table [\{dump_targets(targets)}] \{dump_value(index)}\{dump_args(args)}\n",
       )
     Return(args) => self.sb.write_string("return\{dump_args(args)}\n")
+    Throw(tag, _, args) =>
+      self.sb.write_string("throw tag=\{tag} [\{dump_values(args)}]\n")
+    Rethrow(label) =>
+      self.sb.write_string("rethrow \{dump_label(Some(label))}\n")
     Unreachable => self.sb.write_string("unreachable\n")
   }
 }

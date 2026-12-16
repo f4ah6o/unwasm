@@ -683,6 +683,25 @@ fn collect_defs(
         ctx.next_region_id = cid + 1
         collect_defs(ctx, child, path_child(path, cid), Loop)
       }
+      LegacyTry(_, body, catches, _, out) => {
+        for v in out {
+          record_def(ctx, v, path, op_index, "legacy_try output")
+        }
+        let bid = ctx.next_region_id
+        ctx.next_region_id = bid + 1
+        collect_defs(ctx, body, path_child(path, bid), Block)
+        for c in catches {
+          let cid = ctx.next_region_id
+          ctx.next_region_id = cid + 1
+          collect_defs(
+            ctx,
+            c.region,
+            path_child(path, cid),
+            Block,
+            skip_label=true,
+          )
+        }
+      }
       If(_, _, then_region, else_region, out) => {
         for v in out {
           record_def(ctx, v, path, op_index, "if output")
@@ -3403,6 +3422,28 @@ fn verify_op(
       check_block_out(ctx, out, child.results, path, op_index, "loop")
       update_state_from_out(ctx, out, child.value_result_count)
     }
+    LegacyTry(entry_args, body, catches, _, out) => {
+      check_args(
+        ctx,
+        entry_args,
+        body.params,
+        path,
+        op_index,
+        "legacy_try entry",
+        BlockInput,
+        BlockInput,
+      )
+      let bid = ctx.next_region_id
+      ctx.next_region_id = bid + 1
+      verify_region(ctx, body, path_child(path, bid), stack, Block)
+      for c in catches {
+        let cid = ctx.next_region_id
+        ctx.next_region_id = cid + 1
+        verify_region(ctx, c.region, path_child(path, cid), stack, Block)
+      }
+      check_block_out(ctx, out, body.results, path, op_index, "legacy_try")
+      update_state_from_out(ctx, out, body.value_result_count)
+    }
     If(cond, entry_args, then_region, else_region, out) => {
       use_value(ctx, cond, Some(I32), TypeMismatch, path, op_index, "if cond")
       check_args(
@@ -3569,6 +3610,28 @@ fn verify_terminator(
         RetArity,
         RetArity,
       )
+    Throw(_, payload_types, args) =>
+      check_args(
+        ctx,
+        args,
+        payload_types,
+        path,
+        -1,
+        "throw payload",
+        TypeMismatch,
+        TypeMismatch,
+      )
+    Rethrow(label) =>
+      match resolve_label(stack, label) {
+        Some(_) => ()
+        None =>
+          ctx.add(
+            BadLabel,
+            path,
+            -1,
+            "rethrow target L\{label.index} is not visible",
+          )
+      }
     Unreachable => ()
   }
 }

@@ -57,6 +57,12 @@ fn collect_def_order(
         collect_def_order(then_region, defs, order)
         collect_def_order(else_region, defs, order)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        collect_def_order(body, defs, order)
+        for c in catches {
+          collect_def_order(c.region, defs, order)
+        }
+      }
       _ => ()
     }
   }
@@ -94,6 +100,24 @@ fn strip_drops_region(region : @ssa.Region) -> (@ssa.Region, Int32) {
         removed = removed + nt + ne
         ops.push({ pos: op.pos, kind: @ssa.If(cond, entry, t, e, out), })
       }
+      @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
+        let (b, nb) = strip_drops_region(body)
+        removed = removed + nb
+        let new_catches : Array[@ssa.LegacyCatchRegion] = []
+        for c in catches {
+          let (cr, nc) = strip_drops_region(c.region)
+          removed = removed + nc
+          new_catches.push({
+            tag: c.tag,
+            payload_types: c.payload_types,
+            region: cr,
+          })
+        }
+        ops.push({
+          pos: op.pos,
+          kind: @ssa.LegacyTry(entry, b, new_catches, delegate_skip, out),
+        })
+      }
       _ => ops.push(op)
     }
   }
@@ -106,8 +130,10 @@ fn dce_keep_reason(kind : @ssa.OpKind) -> String {
   match kind {
     @ssa.LocalSet(_, _) | @ssa.LocalTee(_, _, _) => "dce:kept-state"
     @ssa.Drop(_) => "dce:kept-effect"
-    @ssa.Block(_, _, _) | @ssa.Loop(_, _, _) | @ssa.If(_, _, _, _, _) =>
-      "dce:kept-control"
+    @ssa.Block(_, _, _)
+    | @ssa.Loop(_, _, _)
+    | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _) => "dce:kept-control"
     @ssa.BrIf(_, _, _) => "dce:kept-control"
     @ssa.Call(_, _, _, _, _, _, _)
     | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => "dce:kept-call"

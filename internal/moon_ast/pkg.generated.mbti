@@ -4,6 +4,8 @@ package "f4ah6o/wasm2moon/internal/moon_ast"
 // Values
 pub fn print_func(MFunc) -> String
 
+pub fn print_func_with_raise(MFunc, String?) -> String
+
 // Errors
 
 // Types and methods
@@ -162,6 +164,11 @@ pub(all) enum MExpr {
   MemLoadLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
   MemStoreLane(MMemLaneKind, MMemArg, Int32, MExpr, MExpr)
   GlobalGet(Int32, MType)
+  EhTagRef(Int32)
+  EhThrown(MExpr, Array[(MType, MExpr)], MExpr)
+  EhThrownForward(String, String, MExpr)
+  EhTagMatchIndex(String)
+  EhUnpackPayload(String, Int32, MType)
 }
 
 pub(all) struct MFunc {
@@ -282,6 +289,8 @@ pub(all) enum MStmt {
   LabeledBlock(String, Array[MStmt])
   Return(MExpr?)
   GlobalSet(Int32, MType, MExpr)
+  Raise(MExpr)
+  TryThrown(Array[MStmt], String, String, String, Array[MStmt])
 }
 
 pub(all) enum MType {

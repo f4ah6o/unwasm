@@ -1215,6 +1215,19 @@ fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
         range_analyze_region(ctx, then_region)
         range_analyze_region(ctx, else_region)
       }
+      @ssa.LegacyTry(_, body, catches, _, outs) => {
+        for v in outs {
+          let ty = range_ctx_value_type(ctx, v)
+          match ty {
+            @ssa.I32 | @ssa.I64 => range_ctx_reject(ctx, "range:control-result")
+            _ => ()
+          }
+        }
+        range_analyze_region(ctx, body)
+        for c in catches {
+          range_analyze_region(ctx, c.region)
+        }
+      }
       _ => range_analyze_op(ctx, op)
     }
   }

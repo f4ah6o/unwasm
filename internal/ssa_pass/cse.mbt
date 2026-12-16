@@ -416,6 +416,12 @@ fn cse_region(ctx : RuleCtx, f : @ssa.Func, region : @ssa.Region) -> Unit {
         cse_region(ctx, f, then_region)
         cse_region(ctx, f, else_region)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        cse_region(ctx, f, body)
+        for c in catches {
+          cse_region(ctx, f, c.region)
+        }
+      }
       _ =>
         match op_output(op.kind) {
           Some(out) =>

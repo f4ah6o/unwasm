@@ -98,6 +98,10 @@ fn collect_simd_spans(
       @moon_ast.While(_, body)
       | @moon_ast.LabeledWhile(_, body)
       | @moon_ast.LabeledBlock(_, body) => collect_simd_spans(body, spans)
+      @moon_ast.TryThrown(body, _, _, _, handler) => {
+        collect_simd_spans(body, spans)
+        collect_simd_spans(handler, spans)
+      }
       _ => ()
     }
   }
@@ -359,13 +363,23 @@ fn rewrite_stmts(
         out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body)))
       @moon_ast.LabeledBlock(lbl, body) =>
         out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body)))
+      @moon_ast.TryThrown(body, tv, av, sv, handler) =>
+        out.push(
+          @moon_ast.TryThrown(
+            rewrite_stmts(ctx, body),
+            tv,
+            av,
+            sv,
+            rewrite_stmts(ctx, handler),
+          ),
+        )
       @moon_ast.Return(Some(e)) =>
         if ctx.unwrap_b2i {
           out.push(@moon_ast.Return(Some(rewrite_b2i_expr(e))))
         } else {
           out.push(stmt)
         }
-      @moon_ast.Return(None) => out.push(stmt)
+      @moon_ast.Return(None) | @moon_ast.Raise(_) => out.push(stmt)
       @moon_ast.GlobalSet(idx, ty, e) =>
         if ctx.unwrap_b2i {
           out.push(@moon_ast.GlobalSet(idx, ty, rewrite_b2i_expr(e)))
