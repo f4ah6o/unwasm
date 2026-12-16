@@ -607,7 +607,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 9 に置く | 8 | S-CONSTPROP-pos/trap / S-CSE-pos/neg / S-DCE-pos/trap / S-RANGE-pos/neg（独立パスの ON/OFF/engine 3 者比較、fixture S09） |
 | Phase 10 に置く | 16 | S-ADDR-pos/oob/const-off/wrap / S-BCE-pos/oob/zero / S-LOAD-FWD-pos/trap/width/alias / S-STORE-ELIM-pos/trap/read / S-LICM-pos/trap（メモリ・ループ最適化の ON/OFF/engine 3 者比較、fixture S10） |
-| Phase 11 に置く | 8 | S-EXPR-pos/mem/load-multi/trap-order/multi-call/call-once/simd/atomic（式復元の ON/OFF/engine 3 者比較、fixture S11） |
+| Phase 11 に置く | 9 | S-EXPR-pos/mem/i64-store8/load-multi/trap-order/multi-call/call-once/simd/atomic（式復元の ON/OFF/engine 3 者比較、fixture S11） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
 - 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 + 2 + 8 + 16 + 9 = **274**（A93 / B21 / C24 / P5 / D8 / E63 / S60）。

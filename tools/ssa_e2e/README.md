@@ -36,10 +36,11 @@ u32 wrap 保存、`bce` は const アドレスの境界内成功（unchecked）�
 観測される store の保持、`licm` はループ不変 `n+n` の hoist（n=0 の zero-trip 含む）
 と guard を越える trap 演算の非 hoist を固定する。
 
-Phase 11 では、式復元（`expr`）の `S-*` ケース 8 個を fixture `S11` として追加する。
+Phase 11 では、式復元（`expr`）の `S-*` ケース 9 個を fixture `S11` として追加する。
 各ケースは `expr` を明示した ON・OFF・engine オラクルの 3 者比較と
 `ssa_simplify_applied` の期待値（0 を含む）を行い、単一使用の純粋連鎖の展開
 （S-EXPR-pos）、store/load の値だけを展開して順序を守る場合（S-EXPR-mem）、
+i64 sub-width store の値に展開した式を括弧付きで描画すること（S-EXPR-i64-store8）、
 load 結果を store の後に 2 回使うコードで load を複製・移動しないこと
 （S-EXPR-load-multi）、if の前の OOB load を枝へ遅らせない trap 順序
 （S-EXPR-trap-order）、多値 call の非展開（S-EXPR-multi-call）、副作用のある
