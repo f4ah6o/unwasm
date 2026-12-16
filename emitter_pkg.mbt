@@ -270,6 +270,33 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       #|}
       #|
       #|///|
+      #|pub fn Runtime::init_func_packed_bytes(self : Runtime, start : Int, data : Bytes) -> Unit {
+      #|  let n = data.length() >> 2
+      #|  for i = 0; i < n; i = i + 1 {
+      #|    let o = i << 2
+      #|    let v = data[o].to_int() |
+      #|      (data[o + 1].to_int() << 8) |
+      #|      (data[o + 2].to_int() << 16) |
+      #|      (data[o + 3].to_int() << 24)
+      #|    self.func_packed[start + i] = v
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::init_table_bytes(self : Runtime, tidx : Int, offset : Int, data : Bytes) -> Unit {
+      #|  let tbl = self.tables[tidx]
+      #|  let n = data.length() >> 2
+      #|  for i = 0; i < n; i = i + 1 {
+      #|    let o = i << 2
+      #|    let v = data[o].to_int() |
+      #|      (data[o + 1].to_int() << 8) |
+      #|      (data[o + 2].to_int() << 16) |
+      #|      (data[o + 3].to_int() << 24)
+      #|    tbl[offset + i] = v
+      #|  }
+      #|}
+      #|
+      #|///|
       #|pub fn Runtime::table_size(self : Runtime, tidx : Int) -> Int {
       #|  self.tables[tidx].length()
       #|}
@@ -791,26 +818,44 @@ fn emit_boot_files(
   }
 
   // boot/register.mbt (split into small top-level helper functions for fast compilation)
+  // For large modules (>= 64 funcs), delegate defined-func fn_sig_* registration to
+  // per-chunk `register_chunk(rt)` and pack `func_packed` as compact little-endian Bytes.
+  let use_compact_reg = plan.funcs.length() >= 64
   let reg = StringBuilder(capacity=4096)
-  let reg_batch = 500
-  let num_batches = (plan.funcs.length() + reg_batch - 1) / reg_batch
-  for b = 0; b < num_batches; b = b + 1 {
+  let mut num_batches = 0
+  if use_compact_reg {
     reg.write_string(
-      "///|\nfn register_funcs_\{b}(rt : @rt.Runtime) -> Unit {\n",
+      "///|\nfn register_imports_and_packed(rt : @rt.Runtime) -> Unit {\n",
     )
-    let start_f = b * reg_batch
-    let end_f = if start_f + reg_batch < plan.funcs.length() {
-      start_f + reg_batch
-    } else {
-      plan.funcs.length()
+    // Pack func_packed in 512-int (2048-byte) chunks
+    let fp_chunk = 512
+    let total_f = plan.funcs.length()
+    let mut fi0 = 0
+    while fi0 < total_f {
+      let n = if total_f - fi0 < fp_chunk { total_f - fi0 } else { fp_chunk }
+      let buf : Array[Byte] = Array(capacity=n * 4)
+      for k = 0; k < n; k = k + 1 {
+        let fp = plan.funcs[fi0 + k]
+        let v = if fp.chunk_id == -2 {
+          -1
+        } else {
+          (fp.sig_id << 20) | fp.slot_in_sig
+        }
+        buf.push((v & 0xFF).to_byte())
+        buf.push(((v >> 8) & 0xFF).to_byte())
+        buf.push(((v >> 16) & 0xFF).to_byte())
+        buf.push(((v >> 24) & 0xFF).to_byte())
+      }
+      let bbytes = Bytes::from_array(buf)
+      let lit = emit_bytes_literal_slice(bbytes, 0, bbytes.length())
+      reg.write_string("  rt.init_func_packed_bytes(\{fi0}, \{lit})\n")
+      fi0 = fi0 + n
     }
-    for fi = start_f; fi < end_f; fi = fi + 1 {
-      let fp = plan.funcs[fi]
+    // Register imported funcs and dropped-override stubs
+    for fp in plan.funcs {
       if fp.chunk_id == -2 {
         continue
       }
-      let packed = (fp.sig_id << 20) | fp.slot_in_sig
-      reg.write_string("  rt.func_packed[\{fp.wasm_idx}] = \{packed}\n")
       match fp.import_field {
         Some(field) =>
           reg.write_string(
@@ -832,15 +877,65 @@ fn emit_boot_files(
             reg.write_string(
               ") { abort(\"unimplemented override: \{label}\") }\n",
             )
-          } else {
-            let cname = chunk_pkg_name(fp.chunk_id)
-            reg.write_string(
-              "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{fp.mbt_name}\n",
-            )
           }
       }
     }
+    for c = 0; c < plan.num_chunks; c = c + 1 {
+      let cname = chunk_pkg_name(c)
+      reg.write_string("  @\{cname}.register_chunk(rt)\n")
+    }
     reg.write_string("}\n\n")
+  } else {
+    let reg_batch = 500
+    num_batches = (plan.funcs.length() + reg_batch - 1) / reg_batch
+    for b = 0; b < num_batches; b = b + 1 {
+      reg.write_string(
+        "///|\nfn register_funcs_\{b}(rt : @rt.Runtime) -> Unit {\n",
+      )
+      let start_f = b * reg_batch
+      let end_f = if start_f + reg_batch < plan.funcs.length() {
+        start_f + reg_batch
+      } else {
+        plan.funcs.length()
+      }
+      for fi = start_f; fi < end_f; fi = fi + 1 {
+        let fp = plan.funcs[fi]
+        if fp.chunk_id == -2 {
+          continue
+        }
+        let packed = (fp.sig_id << 20) | fp.slot_in_sig
+        reg.write_string("  rt.func_packed[\{fp.wasm_idx}] = \{packed}\n")
+        match fp.import_field {
+          Some(field) =>
+            reg.write_string(
+              "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = rt.host.\{field}\n",
+            )
+          None =>
+            if fp.chunk_id == -3 {
+              let ft = plan.canonical_sigs[fp.sig_id]
+              let label = match fp.override_field {
+                Some(f) => f
+                None => fp.mbt_name
+              }
+              reg.write_string(
+                "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = fn(_rt",
+              )
+              for p = 0; p < ft.params.length(); p = p + 1 {
+                reg.write_string(", _p\{p}")
+              }
+              reg.write_string(
+                ") { abort(\"unimplemented override: \{label}\") }\n",
+              )
+            } else {
+              let cname = chunk_pkg_name(fp.chunk_id)
+              reg.write_string(
+                "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{fp.mbt_name}\n",
+              )
+            }
+        }
+      }
+      reg.write_string("}\n\n")
+    }
   }
 
   // apply_overrides
@@ -871,8 +966,12 @@ fn emit_boot_files(
     "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit {\n",
   )
   reg.write_string("  ignore(data_bin)\n")
-  for b = 0; b < num_batches; b = b + 1 {
-    reg.write_string("  register_funcs_\{b}(rt)\n")
+  if use_compact_reg {
+    reg.write_string("  register_imports_and_packed(rt)\n")
+  } else {
+    for b = 0; b < num_batches; b = b + 1 {
+      reg.write_string("  register_funcs_\{b}(rt)\n")
+    }
   }
   reg.write_string("  apply_overrides(rt, overrides)\n")
 
@@ -890,10 +989,37 @@ fn emit_boot_files(
     match seg.mode {
       Active(tidx, offset_expr) => {
         let off = eval_const_i32(offset_expr)
-        for j = 0; j < seg.func_indices.length(); j = j + 1 {
-          reg.write_string(
-            "  rt.table_set(\{tidx}, \{off + j}, \{seg.func_indices[j]})\n",
-          )
+        let n_elem = seg.func_indices.length()
+        if n_elem >= 64 {
+          let elem_chunk = 512
+          let mut j0 = 0
+          while j0 < n_elem {
+            let n = if n_elem - j0 < elem_chunk {
+              n_elem - j0
+            } else {
+              elem_chunk
+            }
+            let buf : Array[Byte] = Array(capacity=n * 4)
+            for k = 0; k < n; k = k + 1 {
+              let v = seg.func_indices[j0 + k]
+              buf.push((v & 0xFF).to_byte())
+              buf.push(((v >> 8) & 0xFF).to_byte())
+              buf.push(((v >> 16) & 0xFF).to_byte())
+              buf.push(((v >> 24) & 0xFF).to_byte())
+            }
+            let bbytes = Bytes::from_array(buf)
+            let lit = emit_bytes_literal_slice(bbytes, 0, bbytes.length())
+            reg.write_string(
+              "  rt.init_table_bytes(\{tidx}, \{off + j0}, \{lit})\n",
+            )
+            j0 = j0 + n
+          }
+        } else {
+          for j = 0; j < n_elem; j = j + 1 {
+            reg.write_string(
+              "  rt.table_set(\{tidx}, \{off + j}, \{seg.func_indices[j]})\n",
+            )
+          }
         }
       }
       Passive => {
@@ -1838,6 +1964,27 @@ pub fn transpile_with_ssa(
       sb.write_string(
         emit_function(m, plan, def_i, ssa, ssa_stats, direct_callees),
       )
+    }
+    if plan.funcs.length() >= 64 {
+      sb.write_string(
+        "\n///|\npub fn register_chunk(rt : @rt.Runtime) -> Unit {\n",
+      )
+      let mut any_reg = false
+      for k = start_i; k < end_i; k = k + 1 {
+        let def_i = plan.reachable_def_indices[k]
+        let fidx = plan.num_imported_funcs + def_i
+        let fp = plan.funcs[fidx]
+        if fp.chunk_id == c {
+          sb.write_string(
+            "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = \{fp.mbt_name}\n",
+          )
+          any_reg = true
+        }
+      }
+      if !any_reg {
+        sb.write_string("  ignore(rt)\n")
+      }
+      sb.write_string("}\n")
     }
     let chunk_src = sb.to_string()
     // コメント行（custom name section 由来の関数名を含む）は判定から除く。
