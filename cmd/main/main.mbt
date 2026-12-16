@@ -94,20 +94,22 @@ fn print_usage() -> Unit {
     "  --no-opt                  Disable static range/alignment/BCE optimizations",
   )
   println(
-    "  --ssa <legacy|off|on>     Generation path: legacy (default), ssa-off, ssa-on",
+    "  --ssa <legacy|off|on>     Generation path: ssa-on strict (default), ssa-off, legacy",
   )
   println(
-    "  --ssa-strict              Fail instead of falling back to legacy for unsupported funcs",
+    "  --ssa-strict              Fail instead of falling back (default; kept for compatibility)",
   )
   println(
-    "  --ssa-simplify <spec>     SSA passes: none (default), all, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
+    "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
-  println("                            (requires --ssa=off or --ssa=on)")
+  println(
+    "                            (requires the SSA path; default is all 15 rules)",
+  )
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
   )
   println(
-    "                            (--ssa cannot be combined with --no-opt/--no-recover/--recover)",
+    "                            (--no-opt/--no-recover/--recover require --ssa=legacy)",
   )
 }
 
@@ -238,8 +240,11 @@ fn main {
   let mut explicit_recover = false
   let mut explicit_legacy_flag = false
   let mut cli_parse_error = false
-  let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::Legacy]
-  let mut ssa_strict = false
+  // Phase 13: 既定は strict SSA（SsaOn / strict=true）＋全 15 簡約規則。
+  // `--ssa=legacy` を明示した場合だけ旧経路の既定（非 strict・簡約 OFF）へ戻す。
+  let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::SsaOn]
+  let mut ssa_strict = true
+  let mut explicit_strict = false
   let ssa_simplify_ref : Array[String] = []
   let mut explicit_simplify = false
   let mut dump_ssa_path : String? = None
@@ -306,6 +311,7 @@ fn main {
     } else if a.has_prefix("--ssa=") {
       set_ssa_mode(a[6:].to_owned(), ssa_mode_ref)
     } else if a == "--ssa-strict" {
+      explicit_strict = true
       ssa_strict = true
     } else if a == "--ssa-simplify" {
       if i + 1 >= args.length() {
@@ -336,8 +342,23 @@ fn main {
     i += 1
   }
 
+  // Phase 13 defaults: legacy 明示時のみ旧既定へ戻す。SSA 経路の簡約規則は
+  // --ssa-simplify 未指定なら全 15 規則を有効化する。
+  if ssa_mode_ref[0] is @w2m.SsaMode::Legacy {
+    if !explicit_strict {
+      ssa_strict = false
+    }
+    if !explicit_simplify {
+      ssa_simplify_ref.clear()
+    }
+  } else if !explicit_simplify {
+    for rule in ssa_simplify_rule_names() {
+      ssa_simplify_ref.push(rule)
+    }
+  }
+
   if cli_parse_error {
-    // Legacy の CLI 挙動（exit 0）を維持する。SSA を明示した場合のみ非ゼロ。
+    // Legacy の CLI 挙動（exit 0）を維持する。既定（strict SSA）と明示 SSA は非ゼロ。
     if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
       return
     }
@@ -358,14 +379,16 @@ fn main {
     _ =>
       if explicit_legacy_flag {
         println(
-          "error: --ssa=<off|on> cannot be combined with --no-opt, --no-recover, or --recover",
+          "error: --no-opt, --no-recover, and --recover are Legacy-only (use --ssa=legacy; default is strict SSA)",
         )
         @env.exit(1)
       }
   }
-  // 簡約設定は SSA 経路でのみ有効。Legacy（既定）との併用は明示エラーにする。
+  // 簡約設定は SSA 経路でのみ有効。明示 Legacy との併用は明示エラーにする。
   if explicit_simplify && ssa_mode_ref[0] is @w2m.SsaMode::Legacy {
-    println("error: --ssa-simplify requires --ssa=off or --ssa=on")
+    println(
+      "error: --ssa-simplify requires the SSA path (default or --ssa=off/on; not --ssa=legacy)",
+    )
     @env.exit(1)
   }
   if !enable_opt {

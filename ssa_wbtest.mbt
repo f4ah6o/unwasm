@@ -411,9 +411,9 @@ test "ssa: unit function and i64 identity function" {
 }
 
 ///|
-test "ssa: legacy default path is unchanged and produces no ssa dump" {
+test "ssa: explicit legacy path is unchanged and produces no ssa dump" {
   let m = decode(ssa_test_add_mul_wasm())
-  let legacy = transpile(m, ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(m, ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_eq(legacy.stats.ssa_fallback_functions, 0)
   assert_eq(legacy.ssa_dump, "")
@@ -476,6 +476,16 @@ fn ssa_test_decode(bytes : Bytes) -> WasmModule {
 ///|
 fn ssa_test_cfg_no_dce() -> TranspileConfig {
   { ..ssa_test_cfg(), enable_dce: false, }
+}
+
+///|
+/// Phase 13: 既定 API が strict SSA になったため、旧来の Legacy 出力を検証する
+/// テストは Legacy 設定を明示する（Phase 14 で Legacy 経路撤去時に置換/削除）。
+fn ssa_test_transpile_legacy(
+  m : WasmModule,
+  cfg : TranspileConfig,
+) -> TranspileOutput raise TranspileError {
+  transpile_with_ssa(m, cfg, { mode: Legacy, strict: false, simplify: [], })
 }
 
 ///|
@@ -879,7 +889,7 @@ test "ssa: B06 unsupported instruction falls back to legacy with reason" {
   assert_eq(out.stats.ssa_fallback_functions, 1)
   assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
   assert_eq(out.stats.ssa_op_counts.length(), 0)
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_true(ssa_test_files_equal(out.files, legacy.files))
   assert_eq(out.ssa_dump, "")
 }
@@ -992,7 +1002,7 @@ test "ssa: B12 v128 signature is eligible in SSA (S2 spec change)" {
   )
   // Legacy は v128→Int の写像で黙って誤生成するため、明示エラーにする。
   let msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -1511,7 +1521,7 @@ test "ssa: B16 unsupported instruction inside block falls back with DFS index" {
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
   assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@2", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_true(ssa_test_files_equal(out.files, legacy.files))
   assert_eq(out.ssa_dump, "")
 }
@@ -2429,24 +2439,56 @@ fn ssa_test_ssa_rules(
 }
 
 ///|
-test "ssa: simplify OFF is the default and keeps the legacy transpile unchanged" {
-  assert_eq(SsaOptions::default().simplify, [])
+test "ssa: default options are strict SSA with all 15 simplify rules" {
+  let def = SsaOptions::default()
+  assert_true(def.mode is SsaOn)
+  assert_true(def.strict)
+  assert_eq(def.simplify, [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce", "expr",
+  ])
   let bytes = ssa_test_add_mul_wasm()
+  // 明示 simplify=[] の SsaOff / SsaOn は互いに一致し、パス適用 0。
   let off = ssa_test_ssa_rules(bytes, [], SsaOff)
   let on = ssa_test_ssa_rules(bytes, [], SsaOn)
   assert_true(ssa_test_files_equal(off.files, on.files))
   assert_eq(off.ssa_dump, on.ssa_dump)
   assert_eq(off.stats.ssa_simplify_applied, [])
   assert_eq(off.stats.ssa_simplify_rejected, [])
-  // 既定 SsaOptions（mode legacy）の transpile は従来と完全一致する。
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  // 既定 SsaOptions は transpile と transpile_with_ssa(default) が一致し、
+  // strict SSA 経路＋全 15 規則で生成する（fallback なし）。
   let default = transpile_with_ssa(
     ssa_test_decode(bytes),
     ssa_test_cfg(),
     SsaOptions::default(),
   )
-  assert_true(ssa_test_files_equal(legacy.files, default.files))
-  assert_eq(legacy.ssa_dump, default.ssa_dump)
+  let default_transpile = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(default.files, default_transpile.files))
+  assert_eq(default.ssa_dump, default_transpile.ssa_dump)
+  assert_eq(default.stats.ssa_functions, 1)
+  assert_eq(default.stats.ssa_fallback_functions, 0)
+  assert_true(default.stats.ssa_simplify_applied.length() > 0)
+  // 明示 Legacy は従来の出力のまま（Phase 14 で撤去予定）。
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_true(!ssa_test_files_equal(legacy.files, default.files))
+  // 既定 strict は不適格関数でフォールバックせず strict エラーにする。
+  let bad = ssa_test_unsupported_wasm()
+  let mut caught = false
+  try {
+    let _ = transpile(ssa_test_decode(bad), ssa_test_cfg())
+    abort("expected strict SSA TranspileError")
+  } catch {
+    e => {
+      caught = true
+      assert_true("\{e}".contains("strict SSA"))
+    }
+  }
+  assert_true(caught)
+  let legacy_bad = ssa_test_transpile_legacy(
+    ssa_test_decode(bad),
+    ssa_test_cfg(),
+  )
+  assert_eq(legacy_bad.stats.ssa_functions, 0)
 }
 
 ///|
@@ -2703,7 +2745,7 @@ test "ssa: invalid simplify configuration is an explicit error" {
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
   }
-  // Legacy（既定）との併用
+  // 明示 Legacy との併用
   try {
     let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       mode: Legacy,
@@ -2803,12 +2845,12 @@ test "ssa: A41 SIMD const/xor/extract_lane IR and generated golden" {
 }
 
 ///|
-/// A41: Legacy（`transpile` = 既定）は SIMD を含む到達関数を明示エラーにする。
+/// A41: 明示 Legacy は SIMD を含む到達関数を明示エラーにする（Phase 13 で既定は strict SSA）。
 /// 誤生成・ゼロ値置換をせず、`--ssa=on` を要求する文言を返す。
 test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
   let bytes = ssa_test_simd_wasm()
   let msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -2910,13 +2952,16 @@ fn ssa_test_two_funcs_dead_simd_wasm() -> Bytes {
 test "ssa: A41 legacy SIMD gate only scans DCE-reachable functions" {
   let bytes = ssa_test_two_funcs_dead_simd_wasm()
   // DCE 既定: func1 は未到達なので落ち、Legacy は成功する。
-  let out = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let out = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(out.stats.num_defined_funcs, 1)
   assert_eq(out.stats.num_dropped_funcs, 1)
   assert_eq(out.stats.ssa_functions, 0)
   // DCE 無効: func1 が到達関数になるため Legacy は明示エラーにする。
   let msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg_no_dce())
+    let _ = ssa_test_transpile_legacy(
+      ssa_test_decode(bytes),
+      ssa_test_cfg_no_dce(),
+    )
     "no error"
   } catch {
     e => "\{e}"
@@ -3045,7 +3090,7 @@ fn ssa_test_i32_global_with_v128_init_wasm() -> Bytes {
 /// 成功した場合は "no error"。
 fn ssa_test_legacy_error(bytes : Bytes) -> String {
   try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -3480,7 +3525,7 @@ test "ssa: A47 legacy rejects v128 signature/local explicitly" {
   // v128 引数 + 戻り
   let sig = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
   let msg_sig = try {
-    let _ = transpile(ssa_test_decode(sig), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(sig), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -3491,7 +3536,7 @@ test "ssa: A47 legacy rejects v128 signature/local explicitly" {
   // v128 宣言 local
   let loc = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7B], [0x20, 0])
   let msg_loc = try {
-    let _ = transpile(ssa_test_decode(loc), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(loc), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -3555,7 +3600,7 @@ fn ssa_test_import_v128_call_wasm() -> Bytes {
 test "ssa: A47 v128 import calls are SSA-eligible while legacy stays rejected" {
   let bytes = ssa_test_import_v128_call_wasm()
   let msg_legacy = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -3580,11 +3625,14 @@ test "ssa: A47 v128 import calls are SSA-eligible while legacy stays rejected" {
 /// DCE 無効なら関数 #1 を指して明示エラーになる。
 test "ssa: A47 legacy v128 gate only scans DCE-reachable functions" {
   let bytes = ssa_test_two_funcs_dead_v128_wasm()
-  let out = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let out = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(out.stats.num_defined_funcs, 1)
   assert_eq(out.stats.num_dropped_funcs, 1)
   let msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg_no_dce())
+    let _ = ssa_test_transpile_legacy(
+      ssa_test_decode(bytes),
+      ssa_test_cfg_no_dce(),
+    )
     "no error"
   } catch {
     e => "\{e}"
@@ -4451,7 +4499,10 @@ test "ssa: A52 float generation form matches legacy for all 64 instructions" {
     let ssa_out = ssa_test_ssa(bytes, true)
     assert_eq(ssa_out.stats.ssa_functions, 1)
     assert_eq(ssa_out.stats.ssa_fallback_functions, 0)
-    let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let legacy = ssa_test_transpile_legacy(
+      ssa_test_decode(bytes),
+      ssa_test_cfg(),
+    )
     let ssa_exprs = ssa_test_rhs_list(
       ssa_test_find(ssa_out.files, "chunk_000/funcs.mbt"),
       true,
@@ -4487,7 +4538,7 @@ test "ssa: A52 all 64 instructions in one function (SSA and legacy)" {
       abort("A52 kitchen-sink: missing op count for \{name}")
     }
   }
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   // 関数シグネチャ行は Legacy とバイト一致する（呼び出し規約の不変条件）。
   let ssa_sig = ssa_test_first_pub_fn(
@@ -4524,7 +4575,7 @@ test "ssa: A53 float function falls back when another instruction is unsupported
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
   assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@5", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_true(ssa_test_files_equal(out.files, legacy.files))
   assert_eq(out.ssa_dump, "")
   try {
@@ -6124,7 +6175,7 @@ test "ssa: A68 legacy rejects all 20 S3b SIMD memory mnemonics explicitly" {
     let bytes = ssa_test_wasm_mem(params, [0x7F], [0], body, 1, [])
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -7011,7 +7062,7 @@ test "ssa: A73 legacy rejects all 7 S4a SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -7452,7 +7503,7 @@ test "ssa: A76 legacy rejects all 17 S4b SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -7570,7 +7621,7 @@ test "ssa: A76 S4b function with another unsupported op refuses legacy fallback"
   assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
   // Legacy モードの入口ゲートも S4b mnemonic で明示エラーになる。
   let legacy_msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -8305,7 +8356,7 @@ test "ssa: A79 legacy rejects all 36 S4c SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -8409,7 +8460,7 @@ test "ssa: A79 S4c function with another unsupported op refuses legacy fallback"
   assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
   // Legacy モードの入口ゲートも S4c mnemonic で明示エラーになる。
   let legacy_msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -9060,7 +9111,7 @@ test "ssa: A82 legacy rejects all 18 S4d SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -9197,7 +9248,7 @@ test "ssa: A82 S4d function with another unsupported op refuses legacy fallback"
   assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
   // Legacy モードの入口ゲートも S4d mnemonic で明示エラーになる。
   let legacy_msg = try {
-    let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
     "no error"
   } catch {
     e => "\{e}"
@@ -10037,7 +10088,7 @@ test "ssa: A85 legacy rejects all 20 S4e SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -10157,7 +10208,7 @@ test "ssa: A85 S4e function with another unsupported op refuses legacy fallback"
     assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
     // Legacy モードの入口ゲートも S4e mnemonic で明示エラーになる。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -10928,7 +10979,7 @@ test "ssa: A88 legacy rejects all 33 S4f SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -11146,7 +11197,7 @@ test "ssa: A88 S4f function with another unsupported op refuses legacy fallback"
     assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
     // Legacy モードの入口ゲートも S4f mnemonic で明示エラーになる。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -12280,7 +12331,7 @@ test "ssa: A91 legacy rejects all 36 S5a SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -12567,7 +12618,7 @@ test "ssa: A91 S5a function with another unsupported op refuses legacy fallback"
     assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
     // Legacy モードの入口ゲートも S5a mnemonic で明示エラーになる。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -13185,7 +13236,7 @@ test "ssa: A94 legacy rejects all 22 S5b SIMD mnemonics explicitly" {
     assert_true(mapped)
     // モジュール入口の Legacy ゲート（--ssa なし）。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -13395,7 +13446,7 @@ test "ssa: A94 S5b function with another unsupported op refuses legacy fallback"
     assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
     // Legacy モードの入口ゲートも S5b mnemonic で明示エラーになる。
     let legacy_msg = try {
-      let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
       "no error"
     } catch {
       e => "\{e}"
@@ -13806,7 +13857,7 @@ test "ssa: A95 scalar global get/set dump, stats and generated golden" {
   assert_eq(off.ssa_dump, out.ssa_dump)
   assert_true(ssa_test_files_equal(off.files, out.files))
   // Legacy も既存の global 経路で成功する。
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
@@ -14297,7 +14348,10 @@ test "ssa: A104 unused function type and stack errors are rejected before DCE" {
   assert_eq(ssa_test_ssa_error(no_export_bytes, true), no_export_msg)
   assert_eq(ssa_test_ssa_error(no_export_bytes, false), no_export_msg)
   // Legacy は従来どおり（DCE で関数 1 を落とし、関数 0 だけを生成）。
-  let legacy = transpile(ssa_test_decode(bad_type_bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(
+    ssa_test_decode(bad_type_bytes),
+    ssa_test_cfg(),
+  )
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_true(legacy_funcs.contains("pub fn f_0"))
@@ -14932,7 +14986,7 @@ test "ssa: A97 imported global is SSA-eligible and preserves legacy behavior" {
     )
   }
   // Legacy は既存の imported global 経路で成功する。
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_true(legacy_funcs.contains("rt.g_0"))
@@ -14958,7 +15012,10 @@ test "ssa: A97 imported global is SSA-eligible and preserves legacy behavior" {
       ssa_test_find(set_out.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
     )
   }
-  let set_legacy = transpile(ssa_test_decode(set_bytes), ssa_test_cfg())
+  let set_legacy = ssa_test_transpile_legacy(
+    ssa_test_decode(set_bytes),
+    ssa_test_cfg(),
+  )
   assert_true(
     ssa_test_find(set_legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
   )
@@ -15059,7 +15116,10 @@ test "ssa: A97 immutable global.set is rejected in SSA and legacy behavior is un
   }
   assert_true(off_msg.contains("global-immutable-set:0"))
   // Legacy は既存どおり素通し（既存挙動を変えない）。
-  let legacy = transpile(ssa_test_decode(imm_bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(
+    ssa_test_decode(imm_bytes),
+    ssa_test_cfg(),
+  )
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 = (5)"),
   )
@@ -15100,7 +15160,7 @@ test "ssa: A97 legacy scalar global get/set behavior is preserved" {
     Some(globals),
     [],
   )
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_true(funcs.contains("rt.g_0"))
@@ -15144,7 +15204,10 @@ test "ssa: A97 reference-typed globals are eligible in SSA" {
       assert_true(code.contains("rt.g_0"))
       assert_true(code.contains("-> Int"))
     }
-    let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    let legacy = ssa_test_transpile_legacy(
+      ssa_test_decode(bytes),
+      ssa_test_cfg(),
+    )
     assert_true(
       ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
     )
@@ -16006,7 +16069,7 @@ test "ssa: A100 table.get is eligible in SSA and legacy output is unchanged" {
     assert_true(code.contains("rt.table_get(0, "))
     assert_true(code.contains("rt.tables[0].length()"))
   }
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_true(legacy_funcs.contains("rt.table_get(0,"))
@@ -16039,7 +16102,7 @@ test "ssa: A100 imported call is SSA-eligible and legacy is unchanged" {
       ),
     )
   }
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
@@ -16069,7 +16132,7 @@ test "ssa: A100 multi-value callee results are eligible in SSA" {
     assert_true(code.contains("let (v_1, v_2) = f_0(rt, p_0)"))
     assert_true(code.contains("let v_3 = v_1 + v_2"))
   }
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
@@ -16100,7 +16163,7 @@ test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
     assert_true(code.contains("f_1(rt)"))
     assert_true(code.contains("-1"))
   }
-  let legacy = transpile(ssa_test_decode(refr), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(refr), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
@@ -16209,7 +16272,7 @@ test "ssa: A100 out-of-range call index is ineligible with call@index" {
 /// `f_0(rt, p_0)` へ lower する（strict / 非 strict / SsaOff が一致）。
 test "ssa: A100 legacy direct call output is unchanged and SSA also uses direct call" {
   let bytes = ssa_test_a100_legacy_call_bytes()
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   assert_eq(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt"),
@@ -17398,7 +17461,10 @@ test "ssa: A103 out-of-range table and type indices are ineligible with call_ind
   assert_eq(fb_n.stats.ssa_functions, 0)
   assert_eq(fb_n.stats.ssa_fallback_functions, 1)
   assert_eq(fb_n.stats.ssa_fallback_reasons, [("call_indirect@1", 1)])
-  let legacy_n = transpile(ssa_test_decode(no_table), ssa_test_cfg())
+  let legacy_n = ssa_test_transpile_legacy(
+    ssa_test_decode(no_table),
+    ssa_test_cfg(),
+  )
   assert_true(ssa_test_files_equal(fb_n.files, legacy_n.files))
 }
 
@@ -17468,7 +17534,10 @@ test "ssa: A103 multi-value and refs are eligible; non-funcref table stays ineli
   assert_eq(fb_e.stats.ssa_fallback_reasons, [
     ("call_indirect-table-type:externref", 1),
   ])
-  let legacy_e = transpile(ssa_test_decode(extern_t), ssa_test_cfg())
+  let legacy_e = ssa_test_transpile_legacy(
+    ssa_test_decode(extern_t),
+    ssa_test_cfg(),
+  )
   assert_true(ssa_test_files_equal(fb_e.files, legacy_e.files))
 }
 
@@ -17498,7 +17567,7 @@ test "ssa: A103 v128 call_indirect with memory-absent gate refuses legacy fallba
 /// strict / 非 strict / SsaOff が一致する。
 test "ssa: A103 legacy call_indirect output is unchanged and SSA adds bounds check" {
   let bytes = ssa_test_a103_legacy_bytes()
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_eq(

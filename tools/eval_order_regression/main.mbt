@@ -511,7 +511,12 @@ fn transpile_mode(
         }
       _ => return Err("unknown mode: \{mode}")
     }
-    let out = @w2m.transpile(m, cfg)
+    // Phase 13: 既定 API が strict SSA になったため、Legacy 比較モードは明示する。
+    let out = @w2m.transpile_with_ssa(m, cfg, {
+      mode: @w2m.SsaMode::Legacy,
+      strict: false,
+      simplify: [],
+    })
     let mut chunk_src = ""
     for f in out.files {
       let full_path = @common.path_join(out_dir, f.path)

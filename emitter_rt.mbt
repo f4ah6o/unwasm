@@ -40,15 +40,19 @@ pub(all) struct SsaOptions {
   /// 独立 SSA 簡約パス・解析の有効規則（`"r01"`..`"r05"`, `"constprop"`,
   /// `"cse"`, `"dce"`, `"range"`, `"load-fwd"`, `"store-elim"`, `"licm"`,
   /// `"addr"`, `"bce"`, `"expr"`）。
-  /// 空配列が既定 = 全パス OFF。`mode` が Legacy のときは空でなければならない
+  /// Phase 13 の既定は `SsaOptions::default()` が strict SSA + 全 15 規則。
+  /// 空配列は「全パス OFF」（明示指定時）。`mode` が Legacy のときは空でなければならない
   /// （`transpile_with_ssa` が明示エラーにする）。並び順に意味は持たせず、
   /// 重複は無視する（実行順は固定）。
   simplify : Array[String]
 }
 
 ///|
+/// Phase 13: 既定は strict SSA（`SsaOn` / `strict = true`）＋全 15 簡約規則。
+/// 旧経路（Legacy）・SSA 非 strict・簡約 OFF を使う場合は `transpile_with_ssa` に
+/// 明示的な `SsaOptions` を渡す（Legacy は Phase 14 で撤去予定）。
 pub fn SsaOptions::default() -> SsaOptions {
-  { mode: Legacy, strict: false, simplify: [], }
+  { mode: SsaOn, strict: true, simplify: ssa_simplify_all_rules(), }
 }
 
 ///|
