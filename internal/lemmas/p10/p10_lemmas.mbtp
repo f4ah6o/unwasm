@@ -117,9 +117,8 @@ lemma p10_store_elim_trap_free(
   proof_require: width_b <= 16L,
   proof_require: 1L <= pages,
   proof_require: pages <= 32767L,
-  proof_require: addr_a + width_a <= pages * 65536L,
   proof_require: addr_b + width_b <= pages * 65536L,
   proof_require: p10_store_overwritten(addr_a, width_a, addr_b, width_b),
-  proof_ensure: addr_b + width_b <= pages * 65536L,
+  proof_ensure: p10_store_elim_safe(addr_a, width_a, addr_b, width_b, pages),
 } {
 }

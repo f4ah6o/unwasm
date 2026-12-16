@@ -75,3 +75,20 @@ predicate p10_store_overwritten(
 ) {
   addr_a == addr_b && width_a <= width_b
 }
+
+///|
+/// If the wider store B at the same address fits in memory (pages <= 32767),
+/// the narrower store A it overwrites would also have been in bounds and under
+/// the `mem_addr` limit. Removing a non-trapping A therefore cannot hide a trap.
+predicate p10_store_elim_safe(
+  addr_a : Int64,
+  width_a : Int64,
+  addr_b : Int64,
+  width_b : Int64,
+  pages : Int64,
+) {
+  addr_a == addr_b &&
+  width_a <= width_b &&
+  addr_a + width_a <= pages * 65536L &&
+  addr_a <= p10_mem_addr_limit()
+}
