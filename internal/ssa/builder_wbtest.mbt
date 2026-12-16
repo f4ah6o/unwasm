@@ -324,12 +324,19 @@ test "builder mutable local index out of range is E_SSA_BUILD_BAD_LOCAL" {
 }
 
 ///|
-test "builder reference local zero value is unsupported in phase 2a" {
+test "builder reference local zero value is null sentinel" {
   let b = Builder::new_with_mutable_locals([], [], [FuncRef], [0])
   b.unreachable_()
-  expect_build_error(BadLocal, "mut-ref", fn() raise BuildError {
-    let _ = b.finish()
-  })
+  let f = b.finish()
+  assert_eq(f.local_inits.length(), 1)
+  assert_eq(f.local_inits[0].0, 0)
+  match f.body.ops[0].kind {
+    Const(lit, out) => {
+      assert_eq(lit, NullRef(FuncRef))
+      assert_eq(out, f.local_inits[0].1)
+    }
+    _ => abort("expected synthetic NullRef init op")
+  }
 }
 
 ///|

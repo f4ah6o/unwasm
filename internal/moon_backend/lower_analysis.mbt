@@ -997,6 +997,115 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, val, I32, "memory.fill val")
       check_value_type(ctx.fname, ctx.f, len, I32, "memory.fill len")
     }
+    // Phase 7-ref/table: 参照型・table 命令の型検査。
+    @ssa.RefIsNull(v, out) => {
+      check_value_id(v, ctx.n_values, "ref.is_null input in \{ctx.fname}")
+      if !@ssa.is_ref_type(ctx.f.values[v.index]) {
+        raise LowerError(
+          "ref.is_null input has type \{ssa_type_name(ctx.f.values[v.index])}, expected funcref/externref (in \{ctx.fname})",
+        )
+      }
+      check_value_id(out, ctx.n_values, "ref.is_null output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, out, I32, "ref.is_null output")
+    }
+    @ssa.RefFunc(fidx, out) => {
+      if fidx < 0 {
+        raise LowerError(
+          "ref.func index \{fidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(out, ctx.n_values, "ref.func output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, out, FuncRef, "ref.func output")
+    }
+    @ssa.TableGet(tidx, ty, index, out) => {
+      if tidx < 0 || !@ssa.is_ref_type(ty) {
+        raise LowerError(
+          "table.get table=\{tidx} type=\{ssa_type_name(ty)} is invalid (in \{ctx.fname})",
+        )
+      }
+      check_value_id(index, ctx.n_values, "table.get index in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "table.get output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, index, I32, "table.get index")
+      check_value_type(ctx.fname, ctx.f, out, ty, "table.get output")
+    }
+    @ssa.TableSet(tidx, ty, index, val) => {
+      if tidx < 0 || !@ssa.is_ref_type(ty) {
+        raise LowerError(
+          "table.set table=\{tidx} type=\{ssa_type_name(ty)} is invalid (in \{ctx.fname})",
+        )
+      }
+      check_value_id(index, ctx.n_values, "table.set index in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "table.set value in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, index, I32, "table.set index")
+      check_value_type(ctx.fname, ctx.f, val, ty, "table.set value")
+    }
+    @ssa.TableSize(tidx, out) => {
+      if tidx < 0 {
+        raise LowerError(
+          "table.size table=\{tidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(out, ctx.n_values, "table.size output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, out, I32, "table.size output")
+    }
+    @ssa.TableGrow(tidx, ty, init_v, delta, out) => {
+      if tidx < 0 || !@ssa.is_ref_type(ty) {
+        raise LowerError(
+          "table.grow table=\{tidx} type=\{ssa_type_name(ty)} is invalid (in \{ctx.fname})",
+        )
+      }
+      check_value_id(init_v, ctx.n_values, "table.grow init in \{ctx.fname}")
+      check_value_id(delta, ctx.n_values, "table.grow delta in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "table.grow output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, init_v, ty, "table.grow init")
+      check_value_type(ctx.fname, ctx.f, delta, I32, "table.grow delta")
+      check_value_type(ctx.fname, ctx.f, out, I32, "table.grow output")
+    }
+    @ssa.TableFill(tidx, ty, dst, val, len) => {
+      if tidx < 0 || !@ssa.is_ref_type(ty) {
+        raise LowerError(
+          "table.fill table=\{tidx} type=\{ssa_type_name(ty)} is invalid (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "table.fill dst in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "table.fill val in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "table.fill len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "table.fill dst")
+      check_value_type(ctx.fname, ctx.f, val, ty, "table.fill val")
+      check_value_type(ctx.fname, ctx.f, len, I32, "table.fill len")
+    }
+    @ssa.TableCopy(dst_tidx, src_tidx, dst, src, len) => {
+      if dst_tidx < 0 || src_tidx < 0 {
+        raise LowerError(
+          "table.copy dst=\{dst_tidx} src=\{src_tidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "table.copy dst in \{ctx.fname}")
+      check_value_id(src, ctx.n_values, "table.copy src in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "table.copy len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "table.copy dst")
+      check_value_type(ctx.fname, ctx.f, src, I32, "table.copy src")
+      check_value_type(ctx.fname, ctx.f, len, I32, "table.copy len")
+    }
+    @ssa.TableInit(eidx, tidx, dst, src, len) => {
+      if eidx < 0 || tidx < 0 {
+        raise LowerError(
+          "table.init elem=\{eidx} table=\{tidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "table.init dst in \{ctx.fname}")
+      check_value_id(src, ctx.n_values, "table.init src in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "table.init len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "table.init dst")
+      check_value_type(ctx.fname, ctx.f, src, I32, "table.init src")
+      check_value_type(ctx.fname, ctx.f, len, I32, "table.init len")
+    }
+    @ssa.ElemDrop(eidx) =>
+      if eidx < 0 {
+        raise LowerError(
+          "elem.drop elem=\{eidx} is out of range (in \{ctx.fname})",
+        )
+      }
     // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。args と
     // param_types、results と result_types の型・arity、値 ID の範囲、型の
     // lower 可能性、結果数 0/1、func_idx/sig_id/slot の非負を検証する。
@@ -1605,6 +1714,40 @@ fn analyze_op(
       ctx.mark_needed(val, "memory.fill val")
       ctx.mark_needed(len, "memory.fill len")
     }
+    // Phase 7-ref/table: 純粋な参照型命令は使用時のみ入力を要求。table.get は
+    // may_trap のため index を常に要求。table.set/grow/fill/copy/init は効果を
+    // 持つため入力を無条件に実体化する。elem.drop は入力なし。
+    @ssa.RefIsNull(v, out) =>
+      if ctx.needed[out.index] {
+        ctx.mark_needed(v, "ref.is_null input")
+      }
+    @ssa.RefFunc(_, _) => ()
+    @ssa.TableGet(_, _, index, _) => ctx.mark_needed(index, "table.get index")
+    @ssa.TableSet(_, _, index, val) => {
+      ctx.mark_needed(index, "table.set index")
+      ctx.mark_needed(val, "table.set value")
+    }
+    @ssa.TableSize(_, _) => ()
+    @ssa.TableGrow(_, _, init_v, delta, _) => {
+      ctx.mark_needed(init_v, "table.grow init")
+      ctx.mark_needed(delta, "table.grow delta")
+    }
+    @ssa.TableFill(_, _, dst, val, len) => {
+      ctx.mark_needed(dst, "table.fill dst")
+      ctx.mark_needed(val, "table.fill val")
+      ctx.mark_needed(len, "table.fill len")
+    }
+    @ssa.TableCopy(_, _, dst, src, len) => {
+      ctx.mark_needed(dst, "table.copy dst")
+      ctx.mark_needed(src, "table.copy src")
+      ctx.mark_needed(len, "table.copy len")
+    }
+    @ssa.TableInit(_, _, dst, src, len) => {
+      ctx.mark_needed(dst, "table.init dst")
+      ctx.mark_needed(src, "table.init src")
+      ctx.mark_needed(len, "table.init len")
+    }
+    @ssa.ElemDrop(_) => ()
     // Phase 7-call: call は calls / may_trap の効果を持ち、任意の callee が
     // memory・global・table・host に触れ得る。結果が未使用でも呼び出しを残し、
     // 引数式は評価順（左から右）のまま無条件に実体化する（DCE しない）。

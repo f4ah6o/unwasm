@@ -194,9 +194,9 @@ test "lower: unreachable lowers to the wasm trap abort" {
 }
 
 ///|
-/// Phase 6: f32/f64 は `Float`/`Double` へ lower できる。参照型だけが
-/// 引き続き LowerError（黙って Int 等へ写像しない）。
-test "lower: Float/Double typed values are lowerable; refs are rejected" {
+/// Phase 6: f32/f64 は `Float`/`Double` へ lower できる。Phase 7-ref で
+/// funcref/externref も Legacy と同じ Int（null=-1）へ lower する。
+test "lower: Float/Double/ref typed values are lowerable" {
   let f32_param = test_func(
     [@ssa.F32],
     [@ssa.F32],
@@ -220,18 +220,26 @@ test "lower: Float/Double typed values are lowerable; refs are rejected" {
     [],
     @ssa.Unreachable,
   )
-  let ref_msg = lower_error(ref_param)
-  assert_true(ref_msg.contains("funcref typed param 0"))
-  // v128/f32/f64 は lower 可能。参照型が引き続き LowerError であることだけを
-  // 固定する。
+  assert_eq(
+    lower_printed(ref_param),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n  abort(\"wasm trap: unreachable\")\n}\n",
+  )
   let externref_result = test_func(
     [],
     [@ssa.ExternRef],
     [@ssa.ExternRef],
-    [],
-    @ssa.Return([]),
+    [
+      test_op(
+        0,
+        @ssa.Const(@ssa.NullRef(@ssa.ExternRef), test_v(0)),
+      ),
+    ],
+    @ssa.Return([test_v(0)]),
   )
-  assert_true(lower_error(externref_result).contains("externref typed result"))
+  assert_eq(
+    lower_printed(externref_result),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = -1\n  return v_0\n}\n",
+  )
 }
 
 ///|
@@ -1666,7 +1674,7 @@ test "lower phase 3 rejects: duplicate structural op pos" {
 }
 
 ///|
-test "lower phase 3 rejects: unsupported region result type" {
+test "lower: funcref region result lowers as Int slot" {
   let child = phase3_region(
     Some(0),
     [],
@@ -1674,20 +1682,25 @@ test "lower phase 3 rejects: unsupported region result type" {
     [@ssa.FuncRef],
     0,
     1,
-    [],
+    [
+      test_op(
+        0,
+        @ssa.Const(@ssa.NullRef(@ssa.FuncRef), test_v(0)),
+      ),
+    ],
     @ssa.Yield([test_v(0)]),
   )
   let f = test_func(
     [],
-    [],
+    [@ssa.FuncRef],
     [@ssa.FuncRef, @ssa.FuncRef],
     [test_op(0, @ssa.Block([], child, [test_v(1)]))],
-    @ssa.Unreachable,
+    @ssa.Return([test_v(1)]),
   )
-  assert_true(
-    lower_error(f).contains(
-      "region result type funcref is not lowerable in phase 4",
-    ),
+  let code = lower_printed(f)
+  assert_eq(
+    code,
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut rs_0_0 : Int = -1\n  let v_0 = -1\n  rs_0_0 = v_0\n  let v_1 = rs_0_0\n  return v_1\n}\n",
   )
 }
 
@@ -7896,14 +7909,14 @@ test "lower: global op type and index errors" {
   )
   let ref_global = test_func(
     [],
-    [],
+    [@ssa.FuncRef],
     [@ssa.FuncRef],
     [test_op(0, @ssa.GlobalGet(0, @ssa.FuncRef, test_v(0)))],
-    @ssa.Return([]),
+    @ssa.Return([test_v(0)]),
   )
-  let msg_ref = lower_error(ref_global)
-  assert_true(
-    msg_ref.contains("does not lower funcref typed global.get result"),
+  assert_eq(
+    lower_printed(ref_global),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = rt.g_0\n  return v_0\n}\n",
   )
   let neg_get = test_func(
     [],
@@ -8357,18 +8370,17 @@ test "lower: call type and index errors" {
       "call: multi-value results (2) are not lowerable",
     ),
   )
-  // 参照型の引数・結果は lower しない。
+  // 参照型の引数・結果も Int（funcref の sentinel/index 表現）で lower する。
   let ref_param = test_func(
-    [],
+    [@ssa.FuncRef],
     [],
     [@ssa.FuncRef],
     [test_op(0, @ssa.Call(1, 0, 0, [@ssa.FuncRef], [], [test_v(0)], []))],
     @ssa.Return([]),
   )
-  assert_true(
-    lower_error(ref_param).contains(
-      "does not lower funcref typed call parameter 0",
-    ),
+  assert_eq(
+    lower_printed(ref_param),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n  (rt.fn_sig_0[0])(rt, p_0)\n  return\n}\n",
   )
   let ref_result = test_func(
     [],
@@ -8377,10 +8389,9 @@ test "lower: call type and index errors" {
     [test_op(0, @ssa.Call(1, 0, 0, [], [@ssa.FuncRef], [], [test_v(0)]))],
     @ssa.Return([]),
   )
-  assert_true(
-    lower_error(ref_result).contains(
-      "does not lower funcref typed call result 0",
-    ),
+  assert_eq(
+    lower_printed(ref_result),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  let _ = (rt.fn_sig_0[0])(rt)\n  return\n}\n",
   )
   // 負の func_idx / sig_id / slot。
   let neg_func = test_func(
@@ -8725,9 +8736,9 @@ test "lower phase7-indirect: call_indirect type and index errors" {
       "call_indirect: multi-value results (2) are not lowerable (in f_0)",
     ),
   )
-  // 参照型の引数・結果は lower しない。
+  // 参照型の引数・結果も Int で lower する。
   let ref_param = test_func(
-    [],
+    [@ssa.I32, @ssa.FuncRef],
     [],
     [@ssa.I32, @ssa.FuncRef],
     [
@@ -8739,13 +8750,13 @@ test "lower phase7-indirect: call_indirect type and index errors" {
     @ssa.Return([]),
   )
   assert_true(
-    lower_error(ref_param).contains(
-      "does not lower funcref typed call_indirect parameter 0",
+    lower_printed(ref_param).contains(
+      "pub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Unit",
     ),
   )
   let ref_result = test_func(
-    [],
-    [],
+    [@ssa.I32],
+    [@ssa.FuncRef],
     [@ssa.I32, @ssa.FuncRef],
     [
       test_op(
@@ -8755,13 +8766,15 @@ test "lower phase7-indirect: call_indirect type and index errors" {
         ]),
       ),
     ],
-    @ssa.Return([]),
+    @ssa.Return([test_v(1)]),
   )
+  let ref_result_code = lower_printed(ref_result)
   assert_true(
-    lower_error(ref_result).contains(
-      "does not lower funcref typed call_indirect result 0",
+    ref_result_code.contains(
+      "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int",
     ),
   )
+  assert_true(ref_result_code.contains("rt.table_get(0, p_0)"))
   // 負の table_idx / type_idx / sig_id。
   let neg_table = test_func(
     [],

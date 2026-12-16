@@ -657,20 +657,19 @@ fn LowerCtx::state_local(self : LowerCtx, pos : Int32) -> Int32 {
 /// SSI の値型には現れない）。それ以外は LowerError（黙って Int 等へ
 /// 変換しない）。
 fn lower_type(
-  fname : String,
-  what : String,
+  _fname : String,
+  _what : String,
   ty : @ssa.SType,
-) -> @moon_ast.MType raise LowerError {
+) -> @moon_ast.MType {
   match ty {
     I32 => @moon_ast.Int
     I64 => @moon_ast.Int64
     F32 => @moon_ast.Float
     F64 => @moon_ast.Double
     V128 => @moon_ast.V128
-    other =>
-      raise LowerError(
-        "does not lower \{ssa_type_name(other)} typed \{what} (in \{fname})",
-      )
+    // Phase 7-ref: funcref/externref は Legacy と同じ Int（null=-1 sentinel）で
+    // 運搬する。
+    FuncRef | ExternRef => @moon_ast.Int
   }
 }
 
@@ -678,8 +677,7 @@ fn lower_type(
 /// lower 可能な型か（i32/i64、Phase 6 の f32/f64、S2 の v128）。
 fn is_lowerable_type(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 | F32 | F64 | V128 => true
-    _ => false
+    I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
   }
 }
 
@@ -1937,6 +1935,8 @@ fn lower_const(lit : @ssa.ConstLit) -> @moon_ast.MLit {
     F64Bits(bits) => @moon_ast.MF64Bits(bits)
     // SIMD S1: 16 バイトを LE 2 ワードのままビット保持する。
     V128(w0, w1) => @moon_ast.MLit::V128Bits(w0, w1)
+    // Phase 7-ref: null は Legacy と同じ -1 sentinel。
+    NullRef(_) => @moon_ast.MI32(-1)
   }
 }
 
@@ -2198,20 +2198,18 @@ fn local_type_at(f : @ssa.Func, param_count : Int32, idx : Int32) -> @ssa.SType 
 /// f32/f64 のゼロ値は wasm の local 初期値と同じ **+0.0** のビット
 /// （`0x00000000` / `0x0000000000000000`）で、-0.0 ではない。
 fn zero_lit(
-  fname : String,
-  what : String,
+  _fname : String,
+  _what : String,
   ty : @ssa.SType,
-) -> @moon_ast.MLit raise LowerError {
+) -> @moon_ast.MLit {
   match ty {
     I32 => @moon_ast.MI32(0)
     I64 => @moon_ast.MI64(0L)
     F32 => @moon_ast.MF32Bits(0)
     F64 => @moon_ast.MF64Bits(0L)
     V128 => @moon_ast.V128Bits(0L, 0L)
-    other =>
-      raise LowerError(
-        "does not lower \{what} of type \{ssa_type_name(other)} (in \{fname})",
-      )
+    // Phase 7-ref: 参照型のゼロ値は null（-1 sentinel）。
+    FuncRef | ExternRef => @moon_ast.MI32(-1)
   }
 }
 
@@ -2231,6 +2229,7 @@ fn const_lit_type(lit : @ssa.ConstLit) -> @ssa.SType {
     F32Bits(_) => F32
     F64Bits(_) => F64
     V128(_, _) => V128
+    NullRef(ty) => ty
   }
 }
 
@@ -2240,6 +2239,7 @@ fn lower_zero_lit_ok(lit : @ssa.ConstLit) -> Bool {
   match lit {
     I32(0) | I64(0L) | F32Bits(0) | F64Bits(0) => true
     V128(0L, 0L) => true
+    NullRef(_) => true
     _ => false
   }
 }

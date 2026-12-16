@@ -939,27 +939,19 @@ test "ssa: B09 mutable local is SSA-eligible in Phase 2a" {
 }
 
 ///|
-/// B10: 参照型 identity（適格性 (a) シグネチャ型。Phase 6 で f32/f64 も
-/// 適格になったため、型ゲートの代表を funcref にする）。
-/// 非 strict は `type:funcref` でフォールバック、strict は TranspileError。
-/// Wasm としては有効で Legacy は参照値を Int slot として扱う。
-test "ssa: B10 funcref signature falls back with type reason" {
+/// B10: Phase 7-ref で参照型 identity（funcref 引数・結果）も SSA 適格になった。
+/// 参照型は Legacy と同じ Int（null=-1 sentinel）で lower する。
+test "ssa: B10 funcref signature is eligible in SSA" {
   let bytes = ssa_test_wasm([0x70], [0x70], [0], [0x20, 0])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("type:funcref", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
-  } catch {
-    e => {
-      let msg = "\{e}"
-      assert_true(msg.contains("strict SSA"))
-      assert_true(msg.contains("type:funcref"))
-    }
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_true(out.ssa_dump.contains("params=[funcref] results=[funcref]"))
+    assert_eq(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  return p_0\n}\n",
+    )
   }
 }
 
@@ -1469,22 +1461,18 @@ test "ssa: B13 mutable local is eligible and threads state" {
 }
 
 ///|
-/// B13（local 型の変種）: Phase 6 で f32/f64 も lower できるようになったため、
-/// 型ゲートの代表を funcref 宣言 local にする。ここでは未使用の funcref local を
-/// 持つ i32 関数が `type:funcref` でフォールバックする。
-test "ssa: B13 non-numeric declared local falls back with type reason" {
+/// B13（local 型の変種）: Phase 7-ref で funcref 宣言 local も SSA 適格になった。
+/// 未使用の funcref local を持つ i32 関数も strict / 非 strict で SSA 生成する。
+test "ssa: B13 funcref declared local is eligible in SSA" {
   let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x70], [0x41, 1])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("type:funcref", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
-  } catch {
-    e => assert_true("\{e}".contains("type:funcref"))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+      "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 1\n  return v_0\n}\n",
+    )
   }
 }
 
@@ -2850,12 +2838,11 @@ test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
 }
 
 ///|
-/// A41: SIMD 関数が他の理由（ここでは Phase 7 残件の参照型命令 `ref.null`）で
+/// A41: SIMD 関数が他の理由（ここでは Phase 8 の atomic 命令 `atomic.fence`）で
 /// 不適格な場合、非 strict でも Legacy へフォールバックせず TranspileError に
-/// する（plan §0-2）。Phase 4 では未対応の `i32.load`、Phase 7-bulk 前は
-/// `memory.size` を代表にしていたが、それぞれ適格化したため未対応の
-/// `ref.null` へ差し替える（非 SIMD 関数の `ref.null` は A63 で Legacy
-/// フォールバックすることを固定する）。
+/// する（plan §0-2）。未対応命令の代表は Phase ごとに適格化に合わせて更新する
+/// （非 SIMD 関数の `atomic.fence` は A63 で Legacy フォールバックすることを
+/// 固定する）。
 test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
   let bytes = ssa_test_wasm_mem(
     [],
@@ -2867,8 +2854,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
       0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
       0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-       0xD0, 0x70, // ref.null func（参照型命令は未対応）
-       0x1A, // drop
+       0xFE, 0x03, 0x00, // atomic.fence（Phase 8 未対応）
        0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
     ],
     1,
@@ -2882,7 +2868,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
   }
   assert_true(msg.contains("SIMD"))
   assert_true(msg.contains("not eligible"))
-  assert_true(msg.contains("ref.null@3"))
+  assert_true(msg.contains("atomic.fence@3"))
 }
 
 ///|
@@ -3569,10 +3555,9 @@ fn ssa_test_import_v128_call_wasm() -> Bytes {
 
 ///|
 /// A47: v128 を境界に出す import 関数の呼び出し。Legacy は import 関数の型を
-/// 見て明示エラーにし（v128 を Int slot で運ばない）、SSA 非 strict は
-/// imported 関数呼び出し（不適格理由 `call-import`）を Legacy へ
-/// フォールバックせずエラーにする（Phase 7-call で理由キーを明示化）。
-test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
+/// 見て明示エラーにし（v128 を Int slot で運ばない）。Phase 7-ref で imported
+/// 関数呼び出しが SSA 適格になり、strict / 非 strict とも SSA で生成する。
+test "ssa: A47 v128 import calls are SSA-eligible while legacy stays rejected" {
   let bytes = ssa_test_import_v128_call_wasm()
   let msg_legacy = try {
     let _ = transpile(ssa_test_decode(bytes), ssa_test_cfg())
@@ -3583,22 +3568,15 @@ test "ssa: A47 v128 import calls are rejected (legacy and no-fallback)" {
   assert_true(msg_legacy.contains("SIMD requires --ssa=on:"))
   assert_true(msg_legacy.contains("imported function #0"))
   assert_true(msg_legacy.contains("result #0"))
-  let msg_ssa = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 2)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("(rt.fn_sig_0[0])(rt)"))
+    assert_true(code.contains("(rt.fn_sig_1[0])(rt, "))
   }
-  assert_true(msg_ssa.contains("cannot fall back"))
-  assert_true(msg_ssa.contains("call-import"))
-  let msg_strict = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg_strict.contains("strict SSA"))
-  assert_true(msg_strict.contains("call-import"))
 }
 
 ///|
@@ -5251,8 +5229,8 @@ test "ssa: A63 memory.size is eligible in SSA" {
 }
 
 ///|
-/// A63: load を含む memory 関数でも、他に未対応命令（ここでは参照型命令
-/// `ref.null`）があれば関数全体が従来どおり Legacy へフォールバックする
+/// A63: load を含む memory 関数でも、他に未対応命令（ここでは Phase 8 の
+/// `atomic.fence`）があれば関数全体が従来どおり Legacy へフォールバックする
 /// （memory 関数だからと方針を変えない）。
 test "ssa: A63 memory function with another unsupported op falls back" {
   let bytes = ssa_test_wasm_mem(
@@ -5262,8 +5240,7 @@ test "ssa: A63 memory function with another unsupported op falls back" {
     [
       0x41, 0x00, 0x28, 0x02, 0x00, // i32.load(0)
        0x1A, // drop
-       0xD0, 0x70, // ref.null func（未対応）
-       0x1A, // drop
+       0xFE, 0x03, 0x00, // atomic.fence（Phase 8 未対応）
        0x41, 0x00, // return 0
     ],
     1,
@@ -5272,7 +5249,7 @@ test "ssa: A63 memory function with another unsupported op falls back" {
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("ref.null@3", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("atomic.fence@3", 1)])
   // 生成物は Legacy 経路（メモリアクセスを含む）で、空ではない。
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
@@ -6071,28 +6048,28 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
 }
 
 ///|
-/// A68: S3b 命令を含む関数が別理由（`ref.null`）で不適格な場合、非 strict でも
+/// A68: S3b 命令を含む関数が別理由（`atomic.fence`）で不適格な場合、非 strict でも
 /// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
-test "ssa: A68 S3b function with ref.null refuses legacy fallback" {
+test "ssa: A68 S3b function with atomic.fence refuses legacy fallback" {
   let bytes = ssa_test_wasm_mem(
     [],
     [0x7F],
     [0],
     [
       0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00, // load8x8_s; extract 0
-       0xD0, 0x70, 0x1A, // ref.null func; drop
+       0xFE, 0x03, 0x00, // atomic.fence
     ],
     1,
     [],
   )
   let strict_msg = ssa_test_a68_ssa_error(bytes, true)
   assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("ref.null@"))
+  assert_true(strict_msg.contains("atomic.fence@"))
   let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
   assert_true(
     fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
   )
-  assert_true(fallback_msg.contains("ref.null@"))
+  assert_true(fallback_msg.contains("atomic.fence@"))
 }
 
 ///|
@@ -14933,11 +14910,10 @@ test "ssa: A96 mixed scalar and v128 globals keep independent types" {
 }
 
 ///|
-/// A97: imported global を参照する命令は不適格理由 `global-import` で Legacy へ
-/// フォールバックする（strict は明示エラー）。get / set とも同じで、Legacy の
-/// 既存の imported global 挙動（`rt.g_0` の読み書き、定義 global の初期化なし）
-/// はフォールバック出力と一致する。
-test "ssa: A97 imported global is ineligible with global-import and keeps legacy fallback" {
+/// A97: Phase 7-ref で imported global の get/set も SSA 適格になった。
+/// strict / 非 strict とも SSA で `rt.g_0` の読み書きを生成し、定義 global の
+/// 初期化（boot/register）には imported global が現れないことを固定する。
+test "ssa: A97 imported global is SSA-eligible and preserves legacy behavior" {
   let imported = ssa_test_import_global_payload(0x7F, true)
   let body : Array[Int32] = [0x23, 0x00, 0x41, 0x01, 0x6A]
   let bytes = ssa_test_wasm_globals(
@@ -14949,24 +14925,25 @@ test "ssa: A97 imported global is ineligible with global-import and keeps legacy
     None,
     [],
   )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("global-import", 1)])
-  assert_eq(out.ssa_dump, "")
-  let msg = ssa_test_ssa_error(bytes, true)
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("global-import"))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
+    assert_true(out.ssa_dump.contains("global.get 0 : i32"))
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+    )
+  }
   // Legacy は既存の imported global 経路で成功する。
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
   assert_true(legacy_funcs.contains("rt.g_0"))
-  assert_true(ssa_test_find(out.files, "chunk_000/funcs.mbt") == legacy_funcs)
   assert_true(
     !ssa_test_find(legacy.files, "boot/register.mbt").contains("rt.g_0 ="),
   )
-  // global.set でも同じ不適格理由（Legacy は値を代入する既存挙動）。
+  // global.set も SSA 適格。
   let set_bytes = ssa_test_wasm_globals(
     [],
     [0x7F],
@@ -14976,11 +14953,15 @@ test "ssa: A97 imported global is ineligible with global-import and keeps legacy
     None,
     [],
   )
-  let set_out = ssa_test_ssa(set_bytes, false)
-  assert_eq(set_out.stats.ssa_functions, 0)
-  assert_eq(set_out.stats.ssa_fallback_reasons, [("global-import", 1)])
-  let set_msg = ssa_test_ssa_error(set_bytes, true)
-  assert_true(set_msg.contains("global-import"))
+  for strict in [true, false] {
+    let set_out = ssa_test_ssa(set_bytes, strict)
+    assert_eq(set_out.stats.ssa_functions, 1)
+    assert_eq(set_out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(set_out.stats.ssa_op_counts, "global.set"), 1)
+    assert_true(
+      ssa_test_find(set_out.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
+    )
+  }
   let set_legacy = transpile(ssa_test_decode(set_bytes), ssa_test_cfg())
   assert_true(
     ssa_test_find(set_legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
@@ -14988,11 +14969,9 @@ test "ssa: A97 imported global is ineligible with global-import and keeps legacy
 }
 
 ///|
-/// A97: imported v128 global を参照する関数は `global-import` 不適格で、
-/// 非 strict でも Legacy へフォールバックせず明示エラーにする（Legacy は
-/// v128 global を Int として描画するため）。SIMD 命令が無く v128 global を
-/// get するだけの関数、imported v128 global が未使用のモジュールも固定する。
-test "ssa: A97 imported v128 global refuses legacy fallback and unused import is allowed" {
+/// A97: Phase 7-ref で imported v128 global を参照する関数も SSA 適格になった。
+/// Legacy は v128 global を Int として描画するため引き続き明示エラー。
+test "ssa: A97 imported v128 global is SSA-eligible while legacy rejects" {
   let imported = ssa_test_import_global_payload(0x7B, true)
   let body : Array[Int32] = [0x23, 0x00, 0xFD, 0x1B, 0x00]
   let bytes = ssa_test_wasm_globals(
@@ -15004,15 +14983,17 @@ test "ssa: A97 imported v128 global refuses legacy fallback and unused import is
     None,
     [],
   )
-  let strict_msg = ssa_test_ssa_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("global-import"))
-  let fb_msg = ssa_test_ssa_error(bytes, false)
-  assert_true(
-    fb_msg.contains("SSA cannot fall back to legacy for SIMD function #0"),
-  )
-  assert_true(fb_msg.contains("global-import"))
-  // SIMD 命令なしで v128 global を get/drop するだけでもフォールバック禁止。
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
+    assert_true(out.ssa_dump.contains("global.get 0 : v128"))
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.g_0"))
+    assert_true(code.contains("@simd.i32x4_extract_lane"))
+  }
+  // SIMD 命令なしで v128 global を get/drop するだけでも SSA 適格。
   let drop_bytes = ssa_test_wasm_globals(
     [],
     [0x7F],
@@ -15022,12 +15003,11 @@ test "ssa: A97 imported v128 global refuses legacy fallback and unused import is
     None,
     [],
   )
-  let drop_strict = ssa_test_ssa_error(drop_bytes, true)
-  assert_true(drop_strict.contains("global-import"))
-  let drop_fb = ssa_test_ssa_error(drop_bytes, false)
-  assert_true(
-    drop_fb.contains("SSA cannot fall back to legacy for SIMD function #0"),
-  )
+  for strict in [true, false] {
+    let drop_out = ssa_test_ssa(drop_bytes, strict)
+    assert_eq(drop_out.stats.ssa_functions, 1)
+    assert_eq(drop_out.stats.ssa_fallback_functions, 0)
+  }
   // imported v128 global が関数から参照されなければ SSA 適格。
   let unused = ssa_test_wasm_globals(
     [],
@@ -15144,49 +15124,35 @@ test "ssa: A97 legacy scalar global get/set behavior is preserved" {
 }
 
 ///|
-/// A97: 参照型 global（funcref / externref）を参照する `global.get` は
-/// 不適格理由 `global-type:<name>` で Legacy へフォールバックし、strict は
-/// 明示エラー。Legacy の既存経路は成功する（参照型 global の `rt.g_N` 読み）。
-test "ssa: A97 reference-typed globals are ineligible with global-type reason" {
-  let body : Array[Int32] = [0x23, 0x00, 0x1A, 0x41, 0x00]
-  let funcref = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    body,
-    None,
-    Some(ssa_test_globals([ssa_test_global_ref(0x70, false)])),
-    [],
-  )
-  let fb = ssa_test_ssa(funcref, false)
-  assert_eq(fb.stats.ssa_functions, 0)
-  assert_eq(fb.stats.ssa_fallback_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("global-type:funcref", 1)])
-  let msg = ssa_test_ssa_error(funcref, true)
-  assert_true(msg.contains("global-type:funcref"))
-  let legacy = transpile(ssa_test_decode(funcref), ssa_test_cfg())
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
-  )
-  let externref = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    body,
-    None,
-    Some(ssa_test_globals([ssa_test_global_ref(0x6F, false)])),
-    [],
-  )
-  let fb2 = ssa_test_ssa(externref, false)
-  assert_eq(fb2.stats.ssa_functions, 0)
-  assert_eq(fb2.stats.ssa_fallback_functions, 1)
-  assert_eq(fb2.stats.ssa_fallback_reasons, [("global-type:externref", 1)])
-  let msg2 = ssa_test_ssa_error(externref, true)
-  assert_true(msg2.contains("global-type:externref"))
-  let legacy2 = transpile(ssa_test_decode(externref), ssa_test_cfg())
-  assert_true(
-    ssa_test_find(legacy2.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
-  )
+/// A97: Phase 7-ref で参照型 global（funcref / externref）の get も SSA 適格に
+/// なった。Legacy と同じく Int（-1 sentinel）で lower し、Legacy 経路も従来どおり
+/// 成功する。
+test "ssa: A97 reference-typed globals are eligible in SSA" {
+  for (vt, vt_name) in [(0x70, "funcref"), (0x6F, "externref")] {
+    let bytes = ssa_test_wasm_globals(
+      [],
+      [vt],
+      [0],
+      [0x23, 0x00],
+      None,
+      Some(ssa_test_globals([ssa_test_global_ref(vt, false)])),
+      [],
+    )
+    for strict in [true, false] {
+      let out = ssa_test_ssa(bytes, strict)
+      assert_eq(out.stats.ssa_functions, 1)
+      assert_eq(out.stats.ssa_fallback_functions, 0)
+      assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
+      assert_true(out.ssa_dump.contains("global.get 0 : " + vt_name))
+      let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+      assert_true(code.contains("rt.g_0"))
+      assert_true(code.contains("-> Int"))
+    }
+    let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+    assert_true(
+      ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+    )
+  }
 }
 
 ///|
@@ -16162,7 +16128,7 @@ test "ssa: A100 unsupported callee signature types use call-result-type and call
 
 ///|
 /// A100: 直接呼び出し先が v128 を型に使う場合、呼び出し側が別理由
-/// （ref.null@2）で不適格なら非 strict でも Legacy フォールバックせず
+/// （atomic.fence@2）で不適格なら非 strict でも Legacy フォールバックせず
 /// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。対照として
 /// callee がスカラー型なら同じ caller は非 strict でフォールバックする。
 test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallback" {
@@ -16174,24 +16140,24 @@ test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallba
     [([], [0x7B]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
-    [([0], [0x10, 0x01, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00]), ([0], vconst)],
+    [([0], [0x10, 0x01, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00]), ([0], vconst)],
     None,
   )
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("ref.null@2"))
+  assert_true(msg_ns.contains("atomic.fence@2"))
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("ref.null@2"))
+  assert_true(msg_s.contains("atomic.fence@2"))
   let scalar = ssa_test_wasm_calls(
     [([], [0x7F]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
     [
-      ([0], [0x10, 0x01, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00]),
+      ([0], [0x10, 0x01, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00]),
       ([0], [0x41, 0x07]),
     ],
     None,
@@ -16199,7 +16165,7 @@ test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallba
   let ctrl = ssa_test_ssa(scalar, false)
   assert_eq(ctrl.stats.ssa_functions, 1)
   assert_eq(ctrl.stats.ssa_fallback_functions, 1)
-  assert_eq(ctrl.stats.ssa_fallback_reasons, [("ref.null@2", 1)])
+  assert_eq(ctrl.stats.ssa_fallback_reasons, [("atomic.fence@2", 1)])
 }
 
 ///|
@@ -16660,7 +16626,7 @@ fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
   for _i = 0; _i < 16; _i = _i + 1 {
     body.push(0x00)
   }
-  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00])
+  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00])
   ssa_test_wasm_indirect(
     [([0x7B], [0x7B]), ([], [0x7F])],
     None,
@@ -17473,20 +17439,20 @@ test "ssa: A103 multi-value, reference types and non-funcref or imported tables 
 }
 
 ///|
-/// A103: v128 シグネチャの call_indirect を含む関数が別理由（ref.null@4）で
+/// A103: v128 シグネチャの call_indirect を含む関数が別理由（atomic.fence@4）で
 /// 不適格になった場合、非 strict でも Legacy へフォールバックせず明示エラーに
 /// する（Legacy の Int slot 写像で v128 を運ばない）。strict も同理由で拒否。
-test "ssa: A103 v128 call_indirect with ref.null refuses legacy fallback" {
+test "ssa: A103 v128 call_indirect with atomic.fence refuses legacy fallback" {
   let bytes = ssa_test_a103_v128_fallback_bytes()
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("ref.null@4"))
+  assert_true(msg_s.contains("atomic.fence@4"))
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("ref.null@4"))
+  assert_true(msg_ns.contains("atomic.fence@4"))
 }
 
 ///|

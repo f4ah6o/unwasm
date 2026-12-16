@@ -138,23 +138,23 @@ test "phase7 global dump golden: v128 set then get" {
 }
 
 ///|
-/// Builder の型規則: global.get/global.set は i32/i64/f32/f64/v128 のみ。
-/// 参照型は E_SSA_BUILD_TYPE_MISMATCH、set の型不一致も TypeMismatch、
-/// 空 stack への set は E_SSA_BUILD_STACK_UNDERFLOW。
-test "phase7 global builder rejects unsupported types and type/stack errors" {
+/// Builder の型規則: global.get/global.set は参照型を含む全 SType を扱える。
+/// set の型不一致は TypeMismatch、空 stack への set は
+/// E_SSA_BUILD_STACK_UNDERFLOW。
+test "phase7 global builder accepts refs and rejects type/stack errors" {
   let get_ref = Builder::new([], [FuncRef], [])
-  expect_build_error(TypeMismatch, "phase7-global-get-funcref", fn() raise BuildError {
-    let _ = get_ref.global_get(0, FuncRef)
-  })
+  let _ = get_ref.global_get(0, FuncRef)
+  get_ref.fallthrough()
+  expect_verify_ok(get_ref.finish(), "phase7-global-get-funcref")
   let get_ext = Builder::new([], [ExternRef], [])
-  expect_build_error(TypeMismatch, "phase7-global-get-externref", fn() raise BuildError {
-    let _ = get_ext.global_get(0, ExternRef)
-  })
+  let _ = get_ext.global_get(0, ExternRef)
+  get_ext.fallthrough()
+  expect_verify_ok(get_ext.finish(), "phase7-global-get-externref")
   let set_ref = Builder::new([FuncRef], [], [])
   set_ref.local_get(0)
-  expect_build_error(TypeMismatch, "phase7-global-set-funcref", fn() raise BuildError {
-    set_ref.global_set(0, FuncRef)
-  })
+  set_ref.global_set(0, FuncRef)
+  set_ref.fallthrough()
+  expect_verify_ok(set_ref.finish(), "phase7-global-set-funcref")
   // i32 global に i64 値を set しようとする。
   let mismatch = Builder::new([I64], [], [])
   mismatch.local_get(0)
@@ -219,12 +219,16 @@ test "phase7 verify rejects global get/set type mismatch" {
       "global.set 0 value: value 0 has type i32, expected i64",
     ),
   )
-  // 未対応型: get funcref。
+  // 参照型の型不一致: out は FuncRef、op の ty は ExternRef。
   let bad_get_ref = t_func(
     [],
     [FuncRef],
     [FuncRef],
-    t_body([FuncRef], [t_op(0, GlobalGet(0, FuncRef, t_v(0)))], Yield([t_v(0)])),
+    t_body(
+      [FuncRef],
+      [t_op(0, GlobalGet(0, ExternRef, t_v(0)))],
+      Yield([t_v(0)]),
+    ),
   )
   expect_verify_first_code(
     bad_get_ref,
@@ -233,15 +237,15 @@ test "phase7 verify rejects global get/set type mismatch" {
   )
   assert_true(
     verify(bad_get_ref)[0].message.contains(
-      "global.get 0: unsupported global type funcref (i32/i64/f32/f64/v128 only)",
+      "global.get 0: output value 0 has type funcref, expected externref",
     ),
   )
-  // 未対応型: set externref。
+  // 参照型の型不一致: 値は ExternRef、op の ty は FuncRef。
   let bad_set_ref = t_func(
     [ExternRef],
     [],
     [ExternRef],
-    t_body([], [t_op(0, GlobalSet(0, ExternRef, t_v(0)))], Yield([])),
+    t_body([], [t_op(0, GlobalSet(0, FuncRef, t_v(0)))], Yield([])),
   )
   expect_verify_first_code(
     bad_set_ref,
@@ -250,7 +254,7 @@ test "phase7 verify rejects global get/set type mismatch" {
   )
   assert_true(
     verify(bad_set_ref)[0].message.contains(
-      "global.set 0: unsupported global type externref (i32/i64/f32/f64/v128 only)",
+      "global.set 0 value: value 0 has type externref, expected funcref",
     ),
   )
 }

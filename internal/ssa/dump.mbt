@@ -55,6 +55,12 @@ fn dump_lit(lit : ConstLit) -> String {
     F64Bits(v) => "0x" + hex_u64(v)
     // 128bit 値を 32 桁の hex で表す（w1 = 上位 8 バイトを先、w0 = 下位 8 バイトを後）。
     V128(w0, w1) => "0x" + hex_u64(w1) + hex_u64(w0)
+    NullRef(ty) =>
+      match ty {
+        FuncRef => "null.func"
+        ExternRef => "null.extern"
+        _ => "null"
+      }
   }
 }
 
@@ -785,6 +791,65 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       self.sb.write_string(
         "memory.fill mem=\{memidx} dst=\{dump_value(dst)} val=\{dump_value(val)} len=\{dump_value(len)}\n",
       )
+    }
+    // Phase 7-ref/table: 参照型と table 命令。決定的形式で描画する。
+    RefIsNull(v, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = ref.is_null \{dump_value(v)} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    RefFunc(fidx, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = ref.func \{fidx} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    TableGet(tidx, ty, index, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = table.get \{tidx} index=\{dump_value(index)} : \{dump_type(ty)}\n",
+      )
+    }
+    TableSet(tidx, ty, index, val) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "store table.set \{tidx} index=\{dump_value(index)} value=\{dump_value(val)} : \{dump_type(ty)}\n",
+      )
+    }
+    TableSize(tidx, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = table.size \{tidx} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    TableGrow(tidx, ty, init_v, delta, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = table.grow \{tidx} init=\{dump_value(init_v)} delta=\{dump_value(delta)} : \{dump_type(ty)}\n",
+      )
+    }
+    TableFill(tidx, ty, dst, val, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "table.fill \{tidx} dst=\{dump_value(dst)} val=\{dump_value(val)} len=\{dump_value(len)} : \{dump_type(ty)}\n",
+      )
+    }
+    TableCopy(dst_tidx, src_tidx, dst, src, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "table.copy dst_table=\{dst_tidx} src_table=\{src_tidx} dst=\{dump_value(dst)} src=\{dump_value(src)} len=\{dump_value(len)}\n",
+      )
+    }
+    TableInit(eidx, tidx, dst, src, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "table.init elem=\{eidx} table=\{tidx} dst=\{dump_value(dst)} src=\{dump_value(src)} len=\{dump_value(len)}\n",
+      )
+    }
+    ElemDrop(eidx) => {
+      self.indent(depth)
+      self.sb.write_string("elem.drop \{eidx}\n")
     }
     // Phase 7-call: 行追加のみ（design §7.4）。決定的形式:
     //   1 結果: `v3 = call 5 : (v128, v128) -> v128`

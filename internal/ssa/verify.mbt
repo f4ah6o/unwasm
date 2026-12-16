@@ -113,6 +113,7 @@ fn lit_type(lit : ConstLit) -> SType {
     F32Bits(_) => SType::F32
     F64Bits(_) => SType::F64
     V128(_, _) => SType::V128
+    NullRef(ty) => ty
   }
 }
 
@@ -391,7 +392,9 @@ fn is_zero_init_lit(lit : ConstLit, ty : SType) -> Bool {
     | (I64(0L), I64)
     | (F32Bits(0), F32)
     | (F64Bits(0), F64)
-    | (V128(0L, 0L), V128) => true
+    | (V128(0L, 0L), V128)
+    | (NullRef(FuncRef), FuncRef)
+    | (NullRef(ExternRef), ExternRef) => true
     _ => false
   }
 }
@@ -624,6 +627,21 @@ fn collect_defs(
       DataDrop(_) => ()
       MemoryCopy(_, _, _, _, _) => ()
       MemoryFill(_, _, _, _) => ()
+      // Phase 7-ref/table: 参照型・table 命令の定義点。
+      RefIsNull(_, out) =>
+        record_def(ctx, out, path, op_index, "ref.is_null output")
+      RefFunc(_, out) => record_def(ctx, out, path, op_index, "ref.func output")
+      TableGet(_, _, _, out) =>
+        record_def(ctx, out, path, op_index, "table.get output")
+      TableSet(_, _, _, _) => ()
+      TableSize(_, out) =>
+        record_def(ctx, out, path, op_index, "table.size output")
+      TableGrow(_, _, _, _, out) =>
+        record_def(ctx, out, path, op_index, "table.grow output")
+      TableFill(_, _, _, _, _) => ()
+      TableCopy(_, _, _, _, _) => ()
+      TableInit(_, _, _, _, _) => ()
+      ElemDrop(_) => ()
       // Phase 7-call: 結果は 0/1 個。各結果が新しい値の定義点。
       Call(_, _, _, _, _, _, results) =>
         for v in results {
@@ -2249,6 +2267,241 @@ fn verify_memory_fill(
 }
 
 ///|
+/// Phase 7-ref: `RefIsNull(v, out)`。入力は funcref/externref、出力は i32。
+fn verify_ref_is_null(
+  ctx : VerifyCtx,
+  v : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, v, None, TypeMismatch, path, op_index, "ref.is_null input")
+  let n = ctx.f.values.length()
+  if v.index >= 0 && v.index < n && !is_ref_type(ctx.f.values[v.index]) {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "ref.is_null input has type \{type_name(ctx.f.values[v.index])}, expected funcref/externref",
+    )
+  }
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "ref.is_null")
+}
+
+///|
+fn verify_ref_func(
+  ctx : VerifyCtx,
+  fidx : Int32,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if fidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "ref.func index \{fidx} is out of range",
+    )
+  }
+  define_value(ctx, out, Some(FuncRef), TypeMismatch, path, op_index, "ref.func")
+}
+
+///|
+fn verify_table_access_type(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  ty : SType,
+  what : String,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Bool {
+  let mut ok = true
+  if tidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: table index \{tidx} is out of range",
+    )
+    ok = false
+  }
+  if !is_ref_type(ty) {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: unsupported table element type \{type_name(ty)} (funcref/externref only)",
+    )
+    ok = false
+  }
+  ok
+}
+
+///|
+fn verify_table_get(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  ty : SType,
+  index : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "table.get \{tidx}"
+  let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
+  use_value(ctx, index, Some(I32), TypeMismatch, path, op_index, what + " index")
+  define_value(ctx, out, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what)
+}
+
+///|
+fn verify_table_set(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  ty : SType,
+  index : ValueId,
+  val : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "table.set \{tidx}"
+  let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
+  use_value(ctx, index, Some(I32), TypeMismatch, path, op_index, what + " index")
+  use_value(ctx, val, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " value")
+}
+
+///|
+fn verify_table_size(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if tidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "table.size: table index \{tidx} is out of range",
+    )
+  }
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "table.size")
+}
+
+///|
+fn verify_table_grow(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  ty : SType,
+  init_v : ValueId,
+  delta : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "table.grow \{tidx}"
+  let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
+  use_value(ctx, init_v, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " init")
+  use_value(ctx, delta, Some(I32), TypeMismatch, path, op_index, what + " delta")
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, what)
+}
+
+///|
+fn verify_table_fill(
+  ctx : VerifyCtx,
+  tidx : Int32,
+  ty : SType,
+  dst : ValueId,
+  val : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  let what = "table.fill \{tidx}"
+  let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
+  use_value(ctx, dst, Some(I32), TypeMismatch, path, op_index, what + " dst")
+  use_value(ctx, val, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " val")
+  use_value(ctx, len, Some(I32), TypeMismatch, path, op_index, what + " len")
+}
+
+///|
+fn verify_table_i32_triple(
+  ctx : VerifyCtx,
+  dst : ValueId,
+  src : ValueId,
+  len : ValueId,
+  what : String,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  use_value(ctx, dst, Some(I32), TypeMismatch, path, op_index, what + " dst")
+  use_value(ctx, src, Some(I32), TypeMismatch, path, op_index, what + " src")
+  use_value(ctx, len, Some(I32), TypeMismatch, path, op_index, what + " len")
+}
+
+///|
+fn verify_table_copy(
+  ctx : VerifyCtx,
+  dst_tidx : Int32,
+  src_tidx : Int32,
+  dst : ValueId,
+  src : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if dst_tidx < 0 || src_tidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "table.copy: table index dst=\{dst_tidx} src=\{src_tidx} is out of range",
+    )
+  }
+  verify_table_i32_triple(ctx, dst, src, len, "table.copy", path, op_index)
+}
+
+///|
+fn verify_table_init(
+  ctx : VerifyCtx,
+  eidx : Int32,
+  tidx : Int32,
+  dst : ValueId,
+  src : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if eidx < 0 || tidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "table.init: index elem=\{eidx} table=\{tidx} is out of range",
+    )
+  }
+  verify_table_i32_triple(ctx, dst, src, len, "table.init", path, op_index)
+}
+
+///|
+fn verify_elem_drop(
+  ctx : VerifyCtx,
+  eidx : Int32,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if eidx < 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "elem.drop: elem index \{eidx} is out of range",
+    )
+  }
+}
+
+///|
 /// `GlobalGet(gidx, ty, out)`: 定義 global の読み取り。`ty` は
 /// i32/i64/f32/f64/v128 のみ許可し（参照型は TypeMismatch）、出力 `out` の
 /// 型は `ty` と一致しなければならない。
@@ -2707,6 +2960,22 @@ fn verify_op(
       verify_memory_copy(ctx, dst, src, len, path, op_index)
     MemoryFill(_, dst, val, len) =>
       verify_memory_fill(ctx, dst, val, len, path, op_index)
+    RefIsNull(v, out) => verify_ref_is_null(ctx, v, out, path, op_index)
+    RefFunc(fidx, out) => verify_ref_func(ctx, fidx, out, path, op_index)
+    TableGet(tidx, ty, index, out) =>
+      verify_table_get(ctx, tidx, ty, index, out, path, op_index)
+    TableSet(tidx, ty, index, val) =>
+      verify_table_set(ctx, tidx, ty, index, val, path, op_index)
+    TableSize(tidx, out) => verify_table_size(ctx, tidx, out, path, op_index)
+    TableGrow(tidx, ty, init_v, delta, out) =>
+      verify_table_grow(ctx, tidx, ty, init_v, delta, out, path, op_index)
+    TableFill(tidx, ty, dst, val, len) =>
+      verify_table_fill(ctx, tidx, ty, dst, val, len, path, op_index)
+    TableCopy(dst_tidx, src_tidx, dst, src, len) =>
+      verify_table_copy(ctx, dst_tidx, src_tidx, dst, src, len, path, op_index)
+    TableInit(eidx, tidx, dst, src, len) =>
+      verify_table_init(ctx, eidx, tidx, dst, src, len, path, op_index)
+    ElemDrop(eidx) => verify_elem_drop(ctx, eidx, path, op_index)
     Call(func_idx, _, _, param_types, result_types, args, results) =>
       verify_call(
         ctx, func_idx, param_types, result_types, args, results, path, op_index,

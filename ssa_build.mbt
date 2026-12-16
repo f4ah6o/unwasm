@@ -964,6 +964,19 @@ priv enum SsaLeaf {
   DataDrop(Int32)
   MemoryCopy(Int32, Int32)
   MemoryFill(Int32)
+  /// Phase 7-ref/table: 参照型命令と table 命令。table の要素型は
+  /// `plan.table_types` から解決する（imported table も含む）。
+  RefNull(@ssa.SType)
+  RefIsNull
+  RefFunc(Int32)
+  TableGet(Int32)
+  TableSet(Int32)
+  TableSize(Int32)
+  TableGrow(Int32)
+  TableFill(Int32)
+  TableCopy(Int32, Int32)
+  TableInit(Int32, Int32)
+  ElemDrop(Int32)
 }
 
 ///|
@@ -1213,6 +1226,18 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     DataDrop(didx) => Some(DataDrop(didx))
     MemoryCopy(dst, src) => Some(MemoryCopy(dst, src))
     MemoryFill(memidx) => Some(MemoryFill(memidx))
+    // Phase 7-ref/table: 参照型命令と table 命令。
+    RefNull(vt) => Some(RefNull(ssa_type(vt)))
+    RefIsNull => Some(RefIsNull)
+    RefFunc(fidx) => Some(RefFunc(fidx))
+    TableGet(tidx) => Some(TableGet(tidx))
+    TableSet(tidx) => Some(TableSet(tidx))
+    TableSize(tidx) => Some(TableSize(tidx))
+    TableGrow(tidx) => Some(TableGrow(tidx))
+    TableFill(tidx) => Some(TableFill(tidx))
+    TableCopy(dst, src) => Some(TableCopy(dst, src))
+    TableInit(eidx, tidx) => Some(TableInit(eidx, tidx))
+    ElemDrop(eidx) => Some(ElemDrop(eidx))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1342,12 +1367,11 @@ fn ssa_memory_gate(m : WasmModule) -> String? {
 
 ///|
 /// global 索引（imported global を先頭に定義 global を続けた通し番号）の
-/// モジュール情報。SSA は定義 global のみ適格（imported は `global-import`）で、
-/// 可変性は `global.set` の検査に使う。
+/// モジュール情報。imported / 定義の両方を SSA 適格とし、可変性は
+/// `global.set` の検査に使う。
 priv struct SsaGlobalInfo {
   val_type : ValType
   is_mut : Bool
-  imported : Bool
 }
 
 ///|
@@ -1363,7 +1387,7 @@ fn ssa_global_info(m : WasmModule, gidx : Int32) -> SsaGlobalInfo? {
     match imp.desc {
       Global(vt, is_mut) => {
         if next == gidx {
-          return Some({ val_type: vt, is_mut, imported: true, })
+          return Some({ val_type: vt, is_mut, })
         }
         next += 1
       }
@@ -1373,7 +1397,7 @@ fn ssa_global_info(m : WasmModule, gidx : Int32) -> SsaGlobalInfo? {
   let def_idx = gidx - next
   if def_idx >= 0 && def_idx < m.globals.length() {
     let g = m.globals[def_idx]
-    Some({ val_type: g.val_type, is_mut: g.is_mut, imported: false, })
+    Some({ val_type: g.val_type, is_mut: g.is_mut, })
   } else {
     None
   }
@@ -1384,8 +1408,7 @@ fn ssa_global_info(m : WasmModule, gidx : Int32) -> SsaGlobalInfo? {
 /// op と同じく i32/i64/f32/f64/v128 のみ。参照型 global は Legacy へ回す）。
 fn ssa_global_type_ok(vt : ValType) -> Bool {
   match vt {
-    I32 | I64 | F32 | F64 | V128 => true
-    _ => false
+    I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
   }
 }
 
@@ -1410,9 +1433,7 @@ fn ssa_global_access_reason(
         idx.to_string(),
       )
     Some(info) =>
-      if info.imported {
-        Some("global-import")
-      } else if !ssa_global_type_ok(info.val_type) {
+      if !ssa_global_type_ok(info.val_type) {
         Some("global-type:" + ssa_type_name(info.val_type))
       } else if is_set && !info.is_mut {
         Some("global-immutable-set:" + gidx.to_string())
@@ -1452,28 +1473,12 @@ fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
     return Some("call@" + idx.to_string())
   }
   let fp = plan.funcs[fidx]
-  match fp.import_field {
-    Some(_) => return Some("call-import")
-    None => ()
-  }
   // DCE 後は到達関数から呼ばれる定義関数も到達済み。念のため slot 未割当
   // （DCE 済み・-2）は他の不正 Wasm と同じく `call@<idx>` にする。
   if fp.slot_in_sig < 0 {
     return Some("call@" + idx.to_string())
   }
   let ft = plan.canonical_sigs[fp.sig_id]
-  for p in ft.params {
-    match p {
-      I32 | I64 | F32 | F64 | V128 => ()
-      _ => return Some("call-param-type:" + ssa_type_name(p))
-    }
-  }
-  for r in ft.results {
-    match r {
-      I32 | I64 | F32 | F64 | V128 => ()
-      _ => return Some("call-result-type:" + ssa_type_name(r))
-    }
-  }
   if ft.results.length() > 1 {
     return Some("multi-value-result")
   }
@@ -1481,30 +1486,22 @@ fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
 }
 
 ///|
-/// imported table の個数。Wasm の table 索引空間は imported table → 定義 table の
-/// 順なので、wasm の tableidx を `m.tables` の添字へ直すために使う。
-fn ssa_imported_tables(m : WasmModule) -> Int32 {
-  let mut count = 0
-  for imp in m.imports {
-    match imp.desc {
-      Table(_, _) => count += 1
-      _ => ()
-    }
-  }
-  count
+/// Phase 7-ref/table: テーブル索引が範囲内で要素型が funcref なら true。
+/// `plan.table_types` は imported table → 定義 table の順で全テーブルを持つ。
+fn ssa_table_is_funcref(plan : ModulePlan, tableidx : Int32) -> Bool {
+  tableidx >= 0 &&
+  tableidx.to_int() < plan.table_types.length() &&
+  plan.table_types[tableidx.to_int()] == FuncRef
 }
 
 ///|
-/// Phase 7-indirect: 定義済み funcref table の添字なら true。imported table・
-/// 範囲外・funcref 以外は false（SSA 不適格）。
-fn ssa_call_indirect_table_ok(m : WasmModule, tableidx : Int32) -> Bool {
-  if tableidx < ssa_imported_tables(m) {
-    return false
+/// Phase 7-ref/table: table 索引の要素型を ValType で返す（範囲外は None）。
+fn ssa_table_type_at(plan : ModulePlan, tableidx : Int32) -> ValType? {
+  if tableidx < 0 || tableidx.to_int() >= plan.table_types.length() {
+    None
+  } else {
+    Some(plan.table_types[tableidx.to_int()])
   }
-  let def_t = tableidx - ssa_imported_tables(m)
-  def_t >= 0 &&
-  def_t.to_int() < m.tables.length() &&
-  m.tables[def_t.to_int()].elem_type == FuncRef
 }
 
 ///|
@@ -1548,36 +1545,16 @@ fn ssa_call_indirect_reason(
   idx : Int32,
 ) -> String? {
   let invalid = Some("call_indirect@" + idx.to_string())
-  if tableidx < 0 {
-    return invalid
-  }
-  let imported = ssa_imported_tables(m)
-  if tableidx < imported {
-    return Some("call_indirect-table-import")
-  }
-  let def_t = tableidx - imported
-  if def_t.to_int() >= m.tables.length() {
-    return invalid
-  }
-  let tbl = m.tables[def_t.to_int()]
-  if tbl.elem_type != FuncRef {
-    return Some("call_indirect-table-type:" + ssa_type_name(tbl.elem_type))
+  match ssa_table_type_at(plan, tableidx) {
+    None => return invalid
+    Some(et) =>
+      if et != FuncRef {
+        return Some("call_indirect-table-type:" + ssa_type_name(et))
+      }
   }
   match ssa_call_indirect_sig(m, plan, typeidx) {
     None => invalid
     Some((_, ft)) => {
-      for p in ft.params {
-        match p {
-          I32 | I64 | F32 | F64 | V128 => ()
-          _ => return Some("call_indirect-param-type:" + ssa_type_name(p))
-        }
-      }
-      for r in ft.results {
-        match r {
-          I32 | I64 | F32 | F64 | V128 => ()
-          _ => return Some("call_indirect-result-type:" + ssa_type_name(r))
-        }
-      }
       if ft.results.length() > 1 {
         return Some("multi-value-result")
       }
@@ -1607,6 +1584,26 @@ fn ssa_bulk_index_reason(
     Some("<bulk>@" + idx.to_string())
   } else {
     None
+  }
+}
+
+///|
+/// Phase 7-ref/table: table 索引 1 個の不適格理由。範囲外は `<what>@<idx>`、
+/// 要素型が参照型でない場合は `table-type:<name>`。
+fn ssa_table_access_reason(
+  plan : ModulePlan,
+  tidx : Int32,
+  what : String,
+  idx : Int32,
+) -> String? {
+  match ssa_table_type_at(plan, tidx) {
+    None => Some(what + "@" + idx.to_string())
+    Some(et) =>
+      if et == FuncRef || et == ExternRef {
+        None
+      } else {
+        Some("table-type:" + ssa_type_name(et))
+      }
   }
 }
 
@@ -1659,6 +1656,43 @@ fn ssa_instr_reason(
       match ssa_bulk_index_reason(m, data_idx, idx) {
         Some(_) => Some("data.drop@" + idx.to_string())
         None => None
+      }
+    Some(RefFunc(fidx)) =>
+      if fidx < 0 || fidx >= plan.funcs.length() {
+        Some("ref.func@" + idx.to_string())
+      } else {
+        None
+      }
+    Some(TableGet(tidx)) =>
+      ssa_table_access_reason(plan, tidx, "table.get", idx)
+    Some(TableSet(tidx)) =>
+      ssa_table_access_reason(plan, tidx, "table.set", idx)
+    Some(TableSize(tidx)) =>
+      ssa_table_access_reason(plan, tidx, "table.size", idx)
+    Some(TableGrow(tidx)) =>
+      ssa_table_access_reason(plan, tidx, "table.grow", idx)
+    Some(TableFill(tidx)) =>
+      ssa_table_access_reason(plan, tidx, "table.fill", idx)
+    Some(TableCopy(dst_tidx, src_tidx)) =>
+      match ssa_table_access_reason(plan, dst_tidx, "table.copy", idx) {
+        Some(r) => Some(r)
+        None =>
+          match ssa_table_access_reason(plan, src_tidx, "table.copy", idx) {
+            Some(r) => Some(r)
+            None => None
+          }
+      }
+    Some(TableInit(eidx, tidx)) =>
+      if eidx < 0 || eidx.to_int() >= m.elems.length() {
+        Some("table.init@" + idx.to_string())
+      } else {
+        ssa_table_access_reason(plan, tidx, "table.init", idx)
+      }
+    Some(ElemDrop(eidx)) =>
+      if eidx < 0 || eidx.to_int() >= m.elems.length() {
+        Some("elem.drop@" + idx.to_string())
+      } else {
+        None
       }
     Some(_) => None
     None =>
@@ -2326,26 +2360,8 @@ fn ssa_eligibility_reason(
   ft : FuncType,
   fb : FuncBody,
 ) -> String? {
-  for p in ft.params {
-    match p {
-      I32 | I64 | F32 | F64 | V128 => ()
-      _ => return Some("type:" + ssa_type_name(p))
-    }
-  }
-  for r in ft.results {
-    match r {
-      I32 | I64 | F32 | F64 | V128 => ()
-      _ => return Some("type:" + ssa_type_name(r))
-    }
-  }
   if ft.results.length() > 1 {
     return Some("multi-value-result")
-  }
-  for l in fb.locals {
-    match l {
-      I32 | I64 | F32 | F64 | V128 => ()
-      _ => return Some("type:" + ssa_type_name(l))
-    }
   }
   let num_locals = ft.params.length() + fb.locals.length()
   let scan = SsaScan::new()
@@ -2652,7 +2668,7 @@ fn ssa_emit_leaf(
     // 型・0/1 結果のシグネチャだけ。Builder が index（最上）→引数を右から pop
     // して結果を 0/1 個 push する。
     Some(CallIndirect(typeidx, tableidx)) =>
-      if !ssa_call_indirect_table_ok(m, tableidx) {
+      if !ssa_table_is_funcref(plan, tableidx) {
         abort("internal error: invalid call_indirect table reached SSA builder")
       } else {
         match ssa_call_indirect_sig(m, plan, typeidx) {
@@ -2698,6 +2714,82 @@ fn ssa_emit_leaf(
     Some(MemoryFill(mem_idx)) => {
       b.memory_fill(mem_idx)
       stats.record_op("memory.fill")
+      true
+    }
+    // Phase 7-ref/table: 参照型命令と table 命令。
+    Some(RefNull(ty)) => {
+      let _ = b.ref_null(ty)
+      stats.record_op("ref.null")
+      true
+    }
+    Some(RefIsNull) => {
+      let _ = b.ref_is_null()
+      stats.record_op("ref.is_null")
+      true
+    }
+    Some(RefFunc(fidx)) => {
+      let _ = b.ref_func(fidx)
+      stats.record_op("ref.func")
+      true
+    }
+    Some(TableGet(tidx)) =>
+      match ssa_table_type_at(plan, tidx) {
+        Some(et) => {
+          let _ = b.table_get(tidx, ssa_type(et))
+          stats.record_op("table.get")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range table.get reached SSA builder")
+      }
+    Some(TableSet(tidx)) =>
+      match ssa_table_type_at(plan, tidx) {
+        Some(et) => {
+          b.table_set(tidx, ssa_type(et))
+          stats.record_op("table.set")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range table.set reached SSA builder")
+      }
+    Some(TableSize(tidx)) => {
+      let _ = b.table_size(tidx)
+      stats.record_op("table.size")
+      true
+    }
+    Some(TableGrow(tidx)) =>
+      match ssa_table_type_at(plan, tidx) {
+        Some(et) => {
+          let _ = b.table_grow(tidx, ssa_type(et))
+          stats.record_op("table.grow")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range table.grow reached SSA builder")
+      }
+    Some(TableFill(tidx)) =>
+      match ssa_table_type_at(plan, tidx) {
+        Some(et) => {
+          b.table_fill(tidx, ssa_type(et))
+          stats.record_op("table.fill")
+          true
+        }
+        None =>
+          abort("internal error: out-of-range table.fill reached SSA builder")
+      }
+    Some(TableCopy(dst_tidx, src_tidx)) => {
+      b.table_copy(dst_tidx, src_tidx)
+      stats.record_op("table.copy")
+      true
+    }
+    Some(TableInit(eidx, tidx)) => {
+      b.table_init(eidx, tidx)
+      stats.record_op("table.init")
+      true
+    }
+    Some(ElemDrop(eidx)) => {
+      b.elem_drop(eidx)
+      stats.record_op("elem.drop")
       true
     }
     None => false

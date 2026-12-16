@@ -22,7 +22,7 @@ fn result_slot_binds(
   ctx : LowerCtx,
   results : Array[@ssa.SType],
   value_slots : Array[String],
-) -> Array[@moon_ast.MBind] raise LowerError {
+) -> Array[@moon_ast.MBind] {
   let binds : Array[@moon_ast.MBind] = []
   for i, slot in value_slots {
     if slot != "" {
@@ -1309,6 +1309,155 @@ fn lower_op(
         ],
       )
       out_stmts.push(@moon_ast.Expr(expr))
+      true
+    }
+    // Phase 7-ref/table: 参照型命令と table 命令。table.get/set は call_indirect
+    // と同じ符号なし明示 bounds check を先に置き、OOB を
+    // `wasm trap: out of bounds table access` に揃える。table.fill/copy/init は
+    // runtime ヘルパ側が境界検査と abort を行う。
+    @ssa.RefIsNull(v, out) =>
+      if ctx.needed[out.index] {
+        let expr = rt_call("@rt.b2i", [
+          @moon_ast.Cmp(
+            @moon_ast.I32LtS,
+            use_expr(ctx, v, "ref.is_null input"),
+            @moon_ast.Lit(@moon_ast.MI32(0)),
+          ),
+        ])
+        emit_let(ctx, out_stmts, out, expr)
+        true
+      } else {
+        true
+      }
+    @ssa.RefFunc(fidx, out) =>
+      if ctx.needed[out.index] {
+        emit_let(ctx, out_stmts, out, @moon_ast.Lit(@moon_ast.MI32(fidx)))
+        true
+      } else {
+        true
+      }
+    @ssa.TableGet(tidx, _, index, out) => {
+      let idx_expr = use_expr(ctx, index, "table.get index")
+      let tables_expr : @moon_ast.MExpr = @moon_ast.Index(
+        @moon_ast.Field(@moon_ast.Var("rt"), "tables"),
+        @moon_ast.Lit(@moon_ast.MI32(tidx)),
+      )
+      let table_len : @moon_ast.MExpr = @moon_ast.MethodCall(
+        tables_expr,
+        "length",
+        [],
+      )
+      emit_trap_if(
+        out_stmts,
+        @moon_ast.Cmp(@moon_ast.I32GeU, idx_expr, table_len),
+        "wasm trap: out of bounds table access",
+      )
+      if ctx.needed[out.index] {
+        let expr = rt_call("rt.table_get", [
+          @moon_ast.Lit(@moon_ast.MI32(tidx)),
+          idx_expr,
+        ])
+        emit_let(ctx, out_stmts, out, expr)
+      }
+      true
+    }
+    @ssa.TableSet(tidx, _, index, val) => {
+      let idx_expr = use_expr(ctx, index, "table.set index")
+      let tables_expr : @moon_ast.MExpr = @moon_ast.Index(
+        @moon_ast.Field(@moon_ast.Var("rt"), "tables"),
+        @moon_ast.Lit(@moon_ast.MI32(tidx)),
+      )
+      let table_len : @moon_ast.MExpr = @moon_ast.MethodCall(
+        tables_expr,
+        "length",
+        [],
+      )
+      emit_trap_if(
+        out_stmts,
+        @moon_ast.Cmp(@moon_ast.I32GeU, idx_expr, table_len),
+        "wasm trap: out of bounds table access",
+      )
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.table_set", [
+            @moon_ast.Lit(@moon_ast.MI32(tidx)),
+            idx_expr,
+            use_expr(ctx, val, "table.set value"),
+          ]),
+        ),
+      )
+      true
+    }
+    @ssa.TableSize(tidx, out) =>
+      if ctx.needed[out.index] {
+        let expr = rt_call("rt.table_size", [
+          @moon_ast.Lit(@moon_ast.MI32(tidx)),
+        ])
+        emit_let(ctx, out_stmts, out, expr)
+        true
+      } else {
+        true
+      }
+    @ssa.TableGrow(tidx, _, init_v, delta, out) => {
+      let expr = rt_call("rt.table_grow", [
+        @moon_ast.Lit(@moon_ast.MI32(tidx)),
+        use_expr(ctx, init_v, "table.grow init"),
+        use_expr(ctx, delta, "table.grow delta"),
+      ])
+      if ctx.needed[out.index] {
+        emit_let(ctx, out_stmts, out, expr)
+      } else {
+        out_stmts.push(@moon_ast.Let("_", expr))
+      }
+      true
+    }
+    @ssa.TableFill(tidx, _, dst, val, len) => {
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.table_fill", [
+            @moon_ast.Lit(@moon_ast.MI32(tidx)),
+            use_expr(ctx, dst, "table.fill dst"),
+            use_expr(ctx, val, "table.fill val"),
+            use_expr(ctx, len, "table.fill len"),
+          ]),
+        ),
+      )
+      true
+    }
+    @ssa.TableCopy(dst_tidx, src_tidx, dst, src, len) => {
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.table_copy", [
+            @moon_ast.Lit(@moon_ast.MI32(dst_tidx)),
+            @moon_ast.Lit(@moon_ast.MI32(src_tidx)),
+            use_expr(ctx, dst, "table.copy dst"),
+            use_expr(ctx, src, "table.copy src"),
+            use_expr(ctx, len, "table.copy len"),
+          ]),
+        ),
+      )
+      true
+    }
+    @ssa.TableInit(eidx, tidx, dst, src, len) => {
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.table_init", [
+            @moon_ast.Lit(@moon_ast.MI32(eidx)),
+            @moon_ast.Lit(@moon_ast.MI32(tidx)),
+            use_expr(ctx, dst, "table.init dst"),
+            use_expr(ctx, src, "table.init src"),
+            use_expr(ctx, len, "table.init len"),
+          ]),
+        ),
+      )
+      true
+    }
+    @ssa.ElemDrop(eidx) => {
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.elem_drop", [@moon_ast.Lit(@moon_ast.MI32(eidx))]),
+        ),
+      )
       true
     }
     // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。calls /
