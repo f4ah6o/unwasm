@@ -10,6 +10,8 @@ pub(all) struct NativeBuildArgs {
   embed_data_img : String?
   is_static : Bool
   opt_level : String?
+  hot_chunks : Array[String]
+  hot_opt : String?
   strip : Bool
   show_help : Bool
 }
@@ -27,6 +29,8 @@ pub fn parse_native_build_args(
   let mut embed_data_img : String? = None
   let mut is_static = false
   let mut opt_level : String? = None
+  let hot_chunks : Array[String] = []
+  let mut hot_opt : String? = None
   let mut strip = false
   let mut show_help = false
 
@@ -77,6 +81,23 @@ pub fn parse_native_build_args(
       }
       i += 1
       opt_level = Some(args[i])
+    } else if a == "--hot-chunks" {
+      if i + 1 >= args.length() {
+        return Err("error: --hot-chunks requires a value")
+      }
+      i += 1
+      for part in split_lines(args[i].replace_all(old=",", new="\n")) {
+        let trimmed = trim_ascii(part)
+        if trimmed.length() > 0 {
+          hot_chunks.push(trimmed)
+        }
+      }
+    } else if a == "--hot-opt" {
+      if i + 1 >= args.length() {
+        return Err("error: --hot-opt requires a value")
+      }
+      i += 1
+      hot_opt = Some(args[i])
     } else if a.has_prefix("-") {
       return Err("error: unknown option \{a}")
     } else {
@@ -96,6 +117,8 @@ pub fn parse_native_build_args(
       embed_data_img,
       is_static,
       opt_level,
+      hot_chunks,
+      hot_opt,
       strip,
       show_help: true,
     })
@@ -117,6 +140,8 @@ pub fn parse_native_build_args(
     embed_data_img,
     is_static,
     opt_level,
+    hot_chunks,
+    hot_opt,
     strip,
     show_help: false,
   })

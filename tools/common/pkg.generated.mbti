@@ -133,6 +133,8 @@ pub(all) struct NativeBuildArgs {
   embed_data_img : String?
   is_static : Bool
   opt_level : String?
+  hot_chunks : Array[String]
+  hot_opt : String?
   strip : Bool
   show_help : Bool
 }

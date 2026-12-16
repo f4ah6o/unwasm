@@ -22,6 +22,12 @@ fn print_usage() -> Unit {
     "  --opt <flag>              C compiler optimization flag (e.g. -Os, -O2; default: WASM2MOON_OPT or -O2)",
   )
   println(
+    "  --hot-chunks <csv>        Comma-separated hot chunks to compile with --hot-opt (e.g. chunk_000,chunk_004)",
+  )
+  println(
+    "  --hot-opt <flag>          Optimization flag for --hot-chunks (default: -O2)",
+  )
+  println(
     "  --strip                   Strip symbols from final native executable",
   )
 }
@@ -176,6 +182,14 @@ fn main {
   let opt_level = match args.opt_level {
     Some(v) => v
     None => @sys.get_env_or("WASM2MOON_OPT", "-O2")
+  }
+  let hot_opt = match args.hot_opt {
+    Some(v) => v
+    None => "-O2"
+  }
+  let hot_chunk_set : Map[String, Bool] = Map([])
+  for hc in args.hot_chunks {
+    hot_chunk_set[hc] = true
   }
 
   let proj_dir = @sys.abs_path(args.project_dir)
@@ -369,12 +383,19 @@ fn main {
         a.push(job.c_path)
         a
       } else {
+        let chunk_opt = if hot_chunk_set.contains(job.cname) {
+          hot_opt
+        } else {
+          opt_level
+        }
         [
           cc,
           "-c",
-          opt_level,
+          chunk_opt,
           "-ffunction-sections",
           "-fdata-sections",
+          "-fno-asynchronous-unwind-tables",
+          "-fno-unwind-tables",
           "-I\{moon_include}",
           "-Dmoonbit_init=moonbit_init_\{job.cname}",
           "-Wno-everything",
@@ -533,6 +554,8 @@ fn main {
       "-Os",
       "-ffunction-sections",
       "-fdata-sections",
+      "-fno-asynchronous-unwind-tables",
+      "-fno-unwind-tables",
       "-I\{moon_include}",
       "-Wno-everything",
       boot_main_c,
