@@ -315,54 +315,9 @@ fn emit_rt_shared_wait_methods() -> String {
 }
 
 ///|
+/// Non-JS targets (native / wasm) do not have SharedArrayBuffer; fall back to
+/// the single-threaded scalar memory and atomics implementation so native/wasm
+/// tests and single-threaded builds continue to work.
 fn emit_rt_shared_memory_unsupported() -> String {
-  (
-    #|///|
-    #|fn[A] refuse_shared_memory() -> A {
-    #|  abort("wasm2moon shared memory is supported only on the JS target")
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::new(_min_pages : Int, _max_pages : Int) -> Memory {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::grow(_self : Memory, _delta : Int) -> Int {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_fence(_data : FixedArray[Byte]) -> Unit {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_notify(_data : FixedArray[Byte], _addr : Int, _count : Int) -> Int {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_wait32(_data : FixedArray[Byte], _addr : Int, _expected : Int, _timeout : Int64) -> Int {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_wait64(_data : FixedArray[Byte], _addr : Int, _expected : Int64, _timeout : Int64) -> Int {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_atomic32(_data : FixedArray[Byte], _addr : Int, _width : Int, _op : Int, _a : Int, _b : Int) -> Int {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-    #|///|
-    #|fn shared_atomic64(_data : FixedArray[Byte], _addr : Int, _width : Int, _op : Int, _a : Int64, _b : Int64) -> Int64 {
-    #|  refuse_shared_memory()
-    #|}
-    #|
-  ) +
-  emit_rt_shared_wait_methods() +
-  emit_rt_shared_atomic_methods()
+  emit_rt_memory_alloc() + emit_rt_memory_atomics_scalar()
 }
