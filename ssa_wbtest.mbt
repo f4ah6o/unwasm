@@ -6259,6 +6259,8 @@ test "ssa: A69 v128 block result (br 0) and if result golden" {
 /// A70: loop のパラメータ/結果に v128（`loop (param v128) (result v128)`）と
 /// `br_if 0` の後方分岐。v128 が loop 入口 slot（lp_*）と結果 slot（rs_*）を
 /// 通り、分岐で値が運搬されることを dump/生成コードで固定する。
+/// Phase 12c: 状態 slot は LocalSet/LocalTee が即時更新するため、br_if の
+/// 状態引数（`l_0 = v_7`）の書き戻しコピーは生成しない。
 test "ssa: A70 v128 loop param/result with br_if backedge golden" {
 
   // type0 = (i32)->(i32)（関数）, type1 = (v128)->(v128)（loop の blocktype）
@@ -6315,12 +6317,10 @@ test "ssa: A70 v128 loop param/result with br_if backedge golden" {
     "    let v_8 = v_7\n" +
     "    if v_8 != 0 {\n" +
     "      lp_0_0 = v_5\n" +
-    "      l_0 = v_7\n" +
     "      continue l0~\n" +
     "    } else {\n" +
     "    }\n" +
     "    rs_1_0 = v_5\n" +
-    "    l_0 = v_7\n" +
     "    break l0~\n" +
     "  }\n" +
     "  let v_9 = rs_1_0\n" +

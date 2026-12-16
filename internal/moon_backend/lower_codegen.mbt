@@ -195,35 +195,32 @@ fn emit_return(
 }
 
 ///|
-/// 出口（Yield / 分岐）で、Wasm 値結果と状態値を slot へコピーする。
+/// 出口（Yield / 分岐）で、Wasm 値結果を slot へコピーする。
 ///
 /// ソースは SSA 値の不変な名前、出力先は互いに異なる slot 変数なので、
 /// 単純な順序コピーで並列コピーと同じ意味になる（§4.4 の ParallelCopy）。
+///
+/// Phase 12c: 状態 slot（`l_<idx>`）へのコピーは行わない。可変 local の
+/// 状態 slot は `LocalSet` / `LocalTee` の位置で即時に更新され、状態値は
+/// そこから別名として読まれるだけなので、分岐・出口の時点で slot は常に
+/// 「現在の状態値」を保持している。したがって分岐引数の状態部分を
+/// slot へ書き戻すコピーは冗長（`l_i = v; l_i = v` の重複や、変更の無い
+/// 状態の `l_i = v` を生んでいた）。分岐先の Loop 先頭は状態 param を
+/// slot から読み（`bind_params` の `direct=false`）、Block/If は入口引数を
+/// 値 param として束縛したうえで状態出力を slot から読む（`emit_out_reads`）
+/// ため、どちらも slot の内容だけで意味が保存される。
 fn emit_exit_copies(
   ctx : LowerCtx,
   value_slots : Array[String],
   args : Array[@ssa.ValueId],
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Unit raise LowerError {
-  let vcount = value_slots.length()
   for i, slot in value_slots {
     if slot != "" {
       out_stmts.push(
         @moon_ast.Assign(
           @moon_ast.Var(slot),
           use_expr(ctx, args[i], "exit value \{i}"),
-        ),
-      )
-    }
-  }
-  let n_state = ctx.state_types.length()
-  for j = 0; j < n_state; j = j + 1 {
-    let lid = ctx.state_local(j)
-    if ctx.slot_read[lid] {
-      out_stmts.push(
-        @moon_ast.Assign(
-          @moon_ast.Var(local_name(lid)),
-          use_expr(ctx, args[vcount + j], "exit state \{j}"),
         ),
       )
     }
