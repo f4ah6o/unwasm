@@ -1257,10 +1257,13 @@ test "lower phase 3: nested_blocks" {
 }
 
 ///|
+/// Phase 12c: 分岐・出口の状態 slot コピーを除去したため、if 両腕の
+/// `l_1 = ...` 末尾コピー（LocalSet 直後の重複と、変更の無い else 腕の
+/// `l_1 = v_1`）は出ない。状態 slot は LocalSet が即時更新する。
 test "lower phase 3: state_join" {
   assert_eq(
     lower_printed(phase3_state_join()),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  let v_1 = l_1\n  if p_0 != 0 {\n    let v_3 = 5\n    l_1 = v_3\n    l_1 = v_3\n  } else {\n    let v_4 = v_1\n    l_1 = v_4\n  }\n  let v_5 = l_1\n  return v_5\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_1 : Int = 0\n  if p_0 != 0 {\n    let v_3 = 5\n    l_1 = v_3\n  } else {\n  }\n  let v_5 = l_1\n  return v_5\n}\n",
   )
 }
 
@@ -1706,18 +1709,23 @@ test "lower phase 3 rejects: function-target br_if arity mismatch" {
 }
 
 ///|
+/// Phase 12c: loop の `continue` / `break` で状態 slot (`l_0`) を書き戻さない
+/// （`l_0 = v_6` は直前の LocalSet が同じ値を書いている）。値 param slot
+/// (`lp_0_0`) と結果 slot (`rs_1_0`) のコピーは従来どおり。
 test "lower phase 3: loop_sum" {
   assert_eq(
     lower_printed(phase3_loop_sum()),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let v_1 = 0\n  let mut lp_0_0 : Int = v_1\n  let mut rs_1_0 : Int = 0\n  l0~: while true {\n    let v_2 = lp_0_0\n    let v_3 = l_0\n    let v_4 = v_2 + v_3\n    let v_5 = 2\n    let v_6 = @rt.i32_div_u(v_3, v_5)\n    l_0 = v_6\n    if v_6 != 0 {\n      lp_0_0 = v_4\n      l_0 = v_6\n      continue l0~\n    } else {\n    }\n    rs_1_0 = v_4\n    l_0 = v_6\n    break l0~\n  }\n  let v_7 = rs_1_0\n  return v_7\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let v_1 = 0\n  let mut lp_0_0 : Int = v_1\n  let mut rs_1_0 : Int = 0\n  l0~: while true {\n    let v_2 = lp_0_0\n    let v_3 = l_0\n    let v_4 = v_2 + v_3\n    let v_5 = 2\n    let v_6 = @rt.i32_div_u(v_3, v_5)\n    l_0 = v_6\n    if v_6 != 0 {\n      lp_0_0 = v_4\n      continue l0~\n    } else {\n    }\n    rs_1_0 = v_4\n    break l0~\n  }\n  let v_7 = rs_1_0\n  return v_7\n}\n",
   )
 }
 
 ///|
+/// Phase 12c: `continue` / `break` の状態 slot コピー除去。直前の LocalSet
+/// (`l_1 = v_5`, `l_0 = v_7`) が既に状態 slot を更新している。
 test "lower phase 3: state_loop" {
   assert_eq(
     lower_printed(phase3_state_loop()),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let mut l_1 : Int = 0\n  let v_2 = 0\n  l_1 = v_2\n  l0~: while true {\n    let v_3 = l_0\n    let v_4 = l_1\n    let v_5 = v_4 + v_3\n    l_1 = v_5\n    let v_6 = 2\n    let v_7 = @rt.i32_div_u(v_3, v_6)\n    l_0 = v_7\n    let v_8 = v_7\n    if v_8 != 0 {\n      l_0 = v_7\n      l_1 = v_5\n      continue l0~\n    } else {\n    }\n    l_0 = v_7\n    l_1 = v_5\n    break l0~\n  }\n  let v_10 = l_1\n  return v_10\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut l_0 : Int = p_0\n  let mut l_1 : Int = 0\n  let v_2 = 0\n  l_1 = v_2\n  l0~: while true {\n    let v_3 = l_0\n    let v_4 = l_1\n    let v_5 = v_4 + v_3\n    l_1 = v_5\n    let v_6 = 2\n    let v_7 = @rt.i32_div_u(v_3, v_6)\n    l_0 = v_7\n    let v_8 = v_7\n    if v_8 != 0 {\n      continue l0~\n    } else {\n    }\n    break l0~\n  }\n  let v_10 = l_1\n  return v_10\n}\n",
   )
 }
 

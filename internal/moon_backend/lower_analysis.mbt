@@ -1496,15 +1496,9 @@ fn analyze_branch_args(
               ctx.mark_needed(args[k], "branch value argument")
             }
           }
-          for j = 0; j < ctx.state_types.length(); j = j + 1 {
-            let lid = ctx.state_local(j)
-            if ctx.slot_read[lid] {
-              ctx.mark_needed(
-                args[entry.branch_count + j],
-                "branch state argument",
-              )
-            }
-          }
+          // Phase 12c: 状態 slot は LocalSet/LocalTee が即時更新するため、
+          // 分岐・出口で状態引数を slot へ書き戻さない（emit_exit_copies）。
+          // よって分岐引数の状態部分は実体化也不要。
           return
         }
         i = i - 1
@@ -1543,19 +1537,14 @@ fn analyze_region(
   match region.term {
     @ssa.Yield(args) =>
       match self {
-        Some(target) => {
+        Some(target) =>
           for k = 0; k < target.yield_count; k = k + 1 {
             if ctx.needed[target.yield_consume[k].index] {
               ctx.mark_needed(args[k], "yield value")
             }
           }
-          for j = 0; j < ctx.state_types.length(); j = j + 1 {
-            let lid = ctx.state_local(j)
-            if ctx.slot_read[lid] {
-              ctx.mark_needed(args[target.yield_count + j], "yield state")
-            }
-          }
-        }
+        // Phase 12c: yield の状態引数も slot 書き戻しには使わない
+        // （状態出力は emit_out_reads が slot から読む）。
         None => ()
       }
     @ssa.Br(label, args) =>
