@@ -335,9 +335,9 @@ PASS E53-i32x4 (8/8 cells): strict i32x4 eq/ne/lt/gt/le/ge s/u masks at 32-bit b
 PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-bit boundaries (i64 checksum)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
-ssa_e2e simplify: cases=59 applied=[bce=1,cse=2,dce=7,r01=3,r02=4,r03=7,r04=13,r05=6,addr=4,expr=18,licm=1,range=2,load-fwd=2,constprop=1,store-elim=1] rejected=[...]
-self_check: 1322/1322 tampered cases detected
-ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2858/2858
+ssa_e2e simplify: cases=60 applied=[bce=1,cse=2,dce=7,r01=3,r02=4,r03=7,r04=13,r05=6,addr=4,expr=20,licm=1,range=2,load-fwd=2,constprop=1,store-elim=1] rejected=[...]
+self_check: 1326/1326 tampered cases detected
+ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -497,15 +497,17 @@ ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2858/2858
   S-STORE-ELIM-trap/read、S-LICM-trap）は生成コードが OFF と同一または意味保存で、
   OFF/ON/engine の 3 者が一致する。
 - Phase 11 追加後（2026-12-16, Linux, worktree `feat/p11-expr`）:
-  `cases=305 fixtures=76 passed=305 failed=0 cells=2858/2858`、`self_check=1322/1322`、
-  `ssa_e2e simplify: cases=59`。S11 の 8 ケース（S-EXPR-pos / mem / load-multi /
+  `cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868`、`self_check=1326/1326`、
+  `ssa_e2e simplify: cases=60`。S11 の 9 ケース（S-EXPR-pos / mem / i64-store8 / load-multi /
   trap-order / multi-call / call-once / simd / atomic）を追加し、`expr` の適用件数は
-  S11 合計で `expr=18`（pos=4, mem=2, load-multi=2, trap-order=0, multi-call=1,
+  S11 合計で `expr=20`（pos=4, mem=2, i64-store8=2, load-multi=2, trap-order=0, multi-call=1,
   call-once=3, simd=6, atomic=0）。不適用理由には `expr:memory` / `expr:state` /
   `expr:call` / `expr:global` / `expr:atomic` が現れる。OFF/ON/engine の 3 者比較と
   E47/E48/E49 の trap 回帰は全セル PASS。
   S11 生成コードの静的計数（`chunk_000/funcs.mbt`、OFF→ON、`let v_` 数 / bytes）:
-  S-EXPR-pos 4→0 / 141→77、S-EXPR-mem 3→1 / 212→180、S-EXPR-load-multi 4→2 / 253→221、
+  S-EXPR-pos 4→0 / 141→77、S-EXPR-mem 3→1 / 212→180、
+  S-EXPR-i64-store8 2→0 / 187→157（`(p_1 + p_2).to_int()`）、
+  S-EXPR-load-multi 4→2 / 253→221、
   S-EXPR-trap-order 4→4 / 341→341（ON=OFF）、S-EXPR-multi-call 1→0 / 219→203、
   S-EXPR-call-once 6→3 / 296→248、S-EXPR-simd 6→0 / 432→336（v128 const 3 + xor 2 +
   extract の描画式は 240 文字超）、S-EXPR-atomic 1→1 / 126→126（ON=OFF）。
@@ -515,7 +517,7 @@ ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2858/2858
   分岐前の OOB load が trap することを確認する。複数関数モジュール（multi-call /
   call-once）のために、簡約ケースの統計期待関数数はバイト列の関数数から導出する
   （`e2e_simplify_expected_funcs`、1 関数ケースは従来どおり 1 を要求し fallback=0 も維持）。
-- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases + Phase 10 最適化 16 cases + Phase 11 式復元 8 cases = 59）。
+- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases + Phase 10 最適化 16 cases + Phase 11 式復元 9 cases = 60）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -800,6 +802,7 @@ ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2858/2858
 | S-LICM-trap | trap し得る `x / d` は guard を越えて hoist しない | 0 | 2（cond=1,d=0 でも trap しない） |
 | S-EXPR-pos | 単一使用の純粋連鎖 `x*5+7` を展開（IR 不変） | 4 | 3（x=0/5/-1） |
 | S-EXPR-mem | store の値の純粋式だけ展開し store→load 順序を保存 | 2 | 3 |
+| S-EXPR-i64-store8 | `i64.add` を `i64.store8` の値へ展開。`(p_1 + p_2).to_int()` の括弧付き描画を固定 | 2 | 2（addr=0/1） |
 | S-EXPR-load-multi | load を store 後に 2 回使っても複製・移動しない | 2 | 2（addr=0/4） |
 | S-EXPR-trap-order | if の前の OOB load を then 枝へ遅らせない | 0 | 1（trap:out_of_bounds） |
 | S-EXPR-multi-call | 多値結果 (x,x) の call を展開せず add のみ展開 | 1 | 2（x=5/-1） |

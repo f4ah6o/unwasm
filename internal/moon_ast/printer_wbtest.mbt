@@ -71,6 +71,18 @@ test "printer: minimal parentheses follow operator precedence" {
 }
 
 ///|
+/// Phase 11: 式復元が `Bin(Ne, Bin(And, ...), 0)` を描画しても MoonBit の
+/// 実際の優先順位（比較 > ビット演算）に合わせて括弧を付ける。
+test "printer: bitwise operand of a comparison is parenthesized" {
+  assert_eq(
+    render_stmt(
+      Let("v_0", Bin(Ne, Bin(And, Var("v_2"), Lit(MI32(1))), Lit(MI32(0)))),
+    ),
+    "  let v_0 = (v_2 & 1) != 0",
+  )
+}
+
+///|
 test "printer: negative numeric literals are parenthesized as operands" {
   // 文頭・return 直下では括弧を付けない。
   assert_eq(render_stmt(Let("v_0", Lit(MI32(-1)))), "  let v_0 = -1")
@@ -1392,6 +1404,22 @@ test "printer: phase7-memory-1 store 9 forms and sub-width truncation" {
   assert_eq(
     render_expr(MemStore(I64_32, ma, addr, value)),
     "  rt.mem.store_i32(@rt.mem_addr(v_0, 8), v_1.to_int())",
+  )
+  // 式復元で store 値に Bin/If が展開されても `.to_int()` のレシーバとして括弧で包む。
+  assert_eq(
+    render_expr(MemStore(I64_8, ma, addr, Bin(Add, Var("p_1"), Var("p_2")))),
+    "  rt.mem.store_8(@rt.mem_addr(v_0, 8), (p_1 + p_2).to_int())",
+  )
+  assert_eq(
+    render_expr(
+      MemStore(
+        I64_16,
+        ma,
+        addr,
+        If(Bin(Ne, Var("p_0"), Lit(MI32(0))), Var("p_1"), Var("p_2")),
+      ),
+    ),
+    "  rt.mem.store_16(@rt.mem_addr(v_0, 8), (if p_0 != 0 { p_1 } else { p_2 }).to_int())",
   )
 }
 

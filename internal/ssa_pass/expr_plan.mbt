@@ -345,6 +345,8 @@ fn expr_un_may_nan(op : @ssa.UnOp) -> Bool {
     | @ssa.F64ConvertI64U
     | @ssa.F32DemoteF64
     | @ssa.F64PromoteF32
+    | @ssa.I32ReinterpretF32
+    | @ssa.I64ReinterpretF64
     | @ssa.F32ReinterpretI32
     | @ssa.F64ReinterpretI64 => true
     _ => false
