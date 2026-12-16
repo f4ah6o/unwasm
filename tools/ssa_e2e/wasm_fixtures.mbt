@@ -711,3 +711,60 @@ fn e2e_module_indirect(
   }
   e2e_sections(sections)
 }
+
+///|
+/// Phase 7-bulk: 1 memory（32-bit、non-shared）と passive data segment 群を
+/// 持つモジュール（export "f" = func 0、型は 1 個）。`passive_data` が空で
+/// なければ DataCount セクション（id 12）を Code の前に置き、Data セクション
+/// には passive segment（flags=1）を並べる。`body` の末尾 end は自動付与。
+fn e2e_module_bulk(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  min_pages : Int32,
+  max_pages : Int32?,
+  passive_data : Array[Array[Int32]],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1]
+  type_sec.append(e2e_type_entry(params, results))
+  let mem_sec : Array[Int32] = [1]
+  match max_pages {
+    Some(mx) => {
+      mem_sec.push(0x01)
+      mem_sec.append(e2e_uleb(min_pages))
+      mem_sec.append(e2e_uleb(mx))
+    }
+    None => {
+      mem_sec.push(0x00)
+      mem_sec.append(e2e_uleb(min_pages))
+    }
+  }
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(e2e_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, 0]),
+    (5, mem_sec),
+    (7, [1, 1, 0x66, 0x00, 0x00]),
+  ]
+  if passive_data.length() > 0 {
+    sections.push((12, e2e_uleb(passive_data.length())))
+  }
+  sections.push((10, code_payload))
+  if passive_data.length() > 0 {
+    let data_payload : Array[Int32] = [passive_data.length()]
+    for bytes in passive_data {
+      data_payload.push(0x01) // passive
+      data_payload.append(e2e_uleb(bytes.length()))
+      data_payload.append(bytes)
+    }
+    sections.push((11, data_payload))
+  }
+  e2e_sections(sections)
+}

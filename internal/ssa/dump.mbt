@@ -751,6 +751,41 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
         "store \{kind.mnemonic()} \{lane} value=\{dump_value(vec)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
       )
     }
+    // Phase 7-bulk: memory.size/grow と bulk memory。決定的形式で描画する。
+    MemorySize(memidx, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = memory.size \{memidx} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    MemoryGrow(memidx, delta, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = memory.grow \{memidx} delta=\{dump_value(delta)} : \{dump_type(self.f.values[out.index])}\n",
+      )
+    }
+    MemoryInit(dataidx, memidx, dst, src, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "memory.init data=\{dataidx} mem=\{memidx} dst=\{dump_value(dst)} src=\{dump_value(src)} len=\{dump_value(len)}\n",
+      )
+    }
+    DataDrop(dataidx) => {
+      self.indent(depth)
+      self.sb.write_string("data.drop \{dataidx}\n")
+    }
+    MemoryCopy(dst_mem, src_mem, dst, src, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "memory.copy dst_mem=\{dst_mem} src_mem=\{src_mem} dst=\{dump_value(dst)} src=\{dump_value(src)} len=\{dump_value(len)}\n",
+      )
+    }
+    MemoryFill(memidx, dst, val, len) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "memory.fill mem=\{memidx} dst=\{dump_value(dst)} val=\{dump_value(val)} len=\{dump_value(len)}\n",
+      )
+    }
     // Phase 7-call: 行追加のみ（design §7.4）。決定的形式:
     //   1 結果: `v3 = call 5 : (v128, v128) -> v128`
     //   0 結果: `call 5 : (i32) -> ()`

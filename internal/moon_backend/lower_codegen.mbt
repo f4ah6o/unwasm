@@ -1238,6 +1238,79 @@ fn lower_op(
       )
       true
     }
+    // Phase 7-bulk: memory.size / memory.grow / bulk memory。Legacy と同じ
+    // ランタイムヘルパ（`rt.mem.size/grow/copy/fill`、`rt.memory_init`、
+    // `rt.data_drop`）を呼ぶ。memory.size は純粋なので未使用なら落とす。
+    // grow と bulk 系は副作用・trap を持つため未使用でも文を残す。
+    @ssa.MemorySize(_, out) =>
+      if ctx.needed[out.index] {
+        let expr : @moon_ast.MExpr = @moon_ast.MethodCall(
+          @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+          "size",
+          [],
+        )
+        emit_let(ctx, out_stmts, out, expr)
+        true
+      } else {
+        true
+      }
+    @ssa.MemoryGrow(_, delta, out) => {
+      let expr : @moon_ast.MExpr = @moon_ast.MethodCall(
+        @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+        "grow",
+        [use_expr(ctx, delta, "memory.grow delta")],
+      )
+      if ctx.needed[out.index] {
+        emit_let(ctx, out_stmts, out, expr)
+      } else {
+        out_stmts.push(@moon_ast.Let("_", expr))
+      }
+      true
+    }
+    @ssa.MemoryInit(dataidx, _, dst, src, len) => {
+      let expr = rt_call("rt.memory_init", [
+        @moon_ast.Lit(@moon_ast.MI32(dataidx)),
+        use_expr(ctx, dst, "memory.init dst"),
+        use_expr(ctx, src, "memory.init src"),
+        use_expr(ctx, len, "memory.init len"),
+      ])
+      out_stmts.push(@moon_ast.Expr(expr))
+      true
+    }
+    @ssa.DataDrop(dataidx) => {
+      out_stmts.push(
+        @moon_ast.Expr(
+          rt_call("rt.data_drop", [@moon_ast.Lit(@moon_ast.MI32(dataidx))]),
+        ),
+      )
+      true
+    }
+    @ssa.MemoryCopy(_, _, dst, src, len) => {
+      let expr : @moon_ast.MExpr = @moon_ast.MethodCall(
+        @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+        "copy",
+        [
+          use_expr(ctx, dst, "memory.copy dst"),
+          use_expr(ctx, src, "memory.copy src"),
+          use_expr(ctx, len, "memory.copy len"),
+        ],
+      )
+      out_stmts.push(@moon_ast.Expr(expr))
+      true
+    }
+    @ssa.MemoryFill(_, dst, val, len) => {
+      let expr : @moon_ast.MExpr = @moon_ast.MethodCall(
+        @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+        "fill",
+        [
+          use_expr(ctx, dst, "memory.fill dst"),
+          use_expr(ctx, val, "memory.fill val"),
+          use_expr(ctx, len, "memory.fill len"),
+        ],
+      )
+      out_stmts.push(@moon_ast.Expr(expr))
+      true
+    }
     // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。calls /
     // may_trap の効果を持つため、結果が未使用でも削除せず ops 配列順のまま
     // 出力する（DCE しない）。引数は Wasm の引数順（左から右）のまま渡し、
@@ -1404,12 +1477,13 @@ fn lower_ops(
     if !lower_op(ctx, op, dests, out_stmts) {
       return false
     }
-    // SIMD S7b: call/call_indirect は callee が memory.grow しうるため、
-    // データ配列を再読込する（mutable 束縛のときだけ）。
+    // SIMD S7b / Phase 7-bulk: call/call_indirect と同一関数内の memory.grow は
+    // データ配列を差し替えうるため、再読込する（mutable 束縛のときだけ）。
     if ctx.mem_data_mode == 2 {
       match kind {
         @ssa.Call(_, _, _, _, _, _, _)
-        | @ssa.CallIndirect(_, _, _, _, _, _, _, _) =>
+        | @ssa.CallIndirect(_, _, _, _, _, _, _, _)
+        | @ssa.MemoryGrow(_, _, _) =>
           out_stmts.push(
             @moon_ast.Assign(
               @moon_ast.Var("_w2m_mem_data"),
@@ -1446,6 +1520,8 @@ fn region_mem_data_needs(region : @ssa.Region) -> (Bool, Bool) {
         has_v128_mem = true
       @ssa.Call(_, _, _, _, _, _, _)
       | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => has_call = true
+      // Phase 7-bulk: 同一関数内の memory.grow はデータ配列を差し替える。
+      @ssa.MemoryGrow(_, _, _) => has_call = true
       @ssa.Block(_, r, _) | @ssa.Loop(_, r, _) => {
         let (m, c) = region_mem_data_needs(r)
         if m {

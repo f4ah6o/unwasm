@@ -5595,6 +5595,188 @@ fn e2e_e63_indirect_grow_bytes() -> Bytes {
 }
 
 ///|
+/// E64: passive data segment 0 のバイト列（1..10）。
+fn e2e_e64_passive_data() -> Array[Int32] {
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+}
+
+///|
+/// E64-bulk-init-fill-copy: memory.init（passive data 0）→ data.drop →
+/// memory.fill → 重なりあり memory.copy → i32.load×3 → memory.size/grow/size
+/// を i32 の和で返す。重なりコピーは memmove 意味論（dst=102, src=100, len=8）
+/// を確認する。
+fn e2e_e64_bulk_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // memory.init dst=100 src=0 len=10
+  e2e_i32_const(b, 100)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 10)
+  b.append([0xFC, 0x08, 0x00, 0x00])
+  // data.drop 0
+  b.append([0xFC, 0x09, 0x00])
+  // memory.fill dst=200 val=0xAB len=4
+  e2e_i32_const(b, 200)
+  e2e_i32_const(b, 0xAB)
+  e2e_i32_const(b, 4)
+  b.append([0xFC, 0x0B, 0x00])
+  // memory.copy dst=102 src=100 len=8（重なりコピー）
+  e2e_i32_const(b, 102)
+  e2e_i32_const(b, 100)
+  e2e_i32_const(b, 8)
+  b.append([0xFC, 0x0A, 0x00, 0x00])
+  // load(100) + load(102) + load(200)
+  e2e_i32_const(b, 100)
+  b.append([0x28, 0x02, 0x00])
+  e2e_i32_const(b, 102)
+  b.append([0x28, 0x02, 0x00])
+  b.push(0x6A)
+  e2e_i32_const(b, 200)
+  b.append([0x28, 0x02, 0x00])
+  b.push(0x6A)
+  // + memory.size(1) + grow(1) の旧 pages(1) + grow 後の memory.size(2)
+  b.append([0x3F, 0x00])
+  b.push(0x6A)
+  e2e_i32_const(b, 1)
+  b.append([0x40, 0x00])
+  b.push(0x6A)
+  b.append([0x3F, 0x00])
+  b.push(0x6A)
+  b
+}
+
+///|
+fn e2e_e64_bulk_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_bulk_body(), 1, None, [
+    e2e_e64_passive_data(),
+  ])
+}
+
+///|
+/// E64-bulk-init-oob-trap: data 長 10 に対し src=9 len=2 で memory.init。
+fn e2e_e64_init_oob_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 9)
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x08, 0x00, 0x00])
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+fn e2e_e64_init_oob_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_init_oob_body(), 1, None, [
+    e2e_e64_passive_data(),
+  ])
+}
+
+///|
+/// E64-bulk-data-drop-trap: data.drop 後の memory.init（len=1）は OOB trap。
+fn e2e_e64_data_drop_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0xFC, 0x09, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 1)
+  b.append([0xFC, 0x08, 0x00, 0x00])
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+fn e2e_e64_data_drop_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_data_drop_body(), 1, None, [
+    e2e_e64_passive_data(),
+  ])
+}
+
+///|
+/// E64-bulk-copy-boundary: 最終 4 バイトへの fill、重なりなし 4B copy、
+/// 末尾ちょうど（65536）での長さ 0 の copy/fill が成功する境界。
+fn e2e_e64_copy_boundary_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // fill [65532, 65536) = 0x5A
+  e2e_i32_const(b, 65532)
+  e2e_i32_const(b, 0x5A)
+  e2e_i32_const(b, 4)
+  b.append([0xFC, 0x0B, 0x00])
+  // copy 60000 <- 65532 len 4
+  e2e_i32_const(b, 60000)
+  e2e_i32_const(b, 65532)
+  e2e_i32_const(b, 4)
+  b.append([0xFC, 0x0A, 0x00, 0x00])
+  // 長さ 0 の copy（dst=src=65536）
+  e2e_i32_const(b, 65536)
+  e2e_i32_const(b, 65536)
+  e2e_i32_const(b, 0)
+  b.append([0xFC, 0x0A, 0x00, 0x00])
+  // 長さ 0 の fill（dst=65536）
+  e2e_i32_const(b, 65536)
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  b.append([0xFC, 0x0B, 0x00])
+  // load(60000) + load(65532)
+  e2e_i32_const(b, 60000)
+  b.append([0x28, 0x02, 0x00])
+  e2e_i32_const(b, 65532)
+  b.append([0x28, 0x02, 0x00])
+  b.push(0x6A)
+  b
+}
+
+///|
+fn e2e_e64_copy_boundary_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_copy_boundary_body(), 1, None, [])
+}
+
+///|
+/// E64-bulk-copy-oob-trap: dst=65535 len=2 は 1 ページを 1B 超える。
+fn e2e_e64_copy_oob_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 65535)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x0A, 0x00, 0x00])
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+fn e2e_e64_copy_oob_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_copy_oob_body(), 1, None, [])
+}
+
+///|
+/// E64-grow-v128-reload: 同一関数で memory.grow(1) した後、新ページ（65536）へ
+/// v128.store → v128.load し lane0 を返す。data 束縛の再読込が無ければ旧配列を
+/// 参照して失敗する。
+fn e2e_e64_grow_v128_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  b.append([0x40, 0x00, 0x1A]) // memory.grow 0; drop
+  e2e_i32_const(b, 65536)
+  e2e_e63_v128_const(b, [42, 0, 0, 0])
+  e2e_e48_store(b, 4, 0)
+  e2e_e48_load(b, 65536, 4, 0)
+  e2e_e48_extract(b, 0)
+  b
+}
+
+///|
+fn e2e_e64_grow_v128_bytes() -> Bytes {
+  e2e_module_bulk([], [0x7F], [0], e2e_e64_grow_v128_body(), 1, Some(2), [])
+}
+
+///|
+/// E64-grow-fail: min=max=1 で memory.grow(1) は失敗し -1 を返す。
+fn e2e_e64_grow_fail_bytes() -> Bytes {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  b.append([0x40, 0x00])
+  e2e_module_bulk([], [0x7F], [0], b, 1, Some(1), [])
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -10150,53 +10332,163 @@ fn e2e_cases() -> Array[E2eCase] {
     },
     // E63-grow-call-v128: 直接 call した callee が memory.grow し、caller が
     // 新ページへ v128.store と v128.load、旧ページの v128.load を畳む。
-    // callee は memory.grow@1 で Legacy フォールバック、caller は SSA で
+    // Phase 7-bulk で memory.grow は SSA 適格。callee・caller とも strict SSA で
     // call 直後に `_w2m_mem_data = rt.mem.data` を再読込する。
     {
       id: "E63-grow-call-v128",
       fixture: "E63",
       title: "memory.grow callee followed by v128 store/load on new memory (i64 checksum)",
       bytes: e2e_e63_grow_call_bytes(),
-      mode: Fallback,
+      mode: Strict,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0xde20d6ad7480ccdd",
-      expected_ssa_functions: 1,
-      expected_fallback: 1,
-      expected_reason: Some("memory.grow@1"),
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
       expected_error: None,
     },
     // E63-grow-callee-v128: callee が memory.grow 後に新メモリ[0..3] を scalar store
     // し、caller が call 直後の v128.load(0) で新データを読む。旧 data を掴んだ
     // ままだと grow 前の P1 が見えて不一致になる（決定的な再読込検証）。
+    // Phase 7-bulk で callee も SSA 適格。
     {
       id: "E63-grow-callee-v128",
       fixture: "E63",
       title: "grow-and-store callee followed by caller v128.load reads new memory",
       bytes: e2e_e63_grow_callee_bytes(),
-      mode: Fallback,
+      mode: Strict,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0xd4eb6fa69214e48e",
-      expected_ssa_functions: 1,
-      expected_fallback: 1,
-      expected_reason: Some("memory.grow@1"),
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
       expected_error: None,
     },
     // E63-indirect-grow-v128: 同じ grow callee を call_indirect 経由で呼ぶ。
-    // call_indirect 直後の再読込も同じチェックサムで固定する。
+    // call_indirect 直後の再読込も同じチェックサムで固定する。Phase 7-bulk で
+    // callee も SSA 適格。
     {
       id: "E63-indirect-grow-v128",
       fixture: "E63",
       title: "call_indirect grow-and-store callee followed by caller v128.load reads new memory",
       bytes: e2e_e63_indirect_grow_bytes(),
-      mode: Fallback,
+      mode: Strict,
       arg_specs: [],
       expected_status: "ok",
       expected_value: "i64:0xd4eb6fa69214e48e",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-bulk-init-fill-copy: Phase 7-bulk（memory.init/data.drop/memory.fill/
+    // 重なり memory.copy/memory.size/grow）の成功経路。期待値は engine オラクル
+    // と runner の両方で一致させる（初期値は oracle 実測で確定）。
+    {
+      id: "E64-bulk-init-fill-copy",
+      fixture: "E64",
+      title: "strict bulk memory init/data.drop/fill/overlapping copy and memory.size/grow",
+      bytes: e2e_e64_bulk_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0xb1afafb1",
       expected_ssa_functions: 1,
-      expected_fallback: 1,
-      expected_reason: Some("memory.grow@1"),
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-bulk-init-oob-trap: memory.init の src+len が data segment を超える。
+    {
+      id: "E64-bulk-init-oob-trap",
+      fixture: "E64",
+      title: "memory.init out-of-bounds data segment traps",
+      bytes: e2e_e64_init_oob_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-bulk-data-drop-trap: data.drop 済みセグメントへの memory.init は trap。
+    {
+      id: "E64-bulk-data-drop-trap",
+      fixture: "E64",
+      title: "memory.init after data.drop traps as out of bounds",
+      bytes: e2e_e64_data_drop_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-bulk-copy-boundary: 最終有効位置・末尾ちょうど（65536）での長さ 0。
+    {
+      id: "E64-bulk-copy-boundary",
+      fixture: "E64",
+      title: "memory.fill/copy last valid byte and zero-length at end succeed",
+      bytes: e2e_e64_copy_boundary_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0xb4b4b4b4",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-bulk-copy-oob-trap: dst+len が 1 ページ境界を 1B 超える。
+    {
+      id: "E64-bulk-copy-oob-trap",
+      fixture: "E64",
+      title: "memory.copy one byte over the page boundary traps",
+      bytes: e2e_e64_copy_oob_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-grow-v128-reload: 同一関数の memory.grow 後も新ページの v128.store/load
+    // が新配列を参照する（data 束縛の再読込）。
+    {
+      id: "E64-grow-v128-reload",
+      fixture: "E64",
+      title: "same-function memory.grow reloads v128 memory data binding",
+      bytes: e2e_e64_grow_v128_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x0000002a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E64-grow-fail: max=1 の memory への grow(1) は trap せず -1 を返す。
+    {
+      id: "E64-grow-fail",
+      fixture: "E64",
+      title: "memory.grow at max returns -1 without trapping",
+      bytes: e2e_e64_grow_fail_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0xffffffff",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
       expected_error: None,
     },
   ]

@@ -143,6 +143,51 @@ fn ssa_test_wasm_mem(
 }
 
 ///|
+/// Phase 7-bulk: passive data segment 1 個付きの 1 memory モジュール
+/// （export "f" = func 0、DataCount セクション付き）。`data` は passive data
+/// segment 0 のバイト列（空でもセグメントは 1 個存在する）。
+fn ssa_test_wasm_bulk(
+  results : Array[Int32],
+  body : Array[Int32],
+  data : Array[Int32],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60, 0, results.length()]
+  type_sec.append(results)
+  let body_full : Array[Int32] = [0]
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(ssa_test_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let data_payload : Array[Int32] = [1, 0x01]
+  data_payload.append(ssa_test_uleb(data.length()))
+  data_payload.append(data)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, 0]),
+    (5, [1, 0x00, 1]),
+    (7, [1, 1, 0x66, 0, 0]),
+    (12, [1]),
+    (10, code_payload),
+    (11, data_payload),
+  ]
+  let out : Array[Byte] = [
+    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
+  ]
+  for sec in sections {
+    let (id, payload) = sec
+    out.push(id.to_byte())
+    for b in ssa_test_uleb(payload.length()) {
+      out.push(b.to_byte())
+    }
+    for v in payload {
+      out.push(v.to_byte())
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
 /// import セクションにメモリだけを持つモジュール（Phase 7-memory-1 の A63）。
 /// `import_payload` は import セクションの完全なペイロード。関数 import は
 /// 無いので、定義関数は func index 0、export "f" = func 0。
@@ -2805,12 +2850,12 @@ test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
 }
 
 ///|
-/// A41: SIMD 関数が他の理由（ここでは Phase 7-memory-1 の対象外である
-/// `memory.size`）で不適格な場合、非 strict でも Legacy へフォールバックせず
-/// TranspileError にする（plan §0-2）。Phase 4 では未対応の `i32.load` を
-/// 代表にしていたが、Phase 7-memory-1 で load が適格になったため、今回の
-/// スコープ外の `memory.size` へ差し替える（非 SIMD 関数の `memory.size` は
-/// A63 で従来どおり Legacy フォールバックすることを固定する）。
+/// A41: SIMD 関数が他の理由（ここでは Phase 7 残件の参照型命令 `ref.null`）で
+/// 不適格な場合、非 strict でも Legacy へフォールバックせず TranspileError に
+/// する（plan §0-2）。Phase 4 では未対応の `i32.load`、Phase 7-bulk 前は
+/// `memory.size` を代表にしていたが、それぞれ適格化したため未対応の
+/// `ref.null` へ差し替える（非 SIMD 関数の `ref.null` は A63 で Legacy
+/// フォールバックすることを固定する）。
 test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
   let bytes = ssa_test_wasm_mem(
     [],
@@ -2822,7 +2867,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
       0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
       0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-       0x3F, 0x00, // memory.size（Phase 7-memory-1 の対象外）
+       0xD0, 0x70, // ref.null func（参照型命令は未対応）
        0x1A, // drop
        0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
     ],
@@ -2837,7 +2882,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
   }
   assert_true(msg.contains("SIMD"))
   assert_true(msg.contains("not eligible"))
-  assert_true(msg.contains("memory.size@3"))
+  assert_true(msg.contains("ref.null@3"))
 }
 
 ///|
@@ -5190,26 +5235,25 @@ test "ssa: A63 imported plus defined memory is multi-memory" {
 }
 
 ///|
-/// A63: 対象外のメモリ命令（`memory.size`）は従来ゲートのまま。memory 関数が
-/// 他理由で不適格な場合も非 strict は Legacy へフォールバックする（方針不変）。
-test "ssa: A63 memory.size keeps the legacy fallback" {
+/// A63: Phase 7-bulk で `memory.size` は SSA 適格になった。strict / 非 strict とも
+/// SSA で生成し、dump と生成コード（`rt.mem.size()`）を固定する。
+test "ssa: A63 memory.size is eligible in SSA" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], [0x3F, 0x00], 1, [])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory.size@0", 1)])
-  let msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.size"), 1)
+    assert_true(out.ssa_dump.contains("memory.size 0"))
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.mem.size()"))
   }
-  assert_true(msg.contains("memory.size@0"))
 }
 
 ///|
-/// A63: load を含む memory 関数でも、他に `memory.size` があれば関数全体が
-/// 従来どおり Legacy へフォールバックする（memory 関数だからと方針を変えない）。
+/// A63: load を含む memory 関数でも、他に未対応命令（ここでは参照型命令
+/// `ref.null`）があれば関数全体が従来どおり Legacy へフォールバックする
+/// （memory 関数だからと方針を変えない）。
 test "ssa: A63 memory function with another unsupported op falls back" {
   let bytes = ssa_test_wasm_mem(
     [],
@@ -5218,7 +5262,7 @@ test "ssa: A63 memory function with another unsupported op falls back" {
     [
       0x41, 0x00, 0x28, 0x02, 0x00, // i32.load(0)
        0x1A, // drop
-       0x3F, 0x00, // memory.size（対象外）
+       0xD0, 0x70, // ref.null func（未対応）
        0x1A, // drop
        0x41, 0x00, // return 0
     ],
@@ -5228,7 +5272,7 @@ test "ssa: A63 memory function with another unsupported op falls back" {
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory.size@3", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("ref.null@3", 1)])
   // 生成物は Legacy 経路（メモリアクセスを含む）で、空ではない。
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
@@ -6027,28 +6071,28 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
 }
 
 ///|
-/// A68: S3b 命令を含む関数が別理由（`memory.size`）で不適格な場合、非 strict でも
+/// A68: S3b 命令を含む関数が別理由（`ref.null`）で不適格な場合、非 strict でも
 /// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
-test "ssa: A68 S3b function with memory.size refuses legacy fallback" {
+test "ssa: A68 S3b function with ref.null refuses legacy fallback" {
   let bytes = ssa_test_wasm_mem(
     [],
     [0x7F],
     [0],
     [
       0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00, // load8x8_s; extract 0
-       0x3F, 0x00, 0x1A, // memory.size; drop
+       0xD0, 0x70, 0x1A, // ref.null func; drop
     ],
     1,
     [],
   )
   let strict_msg = ssa_test_a68_ssa_error(bytes, true)
   assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("memory.size@"))
+  assert_true(strict_msg.contains("ref.null@"))
   let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
   assert_true(
     fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
   )
-  assert_true(fallback_msg.contains("memory.size@"))
+  assert_true(fallback_msg.contains("ref.null@"))
 }
 
 ///|
@@ -16118,7 +16162,7 @@ test "ssa: A100 unsupported callee signature types use call-result-type and call
 
 ///|
 /// A100: 直接呼び出し先が v128 を型に使う場合、呼び出し側が別理由
-/// （memory.size@2）で不適格なら非 strict でも Legacy フォールバックせず
+/// （ref.null@2）で不適格なら非 strict でも Legacy フォールバックせず
 /// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。対照として
 /// callee がスカラー型なら同じ caller は非 strict でフォールバックする。
 test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallback" {
@@ -16130,29 +16174,32 @@ test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallba
     [([], [0x7B]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
-    [([0], [0x10, 0x01, 0x1A, 0x3F, 0x00]), ([0], vconst)],
+    [([0], [0x10, 0x01, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00]), ([0], vconst)],
     None,
   )
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("memory.size@2"))
+  assert_true(msg_ns.contains("ref.null@2"))
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("memory.size@2"))
+  assert_true(msg_s.contains("ref.null@2"))
   let scalar = ssa_test_wasm_calls(
     [([], [0x7F]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
-    [([0], [0x10, 0x01, 0x1A, 0x3F, 0x00]), ([0], [0x41, 0x07])],
+    [
+      ([0], [0x10, 0x01, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00]),
+      ([0], [0x41, 0x07]),
+    ],
     None,
   )
   let ctrl = ssa_test_ssa(scalar, false)
   assert_eq(ctrl.stats.ssa_functions, 1)
   assert_eq(ctrl.stats.ssa_fallback_functions, 1)
-  assert_eq(ctrl.stats.ssa_fallback_reasons, [("memory.size@2", 1)])
+  assert_eq(ctrl.stats.ssa_fallback_reasons, [("ref.null@2", 1)])
 }
 
 ///|
@@ -16613,7 +16660,7 @@ fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
   for _i = 0; _i < 16; _i = _i + 1 {
     body.push(0x00)
   }
-  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0x3F, 0x00, 0x1A, 0x41, 0x00])
+  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0xD0, 0x70, 0x1A, 0x41, 0x00])
   ssa_test_wasm_indirect(
     [([0x7B], [0x7B]), ([], [0x7F])],
     None,
@@ -17426,20 +17473,20 @@ test "ssa: A103 multi-value, reference types and non-funcref or imported tables 
 }
 
 ///|
-/// A103: v128 シグネチャの call_indirect を含む関数が別理由（memory.size@4）で
+/// A103: v128 シグネチャの call_indirect を含む関数が別理由（ref.null@4）で
 /// 不適格になった場合、非 strict でも Legacy へフォールバックせず明示エラーに
 /// する（Legacy の Int slot 写像で v128 を運ばない）。strict も同理由で拒否。
-test "ssa: A103 v128 call_indirect in an ineligible function refuses legacy fallback" {
+test "ssa: A103 v128 call_indirect with ref.null refuses legacy fallback" {
   let bytes = ssa_test_a103_v128_fallback_bytes()
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("memory.size@4"))
+  assert_true(msg_s.contains("ref.null@4"))
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("memory.size@4"))
+  assert_true(msg_ns.contains("ref.null@4"))
 }
 
 ///|
@@ -18110,25 +18157,20 @@ test "ssa: A108 functions without v128 memory ops emit no data binding" {
 }
 
 ///|
-/// A108: callee（Legacy フォールバック）が memory.grow する呼び出しでも、caller
-/// が v128 メモリ op を持てば `let mut _w2m_mem_data` と call 直後の再読込が
-/// 出力される。SSA IR に MemGrow op は無いため、grow する関数は SSA 不適格
-/// （`memory.grow@1`）で非 strict の Legacy フォールバックになる。strict では
-/// TranspileError になることも固定する。
-test "ssa: A108 grow callee falls back and caller reloads memory data after call" {
+/// A108: Phase 7-bulk で memory.grow は SSA 適格になった。grow callee と v128
+/// メモリ op を持つ caller を strict SSA で生成し、caller が `let mut
+/// _w2m_mem_data` と call 直後の再読込を出すこと、callee が SSA で
+/// `rt.mem.grow(` を呼ぶことを固定する。
+test "ssa: A108 grow callee and caller reload memory data after call" {
   let bytes = ssa_test_a108_grow_callee_bytes()
-  let strict_msg = ssa_test_ssa_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("memory.grow@1"))
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory.grow@1", 1)])
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 2)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.grow"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 1)
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-  // callee は Legacy 生成で `rt.mem.grow(` を呼ぶ。
+  // callee は SSA 生成で `rt.mem.grow(` を呼ぶ。
   assert_true(code.contains("rt.mem.grow("))
   // caller は mutable 束縛 1 行、call 直後に再読込 1 行、v128.load は束縛参照。
   assert_eq(
@@ -18160,24 +18202,99 @@ test "ssa: A108 grow callee falls back and caller reloads memory data after call
 }
 
 ///|
-/// A108: v128 メモリ op と memory.grow を同一関数に持つ関数は、SSA に MemGrow
-/// op が無いため不適格になる（strict は `memory.grow@` 理由付き、非 strict も
-/// SIMD 関数のため Legacy フォールバックせず明示エラー）。再読込トリガが
-/// Call/CallIndirect のみであることの境界を固定する。
-test "ssa: A108 v128 memory function with memory.grow is ineligible in SSA" {
+/// A108: 同一関数内の memory.grow はデータ配列を差し替えるため、v128 メモリ
+/// op を持つ関数では grow の直後に `_w2m_mem_data = rt.mem.data` を再読込する。
+/// grow の前後に v128.load を置き、再読込が grow の後・後続 load の前に出る
+/// ことを固定する（Phase 7-bulk）。
+test "ssa: A108 v128 memory function reloads data after memory.grow" {
   let body : Array[Int32] = [
     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x1A, // v128.load(0) lane0; drop
      0x41, 0x01, 0x40, 0x00, 0x1A, // i32.const 1; memory.grow 0; drop
+     0x41, 0x00, 0xFD, 0x00, 0x00, 0x00, 0xFD, 0x1B, 0x00, 0x1A, // v128.load(0) lane0; drop
      0x41, 0x00, // i32.const 0（結果）
   ]
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], body, 1, [])
-  let strict_msg = ssa_test_ssa_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("memory.grow@5"))
-  let fallback_msg = ssa_test_ssa_error(bytes, false)
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("memory.grow@5"))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.grow"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 2)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_eq(
+      ssa_test_a108_exact_line_count(
+        code, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
+      ),
+      1,
+    )
+    assert_eq(
+      ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
+      1,
+    )
+    let grow_pos = code.find("rt.mem.grow(").unwrap()
+    let reload_pos = code.find("  _w2m_mem_data = rt.mem.data\n").unwrap()
+    assert_true(grow_pos < reload_pos)
+    let before = code.unsafe_substring(start=0, end=reload_pos)
+    let after = code.unsafe_substring(start=reload_pos, end=code.length())
+    assert_true(before.contains("@simd.v128_load(_w2m_mem_data"))
+    assert_true(after.contains("@simd.v128_load(_w2m_mem_data"))
+    assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
+  }
+}
+
+///|
+/// A109: Phase 7-bulk の SSA 経路。memory.init / data.drop / memory.fill /
+/// memory.copy / memory.size / memory.grow を strict / 非 strict とも SSA で
+/// 構築し、dump・統計・生成コード（rt.memory_init / rt.data_drop / rt.mem.*）を
+/// 固定する。passive data セグメント 1 個（[0xAA, 0xBB]）を含む。
+test "ssa: A109 bulk memory and memory.size/grow strict SSA dump and codegen" {
+  let body : Array[Int32] = [
+    // memory.init dst=0 src=0 len=2
+    0x41, 0x00, 0x41, 0x00, 0x41, 0x02, 0xFC, 0x08, 0x00, 0x00,
+    // data.drop 0
+     0xFC, 0x09, 0x00,
+    // memory.fill dst=4 val=0x11 len=2
+     0x41, 0x04, 0x41, 0x11, 0x41, 0x02, 0xFC, 0x0B, 0x00,
+    // memory.copy dst=2 src=0 len=2
+     0x41, 0x02, 0x41, 0x00, 0x41, 0x02, 0xFC, 0x0A, 0x00, 0x00,
+    // i32.load(0) + i32.load(4)
+     0x41, 0x00, 0x28, 0x02, 0x00, 0x41, 0x04, 0x28, 0x02, 0x00, 0x6A,
+    // + memory.size(1) + memory.grow(1)->1 + memory.size(2)
+     0x3F, 0x00, 0x6A, 0x41, 0x01, 0x40, 0x00, 0x6A, 0x3F, 0x00, 0x6A,
+  ]
+  let bytes = ssa_test_wasm_bulk([0x7F], body, [0xAA, 0xBB])
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.init"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "data.drop"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.fill"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.copy"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.size"), 2)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.grow"), 1)
+    assert_true(out.ssa_dump.contains("memory.init data=0 mem=0"))
+    assert_true(out.ssa_dump.contains("data.drop 0"))
+    assert_true(out.ssa_dump.contains("memory.fill mem=0"))
+    assert_true(out.ssa_dump.contains("memory.copy dst_mem=0 src_mem=0"))
+    assert_true(out.ssa_dump.contains("memory.size 0"))
+    assert_true(out.ssa_dump.contains("memory.grow 0"))
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.memory_init(0, "))
+    assert_true(code.contains("rt.data_drop(0)"))
+    assert_true(code.contains("rt.mem.fill("))
+    assert_true(code.contains("rt.mem.copy("))
+    assert_true(code.contains("rt.mem.size()"))
+    assert_true(code.contains("rt.mem.grow("))
+  }
+}
+
+///|
+/// A109: 範囲外の data 索引（data segment 1 個に対し data.drop 1）は
+/// 不正 Wasm として不適格（strict は理由付き TranspileError）。
+test "ssa: A109 out-of-range data.drop is ineligible" {
+  let bytes = ssa_test_wasm_bulk([0x7F], [0xFC, 0x09, 0x01, 0x41, 0x00], [0xAA])
+  let msg = ssa_test_ssa_error(bytes, true)
+  assert_true(msg.contains("strict SSA"))
+  assert_true(msg.contains("data.drop@0"))
 }

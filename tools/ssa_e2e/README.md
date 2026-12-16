@@ -753,6 +753,18 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
 - trap 分類は `tools/roundtrip` の `classify_mbt_runtime` と同一名。
 - ホスト呼び出し `host_calls` は現在の fixture では常に 0。
 
+## Phase 7-bulk（E64）
+
+E64 は Phase 7-bulk の 6 命令（`memory.size` / `memory.grow` / `memory.init` /
+`memory.data.drop` / `memory.copy` / `memory.fill`）を strict SSA で実行検証する。
+passive data segment 付きのモジュールで、`memory.init` → `data.drop` →
+`memory.fill` → 重なりあり `memory.copy` → `i32.load` → `memory.size`/
+`memory.grow` の成功経路、`memory.init` の data 範囲外 trap、`data.drop` 後の
+`memory.init` trap、最終有効位置と末尾ちょうど（65536）での長さ 0 copy/fill 成功、
+1 バイト超過 `memory.copy` trap、同一関数内 `memory.grow` 後の新ページへの
+`v128.store`/`v128.load`（`_w2m_mem_data` 再読込）、max 到達時の `memory.grow`
+が trap せず -1 を返すことを engine オラクルと比較する。
+
 ## 既知の制約
 
 - **Node.js が必要**（`node` が PATH 上にあること）。オラクルは Phase 1 で

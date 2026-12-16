@@ -957,6 +957,13 @@ priv enum SsaLeaf {
   /// funcref・imported table・未対応型・多値結果は `ssa_instr_reason` が先に
   /// 判定する。
   CallIndirect(Int32, Int32)
+  /// Phase 7-bulk: memory.size/grow と bulk memory（memory 0 固定）。
+  MemorySize(Int32)
+  MemoryGrow(Int32)
+  MemoryInit(Int32, Int32)
+  DataDrop(Int32)
+  MemoryCopy(Int32, Int32)
+  MemoryFill(Int32)
 }
 
 ///|
@@ -1198,6 +1205,14 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     // table import・シグネチャ型・多値結果）は `ssa_instr_reason` が
     // `ModulePlan` で判定する。
     CallIndirect(typeidx, tableidx) => Some(CallIndirect(typeidx, tableidx))
+    // Phase 7-bulk: memory.size/grow と bulk memory。適格性は
+    // `ssa_instr_reason` が memory ゲート・索引を判定する。
+    MemorySize(memidx) => Some(MemorySize(memidx))
+    MemoryGrow(memidx) => Some(MemoryGrow(memidx))
+    MemoryInit(didx, midx) => Some(MemoryInit(didx, midx))
+    DataDrop(didx) => Some(DataDrop(didx))
+    MemoryCopy(dst, src) => Some(MemoryCopy(dst, src))
+    MemoryFill(memidx) => Some(MemoryFill(memidx))
     // Phase 7-memory-1: memory 0 の基本 load/store 23 命令。
     // SIMD S3a: `v128.load`（16B）を同じ load 経路へ加える。
     // （適格性の memory ゲートは `ssa_instr_reason` が先に判定する。）
@@ -1572,6 +1587,30 @@ fn ssa_call_indirect_reason(
 }
 
 ///|
+/// Phase 7-bulk: memory 0 固定のゲート。モジュール条件（`ssa_memory_gate`）に
+/// 加え、命令の memidx が 0 以外なら `multi-memory` として不適格にする。
+fn ssa_bulk_memory_gate(m : WasmModule, memidx : Int32) -> String? {
+  match ssa_memory_gate(m) {
+    Some(r) => Some(r)
+    None => if memidx != 0 { Some("multi-memory") } else { None }
+  }
+}
+
+///|
+/// Phase 7-bulk: bulk memory 索引の範囲検査（不正 Wasm は理由付きで不適格）。
+fn ssa_bulk_index_reason(
+  m : WasmModule,
+  data_idx : Int32,
+  idx : Int32,
+) -> String? {
+  if data_idx < 0 || data_idx.to_int() >= m.datas.length() {
+    Some("<bulk>@" + idx.to_string())
+  } else {
+    None
+  }
+}
+
+///|
 /// 適格性走査 1 命令分の不適格理由。適格なら None。
 /// - load/store: `multi-memory` / `memory64` / `memory-absent`
 /// - global.get/set: `global-import` / `global-type:<name>` /
@@ -1599,6 +1638,28 @@ fn ssa_instr_reason(
     | Some(StoreLane(_, _, _)) => ssa_memory_gate(m)
     Some(GetGlobal(gidx)) => ssa_global_access_reason(m, gidx, false, idx)
     Some(SetGlobal(gidx)) => ssa_global_access_reason(m, gidx, true, idx)
+    Some(MemorySize(memidx))
+    | Some(MemoryGrow(memidx))
+    | Some(MemoryFill(memidx)) => ssa_bulk_memory_gate(m, memidx)
+    Some(MemoryCopy(dst_mem, src_mem)) =>
+      match ssa_bulk_memory_gate(m, dst_mem) {
+        Some(r) => Some(r)
+        None => ssa_bulk_memory_gate(m, src_mem)
+      }
+    Some(MemoryInit(data_idx, memidx)) =>
+      match ssa_bulk_memory_gate(m, memidx) {
+        Some(r) => Some(r)
+        None =>
+          match ssa_bulk_index_reason(m, data_idx, idx) {
+            Some(_) => Some("memory.init@" + idx.to_string())
+            None => None
+          }
+      }
+    Some(DataDrop(data_idx)) =>
+      match ssa_bulk_index_reason(m, data_idx, idx) {
+        Some(_) => Some("data.drop@" + idx.to_string())
+        None => None
+      }
     Some(_) => None
     None =>
       if ssa_instruction_supported(instr, num_locals) {
@@ -2607,6 +2668,38 @@ fn ssa_emit_leaf(
             )
         }
       }
+    // Phase 7-bulk: memory.size/grow と bulk memory。memory 0 の適格性・
+    // 索引の範囲は `ssa_instr_reason` が先に判定する。
+    Some(MemorySize(memidx)) => {
+      let _ = b.memory_size(memidx)
+      stats.record_op("memory.size")
+      true
+    }
+    Some(MemoryGrow(memidx)) => {
+      let _ = b.memory_grow(memidx)
+      stats.record_op("memory.grow")
+      true
+    }
+    Some(MemoryInit(data_idx, mem_idx)) => {
+      b.memory_init(data_idx, mem_idx)
+      stats.record_op("memory.init")
+      true
+    }
+    Some(DataDrop(data_idx)) => {
+      b.data_drop(data_idx)
+      stats.record_op("data.drop")
+      true
+    }
+    Some(MemoryCopy(dst_mem, src_mem)) => {
+      b.memory_copy(dst_mem, src_mem)
+      stats.record_op("memory.copy")
+      true
+    }
+    Some(MemoryFill(mem_idx)) => {
+      b.memory_fill(mem_idx)
+      stats.record_op("memory.fill")
+      true
+    }
     None => false
   }
 }

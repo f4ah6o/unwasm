@@ -961,6 +961,31 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 - 既知の制限: SSA IR に `MemGrow` が無いため同一関数内 `memory.grow` は SSA 不適格のまま（再読込トリガは
   Call/CallIndirect のみ）。offset 0 の `@rt.mem_addr` 省略と BCE は行わない（S9/S10 の候補）。
 
+### 12.25 Phase 7-bulk（memory.size/grow と bulk memory）
+
+- IR: `MemorySize(memidx, out)` / `MemoryGrow(memidx, delta, out)` /
+  `MemoryInit(dataidx, memidx, dst, src, len)` / `DataDrop(dataidx)` /
+  `MemoryCopy(dst_mem, src_mem, dst, src, len)` / `MemoryFill(memidx, dst, val, len)`。
+  memidx は memory 0 固定（`ssa_memory_gate` + memidx==0、非 0 は `multi-memory`）。
+  Builder は Wasm のスタック順（dst, src, len / dst, val, len）を右から pop する。
+- 効果: `memory.size` は `reads_memory`（順序固定、未使用なら DCE 可）、`memory.grow` は
+  `writes_memory`（trap せず失敗は -1、DCE 不可）。`memory.init` / `memory.copy` は
+  `may_trap` + 読み書き、`memory.fill` は `may_trap` + 書き込み、`data.drop` は
+  セグメント状態を変えるため保守的に `writes_memory`。すべて `orders_ops=true`。
+- Root: 上記 6 命令を SSA 適格にする。`memory.init` の data 索引・`data.drop` の
+  索引範囲外は不正 Wasm として理由付き不適格。`memory.grow` は同一関数内でも
+  `_w2m_mem_data` の再読込トリガに追加した（`region_mem_data_needs` が MemoryGrow を
+  検出し、mutable 束縛 + grow 直後の `_w2m_mem_data = rt.mem.data` を出す）。
+- Lower: Legacy と同じ runtime ヘルパ（`rt.mem.size/grow/copy/fill`、
+  `rt.memory_init`、`rt.data_drop`）を構造化 AST で呼ぶ。`memory.size` は未使用なら
+  落とし、`memory.grow` / bulk 系は副作用・trap 保持のため常に文を残す。
+- 検証: 公式 core spec（`memory_copy,memory_fill,memory_grow,memory_size,data`、
+  strict SSA、native）で 54/54 runnable modules、assert_return 4447/4447、
+  assert_trap 31/31、OVERALL 4478/4478（skip は imports/linking 2 module と
+  action-module 1）。e2e E64（7 cases: init/data.drop/fill/重なり copy/
+  size/grow/境界/長さ 0/OOB trap/grow 後 v128 再読込/grow 失敗 -1）と
+  wbtest A109。E63 の grow callee 3 cases は strict SSA の 2 関数統計へ更新。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

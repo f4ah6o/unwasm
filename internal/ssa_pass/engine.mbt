@@ -78,6 +78,13 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     // SIMD S3b: lane load は単一出力、lane store は出力なし。
     @ssa.LoadLane(_, _, _, _, _, out) => Some(out)
     @ssa.StoreLane(_, _, _, _, _) => None
+    // Phase 7-bulk: memory.size / memory.grow は単一出力、bulk 系は出力なし。
+    @ssa.MemorySize(_, out) => Some(out)
+    @ssa.MemoryGrow(_, _, out) => Some(out)
+    @ssa.MemoryInit(_, _, _, _, _) => None
+    @ssa.DataDrop(_) => None
+    @ssa.MemoryCopy(_, _, _, _, _) => None
+    @ssa.MemoryFill(_, _, _, _) => None
     // Phase 7-call: 呼び出しは 1 結果なら単一出力、0 結果は出力なし。
     // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
     // 防御的に None（規則の対象にもしない）。
@@ -192,6 +199,13 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     // SIMD S3b: lane load/store も移動不可。addr と vec を入力として辿る。
     @ssa.LoadLane(_, _, _, addr, vec, _) => [addr, vec]
     @ssa.StoreLane(_, _, _, addr, vec) => [addr, vec]
+    // Phase 7-bulk: 入力を辿る（出力なしの op は効果保持のため削除しない）。
+    @ssa.MemorySize(_, _) => []
+    @ssa.MemoryGrow(_, delta, _) => [delta]
+    @ssa.MemoryInit(_, _, dst, src, len) => [dst, src, len]
+    @ssa.DataDrop(_) => []
+    @ssa.MemoryCopy(_, _, dst, src, len) => [dst, src, len]
+    @ssa.MemoryFill(_, dst, val, len) => [dst, val, len]
     // Phase 7-call: 引数はすべて使用として辿る（呼び出し自体は効果 op）。
     @ssa.Call(_, _, _, _, _, args, _) => args.copy()
     // Phase 7-indirect: 引数（左→右）と table 要素索引を入力として辿る。
@@ -226,6 +240,14 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     @ssa.Load(_, _, _, _) | @ssa.Store(_, _, _, _) => false
     // SIMD S3b: lane load/store も may_trap + メモリ効果のため削除しない。
     @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => false
+    // Phase 7-bulk: memory.size は純粋な読み取りのみで未使用なら削除可。
+    // memory.grow は副作用、bulk 系は書き込み・trap 効果のため削除しない。
+    @ssa.MemorySize(_, _) => true
+    @ssa.MemoryGrow(_, _, _) => false
+    @ssa.MemoryInit(_, _, _, _, _)
+    | @ssa.DataDrop(_)
+    | @ssa.MemoryCopy(_, _, _, _, _)
+    | @ssa.MemoryFill(_, _, _, _) => false
     // Phase 7-call: 呼び出しは calls/may_trap 等の効果を持ち、結果が未使用でも
     // 呼び出し自体と引数評価を保持する（DCE 不可）。
     @ssa.Call(_, _, _, _, _, _, _) => false
@@ -600,6 +622,34 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       )
     @ssa.StoreLane(kind, memarg, lane, addr, vec) =>
       @ssa.StoreLane(kind, memarg, lane, self.resolve(addr), self.resolve(vec))
+    // Phase 7-bulk: 入力だけを置換写像で解決する。
+    @ssa.MemorySize(memidx, out) => @ssa.MemorySize(memidx, out)
+    @ssa.MemoryGrow(memidx, delta, out) =>
+      @ssa.MemoryGrow(memidx, self.resolve(delta), out)
+    @ssa.MemoryInit(dataidx, memidx, dst, src, len) =>
+      @ssa.MemoryInit(
+        dataidx,
+        memidx,
+        self.resolve(dst),
+        self.resolve(src),
+        self.resolve(len),
+      )
+    @ssa.DataDrop(dataidx) => @ssa.DataDrop(dataidx)
+    @ssa.MemoryCopy(dst_mem, src_mem, dst, src, len) =>
+      @ssa.MemoryCopy(
+        dst_mem,
+        src_mem,
+        self.resolve(dst),
+        self.resolve(src),
+        self.resolve(len),
+      )
+    @ssa.MemoryFill(memidx, dst, val, len) =>
+      @ssa.MemoryFill(
+        memidx,
+        self.resolve(dst),
+        self.resolve(val),
+        self.resolve(len),
+      )
     // Phase 7-call: 引数だけを置換写像で解決する（func_idx/sig_id/slot/型列/
     // 出力 ValueId は不変）。
     @ssa.Call(func_idx, sig_id, slot, param_types, result_types, args, results) =>
