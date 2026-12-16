@@ -19206,6 +19206,32 @@ test "ssa: P10-5 cross-chunk call stays on fn_sig while intra-chunk call is dire
 }
 
 ///|
+/// Phase 12 (P10-5): 同一 chunk でも override 対象関数への call は fn_sig 経由の
+/// まま（`apply_overrides` の差し替えを維持）。override なしなら直接 call。
+test "ssa: P10-5 override target stays on fn_sig even intra-chunk" {
+  let helper : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let entry : Array[Int32] = [0x20, 0x00, 0x10, 0x00, 0x41, 0x0A, 0x6A]
+  let bytes = ssa_test_wasm_calls(
+    [([0x7F], [0x7F])],
+    [0, 0],
+    [("helper", 0), ("entry", 1)],
+    [([0], helper), ([0], entry)],
+    None,
+  )
+  let out = transpile_with_ssa(
+    ssa_test_decode(bytes),
+    { ..ssa_test_cfg(), override_funcs: ["helper"], },
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  assert_eq(out.stats.num_overridden_funcs, 1)
+  assert_eq(out.stats.direct_intra_chunk_calls, 0)
+  assert_eq(out.stats.indirect_cross_chunk_calls, 1)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(code.contains("(rt.fn_sig_0[0])(rt, p_0)"))
+  assert_false(code.contains("f_0(rt, p_0)"))
+}
+
+///|
 /// Phase 12 (P10-6): ループ内 store の末尾 1 回化。do-while カウントダウンで
 /// 不変アドレス 0 に store し同じアドレスを load する関数を、load-fwd で
 /// load を消したうえで store-elim の lower 計画が store をループ直後へ移す。

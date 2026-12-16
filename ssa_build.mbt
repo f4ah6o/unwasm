@@ -3309,6 +3309,7 @@ fn emit_ssa_function(
   def_idx : Int32,
   simplify : Array[String],
   stats : SsaBuildStats,
+  direct_callees : Map[Int32, Bool],
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
@@ -3325,16 +3326,9 @@ fn emit_ssa_function(
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")
   let mem_opts = ssa_lower_mem_opts(simplify, plan)
-  // Phase 12 (P10-5): 同一 chunk の非 override 定義関数は直接 call へ lower する。
-  // cross-chunk / imported / override 対象（override_field が Some）は従来どおり
-  // rt.fn_sig 経由で、override の差し替えと chunk 間の登録テーブルを維持する。
-  let cur_chunk = plan.funcs[fidx].chunk_id
-  let direct_callees : Map[Int32, Bool] = Map([])
-  for i, pfp in plan.funcs {
-    if pfp.chunk_id == cur_chunk && pfp.override_field is None {
-      direct_callees[i] = true
-    }
-  }
+  // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
+  // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
+  // 従来どおり rt.fn_sig 経由で、差し替え・登録テーブルを維持する。
   let mem_opts = { ..mem_opts, direct_callees, }
   let (mf, lstats) = @moon_backend.lower_func_with_opts(
     fp.mbt_name,
@@ -3364,6 +3358,7 @@ fn emit_function(
   opt_stats : OptStats,
   ssa : SsaOptions,
   stats : SsaBuildStats,
+  direct_callees : Map[Int32, Bool],
 ) -> String raise TranspileError {
   match ssa.mode {
     Legacy => emit_defined_function(m, plan, def_idx, opt_stats)
@@ -3404,7 +3399,14 @@ fn emit_function(
             emit_defined_function(m, plan, def_idx, opt_stats)
           }
         None =>
-          emit_ssa_function(m, plan, def_idx, ssa_simplify_rules(ssa), stats)
+          emit_ssa_function(
+            m,
+            plan,
+            def_idx,
+            ssa_simplify_rules(ssa),
+            stats,
+            direct_callees,
+          )
       }
     }
   }

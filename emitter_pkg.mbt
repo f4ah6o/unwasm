@@ -1856,10 +1856,26 @@ pub fn transpile_with_ssa(
     } else {
       num_live
     }
+    // Phase 12 (P10-5): 直接 call 対象（同一 chunk・非 override 定義関数）を
+    // chunk ごとに 1 回だけ構築する。関数ごとに全 plan.funcs を走査すると
+    // 大規模入力で O(F^2) になり、call のない bulk でも変換時間を押し上げる。
+    let direct_callees : Map[Int32, Bool] = if ssa.mode is Legacy {
+      Map([])
+    } else {
+      let map : Map[Int32, Bool] = Map([])
+      for i, pfp in plan.funcs {
+        if pfp.chunk_id == c && pfp.override_field is None {
+          map[i] = true
+        }
+      }
+      map
+    }
     let sb = StringBuilder(capacity=4096)
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
-      sb.write_string(emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats))
+      sb.write_string(
+        emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats, direct_callees),
+      )
     }
     let chunk_src = sb.to_string()
     // コメント行（custom name section 由来の関数名を含む）は判定から除く。
