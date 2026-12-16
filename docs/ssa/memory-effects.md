@@ -87,3 +87,19 @@
   `orders_ops=true`）で、table 参照自体も含む。DCE 不可、R01-R05 非書換え。
 - index と args は無条件に実体化し、Wasm の評価順（args → index）を保持する。
 - trap は OOB table index → 未初期化要素 → シグネチャ不一致の順で、既存 runtime の abort 文言と一致させる。
+
+## 9. bulk memory と memory.size/grow の効果（Phase 7-bulk）
+
+- `memory.size` は `reads_memory=true`（順序固定、trap なし、未使用なら DCE 可）。
+  `memory.grow` は `writes_memory=true`（trap しない。失敗は -1）。どちらも memory 0 固定。
+  runtime の実効上限は MoonBit `Int`（32-bit）の都合で 32767 pages（約 2GiB 弱）で、
+  それを超える grow は `-1` を返す（O1 の実効上限。4GiB 超未対応は従来どおり）。
+- `memory.init` は `may_trap` + `reads_memory` + `writes_memory`、`memory.copy` は
+  `may_trap` + 読み書き、`memory.fill` は `may_trap` + 書き込み。`data.drop` は
+  data/elem セグメント状態を変えるため、既存 Effect の語彙では保守的に
+  `writes_memory=true` として順序固定する（将来のデータ/セグメント別エフェクトは Phase 9/10）。
+- 境界・trap 語彙は既存 runtime の `Memory::write_slice` / `Memory::copy` /
+  `Memory::fill` と同一（`wasm trap: out of bounds memory access`）。trap 検査は
+  書き込み前に行い、部分書き込みを残さない。重なり copy は `blit_to` の memmove 意味論。
+- `memory.grow` は `Runtime.mem.data` を差し替えるため、v128 メモリ式を持つ関数では
+  grow 直後に `_w2m_mem_data` を再読込する（Call/CallIndirect と同じトリガ）。

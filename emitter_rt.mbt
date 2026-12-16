@@ -318,7 +318,10 @@ fn emit_rt_memory() -> String {
     #|  let old_pages = self.pages
     #|  let d = delta.reinterpret_as_uint().to_uint64()
     #|  let new_pages_u = old_pages.to_uint64() + d
-    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 65536UL {
+    #|  // MoonBit Int は 32-bit のため、32768 pages（2GiB）以上は new_len が
+    #|  // オーバーフローする。O1（4GiB 超未対応）の実効上限として grow を失敗
+    #|  // （-1）にし、trap させない。
+    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 32767UL {
     #|    return -1
     #|  }
     #|  let new_pages = new_pages_u.to_int()

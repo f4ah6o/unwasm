@@ -929,6 +929,79 @@ fn validate_op(
         )
       }
     }
+    // Phase 7-bulk: memory.size/grow と bulk memory。memidx は 0 固定を検査し、
+    // dataidx は負値のみ検査する（モジュール総数は Func 単体では分からない）。
+    // スタック引数と出力は i32 に限る。
+    @ssa.MemorySize(memidx, out) => {
+      if memidx != 0 {
+        raise LowerError(
+          "memory.size memory index \{memidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(out, ctx.n_values, "memory.size output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, out, I32, "memory.size output")
+    }
+    @ssa.MemoryGrow(memidx, delta, out) => {
+      if memidx != 0 {
+        raise LowerError(
+          "memory.grow memory index \{memidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(delta, ctx.n_values, "memory.grow delta in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "memory.grow output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, delta, I32, "memory.grow delta")
+      check_value_type(ctx.fname, ctx.f, out, I32, "memory.grow output")
+    }
+    @ssa.MemoryInit(dataidx, memidx, dst, src, len) => {
+      if dataidx < 0 {
+        raise LowerError(
+          "memory.init data index \{dataidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      if memidx != 0 {
+        raise LowerError(
+          "memory.init memory index \{memidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "memory.init dst in \{ctx.fname}")
+      check_value_id(src, ctx.n_values, "memory.init src in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "memory.init len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "memory.init dst")
+      check_value_type(ctx.fname, ctx.f, src, I32, "memory.init src")
+      check_value_type(ctx.fname, ctx.f, len, I32, "memory.init len")
+    }
+    @ssa.DataDrop(dataidx) =>
+      if dataidx < 0 {
+        raise LowerError(
+          "data.drop data index \{dataidx} is out of range (in \{ctx.fname})",
+        )
+      }
+    @ssa.MemoryCopy(dst_mem, src_mem, dst, src, len) => {
+      if dst_mem != 0 || src_mem != 0 {
+        raise LowerError(
+          "memory.copy index dst=\{dst_mem} src=\{src_mem} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "memory.copy dst in \{ctx.fname}")
+      check_value_id(src, ctx.n_values, "memory.copy src in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "memory.copy len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "memory.copy dst")
+      check_value_type(ctx.fname, ctx.f, src, I32, "memory.copy src")
+      check_value_type(ctx.fname, ctx.f, len, I32, "memory.copy len")
+    }
+    @ssa.MemoryFill(memidx, dst, val, len) => {
+      if memidx != 0 {
+        raise LowerError(
+          "memory.fill memory index \{memidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      check_value_id(dst, ctx.n_values, "memory.fill dst in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "memory.fill val in \{ctx.fname}")
+      check_value_id(len, ctx.n_values, "memory.fill len in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, dst, I32, "memory.fill dst")
+      check_value_type(ctx.fname, ctx.f, val, I32, "memory.fill val")
+      check_value_type(ctx.fname, ctx.f, len, I32, "memory.fill len")
+    }
     // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し。args と
     // param_types、results と result_types の型・arity、値 ID の範囲、型の
     // lower 可能性、結果数 0/1、func_idx/sig_id/slot の非負を検証する。
@@ -1515,6 +1588,27 @@ fn analyze_op(
     @ssa.StoreLane(_, _, _, addr, vec) => {
       ctx.mark_needed(addr, "store lane address")
       ctx.mark_needed(vec, "store lane value")
+    }
+    // Phase 7-bulk: memory.size は純粋読み取り（未使用なら落とす）。
+    // memory.grow と bulk 系は副作用・trap を持つため常に文を出し、入力を
+    // 無条件に実体化する。memory.grow は失敗しても trap しない。
+    @ssa.MemorySize(_, _) => ()
+    @ssa.MemoryGrow(_, delta, _) => ctx.mark_needed(delta, "memory.grow delta")
+    @ssa.MemoryInit(_, _, dst, src, len) => {
+      ctx.mark_needed(dst, "memory.init dst")
+      ctx.mark_needed(src, "memory.init src")
+      ctx.mark_needed(len, "memory.init len")
+    }
+    @ssa.DataDrop(_) => ()
+    @ssa.MemoryCopy(_, _, dst, src, len) => {
+      ctx.mark_needed(dst, "memory.copy dst")
+      ctx.mark_needed(src, "memory.copy src")
+      ctx.mark_needed(len, "memory.copy len")
+    }
+    @ssa.MemoryFill(_, dst, val, len) => {
+      ctx.mark_needed(dst, "memory.fill dst")
+      ctx.mark_needed(val, "memory.fill val")
+      ctx.mark_needed(len, "memory.fill len")
     }
     // Phase 7-call: call は calls / may_trap の効果を持ち、任意の callee が
     // memory・global・table・host に触れ得る。結果が未使用でも呼び出しを残し、

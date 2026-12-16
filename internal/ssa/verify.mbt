@@ -615,6 +615,15 @@ fn collect_defs(
       LoadLane(_, _, _, _, _, out) =>
         record_def(ctx, out, path, op_index, "load_lane output")
       StoreLane(_, _, _, _, _) => ()
+      // Phase 7-bulk: memory.size / memory.grow は出力 1、bulk 系は出力なし。
+      MemorySize(_, out) =>
+        record_def(ctx, out, path, op_index, "memory.size output")
+      MemoryGrow(_, _, out) =>
+        record_def(ctx, out, path, op_index, "memory.grow output")
+      MemoryInit(_, _, _, _, _) => ()
+      DataDrop(_) => ()
+      MemoryCopy(_, _, _, _, _) => ()
+      MemoryFill(_, _, _, _) => ()
       // Phase 7-call: 結果は 0/1 個。各結果が新しい値の定義点。
       Call(_, _, _, _, _, _, results) =>
         for v in results {
@@ -2128,6 +2137,148 @@ fn verify_store_lane(
 }
 
 ///|
+/// Phase 7-bulk: memory.size / memory.grow / bulk memory の型、検査。
+fn verify_memory0(
+  ctx : VerifyCtx,
+  what : String,
+  mem_idx : Int32,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if mem_idx != 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: memory index \{mem_idx} is out of range (only memory 0 is supported)",
+    )
+  }
+}
+
+///|
+fn verify_memory_size(
+  ctx : VerifyCtx,
+  mem_idx : Int32,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  verify_memory0(ctx, "memory.size", mem_idx, path, op_index)
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "memory.size")
+}
+
+///|
+fn verify_memory_grow(
+  ctx : VerifyCtx,
+  mem_idx : Int32,
+  delta : ValueId,
+  out : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  verify_memory0(ctx, "memory.grow", mem_idx, path, op_index)
+  use_value(
+    ctx,
+    delta,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    "memory.grow delta",
+  )
+  define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "memory.grow")
+}
+
+///|
+fn verify_bulk_i32_args(
+  ctx : VerifyCtx,
+  args : Array[ValueId],
+  labels : Array[String],
+  what : String,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  for i, v in args {
+    use_value(
+      ctx,
+      v,
+      Some(I32),
+      TypeMismatch,
+      path,
+      op_index,
+      what + " " + labels[i],
+    )
+  }
+}
+
+///|
+/// `MemoryInit(dataidx, memidx, dst, src, len)` と `MemoryCopy` / `MemoryFill`
+/// のスタック引数（すべて i32）を検査する。
+fn verify_memory_init(
+  ctx : VerifyCtx,
+  mem_idx : Int32,
+  dst : ValueId,
+  src : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  verify_memory0(ctx, "memory.init", mem_idx, path, op_index)
+  verify_bulk_i32_args(
+    ctx,
+    [dst, src, len],
+    ["dst", "src", "len"],
+    "memory.init",
+    path,
+    op_index,
+  )
+}
+
+///|
+fn verify_memory_copy(
+  ctx : VerifyCtx,
+  dst_mem : Int32,
+  src_mem : Int32,
+  dst : ValueId,
+  src : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  verify_memory0(ctx, "memory.copy dst", dst_mem, path, op_index)
+  verify_memory0(ctx, "memory.copy src", src_mem, path, op_index)
+  verify_bulk_i32_args(
+    ctx,
+    [dst, src, len],
+    ["dst", "src", "len"],
+    "memory.copy",
+    path,
+    op_index,
+  )
+}
+
+///|
+fn verify_memory_fill(
+  ctx : VerifyCtx,
+  mem_idx : Int32,
+  dst : ValueId,
+  val : ValueId,
+  len : ValueId,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  verify_memory0(ctx, "memory.fill", mem_idx, path, op_index)
+  verify_bulk_i32_args(
+    ctx,
+    [dst, val, len],
+    ["dst", "val", "len"],
+    "memory.fill",
+    path,
+    op_index,
+  )
+}
+
+///|
 /// `GlobalGet(gidx, ty, out)`: 定義 global の読み取り。`ty` は
 /// i32/i64/f32/f64/v128 のみ許可し（参照型は TypeMismatch）、出力 `out` の
 /// 型は `ty` と一致しなければならない。
@@ -2576,6 +2727,17 @@ fn verify_op(
       verify_load_lane(ctx, kind, lane, addr, vec, out, path, op_index)
     StoreLane(kind, _, lane, addr, vec) =>
       verify_store_lane(ctx, kind, lane, addr, vec, path, op_index)
+    MemorySize(mem_idx, out) =>
+      verify_memory_size(ctx, mem_idx, out, path, op_index)
+    MemoryGrow(mem_idx, delta, out) =>
+      verify_memory_grow(ctx, mem_idx, delta, out, path, op_index)
+    MemoryInit(_, mem_idx, dst, src, len) =>
+      verify_memory_init(ctx, mem_idx, dst, src, len, path, op_index)
+    DataDrop(_) => ()
+    MemoryCopy(dst_mem, src_mem, dst, src, len) =>
+      verify_memory_copy(ctx, dst_mem, src_mem, dst, src, len, path, op_index)
+    MemoryFill(mem_idx, dst, val, len) =>
+      verify_memory_fill(ctx, mem_idx, dst, val, len, path, op_index)
     Call(func_idx, _, _, param_types, result_types, args, results) =>
       verify_call(
         ctx, func_idx, param_types, result_types, args, results, path, op_index,

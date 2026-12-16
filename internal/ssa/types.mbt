@@ -1557,6 +1557,22 @@ pub(all) enum OpKind {
   // nan=false、pos 順序固定（memory-effects.md §1/§3）。
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
   StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
+  // Phase 7-bulk: memory.size / memory.grow / bulk memory（memory 0 固定）。
+  // - MemorySize: memidx -> 出力 1（i32, pages）。
+  // - MemoryGrow: memidx, delta（i32）-> 出力 1（i32, 旧 pages。-1 は失敗）。
+  // - MemoryInit: dataidx, memidx, dst, src, len -> 出力なし。
+  // - DataDrop: dataidx -> 出力なし。
+  // - MemoryCopy: dst_mem, src_mem, dst, src, len -> 出力なし。
+  // - MemoryFill: memidx, dst, val, len -> 出力なし。
+  // 効果は memory-effects.md に従い、bulk 系は may_trap + memory 書き込み、
+  // data.drop は data/elem セグメント状態を変えるため保守的に memory 書き込み
+  // として順序固定する。grow は memory を書き換える副作用を持つ。
+  MemorySize(Int32, ValueId)
+  MemoryGrow(Int32, ValueId, ValueId)
+  MemoryInit(Int32, Int32, ValueId, ValueId, ValueId)
+  DataDrop(Int32)
+  MemoryCopy(Int32, Int32, ValueId, ValueId, ValueId)
+  MemoryFill(Int32, ValueId, ValueId, ValueId)
   // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し（call_indirect と
   // imported 関数は対象外）。
   // - `func_idx` は呼び出し先の関数索引。
@@ -1817,6 +1833,18 @@ fn op_effect(kind : OpKind) -> Effect {
     LoadLane(_, _, _, _, _, _) =>
       { ..pure, may_trap: true, reads_memory: true, }
     StoreLane(_, _, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
+    // Phase 7-bulk: memory.size は pages を読む（順序固定）。memory.grow は
+    // メモリを書き換える（trap しない）。bulk 系は境界検査で trap し得る
+    // メモリ書き込み。data.drop はセグメント状態を変えるため保守的に
+    // writes_memory として順序固定する。
+    MemorySize(_, _) => { ..pure, reads_memory: true, }
+    MemoryGrow(_, _, _) => { ..pure, writes_memory: true, }
+    MemoryInit(_, _, _, _, _) =>
+      { ..pure, may_trap: true, reads_memory: true, writes_memory: true, }
+    DataDrop(_) => { ..pure, writes_memory: true, }
+    MemoryCopy(_, _, _, _, _) =>
+      { ..pure, may_trap: true, reads_memory: true, writes_memory: true, }
+    MemoryFill(_, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
     // Phase 7-call: 直接呼び出しは任意の callee が何をしうるか保守的に扱う。
     // calls/may_trap/メモリ・グローバル・テーブル読み書き/host_reentry/nan を
     // すべて true にし、元命令順の単一順序に固定する（orders_ops=true）。

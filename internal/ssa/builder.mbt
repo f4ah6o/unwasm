@@ -1477,6 +1477,111 @@ pub fn Builder::store_lane(
 }
 
 ///|
+/// Phase 7-bulk: memory 0 固定の検査（IR 契約上 memidx は 0 のみ）。
+fn check_memory0(what : String, mem_idx : Int32) -> Unit raise BuildError {
+  if mem_idx != 0 {
+    raise build_err(
+      TypeMismatch,
+      "\{what}: memory index \{mem_idx} is out of range (only memory 0 is supported)",
+    )
+  }
+}
+
+///|
+/// Phase 7-bulk: `memory.size`（memory 0）。結果 i32（pages）を push する。
+pub fn Builder::memory_size(
+  self : Builder,
+  mem_idx : Int32,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_memory0("memory.size", mem_idx)
+  let pos = self.advance()
+  let out = self.fresh(I32)
+  self.push_op(pos, MemorySize(mem_idx, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-bulk: `memory.grow`（memory 0）。delta（i32）を pop し、旧 pages
+/// （i32、失敗時 -1）を push する。効果は writes_memory。
+pub fn Builder::memory_grow(
+  self : Builder,
+  mem_idx : Int32,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_memory0("memory.grow", mem_idx)
+  let pos = self.advance()
+  let delta = self.pop_typed(I32)
+  let out = self.fresh(I32)
+  self.push_op(pos, MemoryGrow(mem_idx, delta, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-bulk: `memory.init dataidx memidx`。スタック [dst, src, len] を
+/// len → src → dst の順に pop する（すべて i32）。出力なし。
+pub fn Builder::memory_init(
+  self : Builder,
+  data_idx : Int32,
+  mem_idx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  check_memory0("memory.init", mem_idx)
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let src = self.pop_typed(I32)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, MemoryInit(data_idx, mem_idx, dst, src, len))
+}
+
+///|
+/// Phase 7-bulk: `data.drop dataidx`。入力なし・出力なし。
+pub fn Builder::data_drop(
+  self : Builder,
+  data_idx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  self.push_op(pos, DataDrop(data_idx))
+}
+
+///|
+/// Phase 7-bulk: `memory.copy`。スタック [dst, src, len] を len → src → dst の
+/// 順に pop する（すべて i32）。出力なし。メモリは 0 固定。
+pub fn Builder::memory_copy(
+  self : Builder,
+  dst_mem : Int32,
+  src_mem : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  check_memory0("memory.copy dst", dst_mem)
+  check_memory0("memory.copy src", src_mem)
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let src = self.pop_typed(I32)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, MemoryCopy(dst_mem, src_mem, dst, src, len))
+}
+
+///|
+/// Phase 7-bulk: `memory.fill`。スタック [dst, val, len] を len → val → dst の
+/// 順に pop する（すべて i32）。出力なし。
+pub fn Builder::memory_fill(
+  self : Builder,
+  mem_idx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  check_memory0("memory.fill", mem_idx)
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let val = self.pop_typed(I32)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, MemoryFill(mem_idx, dst, val, len))
+}
+
+///|
 /// Phase 7-call の直接呼び出し（`call $f`）。定義関数 `func_idx` のシグネチャを
 /// `sig_id`/`slot`（Runtime の `rt.fn_sig_{sig_id}[slot]`）と型列
 /// `params`/`results` で受け取る。

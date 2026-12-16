@@ -240,8 +240,10 @@ Phase 7-indirect は `call_indirect` の E62 系 9 ケースを追加する。�
 引数順を静的に検査する。
 
 SIMD S7b は v128 メモリのデータ配列束縛（`_w2m_mem_data`）と memory.grow 後の
-再読込を検証する E63 系 4 ケースを追加する。SSA IR に MemGrow op は無く
-`memory.grow` は SSA 不適格なので、grow は Legacy フォールバックする callee 側に置く。
+再読込を検証する E63 系 4 ケースを追加する。当初は SSA IR に MemoryGrow が無かった
+ため grow を Legacy フォールバックする callee 側に置いていたが、Phase 7-bulk で
+`memory.grow` が SSA 適格になったため、grow callee を含む 3 ケースは strict SSA
+（2 関数）へ更新した。
 `E63-callfree-loop-v128` は call を含まない v128.load/v128.store ループで、immutable な
 `let _w2m_mem_data = rt.mem.data`（再読込なし）を静的に検査し、チェックサムを engine
 オラクルと比較する。`E63-grow-call-v128`（直接 call の grow callee 後に新ページへ
@@ -304,8 +306,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1112/1112 tampered cases detected
-ssa_e2e: cases=248 fixtures=69 passed=248 failed=0 cells=2316/2316
+self_check: 1133/1133 tampered cases detected
+ssa_e2e: cases=255 fixtures=70 passed=255 failed=0 cells=2365/2365
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -408,14 +410,18 @@ ssa_e2e: cases=248 fixtures=69 passed=248 failed=0 cells=2316/2316
 - SIMD S7b 追加後: `cases=248 fixtures=69 passed=248 failed=0 cells=2316/2316`、
   `self_check=1112/1112`。E63 系 4 ケース（call-free v128 メモリループの immutable
   束縛、直接 call の grow callee → caller の新メモリ v128.store/load、grow+scalar store
-  callee → caller の v128.load(0)、call_indirect 版）を追加。SSA IR に MemGrow op が
-  無いため grow は Legacy フォールバックする callee 側に置き、call/call_indirect 直後の
+  callee → caller の v128.load(0)、call_indirect 版）を追加。当時は SSA IR に
+  MemoryGrow が無かったため grow は Legacy フォールバックする callee 側に置き、call/call_indirect 直後の
   `_w2m_mem_data = rt.mem.data` 再読込を Node engine オラクルとの値比較で固定する
   （既存ケースの入力・期待値は不変。E63 は各 8 cells で cells 2284 → 2316、self-check +28 =
   新ケースの汎用改ざん検出 +16、E48/E49 の旧 `rt.mem.data` 直書き形拒否 +2、E63 契約の
   改ざん検出 +10）。E48/E49 の生成コード契約はデータ配列の参照先を `_w2m_mem_data` へ
   更新（期待値・意味は不変）。E63 生成パッケージ 4 ケースは native/js/wasm/wasm-gc の
   全 4 target で `moon check --deny-warn` exit 0、実行結果も全 target 一致を実測済み。
+- Phase 7-bulk 追加後: `cases=255 fixtures=70 passed=255 failed=0 cells=2365/2365`、
+  `self_check=1133/1133`。E64 系 7 ケース（bulk init/data.drop/fill/重なり copy/
+  size/grow、OOB trap×3、grow 失敗 -1、同一関数 grow 後 v128 再読込）を追加し、
+  E63 の grow callee 3 ケースを strict SSA 2 関数へ更新した。
   E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
   partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
 - 内訳: E01-E63（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + SIMD S7b、計 221 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
@@ -752,6 +758,18 @@ Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 +
   NaN は `nan:f32`/`nan:f64`（payload が非決定のため種別のみ比較）。
 - trap 分類は `tools/roundtrip` の `classify_mbt_runtime` と同一名。
 - ホスト呼び出し `host_calls` は現在の fixture では常に 0。
+
+## Phase 7-bulk（E64）
+
+E64 は Phase 7-bulk の 6 命令（`memory.size` / `memory.grow` / `memory.init` /
+`data.drop` / `memory.copy` / `memory.fill`）を strict SSA で実行検証する。
+passive data segment 付きのモジュールで、`memory.init` → `data.drop` →
+`memory.fill` → 重なりあり `memory.copy` → `i32.load` → `memory.size`/
+`memory.grow` の成功経路、`memory.init` の data 範囲外 trap、`data.drop` 後の
+`memory.init` trap、最終有効位置と末尾ちょうど（65536）での長さ 0 copy/fill 成功、
+1 バイト超過 `memory.copy` trap、同一関数内 `memory.grow` 後の新ページへの
+`v128.store`/`v128.load`（`_w2m_mem_data` 再読込）、max 到達時の `memory.grow`
+が trap せず -1 を返すことを engine オラクルと比較する。
 
 ## 既知の制約
 

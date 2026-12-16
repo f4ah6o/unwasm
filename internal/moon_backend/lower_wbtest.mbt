@@ -8960,3 +8960,161 @@ test "lower simd-s7b: call inside if reloads data in place" {
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n  let _ = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(p_0, 0)))\n  if p_0 != 0 {\n    (rt.fn_sig_0[0])(rt)\n    _w2m_mem_data = rt.mem.data\n  } else {\n  }\n  return p_0\n}\n",
   )
 }
+
+///|
+/// Phase 7-bulk: IR 契約は memory 0 固定。非ゼロ memidx を lower が黙って
+/// memory 0 として扱わないこと（LowerError）。
+test "lower: bulk memory rejects non-zero memory index" {
+  let size = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(0, @ssa.MemorySize(1, test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_true(lower_error(size).contains("memory.size memory index 1"))
+  let grow = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryGrow(1, test_v(0), test_v(1)))],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(lower_error(grow).contains("memory.grow memory index 1"))
+  let init = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryInit(0, 1, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_error(init).contains("memory.init memory index 1"))
+  let copy = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryCopy(0, 1, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_error(copy).contains("memory.copy index dst=0 src=1"))
+  let fill = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryFill(1, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_error(fill).contains("memory.fill memory index 1"))
+  let data_drop = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.DataDrop(-1))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_error(data_drop).contains("data.drop data index -1"))
+}
+
+///|
+/// Phase 7-bulk: memory.size/grow/bulk の codegen と DCE 規則。
+test "lower: memory.size/grow/bulk codegen and DCE" {
+  let size = test_func(
+    [],
+    [@ssa.I32],
+    [@ssa.I32],
+    [test_op(0, @ssa.MemorySize(0, test_v(0)))],
+    @ssa.Return([test_v(0)]),
+  )
+  assert_eq(
+    lower_printed(size),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = rt.mem.size()\n  return v_0\n}\n",
+  )
+  let size_unused = test_func(
+    [],
+    [],
+    [@ssa.I32],
+    [test_op(0, @ssa.MemorySize(0, test_v(0)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(size_unused),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  return\n}\n",
+  )
+  let grow_unused = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryGrow(0, test_v(0), test_v(1)))],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(grow_unused),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Unit {\n  let _ = rt.mem.grow(p_0)\n  return\n}\n",
+  )
+  let copy = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryCopy(0, 0, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_printed(copy).contains("rt.mem.copy(p_0, p_1, p_2)"))
+  let fill = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryFill(0, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_printed(fill).contains("rt.mem.fill(p_0, p_1, p_2)"))
+  let init = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [test_op(0, @ssa.MemoryInit(0, 0, test_v(0), test_v(1), test_v(2)))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_printed(init).contains("rt.memory_init(0, p_0, p_1, p_2)"))
+  let drop = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.DataDrop(0))],
+    @ssa.Return([]),
+  )
+  assert_true(lower_printed(drop).contains("rt.data_drop(0)"))
+}
+
+///|
+/// Phase 7-bulk: if の then 領域内の memory.grow 直後にも `_w2m_mem_data`
+/// 再読込が同じ制御構造内に出る。
+test "lower: memory.grow inside if reloads memory data in place" {
+  let then_region = phase3_region(
+    None,
+    [],
+    [],
+    [],
+    0,
+    0,
+    [test_op(2, @ssa.MemoryGrow(0, test_v(0), test_v(2)))],
+    @ssa.Yield([]),
+  )
+  let else_region = phase3_region(None, [], [], [], 0, 0, [], @ssa.Yield([]))
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.V128, @ssa.I32],
+    [
+      test_op(0, @ssa.Load(@ssa.V128Load, memarg(4, 0), test_v(0), test_v(1))),
+      test_op(1, @ssa.If(test_v(0), [], then_region, else_region, [])),
+    ],
+    @ssa.Return([test_v(0)]),
+  )
+  let code = lower_printed(f)
+  assert_true(
+    code.contains("let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data"),
+  )
+  let grow_pos = code.find("rt.mem.grow(").unwrap()
+  let reload_pos = code.find("    _w2m_mem_data = rt.mem.data\n").unwrap()
+  assert_true(grow_pos < reload_pos)
+}
