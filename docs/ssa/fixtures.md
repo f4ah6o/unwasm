@@ -226,7 +226,7 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A95 | Phase 7-global scalar global get/set golden | 特殊 | 特殊 | i32/i64/f32/f64、不変・可変、順序、strict SSA | A95 | 11 |
 | A96 | Phase 7-global v128 global golden | 特殊 | 特殊 | v128.const 初期化、get/set、SIMD 演算、export、DCE | A96 | 11 |
 | A97 | Phase 7-global 不適格・拒否（imported/ref 型は Phase 7-ref で適格） | 特殊 | 特殊 | imported global・ref global は SSA 適格、immutable set 拒否、Legacy エラー | A97 | 11 |
-| A98 | Phase 7-call 直接 call golden（5 型・多値結果・再帰） | 特殊 | 特殊 | `(rt.fn_sig_K[S])(rt, args...)`、dump、strict/非 strict/SsaOff | A98 | 12 |
+| A98 | Phase 7-call 直接 call golden（5 型・多値結果・再帰） | 特殊 | 特殊 | `f_N(rt, args...)`（同一 chunk・非 override。cross-chunk/override は `(rt.fn_sig_K[S])`）、dump、strict/非 strict/SsaOff | A98 | 12 |
 | A99 | Phase 7-call 効果・順序・DCE 非削除 | 特殊 | 特殊 | 引数評価順、未使用結果保持、R01-R05 非書換え | A99 | 12 |
 | A100 | Phase 7-call 不適格・拒否（imported/ref/多値は後続 Phase で適格） | 特殊 | 特殊 | imported call・ref 型・多値結果は SSA 適格、v128 no-fallback、Legacy 不変 | A100 | 12 |
 | A101 | Phase 7-indirect call_indirect golden | 特殊 | 特殊 | 5 型・多値結果対応・v128、dump/生成 golden、table+elem 宣言 | A101 | 14 |

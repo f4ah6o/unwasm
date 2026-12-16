@@ -259,8 +259,9 @@ Phase 7-call は定義関数への直接 `call` の E61 系 9 ケースを追加
 `E61-call-global-mem`（global/memory を触る callee）、`E61-call-recursion`（再帰）、
 `E61-call-arg-order`（引数評価順）、`E61-call-unused-result`（未使用結果でも呼び出しを残す）、
 `E61-call-trap-unreachable` / `E61-call-trap-oob`（callee の trap 伝播）、`E61-call-v128`（v128 を
-運ぶ直接呼び出し）を engine オラクルと比較する。生成コードは `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`
-の sig/slot/回数、0 結果の式文、未使用結果の `let _ =`、引数順を静的に検査する。
+運ぶ直接呼び出し）を engine オラクルと比較する。生成コードは同一 chunk・非 override 定義関数への
+直接 `f_N(rt, args...)`（cross-chunk/override は `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`）の
+callee/回数、0 結果の式文、未使用結果の `let _ =`、引数順を静的に検査する（Phase 12 で直接 call 化）。
 
 Phase 7-indirect は `call_indirect` の E62 系 9 ケースを追加する。正常系は
 `E62-indirect-scalar-types` / `E62-indirect-v128` / `E62-indirect-arg-order` /

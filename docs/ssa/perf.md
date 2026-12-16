@@ -268,7 +268,7 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
   RSS 8.2 MiB、base-ssa-all wall 196.50 ms / RSS 20.1 MiB、current-ssa-all wall 247.84 ms /
   RSS 20.0 MiB（current/base-ssa-all 1.261、+26.1%）。P10-5 の direct_callees 構築が
   関数ごとの O(F²) だったため chunk 単位に修正し（`3e421f0`）、同一 harness で再測定
-  （`results/transpile-p1fix/`、warm-up 2 + 10 rep、loadavg 2.18〜2.98）:
+  （`results/transpile-p1fix/`、warm-up 2 + 10 rep、各 run の loadavg 2.18〜2.28）:
   base-default wall 22.55 ms / RSS 8.24 MiB、base-ssa-all wall 199.99 ms / RSS 20.02 MiB、
   current-ssa-all wall 230.56 ms / RSS 19.99 MiB。current/base-ssa-all は 1.153（+15.3%）、
   current/base-default は 10.2 倍（モード差）、CPU 時間は base-ssa 0.190 s → current 0.220 s。
@@ -276,7 +276,8 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
   bulk の RSS は base-default 8.2 MiB → SSA 20 MiB（SSA 経路の IR/統計保持）。
 - **所見**: bulk の変換時間は P1 修正後も base SSA-all 比 +15.3%（base default 比では約
   10 倍、モード差）で 5% 超。修正前の +51.3 ms のうち約 23 ms は P10-5 の O(F²) map 構築が
-  占めていた（修正で約 17 ms 短縮）。残る +30.6 ms は P10-6 の loop_store 計画、Phase 11 の
+  占めていた（レビュー実測。修正後の再測定で +51.3→+30.6 ms と約 20.7 ms 縮小し、base の
+  再測定変動 +3.5 ms を含む）。残る +30.6 ms は P10-6 の loop_store 計画、Phase 11 の
   expr 計画、15 規則化、SSA 経路自体のコストを含むが、個別寄与は未分離。5% 超の退行として
   記録し、既定化前に調査が必要（P10-5 の直接 call 化・P10-6 の計画は小入力で床支配）。
 
@@ -323,9 +324,10 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
   native core4 branch も 1.726 で未達。Phase 12 の P10-5/P10-6 は core4 の call/memory
   退行を改善（6eda5dd 以前の smoke で call 1.62→1.00、memory 14.9→0.78→base 同等）したが、
   K1〜K4 の残差は未解消。
-- **指標 2〜6**: base/current 比較では起動・core4/kernel のサイズ・ビルド・ピークメモリは
-  ノイズ内。bulk の変換時間（base SSA-all 比 +26%）、サイズ（base Legacy 比 +82%）、
-  ビルド時間（+39〜41%）は 5% 超の退行として記録し、既定化前に調査を要する。
+- **指標 2〜6**: base/current 比較では起動・core4/kernel のサイズ・ピークメモリは概ね
+  ノイズ内だが、core_call/wasm のビルド時間は 91.3→102.2 ms（+12.0%）で 5% 超監視対象。
+  bulk の変換時間（base SSA-all 比 +15.3%、P1 修正後）、サイズ（base Legacy 比 +82%）、
+  ビルド時間（+39〜41%、native +8%）は 5% 超の退行として記録し、既定化前に調査を要する。
   original 比は指標 2〜6 では定義できない/目標外（`docs/ssa/baseline.md` §2.2、
   `docs/simd/s8.md` §3.3）。
 - **未実施・限界**: (1) K1〜K4 のループ検査除去・展開の実装（今回の Phase 12 では未実装）、
