@@ -1915,6 +1915,11 @@ pub fn transpile_with_ssa(
     files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
+  // Phase 12 (P10-5): SSA lower が数えた直接 call / fn_sig 経由 call を
+  // Legacy 経路のカウンタへ合算する（CLI サマリの direct_calls/indirect_calls）。
+  opt_stats.direct_intra_chunk_calls += ssa_stats.direct_intra_chunk_calls
+  opt_stats.indirect_cross_chunk_calls += ssa_stats.indirect_cross_chunk_calls
+
   // boot/ package
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
   files.push({ path: "boot/moon.pkg", content: boot_pkg, })

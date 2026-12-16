@@ -644,6 +644,39 @@ fn lower_loop(
   }
   if completes {
     emit_out_reads(ctx, outs, value_slots, out_stmts)
+    // Phase 12 (P10-6): ループ内 store をループ直後の 1 回に末尾化する。
+    // 値は最終反復で書かれた値（Loop の値結果）をそのまま使い、アドレスは
+    // ループ外の値か、ループ内 Const の再材料化で用意する。
+    match ctx.loop_store_sink_plan.get(pos) {
+      Some(entry) => {
+        let addr_expr : @moon_ast.MExpr = match entry.addr_const {
+          Some(lit) => @moon_ast.Lit(lower_const(lit))
+          None =>
+            match entry.addr_outer {
+              Some(a) => use_expr(ctx, a, "loop store sink address")
+              None =>
+                raise LowerError(
+                  "loop store sink plan has neither address constant nor outer value in \{ctx.fname}",
+                )
+            }
+        }
+        let val_expr = use_expr(ctx, entry.value_out, "loop store sink value")
+        out_stmts.push(
+          @moon_ast.Expr(
+            @moon_ast.MemStore(
+              lower_store_kind(entry.kind),
+              lower_memarg_plan(
+                entry.memarg,
+                ctx.memory_plan.get(entry.store_pos),
+              ),
+              addr_expr,
+              val_expr,
+            ),
+          ),
+        )
+      }
+      None => ()
+    }
   }
   completes
 }
@@ -1731,12 +1764,25 @@ fn lower_op(
     // `rt` を第 1 引数に付ける。
     // - 1 結果: 使用時は `let v_N = ...`、未使用時は `let _ = ...`
     // - 0 結果: 式文 `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`
-    @ssa.Call(_, sig_id, slot, _, _, args, results) => {
+    @ssa.Call(func_idx, sig_id, slot, _, _, args, results) => {
       let arg_exprs : Array[@moon_ast.MExpr] = []
       for i, arg in args {
         arg_exprs.push(use_expr(ctx, arg, "call argument \{i}"))
       }
-      let expr = lower_call_expr(sig_id, slot, arg_exprs)
+      // Phase 12 (P10-5): 同一 chunk の非 override 定義関数は直接 call へ。
+      // cross-chunk / imported / override 対象は従来どおり rt.fn_sig_<sig> 経由
+      // （override の差し替え・chunk 境界の登録テーブルを維持する）。
+      let direct = match ctx.direct_callees.get(func_idx) {
+        Some(true) => true
+        _ => false
+      }
+      let expr = if direct {
+        ctx.direct_calls = ctx.direct_calls + 1
+        lower_direct_call_expr(func_idx, arg_exprs)
+      } else {
+        ctx.indirect_calls = ctx.indirect_calls + 1
+        lower_call_expr(sig_id, slot, arg_exprs)
+      }
       match results.length() {
         0 => out_stmts.push(@moon_ast.Expr(expr))
         1 => {
@@ -1884,6 +1930,11 @@ fn lower_ops(
   for op in region.ops {
     // Phase 10 LICM: Loop 直前で既に lower した不変式を本体から省く。
     match ctx.hoist_skip.get(op.pos) {
+      Some(true) => continue
+      _ => ()
+    }
+    // Phase 12 (P10-6): ループ内 store は lower_loop がループ直後に 1 回出す。
+    match ctx.sink_skip.get(op.pos) {
       Some(true) => continue
       _ => ()
     }
@@ -2189,6 +2240,9 @@ pub fn lower_func_with_opts(
     bce_applied: ctx.memory_plan.bce_applied,
     licm_applied: ctx.licm_plan.applied,
     expr_applied: ctx.expr_plan.applied,
+    direct_calls: ctx.direct_calls,
+    indirect_calls: ctx.indirect_calls,
+    store_sink_applied: ctx.loop_store_sink_plan.applied,
     rejected,
   }
   (mf, stats)
