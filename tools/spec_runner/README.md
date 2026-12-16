@@ -34,6 +34,19 @@ moon run --target native tools/spec_runner -- \
 `--ssa strict` は SSA 非対応関数の Legacy フォールバックを禁止する
 （SIMD 関数は `on` でもフォールバックしない）。
 
+### unsupported テストの扱い（native の expected-panic）
+
+moon `0.1.20261207` の `moon test --target native` は、名前が `panic ` で始まる
+expected-panic テスト（spec_runner が `assert_trap` 用に生成する
+`test "panic trap__<mod>__..."`）を実行せず `unsupported` として報告する。
+spec_runner は `Total tests: T, passed: P, failed: F, unsupported: U` の `U` を読み、
+unsupported を合格に数えない（バッチ内の trap テストから優先的に差し引く）。
+そのため native の `assert_trap` は実行できた件数だけが `trap_pass` になり、
+`core_baseline.json` の native 側は `trap_pass` ではなく `trap_active`（対象件数）を記録する。
+実際の trap 検証は wasm / wasm-gc / js ターゲット、または native の独立 executable を
+子プロセス実行する `tools/ssa_e2e` で行う。`--ssa strict` の合否判定でも native の
+`trap_pass` が `trap_active` より小さい場合は未実行として扱うこと。
+
 ## 主なオプション
 
 | オプション | 説明 |

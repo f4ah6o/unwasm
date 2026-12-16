@@ -54,6 +54,29 @@ test "apply_batch_output parses per-module return and trap failures" {
 }
 
 ///|
+/// native の expected-panic テストは `unsupported: N` として報告され実行されない。
+/// `apply_batch_output` は未実行分を pass に数えず、trap から優先的に差し引く。
+test "apply_batch_output treats unsupported tests as not passed" {
+  let r1 = ModuleResult::new("m1_m0")
+  r1.ret_total = 6
+  r1.trap_total = 2
+  let r2 = ModuleResult::new("m2_m0")
+  r2.ret_total = 4
+  r2.trap_total = 1
+  let combined =
+    #|Total tests: 13, passed: 10, failed: 0, unsupported: 3.
+  let ok = apply_batch_output(combined, [r1, r2])
+  assert_eq(ok, true)
+  assert_eq(r1.compile_ok, true)
+  assert_eq(r1.ret_pass, 6)
+  assert_eq(r1.ret_fail, 0)
+  assert_eq(r1.trap_pass, 0)
+  assert_eq(r2.compile_ok, true)
+  assert_eq(r2.ret_pass, 4)
+  assert_eq(r2.trap_pass, 0)
+}
+
+///|
 test "diff_target_reports detects divergences between js and native" {
   let j1 = ModuleResult::new("i32_m0")
   j1.compile_ok = true
