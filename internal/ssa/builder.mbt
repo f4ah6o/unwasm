@@ -1477,12 +1477,24 @@ pub fn Builder::store_lane(
 }
 
 ///|
+/// Phase 7-bulk: memory 0 固定の検査（IR 契約上 memidx は 0 のみ）。
+fn check_memory0(what : String, mem_idx : Int32) -> Unit raise BuildError {
+  if mem_idx != 0 {
+    raise build_err(
+      TypeMismatch,
+      "\{what}: memory index \{mem_idx} is out of range (only memory 0 is supported)",
+    )
+  }
+}
+
+///|
 /// Phase 7-bulk: `memory.size`（memory 0）。結果 i32（pages）を push する。
 pub fn Builder::memory_size(
   self : Builder,
   mem_idx : Int32,
 ) -> ValueId raise BuildError {
   self.check_open()
+  check_memory0("memory.size", mem_idx)
   let pos = self.advance()
   let out = self.fresh(I32)
   self.push_op(pos, MemorySize(mem_idx, out))
@@ -1498,6 +1510,7 @@ pub fn Builder::memory_grow(
   mem_idx : Int32,
 ) -> ValueId raise BuildError {
   self.check_open()
+  check_memory0("memory.grow", mem_idx)
   let pos = self.advance()
   let delta = self.pop_typed(I32)
   let out = self.fresh(I32)
@@ -1515,6 +1528,7 @@ pub fn Builder::memory_init(
   mem_idx : Int32,
 ) -> Unit raise BuildError {
   self.check_open()
+  check_memory0("memory.init", mem_idx)
   let pos = self.advance()
   let len = self.pop_typed(I32)
   let src = self.pop_typed(I32)
@@ -1542,6 +1556,8 @@ pub fn Builder::memory_copy(
   src_mem : Int32,
 ) -> Unit raise BuildError {
   self.check_open()
+  check_memory0("memory.copy dst", dst_mem)
+  check_memory0("memory.copy src", src_mem)
   let pos = self.advance()
   let len = self.pop_typed(I32)
   let src = self.pop_typed(I32)
@@ -1557,6 +1573,7 @@ pub fn Builder::memory_fill(
   mem_idx : Int32,
 ) -> Unit raise BuildError {
   self.check_open()
+  check_memory0("memory.fill", mem_idx)
   let pos = self.advance()
   let len = self.pop_typed(I32)
   let val = self.pop_typed(I32)

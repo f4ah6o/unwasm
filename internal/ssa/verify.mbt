@@ -2138,23 +2138,45 @@ fn verify_store_lane(
 
 ///|
 /// Phase 7-bulk: memory.size / memory.grow / bulk memory の型、検査。
+fn verify_memory0(
+  ctx : VerifyCtx,
+  what : String,
+  mem_idx : Int32,
+  path : Array[Int32],
+  op_index : Int32,
+) -> Unit {
+  if mem_idx != 0 {
+    ctx.add(
+      TypeMismatch,
+      path,
+      op_index,
+      "\{what}: memory index \{mem_idx} is out of range (only memory 0 is supported)",
+    )
+  }
+}
+
+///|
 fn verify_memory_size(
   ctx : VerifyCtx,
+  mem_idx : Int32,
   out : ValueId,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
+  verify_memory0(ctx, "memory.size", mem_idx, path, op_index)
   define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, "memory.size")
 }
 
 ///|
 fn verify_memory_grow(
   ctx : VerifyCtx,
+  mem_idx : Int32,
   delta : ValueId,
   out : ValueId,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
+  verify_memory0(ctx, "memory.grow", mem_idx, path, op_index)
   use_value(
     ctx,
     delta,
@@ -2194,12 +2216,14 @@ fn verify_bulk_i32_args(
 /// のスタック引数（すべて i32）を検査する。
 fn verify_memory_init(
   ctx : VerifyCtx,
+  mem_idx : Int32,
   dst : ValueId,
   src : ValueId,
   len : ValueId,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
+  verify_memory0(ctx, "memory.init", mem_idx, path, op_index)
   verify_bulk_i32_args(
     ctx,
     [dst, src, len],
@@ -2213,12 +2237,16 @@ fn verify_memory_init(
 ///|
 fn verify_memory_copy(
   ctx : VerifyCtx,
+  dst_mem : Int32,
+  src_mem : Int32,
   dst : ValueId,
   src : ValueId,
   len : ValueId,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
+  verify_memory0(ctx, "memory.copy dst", dst_mem, path, op_index)
+  verify_memory0(ctx, "memory.copy src", src_mem, path, op_index)
   verify_bulk_i32_args(
     ctx,
     [dst, src, len],
@@ -2232,12 +2260,14 @@ fn verify_memory_copy(
 ///|
 fn verify_memory_fill(
   ctx : VerifyCtx,
+  mem_idx : Int32,
   dst : ValueId,
   val : ValueId,
   len : ValueId,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
+  verify_memory0(ctx, "memory.fill", mem_idx, path, op_index)
   verify_bulk_i32_args(
     ctx,
     [dst, val, len],
@@ -2697,16 +2727,17 @@ fn verify_op(
       verify_load_lane(ctx, kind, lane, addr, vec, out, path, op_index)
     StoreLane(kind, _, lane, addr, vec) =>
       verify_store_lane(ctx, kind, lane, addr, vec, path, op_index)
-    MemorySize(_, out) => verify_memory_size(ctx, out, path, op_index)
-    MemoryGrow(_, delta, out) =>
-      verify_memory_grow(ctx, delta, out, path, op_index)
-    MemoryInit(_, _, dst, src, len) =>
-      verify_memory_init(ctx, dst, src, len, path, op_index)
+    MemorySize(mem_idx, out) =>
+      verify_memory_size(ctx, mem_idx, out, path, op_index)
+    MemoryGrow(mem_idx, delta, out) =>
+      verify_memory_grow(ctx, mem_idx, delta, out, path, op_index)
+    MemoryInit(_, mem_idx, dst, src, len) =>
+      verify_memory_init(ctx, mem_idx, dst, src, len, path, op_index)
     DataDrop(_) => ()
-    MemoryCopy(_, _, dst, src, len) =>
-      verify_memory_copy(ctx, dst, src, len, path, op_index)
-    MemoryFill(_, dst, val, len) =>
-      verify_memory_fill(ctx, dst, val, len, path, op_index)
+    MemoryCopy(dst_mem, src_mem, dst, src, len) =>
+      verify_memory_copy(ctx, dst_mem, src_mem, dst, src, len, path, op_index)
+    MemoryFill(mem_idx, dst, val, len) =>
+      verify_memory_fill(ctx, mem_idx, dst, val, len, path, op_index)
     Call(func_idx, _, _, param_types, result_types, args, results) =>
       verify_call(
         ctx, func_idx, param_types, result_types, args, results, path, op_index,

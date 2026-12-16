@@ -180,8 +180,9 @@
 /// の順に現れ、table/sig 別の呼び出し回数・guard 順序・引数順を静的に検査する。
 ///
 /// SIMD S7b の E63 は v128 メモリのデータ配列束縛（`_w2m_mem_data`）と
-/// memory.grow 後の再読込を検証する。SSA IR に MemGrow op は無く memory.grow は
-/// SSA 不適格なので、grow は Legacy フォールバックする callee 側に置く。
+/// memory.grow 後の再読込を検証する。当初は memory.grow を Legacy フォールバック
+/// する callee 側に置いていたが、Phase 7-bulk で SSA 適格になったため grow callee
+/// を含む 3 ケースは strict SSA（2 関数）へ更新した。
 /// E63-callfree-loop-v128 は call を含まない v128.load/v128.store ループで、
 /// immutable な `let _w2m_mem_data = rt.mem.data`（再読込なし）の生成コード契約と
 /// チェックサムを engine オラクルで比較する。E63-grow-call-v128 /

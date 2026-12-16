@@ -92,6 +92,8 @@
 
 - `memory.size` は `reads_memory=true`（順序固定、trap なし、未使用なら DCE 可）。
   `memory.grow` は `writes_memory=true`（trap しない。失敗は -1）。どちらも memory 0 固定。
+  runtime の実効上限は MoonBit `Int`（32-bit）の都合で 32767 pages（約 2GiB 弱）で、
+  それを超える grow は `-1` を返す（O1 の実効上限。4GiB 超未対応は従来どおり）。
 - `memory.init` は `may_trap` + `reads_memory` + `writes_memory`、`memory.copy` は
   `may_trap` + 読み書き、`memory.fill` は `may_trap` + 書き込み。`data.drop` は
   data/elem セグメント状態を変えるため、既存 Effect の語彙では保守的に

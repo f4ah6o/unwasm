@@ -933,7 +933,7 @@ fn validate_op(
     // 非負のみ検査し（モジュール総数は Func 単体では分からない）、
     // スタック引数と出力は i32 に限る。
     @ssa.MemorySize(memidx, out) => {
-      if memidx < 0 {
+      if memidx != 0 {
         raise LowerError(
           "memory.size memory index \{memidx} is out of range (in \{ctx.fname})",
         )
@@ -942,7 +942,7 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, I32, "memory.size output")
     }
     @ssa.MemoryGrow(memidx, delta, out) => {
-      if memidx < 0 {
+      if memidx != 0 {
         raise LowerError(
           "memory.grow memory index \{memidx} is out of range (in \{ctx.fname})",
         )
@@ -953,9 +953,14 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, out, I32, "memory.grow output")
     }
     @ssa.MemoryInit(dataidx, memidx, dst, src, len) => {
-      if dataidx < 0 || memidx < 0 {
+      if dataidx < 0 {
         raise LowerError(
-          "memory.init index data=\{dataidx} mem=\{memidx} is out of range (in \{ctx.fname})",
+          "memory.init data index \{dataidx} is out of range (in \{ctx.fname})",
+        )
+      }
+      if memidx != 0 {
+        raise LowerError(
+          "memory.init memory index \{memidx} is out of range (in \{ctx.fname})",
         )
       }
       check_value_id(dst, ctx.n_values, "memory.init dst in \{ctx.fname}")
@@ -972,7 +977,7 @@ fn validate_op(
         )
       }
     @ssa.MemoryCopy(dst_mem, src_mem, dst, src, len) => {
-      if dst_mem < 0 || src_mem < 0 {
+      if dst_mem != 0 || src_mem != 0 {
         raise LowerError(
           "memory.copy index dst=\{dst_mem} src=\{src_mem} is out of range (in \{ctx.fname})",
         )
@@ -985,7 +990,7 @@ fn validate_op(
       check_value_type(ctx.fname, ctx.f, len, I32, "memory.copy len")
     }
     @ssa.MemoryFill(memidx, dst, val, len) => {
-      if memidx < 0 {
+      if memidx != 0 {
         raise LowerError(
           "memory.fill memory index \{memidx} is out of range (in \{ctx.fname})",
         )

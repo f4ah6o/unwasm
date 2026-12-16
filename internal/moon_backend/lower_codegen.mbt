@@ -1722,8 +1722,8 @@ pub fn lower_func(
   }
   // SIMD S7b: v128 メモリ式を含む関数はメモリのデータ配列を関数先頭で
   // `_w2m_mem_data` に束縛する。呼び出しを含む場合は call 後に再読込するため
-  // mutable にする（memory.grow は現在 SSA 未対応だが、callee 経由の grow を
-  // 含めて call 後に `rt.mem.data` を読み直す）。
+  // mutable にする（Phase 7-bulk で同一関数内の memory.grow も再読込トリガに
+  // 追加し、callee 経由の grow も含めて call 後に `rt.mem.data` を読み直す）。
   let mem_data_expr : @moon_ast.MExpr = @moon_ast.Field(
     @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
     "data",
