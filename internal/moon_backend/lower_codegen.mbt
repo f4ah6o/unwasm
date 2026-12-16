@@ -275,8 +275,13 @@ fn emit_branch(
 }
 
 ///|
-/// `br_table` を equality 連鎖の if/else へ lower する。
+/// `br_table` を平坦な「一致時のみ分岐する if 文の列 + default」へ lower する。
 /// IR の targets は「先頭が default、以降 index 0..n-2」。
+///
+/// 旧実装は if/else を深く入れ子にしていたため、1000 分岐の `br_table` test で
+/// インデントが O(n^2) に膨れて 1GB の生成ソースになっていた。各分岐は
+/// break/continue/return で必ず脱出するため、`if (idx != k) {} else { branch }`
+/// を平坦に並べ、最後に default を置いても同じ意味になる。
 fn emit_br_table(
   ctx : LowerCtx,
   dests : Array[BranchDest],
@@ -288,19 +293,8 @@ fn emit_br_table(
   if targets.length() == 0 {
     raise LowerError("br_table requires at least one target (in \{ctx.fname})")
   }
-  if targets.length() == 1 {
-    emit_branch(ctx, dests, targets[0], args, out_stmts)
-    return
-  }
-  // default（targets[0]）から外側へ積む。
-  let default_stmts : Array[@moon_ast.MStmt] = []
-  emit_branch(ctx, dests, targets[0], args, default_stmts)
-  // `if idx != k { <残りの連鎖> } else { targets[k+1] }` を外側から組む。
-  // 等値演算子を持たないため、非等値の else 側を「一致時」の分岐に使う。
-  // idx は i32 として比較するので、負値・範囲外は default に落ちる。
-  let mut current = default_stmts
-  let mut k = targets.length() - 1
-  while k >= 1 {
+  let mut k = 1
+  while k < targets.length() {
     let case_stmts : Array[@moon_ast.MStmt] = []
     emit_branch(ctx, dests, targets[k], args, case_stmts)
     let cond : @moon_ast.MExpr = @moon_ast.Bin(
@@ -308,12 +302,12 @@ fn emit_br_table(
       use_expr(ctx, index, "br_table index"),
       @moon_ast.Lit(@moon_ast.MI32(k - 1)),
     )
-    let nested : Array[@moon_ast.MStmt] = []
-    nested.push(@moon_ast.If(cond, current, case_stmts))
-    current = nested
-    k = k - 1
+    // Moon AST の比較は != のみ。一致時は else 側で分岐する（then は空）。
+    out_stmts.push(@moon_ast.If(cond, [], case_stmts))
+    k = k + 1
   }
-  out_stmts.push(current[0])
+  // どの case にも一致しなかった場合（負値・範囲外を含む）は default。
+  emit_branch(ctx, dests, targets[0], args, out_stmts)
 }
 
 ///|

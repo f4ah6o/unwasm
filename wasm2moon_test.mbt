@@ -341,11 +341,11 @@ test "phase13: default public API is strict SSA without fallback" {
   )
   assert_eq(out.stats.ssa_functions, 1)
   assert_true(out.stats.ssa_simplify_applied.length() > 0)
-  // f() = { f32.const 0; i32.trunc_sat_f32_s; drop; 1 }（SSA 不適格）
+  // f() = { i32.const 0; call_indirect 0 0; drop; 1 }（table 無しで SSA 不適格）
   let bad_wasm = make_wasm([
     (1, [1, 0x60, 0, 1, 0x7F]),
     (3, [1, 0]),
-    (10, [1, 12, 0, 0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 1, 0x0B]),
+    (10, [1, 10, 0, 0x41, 0, 0x11, 0, 0, 0x1A, 0x41, 1, 0x0B]),
   ])
   let mut caught = false
   try {

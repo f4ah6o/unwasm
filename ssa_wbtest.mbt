@@ -268,14 +268,14 @@ fn ssa_test_rem_s_wasm() -> Bytes {
 }
 
 ///|
-/// Phase 6 でもホワイトリスト外の代表命令 `i32.trunc_sat_f32_s`（0xFC 0x00）を
-/// 含む関数: f() = { f32.const 0; i32.trunc_sat_f32_s; drop; 1 }。
-/// i32 シグネチャなので型ゲートではなく命令ホワイトリストで不適格になる
-/// （Phase 6 で f32.const と通常の trunc は適格になったため、飽和 trunc を代表にする）。
+/// 不適格命令の代表として、table の無い `call_indirect`（0x11）を含む関数:
+/// f() = { i32.const 0; call_indirect (type 0) (table 0); drop; 1 }。
+/// 全 Wasm コア命令が SSA 対応になったため、型/ホワイトリストではなく
+/// 命令単位の不適格理由 `call_indirect@1` を代表にする。
 fn ssa_test_unsupported_wasm() -> Bytes {
   ssa_test_wasm([], [0x7F], [0], [
-    0x43, 0, 0, 0, 0, // f32.const 0
-     0xFC, 0x00, // i32.trunc_sat_f32_s（Phase 6 のホワイトリスト外）
+    0x41, 0, // i32.const 0（table index）
+     0x11, 0x00, 0x00, // call_indirect type=0 table=0（table 無しで不適格）
      0x1A, 0x41, 1,
   ])
 }
@@ -320,7 +320,7 @@ test "ssa: strict mode rejects unsupported instruction" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("i32.trunc_sat_f32_s@1"))
+      assert_true(msg.contains("call_indirect@1"))
     }
   }
 }
@@ -789,7 +789,7 @@ test "ssa: B07 strict mode rejects unsupported instruction" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("i32.trunc_sat_f32_s@1"))
+      assert_true(msg.contains("call_indirect@1"))
     }
   }
 }
@@ -1311,7 +1311,7 @@ test "ssa: B15 strict mode accepts a structural instruction" {
 /// B17: strict モードは構造内の未対応命令でも TranspileError（フォールバック禁止）。
 test "ssa: B17 strict mode rejects an unsupported instruction inside block" {
   let bytes = ssa_test_wasm([], [0x7F], [0], [
-    0x02, 0x7F, 0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0x07, 0x0B,
+    0x02, 0x7F, 0x41, 0, 0x11, 0x00, 0x00, 0x1A, 0x41, 0x07, 0x0B,
   ])
   try {
     let _ = ssa_test_ssa(bytes, true)
@@ -1321,7 +1321,7 @@ test "ssa: B17 strict mode rejects an unsupported instruction inside block" {
       let msg = "\{e}"
       assert_true(msg.contains("strict SSA"))
       assert_true(msg.contains("not eligible"))
-      assert_true(msg.contains("i32.trunc_sat_f32_s@2"))
+      assert_true(msg.contains("call_indirect@2"))
     }
   }
 }
@@ -1335,7 +1335,7 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
     0x20, 0x00, // local.get 0（cond）
      0x04, 0x7F, // if (result i32)
      0x41, 0x01, 0x0F, // i32.const 1; return
-     0x43, 0, 0, 0, 0, 0x1A, // f32.const 0; drop（到達不能）
+     0x41, 0, 0x11, 0x00, 0x00, 0x1A, // i32.const 0; call_indirect; drop（到達不能）
      0x05, // else
      0x41, 0x02, // i32.const 2
      0x0B, // end
@@ -1344,7 +1344,7 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "return"), 1)
-  assert_true(!out.ssa_dump.contains("f32"))
+  assert_true(!out.ssa_dump.contains("call_indirect"))
   // 変種: if の両枝が return するため If の後続も到達不能。後続の未対応命令は
   // 走査も構築もしない（関数本体の term は Unreachable になる）。
   let dead_bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
@@ -1354,7 +1354,7 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
      0x05, // else
      0x41, 0x02, 0x0F, // else: i32.const 2; return
      0x0B, // end if（両枝 Return → 後続は到達不能）
-     0x43, 0, 0, 0, 0, 0x1A, // f32.const 0; drop（到達不能）
+     0x41, 0, 0x11, 0x00, 0x00, 0x1A, // i32.const 0; call_indirect; drop（到達不能）
   ])
   let dead_out = ssa_test_ssa(dead_bytes, true)
   assert_eq(dead_out.stats.ssa_functions, 1)
@@ -1362,7 +1362,7 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
   assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "return"), 2)
   assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "i32.const"), 2)
   assert_true(dead_out.ssa_dump.contains("unreachable"))
-  assert_true(!dead_out.ssa_dump.contains("f32"))
+  assert_true(!dead_out.ssa_dump.contains("call_indirect"))
 }
 
 // ---------------------------------------------------------------------------
@@ -4778,13 +4778,14 @@ test "ssa: A69 v128 block result (br 0) and if result golden" {
     "  return v_4\n" +
     "}\n",
   )
-  // 型ゲート: ref の block 型は従来どおり `type:funcref` で Legacy へ回る。
+  // Phase 14: ref の block 型も SSA 適格（lower は null を -1 sentinel の Int で運搬）。
   let ref_bytes = ssa_test_wasm([], [0x7F], [0], [
     0x02, 0x70, 0xD0, 0x70, 0x0B, 0x1A, 0x41, 0x00,
   ])
-  let ref_msg = ssa_test_ssa_error(ref_bytes, true)
-  assert_true(ref_msg.contains("strict SSA"))
-  assert_true(ref_msg.contains("type:funcref"))
+  let ref_out = ssa_test_ssa(ref_bytes, true)
+  assert_eq(ref_out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(ref_out.stats.ssa_op_counts, "ref.null"), 1)
+  assert_true(ref_out.ssa_dump.contains("null.func"))
 }
 
 ///|
@@ -11812,28 +11813,27 @@ test "ssa: A106 alignment above natural is rejected and all memory kinds accept 
 }
 
 ///|
-/// A106: SSA 不適格な関数（`i32.trunc_sat_f32_s` を含む）でも alignment は
-/// 検査される。非 strict / SsaOff では従来 Legacy へフォールバックして受理されて
-/// いた不正が `invalid wasm:` alignment で拒否される。正常 alignment なら従来
-/// どおり strict は `strict SSA:`、非 strict は fallback になる（誤拒否なし）。
+/// A106: SSA 不適格な関数（table の無い `call_indirect` を含む）でも alignment は
+/// 検査される。不正な alignment が `invalid wasm:` alignment で拒否される。
+/// 正常 alignment なら不適格理由 `call_indirect@1` が報告される（誤拒否なし）。
 test "ssa: A106 alignment is checked in SSA-ineligible functions" {
-  // f32.const 0; i32.trunc_sat_f32_s; drop; i32.const 0; i32.load align=3; end
+  // i32.const 0; call_indirect 0 0; drop; i32.const 0; i32.load align=3; end
   let bad_body : Array[Int32] = [
-    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x28, 3, 0,
+    0x41, 0, 0x11, 0x00, 0x00, 0x1A, 0x41, 0, 0x28, 3, 0,
   ]
   let bad_bytes = ssa_test_wasm_mem([], [0x7F], [0], bad_body, 1, [])
   let expected = "invalid wasm: alignment must not be larger than natural alignment: i32.load align=3 (natural max 2) (function #0)"
-  // 不適格関数（i32.trunc_sat_f32_s@1）でも alignment 検査が先に走り拒否する。
+  // 不適格関数（call_indirect@1）でも alignment 検査が先に走り拒否する。
   assert_eq(ssa_test_ssa_error(bad_bytes, true), expected)
   // 正常 alignment（align=2）なら不適格理由が報告される。
   let ok_body : Array[Int32] = [
-    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x28, 2, 0,
+    0x41, 0, 0x11, 0x00, 0x00, 0x1A, 0x41, 0, 0x28, 2, 0,
   ]
   let ok_bytes = ssa_test_wasm_mem([], [0x7F], [0], ok_body, 1, [])
   let strict_msg = ssa_test_ssa_error(ok_bytes, true)
   assert_true(strict_msg.contains("strict SSA"))
   assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@1"))
+  assert_true(strict_msg.contains("call_indirect@1"))
 }
 
 ///|
@@ -11853,14 +11853,14 @@ test "ssa: A107 unknown local is rejected in strict SSA paths" {
   let get_strict = "strict SSA: function #0 is not eligible: local.get@0"
   assert_eq(ssa_test_ssa_error(unknown_get, true), get_strict)
   assert_eq(ssa_test_ssa_strict_error(unknown_get, true), get_strict)
-  // 不適格関数（i32.trunc_sat_f32_s@1）では不適格理由が先（B04 と同じ契約）。
+  // 不適格関数（call_indirect@1）では不適格理由が先（B04 と同じ契約）。
   let bad_local_get : Array[Int32] = [
-    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x02, 0x40, 0x20, 5, 0x1A, 0x0B,
+    0x41, 0, 0x11, 0x00, 0x00, 0x1A, 0x02, 0x40, 0x20, 5, 0x1A, 0x0B,
   ]
   let inel_bytes = ssa_test_wasm_mem([], [], [0], bad_local_get, 1, [])
   let strict_msg = ssa_test_ssa_error(inel_bytes, true)
   assert_eq(
-    strict_msg, "strict SSA: function #0 is not eligible: i32.trunc_sat_f32_s@1",
+    strict_msg, "strict SSA: function #0 is not eligible: call_indirect@1",
   )
   // 終端命令（unreachable）以降の unknown local も適格関数で拒否する
   // （Builder/SsaScan は終端で打ち切るため、静的 local スキャンで検出する）。
@@ -16548,4 +16548,83 @@ fn ssa_test_a52_ops() -> Array[(String, Bytes)] {
     ("f32.reinterpret_i32", conv(0x7F, 0x7D, 0xBE)),
     ("f64.reinterpret_i64", conv(0x7E, 0x7C, 0xBF)),
   ]
+}
+
+///|
+/// Phase 14: scalar trunc_sat 8 命令（i32/i64 × f32/f64 × s/u）が SSA 適格で、
+/// saturating runtime ヘルパへ lower される。
+test "ssa phase14: scalar trunc_sat instructions are eligible and lower to saturating helpers" {
+  let cases : Array[(Int32, Int32, Int32, String, String)] = [
+    (0x7D, 0x7F, 0x00, "i32_trunc_sat_f64_s", "i32.trunc_sat_f32_s"),
+    (0x7D, 0x7F, 0x01, "i32_trunc_sat_f64_u", "i32.trunc_sat_f32_u"),
+    (0x7C, 0x7F, 0x02, "i32_trunc_sat_f64_s", "i32.trunc_sat_f64_s"),
+    (0x7C, 0x7F, 0x03, "i32_trunc_sat_f64_u", "i32.trunc_sat_f64_u"),
+    (0x7D, 0x7E, 0x04, "i64_trunc_sat_f64_s", "i64.trunc_sat_f32_s"),
+    (0x7D, 0x7E, 0x05, "i64_trunc_sat_f64_u", "i64.trunc_sat_f32_u"),
+    (0x7C, 0x7E, 0x06, "i64_trunc_sat_f64_s", "i64.trunc_sat_f64_s"),
+    (0x7C, 0x7E, 0x07, "i64_trunc_sat_f64_u", "i64.trunc_sat_f64_u"),
+  ]
+  for (pt, rt, sub, helper, mnem) in cases {
+    let bytes = ssa_test_wasm([pt], [rt], [0], [0x20, 0, 0xFC, sub])
+    let out = ssa_test_ssa(bytes, true)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnem), 1)
+    let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(funcs.contains(helper + "("))
+    assert_true(out.ssa_dump.contains(mnem))
+  }
+}
+
+///|
+/// Phase 14: 参照型の block 結果（br_table + externref）が適格になり、
+/// 1000 分岐規模の br_table も平坦な if 列へ lower される（入れ子 if による
+/// インデント O(n^2) 爆発の回帰防止）。
+test "ssa phase14: ref-typed block results and large br_table lower flat" {
+  // (param i32 externref) (result externref)
+  // block (result externref) { block (result externref) { local.get 1; local.get 0;
+  //   br_table 1 0 1 } }
+  let ref_bytes = ssa_test_wasm([0x7F, 0x70], [0x70], [0], [
+    0x02, 0x70, 0x02, 0x70, 0x20, 0x01, 0x20, 0x00, 0x0E, 0x02, 0x01, 0x00, 0x01,
+    0x0B, 0x0B,
+  ])
+  let ref_out = ssa_test_ssa(ref_bytes, true)
+  assert_eq(ref_out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(ref_out.stats.ssa_op_counts, "br_table"), 1)
+  let ref_funcs = ssa_test_find(ref_out.files, "chunk_000/funcs.mbt")
+  assert_true(ref_funcs.contains("break b0~"))
+  assert_true(ref_funcs.contains("break b1~"))
+
+  // (param i32) (result i32): 256 分岐の br_table（全 target が block 0）。
+  let body : Array[Int32] = [
+    0x02, 0x7F, 0x41, 0x07, 0x20, 0x00, 0x0E, 0xFF, 0x01,
+  ]
+  for _i = 0; _i < 256; _i = _i + 1 {
+    body.push(0x00)
+  }
+  body.push(0x0B)
+  let big_out = ssa_test_ssa(ssa_test_wasm([0x7F], [0x7F], [0], body), true)
+  assert_eq(big_out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(big_out.stats.ssa_op_counts, "br_table"), 1)
+  let big_funcs = ssa_test_find(big_out.files, "chunk_000/funcs.mbt")
+  assert_eq(big_funcs.length() < 200000, true)
+  assert_true(big_funcs.contains("if "))
+}
+
+///|
+/// Phase 14: 深い入れ子 if の完了性解析がメモ化され、指数時間にならないこと。
+/// 30 段の `if (result i32)` 連鎖（旧実装では完了性判定が指数的に再帰していた）。
+test "ssa phase14: deep nested if completion analysis is memoized" {
+  let depth = 30
+  let body : Array[Int32] = []
+  for _i = 0; _i < depth; _i = _i + 1 {
+    body.append([0x41, 0, 0x04, 0x7F]) // i32.const 0; if (result i32)
+  }
+  body.push(0x41)
+  body.push(1)
+  for _i = 0; _i < depth; _i = _i + 1 {
+    body.append([0x05, 0x41, 2, 0x0B]) // else i32.const 2 end
+  }
+  let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], body), true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), depth)
 }

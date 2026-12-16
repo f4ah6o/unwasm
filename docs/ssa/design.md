@@ -1587,10 +1587,22 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     fallback ケース・期待値フィールドを撤去。旧経路依存テストは削除し、意味検証は
     `ssa_wbtest` / `tools/ssa_e2e`（305 cases、元 Wasm オラクル）/ `tools/roundtrip`
     （1,380 cells、engine オラクル）/ spec_runner に置換・委譲した。
-- **検証**: `moon check --deny-warn`、`moon test --target all`（wasm/wasm-gc/js 1,200、
-  native 1,245）、`moon prove` 48 goals、`tools/ssa_e2e --self-check`
+  - 仕様適合パリティ（strict SSA 既定化で顕在化した差分の解消）:
+    (1) scalar `trunc_sat` 8 命令（i32/i64 × f32/f64 × s/u）を SSA UnOp / Moon AST /
+    lower / dump / CSE に追加し、既存の `i32/i64_trunc_sat_f64_*` runtime ヘルパへ lower
+    （f32 は `to_double()` 経由）。(2) 参照型（funcref/externref）の block 結果を
+    `ssa_region_type_ok` で許可（lower は null を `-1` sentinel の `Int` で運搬）。
+    (3) `emit_br_table` を入れ子 if/else から平坦な `if (idx != k) {} else { branch }`
+    列＋default に変更（1000 分岐 `br_table` test の O(n^2) インデント 1GB 化を解消）。
+    (4) `lower_analysis` の `region_completes` / `region_targets_label` をラベルキーで
+    メモ化（`block.wast` の深い入れ子で指数時間になっていたのを線形時間化）。
+    テストを追加（A52/A63/A65/A68/A95/A97/A100/A103/A104 復元、trunc_sat 8 命令、
+    ref block + 256 分岐 br_table、30 段 nested if）。
+- **検証**: `moon check --deny-warn`、`moon test --target all`（wasm/wasm-gc/js 1,219、
+  native 1,264）、`moon prove` 48 goals、`tools/ssa_e2e --self-check`
   （cases=305 / cells=2861 / self_check 1323）、`tools/roundtrip` smoke 1,380/1,380、
-  `tools/eval_order_regression` 48/48、CLI exit-code matrix、および
+  `tools/eval_order_regression` 48/48、core spec ratchet（js + native
+  7,449/7,449、baseline regression 0）、CLI exit-code matrix、および
   `docs/ssa/audit/legacy_paths_audit.sh`（旧ファイル・旧シンボル・旧切替 0 件）を確認。
   静的監査スクリプトは Phase 14 以降の再導入防止 CI として実行する。
 - **残件**: S8 未達（K1〜K4 の SIMD 性能、native core4 branch、bulk の変換/ビルド）は

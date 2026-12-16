@@ -1052,6 +1052,14 @@ fn SsaLeaf::of(instr : Instr) -> SsaLeaf? {
     I64TruncF32U => Some(Un(@ssa.I64TruncF32U))
     I64TruncF64S => Some(Un(@ssa.I64TruncF64S))
     I64TruncF64U => Some(Un(@ssa.I64TruncF64U))
+    I32TruncSatF32S => Some(Un(@ssa.I32TruncSatF32S))
+    I32TruncSatF32U => Some(Un(@ssa.I32TruncSatF32U))
+    I32TruncSatF64S => Some(Un(@ssa.I32TruncSatF64S))
+    I32TruncSatF64U => Some(Un(@ssa.I32TruncSatF64U))
+    I64TruncSatF32S => Some(Un(@ssa.I64TruncSatF32S))
+    I64TruncSatF32U => Some(Un(@ssa.I64TruncSatF32U))
+    I64TruncSatF64S => Some(Un(@ssa.I64TruncSatF64S))
+    I64TruncSatF64U => Some(Un(@ssa.I64TruncSatF64U))
     F32DemoteF64 => Some(Un(@ssa.F32DemoteF64))
     F64PromoteF32 => Some(Un(@ssa.F64PromoteF32))
     I32ReinterpretF32 => Some(Un(@ssa.I32ReinterpretF32))
@@ -1981,8 +1989,7 @@ fn ssa_blocktype_shape(
 /// `type:<name>` で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
 fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
   match ty {
-    I32 | I64 | F32 | F64 | V128 => true
-    _ => false
+    I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
   }
 }
 

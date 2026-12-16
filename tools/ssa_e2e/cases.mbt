@@ -6,9 +6,9 @@
 /// - E04/E05: i64.const は Phase 4 で lower 対象になったため strict SSA で
 ///   生成・実行し、ビット保持をオラクルと比較する（Phase 2a/3 は fallback だった）。
 /// - E10: Phase 4 で i32.rem_s が SSA 対象になったため strict 実行
-///   （7 % 2 = 1）。未対応命令の代表は Phase 6 で float が適格になったため
-///   飽和 trunc（`i32.trunc_sat_f32_s`、Phase 6 のホワイトリスト外）へ差し替え、
-///   strict 拒否と非 strict フォールバックの 2 変種を維持する。
+///   （7 % 2 = 1）。Phase 14 で全 Wasm コア命令が SSA 対応になったため、
+///   E10-strict は table の無い `call_indirect`（`call_indirect@1`）で
+///   strict 拒否を検証する（fallback 変種は Phase 14 で撤去）。
 /// - E09: unreachable の trap 分類（exit 非ゼロ + stderr 文言 + オラクル一致）。
 /// - E11-E16: Phase 2a（local.set/tee、select、drop、除算の正常・ゼロ除算 trap、
 ///   i64 除算）を strict SSA で生成・実行する。
@@ -6522,22 +6522,22 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_ssa_functions: 1,
       expected_error: None,
     },
-    // E10 (strict 拒否変種): 未対応命令の代表は i32.trunc_sat_f32_s
-    // （Phase 6 のホワイトリスト外）。f() = { f32.const 0; trunc_sat; drop; 1 }
-    // は i32.trunc_sat_f32_s@1 で不適格。
+    // E10 (strict 拒否変種): 全 Wasm コア命令が SSA 対応になったため、table の
+    // 無い call_indirect を不適格命令の代表にする。f() = { i32.const 0;
+    // call_indirect 0 0; drop; 1 } は call_indirect@1 で不適格。
     {
       id: "E10-strict",
       fixture: "E10",
-      title: "strict rejects i32.trunc_sat_f32_s (no generated output)",
+      title: "strict rejects call_indirect without a table (no generated output)",
       bytes: e2e_module([], [0x7F], [0], [
-        0x43, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x1A, 0x41, 1,
+        0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0x41, 1,
       ]),
       mode: StrictReject,
       arg_specs: [],
       expected_status: "error",
       expected_value: "error",
       expected_ssa_functions: 0,
-      expected_error: Some("i32.trunc_sat_f32_s@1"),
+      expected_error: Some("call_indirect@1"),
     },
     // E11: Phase 2a local.set + local.get。f(x) は local 1 経由の identity。
     {

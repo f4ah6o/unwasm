@@ -985,6 +985,11 @@ fn un_operand_types(op : @ssa.UnOp) -> (@ssa.SType, @ssa.SType) {
     I32TruncF64S | I32TruncF64U => (F64, I32)
     I64TruncF32S | I64TruncF32U => (F32, I64)
     I64TruncF64S | I64TruncF64U => (F64, I64)
+    // Phase 14: scalar trunc_sat（saturating）。
+    I32TruncSatF32S | I32TruncSatF32U => (F32, I32)
+    I32TruncSatF64S | I32TruncSatF64U => (F64, I32)
+    I64TruncSatF32S | I64TruncSatF32U => (F32, I64)
+    I64TruncSatF64S | I64TruncSatF64U => (F64, I64)
     // Phase 6: 幅変換とビット再解釈。
     F32DemoteF64 => (F64, F32)
     F64PromoteF32 => (F32, F64)
@@ -1455,6 +1460,15 @@ fn lower_un_expr(op : @ssa.UnOp, operand : @moon_ast.MExpr) -> @moon_ast.MExpr {
     I64TruncF32U => @moon_ast.I64TruncF32U
     I64TruncF64S => @moon_ast.I64TruncF64S
     I64TruncF64U => @moon_ast.I64TruncF64U
+    // Phase 14: scalar trunc_sat。
+    I32TruncSatF32S => @moon_ast.I32TruncSatF32S
+    I32TruncSatF32U => @moon_ast.I32TruncSatF32U
+    I32TruncSatF64S => @moon_ast.I32TruncSatF64S
+    I32TruncSatF64U => @moon_ast.I32TruncSatF64U
+    I64TruncSatF32S => @moon_ast.I64TruncSatF32S
+    I64TruncSatF32U => @moon_ast.I64TruncSatF32U
+    I64TruncSatF64S => @moon_ast.I64TruncSatF64S
+    I64TruncSatF64U => @moon_ast.I64TruncSatF64U
     // Phase 6: 幅変換・ビット再解釈。
     F32DemoteF64 => @moon_ast.F32DemoteF64
     F64PromoteF32 => @moon_ast.F64PromoteF32

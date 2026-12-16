@@ -161,6 +161,12 @@ default `simplify` set to all 15 rules; the shared module-planning code lives in
 `module_plan.mbt`. The remaining final rendering for runtime global initializers
 (`eval_const_expr_mbt` in `emitter_pkg.mbt`) and the fixed runtime templates are
 kept as legitimate final rendering (no `Inline`/`EvalStmt` expression IR remains).
-`docs/ssa/audit/legacy_paths_audit.sh` is run in CI as a reintroduction guard. The S8 record remains **未達** (see `docs/simd/s8.md` §7).
-Tests: wasm/wasm-gc/js 1,216; native 1,261; e2e 305 cases / 2,861 cells /
-self-check 1,323; `moon prove` 48 goals. See `docs/ssa/design.md` §12.34.
+`docs/ssa/audit/legacy_paths_audit.sh` is run in CI as a reintroduction guard. Because `tools/spec_runner` now runs strict SSA by default,
+Phase 14 also restored core-spec parity under SSA: all 8 scalar `trunc_sat`
+conversions, ref-typed block results, memoized region-completion analysis for
+deep nesting (`block.wast`), and flat `br_table` lowering (avoiding O(n^2)
+indentation on 1,000-way tables). The local core-spec ratchet passes
+7,449/7,449 (js + native) with 0 baseline regressions. The S8 record remains
+**未達** (see `docs/simd/s8.md` §7). Tests: wasm/wasm-gc/js 1,219; native 1,264;
+e2e 305 cases / 2,861 cells / self-check 1,323; `moon prove` 48 goals.
+See `docs/ssa/design.md` §12.34.

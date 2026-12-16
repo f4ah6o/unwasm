@@ -1794,7 +1794,7 @@ test "lower phase 3: br_table_blocks" {
   // それ以外は default（内側 block）へ分岐し、+100 の経路差が値に出る。
   assert_eq(
     lower_printed(phase3_br_table_blocks()),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let mut rs_1_0 : Int = 0\n    b1~: {\n      let v_1 = 11\n      if p_0 != 0 {\n        rs_1_0 = v_1\n        break b1~\n      } else {\n        rs_0_0 = v_1\n        break b0~\n      }\n    }\n    let v_2 = rs_1_0\n    let v_3 = 100\n    let v_4 = v_2 + v_3\n    rs_0_0 = v_4\n  }\n  let v_5 = rs_0_0\n  return v_5\n}\n",
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let mut rs_0_0 : Int = 0\n  b0~: {\n    let mut rs_1_0 : Int = 0\n    b1~: {\n      let v_1 = 11\n      if p_0 != 0 {\n      } else {\n        rs_0_0 = v_1\n        break b0~\n      }\n      rs_1_0 = v_1\n      break b1~\n    }\n    let v_2 = rs_1_0\n    let v_3 = 100\n    let v_4 = v_2 + v_3\n    rs_0_0 = v_4\n  }\n  let v_5 = rs_0_0\n  return v_5\n}\n",
   )
 }
 

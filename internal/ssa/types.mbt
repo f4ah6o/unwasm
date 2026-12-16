@@ -1565,6 +1565,15 @@ pub(all) enum UnOp {
   I64TruncF32U
   I64TruncF64S
   I64TruncF64U
+  // Phase 14: scalar trunc_sat（saturating。NaN/範囲外で trap しない）
+  I32TruncSatF32S
+  I32TruncSatF32U
+  I32TruncSatF64S
+  I32TruncSatF64U
+  I64TruncSatF32S
+  I64TruncSatF32U
+  I64TruncSatF64S
+  I64TruncSatF64U
   // 変換（22）: 浮動小数点幅・ビット再解釈
   F32DemoteF64
   F64PromoteF32
@@ -1641,6 +1650,14 @@ pub fn UnOp::may_trap(self : UnOp) -> Bool {
     | F64ConvertI32U
     | F64ConvertI64S
     | F64ConvertI64U
+    | I32TruncSatF32S
+    | I32TruncSatF32U
+    | I32TruncSatF64S
+    | I32TruncSatF64U
+    | I64TruncSatF32S
+    | I64TruncSatF32U
+    | I64TruncSatF64S
+    | I64TruncSatF64U
     | F32DemoteF64
     | F64PromoteF32
     | I32ReinterpretF32

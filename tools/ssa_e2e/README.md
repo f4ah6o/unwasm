@@ -541,7 +541,7 @@ ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2861/2861
 | E07 | A01: identity | strict SSA | `OK:i32:0x0000002a` |
 | E08 | A05: 早期 return | strict SSA | `OK:i32:0x00000006` |
 | E09 | A08: `unreachable` | strict SSA | exit≠0、`trap:unreachable` |
-| E10-strict | B06: `i32.rem_s` | strict | `TranspileError`（`strict SSA` + `i32.rem_s@2`）、生成物なし |
+| E10-strict | table 無し `call_indirect` | strict | `TranspileError`（`strict SSA` + `call_indirect@1`）、生成物なし |
 | E11 | A13: `local.set`/`local.get` | strict SSA | `OK:i32:0x0000002a` |
 | E12 | A14: `local.tee` | strict SSA | `OK:i32:0x0000002a`（2 * 21） |
 | E13 | A15: `select` | strict SSA | `OK:i32:0x00000007` |
