@@ -12,10 +12,10 @@ Phase 14 で Legacy recovery 経路（旧 `enable_recover` / R01–R05 / `Recove
 
 | 規則キー | 内容（概要） |
 |---|---|
-| `r01` | `i32.wrap_i64` 後の `i64.clz/ctz/popcnt` のゼロ拡張 i32 パターン簡約 |
+| `r01` | `i32.wrap_i64` 後のゼロ拡張 i32 パターンの `i64.popcnt` 簡約（`clz`/`ctz` は新規 op を作らない契約のため非対象） |
 | `r02` | `i32.wrap_i64(i64.extend_i32_s/u(x))` → `x` |
-| `r03` | 定数 `-1` との `xor` → `lnot()`（安全条件付き） |
-| `r04` | `i64.extend_i32_*` 後のシフト量正規化・非ゼロ定数シフト簡約 |
+| `r03` | `eqz(cmp)` 双対 / `eqz(xor(x, const))` / 二重補元（`xor(xor(x,-1),-1)`）等のパターン簡約（単発 `xor(x,-1)` は変換しない） |
+| `r04` | ゼロマスク定数シフトの削除と、非ゼロ定数シフトの拒否（`r04:nonzero-constant-shift`） |
 | `r05` | `i64.extend_i32_u(i32.wrap_i64(x))` の上位 32bit ゼロ証明による簡約 |
 | `constprop` / `cse` / `dce` / `range` | 定数伝播・共通部分式除去・死値除去・範囲解析 |
 | `load-fwd` / `store-elim` / `licm` | load 転送・冗長 store 除去（ループ末尾化を含む）・不変式 hoist |

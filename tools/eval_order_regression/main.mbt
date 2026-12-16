@@ -358,7 +358,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
     },
     // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
-    //    Safe r02 and r03 MUST still fire in SSA simplify mode.
+    //    Safe r02 MUST still fire in SSA simplify mode (r03 is covered by e2e S-*).
     {
       name: "normal_const_xor_shift_ext_wrap",
       wasm_bytes: make_i32_module([
