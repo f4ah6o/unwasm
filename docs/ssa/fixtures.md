@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v29 総数 **265**（A93 / B21 / C24 / P5 / D8 / E63 / S51）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）、S7b = 2（A108 / E63）、Phase 9 = 8（S09: S-CONSTPROP-* / S-CSE-* / S-DCE-* / S-RANGE-*）、Phase 10 = 16（S10: S-ADDR-* / S-BCE-* / S-LOAD-FWD-* / S-STORE-ELIM-* / S-LICM-*）。決定は §9。
+- v29 総数 **265**（A93 / B21 / C24 / P5 / D8 / E63 / S51）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）、S7b = 2（A108 / E63）、Phase 9 = 8（S09: S-CONSTPROP-* / S-CSE-* / S-DCE-* / S-RANGE-*）、Phase 10 = 16（S10: S-ADDR-* / S-BCE-* / S-LOAD-FWD-* / S-STORE-ELIM-* / S-LICM-*）。決定は §9。Phase 8 の A8（root 4 tests）と E67 7 cases は §12.28 と e2e README を参照（本表の総数には含めない）。
 
 ## 1. 記法と共通前提
 
@@ -527,8 +527,8 @@ func params=[] results=[i32] locals=[]
 | S-RANGE-pos | `range` | `x & 0x0f` と `extend_i32_u` の範囲（IR 不変） | 2 | なし | 6（マスク境界） |
 | S-RANGE-neg | `range` | 不明な `i64.mul` は範囲を確定できない（IR 不変） | 0 | `range:unbounded` 1 | 5（i64 ラップ乗算） |
 
-- Phase 9 の e2e 実測（worktree `feat/p9-opt`、Linux、moon 0.1.20261207）:
-  `cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586`、`self_check=1198/1198`、
+- Phase 8 + Phase 9 統合後の e2e 実測（Linux、moon 0.1.20261207）:
+  `cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642`、`self_check=1226/1226`、
   `ssa_e2e simplify: cases=35`。
 
 ### 7.2.2 Phase 10 メモリ・ループ最適化（S10、ON/OFF/engine 3 者比較）

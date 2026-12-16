@@ -191,10 +191,11 @@
 ## 12. Phase 9 最適化パス（constprop / cse / dce / range）の効果契約
 
 - Phase 8 atomic 統合後: atomic op は §11 の効果・`op_output` / `op_inputs` /
-  `op_is_removable=false` に従い、DCE では `dce:kept-trap`（load/RMW/cmpxchg/wait/notify）または
-  `dce:kept-effect`（store/fence）、CSE では `cse:effectful-op`、constprop では
-  `constprop:unsupported-op`、range では `range:unsupported-op` / ⊤ に分類される。
-  trap・副作用を落とさず、CSE/constprop の対象にしないことをテストで固定する。
+  `op_is_removable=false` に従い、DCE では load/RMW/cmpxchg/wait/notify の未使用出力を
+  `dce:kept-trap` として残し、store/fence は単一出力定義でないため rejected には列挙せず
+  構造的に保持する。CSE では `cse:effectful-op`、constprop では `constprop:unsupported-op`、
+  range では `range:unsupported-op` / ⊤ に分類される。trap・副作用を落とさず、
+  CSE/constprop の対象にしないことをテストで固定する。
 - **DCE**（`internal/ssa_pass/dce.mbt`）: 削除するのは `op_is_removable` が true の演算
   （`Const`・非 trap 整数 `Bin`/`Un`・`Cmp`・`Select`・`GlobalGet`・`MemorySize`・
   `TableSize`・`RefIsNull`・`RefFunc`・pure SIMD）で、結果が未使用かつ trap しないもの。
