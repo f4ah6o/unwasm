@@ -508,7 +508,7 @@ func params=[i32, i32] results=[i32] locals=[]
 ## 8. Lowering 規約（`internal/moon_backend`）
 
 1. 関数シグネチャは Legacy と完全一致: `pub fn {mbt_name}(rt : @rt.Runtime, p_0 : T, ...) -> R`。0 値は `Unit`、複数値はタプル型。呼び出し規約を変えない。
-2. 値: 各 `ValueId` を決定的な変数名（`let v_N : T = <expr>`）へ lower する。Phase 1 は平坦な `let` 列。式の復元（使用回数・コスト・深さによる折り畳み）は Phase 11 の独立パスとして行い、Phase 1 では行わない。
+2. 値: 各 `ValueId` を決定的な変数名（`let v_N : T = <expr>`）へ lower する。Phase 1 は平坦な `let` 列。式の復元（使用回数・コスト・深さによる折り畳み）は Phase 11 の `expr`（lower 時の独立計画・既定 OFF）として実装する（§12.31）。
 3. 領域: `block` はラベル付きブロック + 結果 slot、`loop` はラベル付き `while true` + `continue`/`break`、`if` は文 `if` + 両枝を結果 slot へ。分岐引数の代入は全ソースの一時退避後に書く（並列コピー）。
 4. 状態は Backend が可変局所変数（`let mut l_N`）へ lower する。状態引数は各領域入口で受け、出口・分岐で並列コピーする。
 5. クリーンアップ: 未使用の一時変数・slot を出さない（決定論的 DCE を lower 内で行う）。空の状態運搬は省略可能。
@@ -552,7 +552,8 @@ pub fn transpile_with_ssa(
   `--ssa=off|on` または `--ssa-strict` を明示した場合のみ非ゼロ終了にする。
   成功時のサマリ行には `ssa_funcs` / `ssa_fallbacks` を加算する（既存フィールドは不変）。
 - **簡約設定（Phase 5）**: `SsaOptions.simplify : Array[String]`（空 = OFF）と CLI `--ssa-simplify <none|all|r01,r02,...>`。
-  既定 OFF。`--ssa=off|on` 以外との併用・未知規則は明示エラー。`TranspileStats` に `ssa_simplify_applied` /
+  既定 OFF。`--ssa=off|on` 以外との併用・未知規則は明示エラー。規則名は Phase 9/10/11 で
+  拡張され、現行は 15 規則（`r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr`、§12.31）。`TranspileStats` に `ssa_simplify_applied` /
   `ssa_simplify_rejected : Array[(String, Int32)]` を加算（shortlex 順・決定論的）。
 - **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
   `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
@@ -578,7 +579,8 @@ pub fn transpile_with_ssa(
   r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
   DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
   （Verifier も通さない）で、dump・生成コード・`TranspileStats` の簡約配列が従来と完全一致する。
-  CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示する（OFF でも 9 キー）。
+  CLI サマリの `ssa_simplify=[...]` は固定順・0 埋めで表示する（Phase 9 時点は 9 パス、Phase 10/11 で
+  14/15 パスへ拡張。現行は §12.31 の 15 キー）。
 
 ## 11. テスト・計測
 
@@ -1178,12 +1180,13 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 
 - **設定・API**: `internal/ssa_pass.PassConfig` に `enable_constprop` / `enable_cse` /
   `enable_dce` / `enable_range` を加算（既定は全 false）。`simplify(f, config) -> SimplifyResult`
-  の `applied` は常に 9 要素固定順（`r01,r02,r03,r04,r05,constprop,cse,dce,range`、0 件を含む）。
+  の `applied` は常に 9 要素固定順（`r01,r02,r03,r04,r05,constprop,cse,dce,range`、0 件を含む。
+  Phase 10/11 で 15 要素へ拡張。§12.31 参照）。
   `rejected` は `String::compare`（shortlex）昇順。既存 `SsaOptions.simplify` / CLI
   `--ssa-simplify` は `r01..r05` に加えて `constprop,cse,dce,range` を受け付ける。
-  `none` は空、`all` は 9 規則すべて、未知規則は明示エラー、`--ssa=legacy` /
+  `none` は空、`all` は当時 9 規則すべて（現行 15。§12.31）、未知規則は明示エラー、`--ssa=legacy` /
   `--no-opt` / `--no-recover` / `--recover` との既存制約は不変。CLI サマリの
-  `ssa_simplify=[...]` は 9 パスの適用件数を固定順で表示する。統計は関数横断で加算し、
+  `ssa_simplify=[...]` は当時 9 パス（現行 15）の適用件数を固定順で表示する。統計は関数横断で加算し、
   適用 0 のキーは記録しない。
 - **DCE（`dce.mbt`）**: 関数全体（block/loop/if 子領域・スコープ跨ぎ）の使用回数を数え、
   使用回数 0 の movable（`op_is_removable` = 純粋・非 trap・副作用なし）な定義を削除し、
@@ -1260,9 +1263,9 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   入力である `has_memory` / `mem_min_pages` を加算（既定は全 false / 0 =
   「メモリ下限不明」）。`simplify` の `applied` は常に 14 要素固定順
   （`r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce`、
-  0 件を含む）。`SsaOptions.simplify` / CLI `--ssa-simplify` は同じ 14 規則名を
-  受け付け、`all` は 14 規則すべて、`none` は空、未知規則は明示エラー。
-  CLI サマリの `ssa_simplify=[...]` も 14 パスの適用件数を固定順で表示する。
+  0 件を含む）。Phase 11 で `expr` を加えて 15 要素になった（§12.31）。`SsaOptions.simplify` / CLI `--ssa-simplify` は同じ 14 規則名を
+  受け付け、`all` は当時 14 規則すべて（現行 15）、`none` は空、未知規則は明示エラー。
+  CLI サマリの `ssa_simplify=[...]` も 14 パス（現行 15）の適用件数を固定順で表示する。
   `load-fwd` / `store-elim` は SSA IR を書き換える独立パス、`addr` / `bce` /
   `licm` は lower 時の解析・コード生成フラグで、`simplify` では同じ規則名で
   計画・適用件数を観測する（IR は解析のみで不変）。root は `ModulePlan` の
@@ -1377,6 +1380,91 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   S-STORE-ELIM-* / S-LICM-*（fixture S10）と self-check、`moon_ast` printer の
   MMemArg モード。既存の 9 キー固定テストは 14 キー化のみ最小更新（理由コメント
   は Phase 9 節と本節）。既存テストの削除・skip・ratchet 緩和はなし。
+
+### 12.31 Phase 11（式復元: 使用回数・コスト・深さ・Region・支配による lower 時展開）
+
+- **設定・API**: `internal/ssa_pass.PassConfig` に `enable_expr` を加算（既定 false）。
+  `simplify` の `applied` は常に 15 要素固定順
+  （`r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr`、
+  0 件を含む）。`expr` は最後に評価される。`SsaOptions.simplify` / CLI `--ssa-simplify` は
+  `expr` を受け付け、`all` は 15 規則すべて、`none` は空、未知規則は明示エラー。
+  CLI サマリの `ssa_simplify=[...]` は 15 パスを固定順で表示する。
+  `internal/moon_backend.LowerMemOpts` に `enable_expr`、`LowerStats` に `expr_applied` を加算。
+  `expr` は `addr` / `bce` / `licm` と同じ lower 時のコード生成計画で、SSA IR・dump・Verifier は
+  不変（`simplify` は計画・適用/不適用件数のみを記録する）。OFF の dump・生成コード・統計は
+  完全一致。root は `simplify` の結果を統計へ、`enable_expr` を lower オプションへ渡す。
+- **式復元モデル（`internal/ssa_pass/expr_plan.mbt`）**:
+  - **使用回数**: 関数全体（body / block / loop / if 子 Region・分岐引数・終端・構造 op の
+    入口引数を含む）を DFS で数える。lower が同じ operand を複数回実体化する箇所は重みを付ける:
+    `br_table` の引数はターゲット数、index は `targets.length() - 1`、
+    `LocalTee` の値・`TableGet` / `TableSet` の index・`CallIndirect` の index は 2。
+    lower が式を出さない `Drop` と、状態値の別名である `LocalGet` は参照に数えない。
+    block / loop の入口引数は子 Region、if の入口引数は then と else の両 Region の使用として
+    数える（生成コードで複製されるため）。
+  - **定義・使用 Region と支配**: 各値の定義 Region と op 順を記録し、使用 Region が定義 Region と
+    異なれば `expr:cross-region`（親 Region の値を子 Region へ持ち込むと Block/If で複製・
+    Loop で再評価が起きるため拒否）。同一 Region でも使用順が定義順以前なら
+    `expr:not-dominating`。オペランドが未定義・後方定義・循環の場合も `expr:not-dominating`。
+  - **対象**: 純粋・非 trap・副作用なし・状態/メモリ/global/table 読み取りなし・NaN 自由度なしの
+    単一出力 op。具体的には pos >= 0 の `Const`、整数 `Bin` / `Un` / `Cmp`、`Select`、
+    整数 SIMD（`Bin` の整数 SIMD 演算、`Un` の整数 SIMD 演算、ExtractLane / ReplaceLane /
+    Splat / Bitmask / AllTrue / AnyTrue / V128Bitselect / I8x16Shuffle / V128Shift / V128Cmp /
+    V128Narrow / V128Extend / V128ExtMul / V128ExtAddPairwise / V128Dot）、`RefIsNull` /
+    `RefFunc`。`ExtractLane` 等の整数 lane 出力は `engine.mbt` の `op_output` が扱わないため、
+    `expr_plan.mbt` の `expr_single_output` で補う（他パスの既存挙動は変えない）。
+    浮動小数点・float SIMD・trunc・div/rem・load/store / memory.* / atomic / table / global /
+    local.* / call / call_indirect / 構造 op は対象外で、不適用理由を `expr:trap` /
+    `expr:float-nan` / `expr:memory` / `expr:atomic` / `expr:table` / `expr:global` /
+    `expr:state` / `expr:call` / `expr:unsupported` に記録する（構造 op は候補外で件数に数えない）。
+    多値 call は 1 op につき `expr:call` 1 件（結果ごとに数えない）。multi-result の
+    構造 op 出力は候補にしない。合成ゼロ初期化 Const（pos < 0）も候補にしない。
+  - **インライン化条件**: 使用回数が 1（重み込み）、同一 Region、支配、式コスト <= 12、
+    深さ <= 4、関数全体のインライン化ノード合計 <= 128 のすべてを満たす。
+    式コストは `1 + 各オペランドの参照コスト`（オペランドがインライン化されるならその式コスト、
+    そうでなければ変数参照 1）。比較 / `@rt.b2i` ラッパ / `RefIsNull` / `all_true` /
+    `any_true` / `eqz` は +1、`Select` は条件比較込みで +2。深さはリテラル・変数参照を 1 とし、
+    演算ごとに `1 + ラッパ段数 + max(オペランド深さ)`。
+    単一使用のインライン化は let 束縛と参照（約 2〜3 ノード）を消すだけで AST を増やさないため、
+    ノード上限・深さ上限・合計予算は AST の過大化と lower の複雑化を防ぐ安全弁として使う。
+    複数使用はコストに関係なくインライン化しない（重複評価・生成コード肥大を起こさない）。
+    不適用理由は `expr:multi-use` / `expr:cross-region` / `expr:not-dominating` /
+    `expr:cost` / `expr:depth` / `expr:budget` / `expr:licm-hoisted` と上記の効果分類。
+    使用回数 0 の純粋値は lower の DCE が落とすため候補に含めない。
+  - **LICM 相互作用**: `licm` も有効な場合、LICM が hoist する op は `expr:licm-hoisted` として
+    展開しない（hoist の効果を打ち消さない）。`licm` 無効なら同じ op は使用箇所で展開される。
+  - **240 文字制限**: 式復元の判断に文字列長は使わない（上記の構造モデルのみ）。
+- **lower の展開（`lower.mbt` / `lower_codegen.mbt`）**: `plan_expr(f, enable, hoisted_positions)`
+  の `inlines[v]` が true かつ `needed[v]` の値を、`define_value` が `let` を出さずに式 AST として
+  `inline_expr[v]` に保持し、`use_expr` が `Var(v)` の代わりにその式を返す。オペランドも
+  インライン化済みなら入れ子の式になる。`defined` は立てるため未定義参照・二重定義検査は
+  従来どおり。式はすべて純粋・非 trap で状態 / メモリ / global / table を読まないため、定義位置
+  から使用位置への移動は副作用・trap・NaN の順序を変えない。Region を跨ぐ移動、ループ外への
+  hoist、複数使用の複製はしない。対象外 op の結果（load / call / div / trunc / atomic /
+  多値 call 等）は従来どおり `let` / `let (a, b)` / `let _` のまま残る。
+  評価順は「Wasm の左から右」を SSA の op 順で保存し、`BrIf` の分岐引数や `Select` の
+  選択枝へ純粋式を移しても観測可能な効果はない。状態 slot の並列コピー・LICM hoist・
+  addr / bce のメモリ生成とは独立に働く（LICM hoist 対象のみ上記のとおり除外）。
+- **240 文字制限と Legacy**: SSA 経路には 240 文字判定を残さない（上記）。Legacy の
+  `push_val_recover` / `push_val_bool` / `recover_not` の `expr.length() <= 240` は
+  **Phase 14 で Legacy 撤去とともに削除する**方針とし、Phase 11 では挙動・golden を変えないため
+  残置する。Legacy は式を文字列として保持するため、AST ノード数・深さへの置換には文字列の
+  再解釈が必要になり、`legacy-paths.md` A-35 の「生成文字列の字句走査」を増やすことになる。
+  残存理由と撤去予定は `docs/ssa/legacy-paths.md` の A-15 / A-36 / A-39 と §7 に明記する。
+- **証明と未証明範囲**: 新しい `moon prove` 補題は追加していない（この環境に Z3 が無く
+  機械検証できないため。CI ratchet は **42 goals のまま**）。未証明: 使用回数・Region・支配の
+  データフロー健全性、純粋性分類と lower の対応、コスト / 深さ / 予算上限が生成コード肥大を
+  防ぐこと、評価順序・trap 順序の保存一般、Legacy 240 の挙動、生成コードとモデルの一致。
+  これらは whitebox テストと e2e S11 の反例・差分で固定する。
+- **テスト**: `internal/ssa_pass/phase11_wbtest.mbt`（config / 15 キー / 使用回数・Region・支配・
+  cost/depth/budget・効果分類・多値 call・SIMD・LICM 相互作用・決定性）、
+  `internal/moon_backend/phase11_wbtest.mbt`（ON/OFF golden・単一使用展開・複数使用の非複製・
+  effect/trap 非展開・store/load 順序・cost/depth の生成形・240 文字超 v128 式の展開・Select・
+  block/loop/if 跨ぎ・ループ内展開と LICM 優先）、root `ssa_wbtest.mbt` の Phase 11 節
+  （dump/生成コード/統計の ON/OFF 差分・SsaOptions 検証・決定性）、`cmd/main/phase11_wbtest.mbt`
+  （CLI 規則名・サマリ）、`tools/ssa_e2e` の S11 8 ケース（S-EXPR-pos / mem / load-multi /
+  trap-order / multi-call / call-once / simd / atomic、OFF/ON/engine 3 者比較 + self-check）。
+  既存の 9 / 14 キー期待値は 15 キー化と `expr` の計画件数（IR 不変の計画が 1 件増える箇所）のみ
+  最小更新し、理由コメントを付ける。既存テストの削除・skip・ratchet 緩和はなし。
 
 ## 13. 未決事項
 

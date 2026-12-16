@@ -82,9 +82,10 @@ test "ssa_pass: default config is the identity and reports zero counts" {
   assert_eq(t_dump(result.func), t_dump(f))
   assert_eq(t_applied_total(result), 0)
   assert_eq(t_rejected_total(result), 0)
+  // Phase 11: 15 キー化（expr を末尾に追加。既存規則の順序は不変）。
   assert_eq(
     t_applied_keys(result),
-    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce",
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
   assert_eq(t_error_codes(result.func), "")
 }
@@ -94,8 +95,11 @@ test "ssa_pass: all-enabled on a function without rule patterns changes nothing"
   let f = t_simple_add()
   let result = simplify(f, PassConfig::all())
   // IR は恒等（add は非定数入力なので constprop/range は事実を作れない）。
+  // Phase 11: expr は lower 時の計画のみで IR を変えないが、単一使用の
+  // `add` をインライン化対象として 1 件数える（生成コードは let を省く）。
   assert_eq(t_dump(result.func), t_dump(f))
-  assert_eq(t_applied_total(result), 0)
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 1)
   // 非適用理由だけが記録される: constprop の非定数オペランド 1 件と
   // range の不明入力 1 件（どちらも安全側で書き換えない）。
   assert_eq(t_rejected(result, "constprop:operand-not-constant"), 1)
@@ -270,7 +274,9 @@ test "ssa_pass: combined fixture applies each rule with the expected counts" {
   assert_eq(t_applied(result, "cse"), 0)
   assert_eq(t_applied(result, "dce"), 5)
   assert_eq(t_applied(result, "range"), 1)
-  assert_eq(t_applied_total(result), 14)
+  // Phase 11: 残った単一使用の純粋値 1 個が expr の計画対象になる。
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 15)
   assert_eq(t_rejected(result, "constprop:operand-not-constant"), 5)
   assert_eq(result.rejected.length(), 1)
   assert_eq(t_error_codes(result.func), "")

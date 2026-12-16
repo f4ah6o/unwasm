@@ -89,7 +89,10 @@ test "phase7 simplify: load/store are never rewritten, removed or reordered" {
   assert_eq(t_error_codes(f), "")
   let before = t_dump(f)
   let result = simplify(f, PassConfig::all())
-  assert_eq(t_applied_total(result), 0)
+  // Phase 11: store の value に単一使用の const が渡るため expr は 1 件計画する
+  // （IR と dump は不変。生成コードは store 引数へ literal を直接埋める）。
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 1)
   assert_eq(t_positions(result.func), [0, 1, 2])
   assert_eq(t_dump(result.func), before)
   assert_true(

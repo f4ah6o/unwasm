@@ -57,6 +57,7 @@ fn p10_opts(
     enable_addr: addr,
     enable_bce: bce,
     enable_licm: licm,
+    enable_expr: false,
     has_memory,
     mem_min_pages,
   }

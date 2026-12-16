@@ -19082,3 +19082,104 @@ test "ssa phase10: new rule names are validated, independent and require the SSA
     e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 11: 式復元 (expr) の root 配線。ON/OFF の dump・生成コード・統計・
+// 設定検証・決定性を固定する。実行意味論の 3 者比較は tools/ssa_e2e の S11 が担う。
+// ---------------------------------------------------------------------------
+
+///|
+/// f(i32 x) -> i32: x * 5 + 7（全 SSA 値が単一使用の純粋式）。
+fn ssa_test_p11_expr_wasm() -> Bytes {
+  ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0x00, // local.get 0
+     0x41, 0x05, // i32.const 5
+     0x6C, // i32.mul
+     0x41, 0x07, // i32.const 7
+     0x6A, // i32.add
+  ])
+}
+
+///|
+test "ssa phase11: expr ON inlines single-use pure chain; IR/dump unchanged; OFF unchanged" {
+  let bytes = ssa_test_p11_expr_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  assert_eq(on.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_fallback_functions, 0)
+  assert_eq(on.stats.ssa_simplify_applied, [("expr", 4)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  // expr は lower のコード生成計画のみで、IR dump は OFF と同一。
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_false(off_code == on_code)
+  // OFF は定数と中間結果の let を出し、ON は let を消して return 式へ畳む。
+  assert_eq(ssa_test_a108_line_count(off_code, "let v_"), 4)
+  assert_eq(ssa_test_a108_line_count(on_code, "let v_"), 0)
+  assert_true(on_code.contains("return p_0 * 5 + 7"))
+  // 決定的。
+  let again = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+  assert_eq(on.ssa_dump, again.ssa_dump)
+  assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
+  assert_eq(on.stats.ssa_simplify_rejected, again.stats.ssa_simplify_rejected)
+}
+
+///|
+test "ssa phase11: expr inlines a pure address constant but never the load itself" {
+  let bytes = ssa_test_p10_load_const_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  // const 0（load アドレス）だけが展開され、load は `expr:memory` で不適用。
+  assert_eq(on.stats.ssa_simplify_applied, [("expr", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [("expr:memory", 1)])
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code.contains("let v_0 = 0"))
+  assert_false(on_code.contains("let v_0 = 0"))
+  // load は残り、アドレスは literal として埋まる。
+  assert_eq(ssa_test_a108_line_count(on_code, "rt.mem.load_i32("), 1)
+  assert_true(on_code.contains("@rt.mem_addr(0, 0)"))
+  // trap/読み取りの順序を変えない: ON/OFF で load は 1 回のまま。
+  assert_eq(ssa_test_a108_line_count(off_code, "rt.mem.load_i32("), 1)
+  let again = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+}
+
+///|
+test "ssa phase11: expr rule is validated, independent and requires the SSA path" {
+  let bytes = ssa_test_p11_expr_wasm()
+  // SsaOff でも同じ規則を受け付け、生成コードは SsaOn と同一。
+  let off = ssa_test_ssa_rules(bytes, ["expr"], SsaOff)
+  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  assert_eq(off.stats.ssa_simplify_applied, [("expr", 4)])
+  assert_eq(on.stats.ssa_simplify_applied, [("expr", 4)])
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  // 未知の規則名は明示エラー。
+  try {
+    let _ = ssa_test_ssa_rules(bytes, ["expr2"], SsaOn)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
+  }
+  // CLI 専用の all は API の規則名として受け付けない。
+  try {
+    let _ = ssa_test_ssa_rules(bytes, ["all"], SsaOn)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
+  }
+  // Legacy mode との併用は明示エラー。
+  try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: Legacy,
+      strict: false,
+      simplify: ["expr"],
+    })
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
+  }
+}

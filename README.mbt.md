@@ -100,3 +100,15 @@ Phase 9 package is checked in the default prelude (like Phase 5).
 timeout/unknown failure, and a run only reports the first failing goal, so
 "no counterexample" also depends on differential tests; only a fully green run
 counts as a proof.
+
+Phase 11 (`expr`, expression recovery) adds **no new `moon prove` lemmas**:
+Z3 was not available in the implementation environment, so the
+proof package was not extended and the CI ratchet remains **42 proved goals**.
+`expr` is a lower-time plan only (SSA IR is unchanged); the unproved scope is the
+dataflow soundness of use counts / Region / dominance, the purity classification
+matching the lowering, the cost/depth/budget bounds preventing code bloat, and
+the preservation of evaluation/trap order in general. See `docs/ssa/design.md`
+§12.31 and `docs/ssa/memory-effects.md` §14. These are covered by whitebox
+tests (ON/OFF goldens, no duplicate evaluation, no inlining of effect/trap ops,
+Region/LICM interactions, and a >240-character pure expression that is still
+inlined) and by the differential e2e S11 cases.

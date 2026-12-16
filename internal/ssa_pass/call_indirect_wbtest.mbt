@@ -104,7 +104,9 @@ test "phase7 simplify: 0-result call_indirect survives dce and keeps index and a
   assert_eq(t_error_codes(f), "")
   let result = simplify(f, PassConfig::all())
   assert_eq(t_applied(result, "r03"), 1)
-  assert_eq(t_applied_total(result), 1)
+  // Phase 11: call_indirect 引数へ使う単一使用の const が expr の計画対象（IR 不変）。
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 2)
   assert_eq(t_positions(result.func), [0, 1])
   let ops = result.func.body.ops
   assert_eq(ops.length(), 2)
@@ -218,7 +220,9 @@ test "phase7 simplify: substitution reaches call_indirect index and args without
   assert_eq(t_error_codes(f), "")
   let result = simplify(f, PassConfig::all())
   assert_eq(t_applied(result, "r02"), 1)
-  assert_eq(t_applied_total(result), 1)
+  // Phase 11: global.set の値に使う単一使用の const が expr の計画対象（IR 不変）。
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 2)
   assert_eq(t_positions(result.func), [2, 3, 4])
   let ops = result.func.body.ops
   assert_eq(ops.length(), 3)

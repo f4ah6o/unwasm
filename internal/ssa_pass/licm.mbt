@@ -53,6 +53,19 @@ pub fn LicmPlan::hoist_positions(
 }
 
 ///|
+/// Phase 11: hoist 対象全 op の `pos` 集合。式復元が LICM を打ち消さない
+/// よう、`plan_expr` へ「式展開から除外する op」として渡す。
+pub fn LicmPlan::hoisted_positions(self : LicmPlan) -> Map[Int32, Bool] {
+  let out : Map[Int32, Bool] = Map([])
+  self.hoists.each(fn(_loop_pos, positions) {
+    for p in positions {
+      out[p] = true
+    }
+  })
+  out
+}
+
+///|
 priv struct LicmCtx {
   hoists : Map[Int32, Array[Int32]]
   mut applied : Int32

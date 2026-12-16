@@ -190,7 +190,10 @@ test "phase8 simplify: all atomic families are never rewritten, removed or reord
   assert_eq(t_error_codes(f), "")
   let before = t_dump(f)
   let result = simplify(f, PassConfig::all())
-  assert_eq(t_applied_total(result), 0)
+  // Phase 11: atomic store の値に使う単一使用の const だけが expr の計画対象
+  // （atomic op 自体は `expr:atomic` で不適用、IR と dump は不変）。
+  assert_eq(t_applied(result, "expr"), 1)
+  assert_eq(t_applied_total(result), 1)
   assert_eq(t_positions(result.func), [0, 1, 2, 3, 4, 5, 6, 7, 8])
   assert_eq(t_dump(result.func), before)
   assert_true(t_dump(result.func).contains("atomic.fence"))
