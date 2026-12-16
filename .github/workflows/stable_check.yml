@@ -155,6 +155,18 @@ jobs:
           else
             echo "error: unknown option before --ssa=legacy must keep legacy exit 0"; exit 1
           fi
+          if moon run cmd/main --target native -- --unknown-option --mod-name > /dev/null 2>&1; then
+            echo "error: default + unknown + missing option value must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --unknown-option --help > /dev/null 2>&1; then
+            echo "error: default + unknown + --help must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa > /dev/null 2>&1; then
+            echo "error: legacy + unknown + missing --ssa value must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa-simplify=bogus > /dev/null 2>&1; then
+            echo "error: legacy + unknown + unknown --ssa-simplify rule must fail"; exit 1
+          fi
           if moon run cmd/main --target native -- --ssa=on --ssa-simplify=all --no-opt > /dev/null 2>&1; then
             echo "error: --ssa=on + --ssa-simplify=all + --no-opt must fail"; exit 1
           fi

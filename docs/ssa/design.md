@@ -565,7 +565,10 @@ pub fn transpile_with_ssa(
   Phase 13 で SSA 経路の既定は全 15 規則（`none` で全 OFF）。Legacy 明示時の併用・未知規則は明示エラー。規則名は Phase 9/10/11 で
   拡張され、現行は 15 規則（`r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr`、§12.31）。`TranspileStats` に `ssa_simplify_applied` /
   `ssa_simplify_rejected : Array[(String, Int32)]` を加算（shortlex 順・決定論的）。
-- **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` は不変。`TranspileOutput` と
+- **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` のフィールド構成は不変。
+  ただし Phase 13 以降、`TranspileConfig.enable_opt` / `enable_recover` は Legacy 専用で、
+  SSA 経路（既定）で false を指定すると明示エラーになる（`enable_dce` は共有の到達関数 DCE で有効）。
+  `TranspileOutput` と
   `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
   利用者にはソース非互換）。加算は `.mbti` 差分で確認し、PR 本文に記録する。
 
