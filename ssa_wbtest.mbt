@@ -2393,7 +2393,7 @@ test "ssa: simplify preserves a trapping div in the rewritten chain" {
 }
 
 ///|
-test "ssa: simplify is available on SsaOff with identical results and stats" {
+test "ssa: simplify is available on strict SSA with identical results and stats" {
   let bytes = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86,
   ])
@@ -16571,6 +16571,9 @@ test "ssa phase14: scalar trunc_sat instructions are eligible and lower to satur
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnem), 1)
     let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
     assert_true(funcs.contains(helper + "("))
+    if pt == 0x7D {
+      assert_true(funcs.contains("p_0.to_double()"))
+    }
     assert_true(out.ssa_dump.contains(mnem))
   }
 }
@@ -16580,19 +16583,21 @@ test "ssa phase14: scalar trunc_sat instructions are eligible and lower to satur
 /// 1000 分岐規模の br_table も平坦な if 列へ lower される（入れ子 if による
 /// インデント O(n^2) 爆発の回帰防止）。
 test "ssa phase14: ref-typed block results and large br_table lower flat" {
-  // (param i32 externref) (result externref)
-  // block (result externref) { block (result externref) { local.get 1; local.get 0;
+  // (param i32 funcref|externref) (result funcref|externref)
+  // block (result T) { block (result T) { local.get 1; local.get 0;
   //   br_table 1 0 1 } }
-  let ref_bytes = ssa_test_wasm([0x7F, 0x70], [0x70], [0], [
-    0x02, 0x70, 0x02, 0x70, 0x20, 0x01, 0x20, 0x00, 0x0E, 0x02, 0x01, 0x00, 0x01,
-    0x0B, 0x0B,
-  ])
-  let ref_out = ssa_test_ssa(ref_bytes, true)
-  assert_eq(ref_out.stats.ssa_functions, 1)
-  assert_eq(ssa_test_op_count(ref_out.stats.ssa_op_counts, "br_table"), 1)
-  let ref_funcs = ssa_test_find(ref_out.files, "chunk_000/funcs.mbt")
-  assert_true(ref_funcs.contains("break b0~"))
-  assert_true(ref_funcs.contains("break b1~"))
+  for vt in [0x70, 0x6F] {
+    let ref_bytes = ssa_test_wasm([0x7F, vt], [vt], [0], [
+      0x02, vt, 0x02, vt, 0x20, 0x01, 0x20, 0x00, 0x0E, 0x02, 0x01, 0x00, 0x01, 0x0B,
+      0x0B,
+    ])
+    let ref_out = ssa_test_ssa(ref_bytes, true)
+    assert_eq(ref_out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(ref_out.stats.ssa_op_counts, "br_table"), 1)
+    let ref_funcs = ssa_test_find(ref_out.files, "chunk_000/funcs.mbt")
+    assert_true(ref_funcs.contains("break b0~"))
+    assert_true(ref_funcs.contains("break b1~"))
+  }
 
   // (param i32) (result i32): 256 分岐の br_table（全 target が block 0）。
   let body : Array[Int32] = [

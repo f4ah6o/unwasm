@@ -1985,8 +1985,8 @@ fn ssa_blocktype_shape(
 ///|
 /// 現行 lower が扱える値型か。Phase 6 は宣言 local 型・関数型と同じく
 /// i32/i64/f32/f64 を許可し、S4 準備で v128 の block/loop/if 領域値も許可する
-/// （lower の型付き結果 slot は S2 で V128 対応済み。ref 型は未対応のため
-/// `type:<name>` で Legacy へ回す。設計 §9.2 の型ゲートと同じ）。
+/// （lower の型付き結果 slot は S2 で V128 対応済み、Phase 14 で参照型
+/// funcref/externref も許可した）。
 fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
   match ty {
     I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
@@ -1997,7 +1997,7 @@ fn ssa_region_type_ok(ty : @ssa.SType) -> Bool {
 /// ブロック型に lower 未対応の値型が含まれる場合の理由キー。
 /// 到達不能だけのブロックでも型付き slot の lower が必要になるため、
 /// 関数シグネチャ・宣言 local と同じ `type:<name>` のゲートを掛ける
-/// （Phase 6 で f32/f64 の領域値も lower できる。ref 型のみ安全側で Legacy へ）。
+/// （Phase 6 で f32/f64、Phase 14 で参照型の領域値も lower できる）。
 fn ssa_blocktype_reason(
   shape : (Array[@ssa.SType], Array[@ssa.SType]),
 ) -> String? {

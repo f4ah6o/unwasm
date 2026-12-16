@@ -165,8 +165,10 @@ kept as legitimate final rendering (no `Inline`/`EvalStmt` expression IR remains
 Phase 14 also restored core-spec parity under SSA: all 8 scalar `trunc_sat`
 conversions, ref-typed block results, memoized region-completion analysis for
 deep nesting (`block.wast`), and flat `br_table` lowering (avoiding O(n^2)
-indentation on 1,000-way tables). The local core-spec ratchet passes
-7,449/7,449 (js + native) with 0 baseline regressions. The S8 record remains
+indentation on 1,000-way tables). The local core-spec ratchet reports js
+7,449/7,449 and native assert_return 6,843/6,843 (assert_trap 0/606 remains
+unexecuted as in the baseline), with 0 target differences and 0 baseline
+regressions. The S8 record remains
 **未達** (see `docs/simd/s8.md` §7). Tests: wasm/wasm-gc/js 1,219; native 1,264;
 e2e 305 cases / 2,861 cells / self-check 1,323; `moon prove` 48 goals.
 See `docs/ssa/design.md` §12.34.

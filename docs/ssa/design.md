@@ -1592,17 +1592,21 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     lower / dump / CSE に追加し、既存の `i32/i64_trunc_sat_f64_*` runtime ヘルパへ lower
     （f32 は `to_double()` 経由）。(2) 参照型（funcref/externref）の block 結果を
     `ssa_region_type_ok` で許可（lower は null を `-1` sentinel の `Int` で運搬）。
+    funcref/externref の両方をテスト。
     (3) `emit_br_table` を入れ子 if/else から平坦な `if (idx != k) {} else { branch }`
     列＋default に変更（1000 分岐 `br_table` test の O(n^2) インデント 1GB 化を解消）。
-    (4) `lower_analysis` の `region_completes` / `region_targets_label` をラベルキーで
-    メモ化（`block.wast` の深い入れ子で指数時間になっていたのを線形時間化）。
+    (4) `lower_analysis` の領域完了性判定を `(label.index*2 + tag)` キーでメモ化し
+    （`region_completes_cached` / `op_falls_through_cached`）、自己ラベル脱出走査
+    （`region_targets_label_cached`）も完了性キャッシュを共有（`block.wast` の深い
+    入れ子で指数時間になっていたのを解消）。
     テストを追加（A52/A63/A65/A68/A95/A97/A100/A103/A104 復元、trunc_sat 8 命令、
     ref block + 256 分岐 br_table、30 段 nested if）。
 - **検証**: `moon check --deny-warn`、`moon test --target all`（wasm/wasm-gc/js 1,219、
   native 1,264）、`moon prove` 48 goals、`tools/ssa_e2e --self-check`
   （cases=305 / cells=2861 / self_check 1323）、`tools/roundtrip` smoke 1,380/1,380、
-  `tools/eval_order_regression` 48/48、core spec ratchet（js + native
-  7,449/7,449、baseline regression 0）、CLI exit-code matrix、および
+  `tools/eval_order_regression` 48/48、core spec ratchet（js 7,449/7,449、
+  native assert_return 6,843/6,843・assert_trap 0/606 は baseline どおり未実行、
+  TARGET DIFF 0・baseline regression 0）、CLI exit-code matrix、および
   `docs/ssa/audit/legacy_paths_audit.sh`（旧ファイル・旧シンボル・旧切替 0 件）を確認。
   静的監査スクリプトは Phase 14 以降の再導入防止 CI として実行する。
 - **残件**: S8 未達（K1〜K4 の SIMD 性能、native core4 branch、bulk の変換/ビルド）は
