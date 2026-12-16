@@ -450,10 +450,48 @@ priv struct LowerCtx {
   // SIMD S7b: v128 メモリ式用の `_w2m_mem_data` 束縛のモード。
   // 0 = 束縛なし、1 = immutable `let`、2 = mutable `let mut`（call 後に再読込）。
   mut mem_data_mode : Int32
+  // Phase 10: メモリ最適化（addr / bce / licm）の計画。
+  memory_plan : @ssa_pass.MemoryPlan
+  licm_plan : @ssa_pass.LicmPlan
+  hoist_skip : Map[Int32, Bool]
 }
 
 ///|
-fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
+/// Phase 10: lower 時のメモリ最適化オプション。既定は全 OFF（生成コード不変）。
+pub(all) struct LowerMemOpts {
+  enable_addr : Bool
+  enable_bce : Bool
+  enable_licm : Bool
+  has_memory : Bool
+  mem_min_pages : Int32
+}
+
+///|
+pub fn LowerMemOpts::none() -> LowerMemOpts {
+  {
+    enable_addr: false,
+    enable_bce: false,
+    enable_licm: false,
+    has_memory: false,
+    mem_min_pages: 0,
+  }
+}
+
+///|
+/// Phase 10: lower が実際に適用した最適化の件数と不適用理由。
+pub(all) struct LowerStats {
+  addr_applied : Int32
+  bce_applied : Int32
+  licm_applied : Int32
+  rejected : Array[(String, Int32)]
+}
+
+///|
+fn make_ctx(
+  fname : String,
+  f : @ssa.Func,
+  opts : LowerMemOpts,
+) -> LowerCtx raise LowerError {
   let p_count = f.params.length()
   let n_values = f.values.length()
   let n_locals = p_count + f.locals.length()
@@ -602,6 +640,13 @@ fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
   for idx in f.mutable_locals {
     slot_read[idx] = true
   }
+  let memory_plan = @ssa_pass.plan_memory(f, {
+    has_memory: opts.has_memory,
+    mem_min_pages: opts.mem_min_pages,
+    enable_addr: opts.enable_addr,
+    enable_bce: opts.enable_bce,
+  })
+  let licm_plan = @ssa_pass.plan_licm(f, opts.enable_licm)
   {
     f,
     fname,
@@ -618,6 +663,9 @@ fn make_ctx(fname : String, f : @ssa.Func) -> LowerCtx raise LowerError {
     struct_pos: Map([]),
     changed: false,
     mem_data_mode: 0,
+    memory_plan,
+    licm_plan,
+    hoist_skip: Map([]),
   }
 }
 
@@ -1090,12 +1138,25 @@ fn lower_store_kind(kind : @ssa.StoreKind) -> @moon_ast.MMemStoreKind {
 }
 
 ///|
-/// Phase 7-memory-1: `@ssa.MemArg` → `@moon_ast.MMemArg`。`offset` は u32
-/// ビット保持の `Int32` のまま渡し、Printer が Legacy と同じ符号付き
-/// `Int` リテラルへ描画する。`align` は実行時効果を持たない（AST には
-/// lower の情報落ちを避けるため保持する）。
-fn lower_memarg(memarg : @ssa.MemArg) -> @moon_ast.MMemArg {
-  { align: memarg.align, offset: memarg.offset, }
+/// Phase 10: メモリ計画を反映した `MMemArg`。
+fn lower_memarg_plan(
+  memarg : @ssa.MemArg,
+  plan : @ssa_pass.MemOpPlan,
+) -> @moon_ast.MMemArg {
+  {
+    align: memarg.align,
+    offset: memarg.offset,
+    addr_mode: if plan.elide_addr {
+      @moon_ast.AddrDirect
+    } else {
+      @moon_ast.AddrMemAddr
+    },
+    check_mode: if plan.unchecked {
+      @moon_ast.AccessUnchecked
+    } else {
+      @moon_ast.AccessChecked
+    },
+  }
 }
 
 ///|

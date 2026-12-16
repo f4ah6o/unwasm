@@ -220,3 +220,69 @@
   trap し得る div/rem/trunc の結果も ⊤ で、trap を削除する判断はしない。解析は IR を
   変更せず、Phase 10 の BCE/アドレス簡約が事実を使う際に trap 保存の証明と反例テストを
   別途要求する。
+
+## 13. Phase 10 メモリ・ループ最適化の効果契約
+
+- 対象規則は独立 ON/OFF の `addr`（アドレス簡約）/ `bce`（境界検査除去）/
+  `load-fwd`（ロード転送）/ `store-elim`（冗長ストア除去）/ `licm`
+  （ループ不変式移動）。`load-fwd` / `store-elim` は SSA IR を書き換え、
+  `addr` / `bce` / `licm` は lower 時の計画・コード生成フラグ（`simplify`
+  では計画・適用件数のみを記録し IR は不変）。OFF の dump・生成コード・統計は
+  Phase 9 と完全一致。
+- **メモリ下限の利用**: ランタイムのメモリは `Memory::new(min_pages, max_pages)`
+  で初期化され、`memory.grow` はページ数を増やすだけで縮小しない（失敗時は -1）。
+  したがってモジュールの初期 min ページ数（1..32767 pages、1 page = 65536B）は
+  関数実行中の byte_len の下限であり、`call` / `grow` / 別名 store / atomic を
+  跨いでも有効。`mem_min_pages <= 0` / `> 32767` または `has_memory=false` は
+  「下限不明」として BCE を行わない（`bce:no-min-memory`）。
+- **BCE の前提（`memopt.mbt`）**: アドレス SSA 値の範囲解析事実 `fact`（i32）に
+  対し `fact.umax + offset_u32 + width <= min_pages * 65536` を証明できた
+  load/store/load_lane/store_lane だけ、lower で checked wrapper /
+  `check_v128` / `check_bytes` を外す（スカラーは `*_unchecked`、SIMD は
+  `@simd.*` へ実効アドレスを直接渡す）。この条件は (1) u32 加算が溢れない、
+  (2) 実効アドレス <= `0x7FFF0000` < `0x7FFFFFF0` で `@rt.mem_addr` が trap
+  しない、(3) 幅込みで byte_len 内に収まる、ことを含む。OOB になり得る
+  アクセス（事実 ⊤・offset 巨大・min 0・32767 超）は check を残す。
+- **アドレス簡約の前提**: `offset=0` の checked アクセスは checked wrapper の
+  境界検査（`addr_u32 > byte_len - width`、byte_len <= `0x7FFF0000`）が
+  `@rt.mem_addr(addr, 0)` の `> 0x7FFFFFF0` trap を包含するため、`mem_addr` を
+  省略して `addr` を直接渡す（trap 語彙は同じ `out of bounds memory access`）。
+  offset>0 は `offset >= 0 && umax + offset <= 0x7FFFFFF0` を証明できたときだけ
+  `addr + offset` に即値化する。負の Int32 オフセット（u32 で 2^31 以上）・
+  不明 addr は省略しない（`addr:unproven`）。`atomic` は整列検査と OOB 検査の
+  順序（unaligned atomic vs OOB）を保存するため対象外（`addr:atomic` /
+  `bce:atomic`）で、Phase 8 の生成形（`@rt.mem_addr` + atomic runtime）のまま。
+- **ロード転送**: 同一 Region 内で、同一アドレス（同一 SSA 値、または範囲解析で
+  同じ i32 定数と分かる別 ValueId）・同一 offset・フル幅同一ビット表現の
+  store→load、または同一アドレス/offset/`LoadKind` の load→load を既存値へ
+  置換し load を削除する。間に `writes_memory`（store / grow / bulk / atomic
+  書き込み）/ `calls` / `host_reentry` / `sync`（atomic / fence）/ `control` /
+  trap / LoadLane / memory.size 等が入ると無効化する（`phase10_op_transparent`
+  の純粋演算・local 状態・global get/set・非 trap 参照/SIMD のみ透過）。
+  部分幅 store（store8/16/32）・幅/符号違い・別名 store・call/grow/atomic 越し
+  は転送しない。store が成功して到達したなら同じ幅の load は trap せず、前の
+  load が成功して到達したなら同じ load は trap しない（メモリ非縮小）ため、
+  削除するのは冗長 trap のみで元の store / 前の load の trap は残る。
+- **冗長ストア除去**: 同一 Region で透過演算だけを挟んだ同一アドレス・同一
+  offset の上書き store（`width(B) >= width(A)`）のうち、A・B とも非 trap と
+  証明できたものだけ A を削除する。非 trap 証明は (a) BCE 条件、または
+  (b) 同 Region の先行 Load/LoadLane（同じアドレス・offset・幅 >= 対象幅）を
+  ガードとするもの。上書き store B が trap し得る場合は trap 時に A の書き込み
+  が観測されるため削除しない。間に load、trap、call/grow/bulk/atomic/table/
+  制御、別名 store、StoreLane が入ると削除しない（`store-elim:trap-preserved` /
+  `observed` / `barrier` / `not-overwritten` / `lane-unsupported`）。
+  `atomic` / `StoreLane` / bulk の混在はすべて barrier/非対象として保存する。
+- **LICM**: ループ直下の純粋・非 trap・NaN 自由度なしの演算（整数 Bin/Un/Cmp、
+  Select、整数 SIMD、RefIsNull/RefFunc）で全入力が Loop op より前に定義済みの
+  ものだけ lower が Loop 直前で 1 回実行する。trap（div/rem/trunc）、メモリ
+  読み書き（load/store/grow/bulk）、call/call_indirect、atomic、global、状態、
+  table、float/NaN は hoist しない（`licm:<reason>`）。IR・`Op.pos`・
+  ValueId スコープ・Verifier は不変で、生成コードのみが変わる。ゼロ回・即
+  脱出ループでも hoist 文は同じ制御位置なので Loop に到達しない実行では走らず、
+  本体が即分岐する余分な実行も非 trap・副作用なしで観測不能。call/grow/atomic/
+  別名 store で値が変わり得る load/global は不変とみなさない。
+- **反例 fixture**: `tools/ssa_e2e` の S-ADDR-pos/oob/const-off/wrap、
+  S-BCE-pos/oob/zero、S-LOAD-FWD-pos/trap/width/alias、
+  S-STORE-ELIM-pos/trap/read、S-LICM-pos/trap と、各 whitebox テストで
+  OOB trap・u32 wrap・符号/幅・別名 store・call/grow/atomic/fence barrier・
+  部分 store・ゼロ回/即脱出ループ・trap 順序を固定する。

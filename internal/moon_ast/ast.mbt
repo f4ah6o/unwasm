@@ -702,7 +702,29 @@ pub(all) enum MLaneExtractKind {
 }
 
 ///|
-/// メモリアクセスの即値（Phase 7-memory-1）。
+/// メモリアクセスのアドレス式モード（Phase 10）。
+///
+/// - `AddrMemAddr`: 従来どおり `@rt.mem_addr(addr, offset)` を経由する。
+/// - `AddrDirect`: 実効アドレスを `addr`（offset=0）または `addr + offset`
+///   （offset>0、`@rt.mem_addr` が trap しないと証明済み）として直接描画する。
+pub(all) enum MMemAddrMode {
+  AddrMemAddr
+  AddrDirect
+}
+
+///|
+/// メモリアクセスの境界検査モード（Phase 10）。
+///
+/// - `AccessChecked`: 従来どおり checked wrapper / `check_v128` / `check_bytes`。
+/// - `AccessUnchecked`: BCE 証明済みで検査を省略し、`*_unchecked` または
+///   `@simd.*` に実効アドレスを直接渡す。
+pub(all) enum MMemCheckMode {
+  AccessChecked
+  AccessUnchecked
+}
+
+///|
+/// メモリアクセスの即値（Phase 7-memory-1 / Phase 10）。
 ///
 /// - `offset` は wasm の u32 オフセットの**ビット**を `Int32` で保持する
 ///   （0xFFFFFFFF は `-1`）。Printer は Legacy `emitter_func.mbt` の
@@ -711,9 +733,13 @@ pub(all) enum MLaneExtractKind {
 /// - `align` は decode 時の妥当性検査専用で実行時効果を持たない
 ///   （非アトミックの非アラインは trap しない）。Printer は描画しない。
 ///   AST には lower の情報落ちを避けるため保持する。
+/// - `addr_mode` / `check_mode` は Phase 10 のアドレス簡約・BCE の結果。
+///   既定は従来の `AddrMemAddr` / `AccessChecked`（生成形は Phase 7 と同一）。
 pub(all) struct MMemArg {
   align : Int32
   offset : Int32
+  addr_mode : MMemAddrMode
+  check_mode : MMemCheckMode
 }
 
 ///|
@@ -2680,6 +2706,69 @@ fn mem_addr_str(memarg : MMemArg, addr : MExpr) -> String {
 }
 
 ///|
+/// Phase 10: 実効アドレス式の描画。
+/// - `AddrMemAddr`: 従来どおり `@rt.mem_addr(addr, offset)`。
+/// - `AddrDirect`: offset=0 なら `addr`、offset>0 なら `addr + offset`。
+///   `AddrDirect` は lower 側の計画で「加算が wrap せず `mem_addr` が trap
+///   しない」または「checked wrapper の境界検査が `mem_addr` の trap を
+///   包含する」と証明済みのときだけ選ばれる。
+fn mem_effective_addr_str(memarg : MMemArg, addr : MExpr) -> String {
+  match memarg.addr_mode {
+    AddrMemAddr => mem_addr_str(memarg, addr)
+    AddrDirect =>
+      if memarg.offset == 0 {
+        expr_str(addr, 0, false)
+      } else {
+        let sum : MExpr = Bin(Add, addr, Lit(MI32(memarg.offset)))
+        expr_str(sum, 0, false)
+      }
+  }
+}
+
+///|
+/// Phase 10: 基本 load の `*_unchecked` メソッド名（BCE 証明済みのときだけ使う）。
+fn mem_load_method_unchecked(kind : MMemLoadKind) -> String {
+  match kind {
+    I32 => "load_i32_unchecked"
+    I64 => "load_i64_unchecked"
+    F32 => "load_f32_unchecked"
+    F64 => "load_f64_unchecked"
+    I32S8 => "load_i8_s_unchecked"
+    I32U8 => "load_i8_u_unchecked"
+    I32S16 => "load_i16_s_unchecked"
+    I32U16 => "load_i16_u_unchecked"
+    I64S8 => "load_i64_8_s_unchecked"
+    I64U8 => "load_i64_8_u_unchecked"
+    I64S16 => "load_i64_16_s_unchecked"
+    I64U16 => "load_i64_16_u_unchecked"
+    I64S32 => "load_i64_32_s_unchecked"
+    I64U32 => "load_i64_32_u_unchecked"
+    _ =>
+      abort(
+        "moon_ast: SIMD load has no scalar unchecked method (expects @simd path)",
+      )
+  }
+}
+
+///|
+/// Phase 10: 基本 store の `*_unchecked` メソッド名（BCE 証明済みのときだけ使う）。
+fn mem_store_method_unchecked(kind : MMemStoreKind) -> String {
+  match kind {
+    I32 => "store_i32_unchecked"
+    I64 => "store_i64_unchecked"
+    F32 => "store_f32_unchecked"
+    F64 => "store_f64_unchecked"
+    I32_8 | I64_8 => "store_8_unchecked"
+    I32_16 | I64_16 => "store_16_unchecked"
+    I64_32 => "store_i32_unchecked"
+    V128 =>
+      abort(
+        "moon_ast: v128.store has no scalar unchecked method (expects @simd path)",
+      )
+  }
+}
+
+///|
 /// store の値式の描画。i64 の sub-width store（`i64.store8/16/32`）は
 /// Legacy と同じく `.to_int()` で下位 32bit へ truncate する。
 fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
@@ -2702,9 +2791,12 @@ fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
 /// - 実効アドレス計算（`mem_addr`）と境界検査は引数評価の左→右で
 ///   データ参照より先に行われる（bounds は 16B 幅）。
 fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
-  "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(" +
-  mem_addr_str(memarg, addr) +
-  "))"
+  let eff = mem_effective_addr_str(memarg, addr)
+  match memarg.check_mode {
+    AccessChecked =>
+      "@simd.v128_load(_w2m_mem_data, rt.mem.check_v128(" + eff + "))"
+    AccessUnchecked => "@simd.v128_load(_w2m_mem_data, " + eff + ")"
+  }
 }
 
 ///|
@@ -2716,9 +2808,14 @@ fn mem_v128_load_str(memarg : MMemArg, addr : MExpr) -> String {
 /// 左→右評価なので、アドレスの trap が値の評価より先に起きる（Wasm の
 /// operand 評価順: addr → value）。
 fn mem_v128_store_str(memarg : MMemArg, addr : MExpr, value : MExpr) -> String {
-  "@simd.v128_store(_w2m_mem_data, rt.mem.check_v128(" +
-  mem_addr_str(memarg, addr) +
-  "), " +
+  let eff = mem_effective_addr_str(memarg, addr)
+  let addr_str = match memarg.check_mode {
+    AccessChecked => "rt.mem.check_v128(" + eff + ")"
+    AccessUnchecked => eff
+  }
+  "@simd.v128_store(_w2m_mem_data, " +
+  addr_str +
+  ", " +
   expr_str(value, 0, false) +
   ")"
 }
@@ -2763,13 +2860,13 @@ fn mem_simd_load_str(
   memarg : MMemArg,
   addr : MExpr,
 ) -> String {
-  "@simd." +
-  api +
-  "(_w2m_mem_data, rt.mem.check_bytes(" +
-  mem_addr_str(memarg, addr) +
-  ", " +
-  width.to_string() +
-  "))"
+  let eff = mem_effective_addr_str(memarg, addr)
+  let addr_str = match memarg.check_mode {
+    AccessChecked =>
+      "rt.mem.check_bytes(" + eff + ", " + width.to_string() + ")"
+    AccessUnchecked => eff
+  }
+  "@simd." + api + "(_w2m_mem_data, " + addr_str + ")"
 }
 
 ///|
@@ -2803,13 +2900,17 @@ fn mem_lane_load_str(
   let (width, count, bits) = mem_lane_info(kind)
   let api = "v128_load" + bits + "_lane"
   check_lane_range(lane, count, api)
+  let eff = mem_effective_addr_str(memarg, addr)
+  let addr_str = match memarg.check_mode {
+    AccessChecked =>
+      "rt.mem.check_bytes(" + eff + ", " + width.to_string() + ")"
+    AccessUnchecked => eff
+  }
   "@simd." +
   api +
-  "(_w2m_mem_data, rt.mem.check_bytes(" +
-  mem_addr_str(memarg, addr) +
+  "(_w2m_mem_data, " +
+  addr_str +
   ", " +
-  width.to_string() +
-  "), " +
   expr_str(vec, 0, false) +
   ", " +
   lane.to_string() +
@@ -2834,13 +2935,17 @@ fn mem_lane_store_str(
   let (width, count, bits) = mem_lane_info(kind)
   let api = "v128_store" + bits + "_lane"
   check_lane_range(lane, count, api)
+  let eff = mem_effective_addr_str(memarg, addr)
+  let addr_str = match memarg.check_mode {
+    AccessChecked =>
+      "rt.mem.check_bytes(" + eff + ", " + width.to_string() + ")"
+    AccessUnchecked => eff
+  }
   "@simd." +
   api +
-  "(_w2m_mem_data, rt.mem.check_bytes(" +
-  mem_addr_str(memarg, addr) +
+  "(_w2m_mem_data, " +
+  addr_str +
   ", " +
-  width.to_string() +
-  "), " +
   expr_str(vec, 0, false) +
   ", " +
   lane.to_string() +
@@ -3131,12 +3236,17 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
           let (api, width) = mem_simd_load_info(kind)
           mem_simd_load_str(api, width, memarg, addr)
         }
-        _ =>
+        _ => {
+          let mem_method = match memarg.check_mode {
+            AccessChecked => mem_load_method(kind)
+            AccessUnchecked => mem_load_method_unchecked(kind)
+          }
           "rt.mem." +
-          mem_load_method(kind) +
+          mem_method +
           "(" +
-          mem_addr_str(memarg, addr) +
+          mem_effective_addr_str(memarg, addr) +
           ")"
+        }
       }
     // Phase 7-memory-1: 基本 store。引数はアドレス → 値の順に並べる
     // （Wasm のスタック順。MoonBit は関数引数を左から評価するため、
@@ -3145,14 +3255,19 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     MemStore(kind, memarg, addr, value) =>
       match kind {
         V128 => mem_v128_store_str(memarg, addr, value)
-        _ =>
+        _ => {
+          let mem_method = match memarg.check_mode {
+            AccessChecked => mem_store_method(kind)
+            AccessUnchecked => mem_store_method_unchecked(kind)
+          }
           "rt.mem." +
-          mem_store_method(kind) +
+          mem_method +
           "(" +
-          mem_addr_str(memarg, addr) +
+          mem_effective_addr_str(memarg, addr) +
           ", " +
           mem_store_value_str(kind, value) +
           ")"
+        }
       }
     // SIMD S3b: lane load / lane store。addr → vec → lane の順に引数を並べ、
     // lane は即値として渡す（実 API の引数順 bytes → offset → value → lane）。

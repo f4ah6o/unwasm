@@ -1,14 +1,16 @@
 ///|
-/// Phase 5/9 の独立 SSA 簡約パス・解析の公開 API
-/// （R01-R05 + constprop / cse / dce / range）。
+/// Phase 5/9/10 の独立 SSA 簡約パス・解析の公開 API
+/// （R01-R05 + constprop / cse / dce / range + load-fwd / store-elim /
+/// licm / addr / bce）。
 ///
 /// 位置づけ（`docs/ssa/design.md` §2/§10/§12.29）:
 ///   Builder → Verifier → **本パス（独立・ON/OFF 可）** → 再検証 → lower
 ///
 /// 決定論:
-/// - 規則は r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の
-///   固定順で 1 回ずつ走査する（Phase 9 は r01..r05 の後、§12.29）。
-/// - `applied` は常に 9 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
+/// - 規則は r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range →
+///   load-fwd → store-elim → licm → addr → bce の固定順で 1 回ずつ走査する
+///   （Phase 9 は r01..r05 の後、Phase 10 はさらにその後）。
+/// - `applied` は常に 14 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
 ///   理由キーだけを `String::compare`（shortlex）昇順で返す。
 /// - Map の反復順・ハッシュ順に依存しない。
 ///
@@ -33,8 +35,19 @@
 ///
 /// Phase 5 の R01-R05 に加え、Phase 9 の独立パス
 /// `constprop`（定数伝播）/ `cse`（共通部分式除去）/ `dce`（未使用値除去）/
-/// `range`（範囲解析・解析のみで IR 不変）を個別に制御する。
-/// 規則の実行順は `simplify` の固定順（r01→r05→constprop→cse→dce→range）。
+/// `range`（範囲解析・解析のみで IR 不変）を個別に制御する。Phase 10 で
+/// `addr`（アドレス簡約）/ `bce`（境界検査除去）/ `load-fwd`（ロード転送）/
+/// `store-elim`（冗長ストア除去）/ `licm`（ループ不変式移動）を追加した。
+/// `addr` / `bce` / `licm` は lower 時の解析・コード生成フラグとして適用され、
+/// `simplify` では同じ規則名で計画・適用件数を観測できる（IR は不変）。
+/// 規則の実行順は `simplify` の固定順
+/// （r01→r05→constprop→cse→dce→range→load-fwd→store-elim→licm→addr→bce）。
+///
+/// `has_memory` / `mem_min_pages` は Phase 10 の BCE・冗長ストア除去が
+/// モジュールの初期メモリ下限を使うための入力。既定は「不明」（false / 0）で、
+/// この場合 BCE は適用されず、ストアの非 trap 証明はガードアクセスに限る。
+/// メモリは grow で拡大するだけで縮小しないため、初期 min ページ数は関数実行中の
+/// 安全な下限として使える。
 pub(all) struct PassConfig {
   enable_r01 : Bool
   enable_r02 : Bool
@@ -45,6 +58,13 @@ pub(all) struct PassConfig {
   enable_cse : Bool
   enable_dce : Bool
   enable_range : Bool
+  enable_addr : Bool
+  enable_bce : Bool
+  enable_load_fwd : Bool
+  enable_store_elim : Bool
+  enable_licm : Bool
+  has_memory : Bool
+  mem_min_pages : Int32
 }
 
 ///|
@@ -59,6 +79,13 @@ pub fn PassConfig::default() -> PassConfig {
     enable_cse: false,
     enable_dce: false,
     enable_range: false,
+    enable_addr: false,
+    enable_bce: false,
+    enable_load_fwd: false,
+    enable_store_elim: false,
+    enable_licm: false,
+    has_memory: false,
+    mem_min_pages: 0,
   }
 }
 
@@ -75,6 +102,13 @@ pub fn PassConfig::all() -> PassConfig {
     enable_cse: true,
     enable_dce: true,
     enable_range: true,
+    enable_addr: true,
+    enable_bce: true,
+    enable_load_fwd: true,
+    enable_store_elim: true,
+    enable_licm: true,
+    has_memory: false,
+    mem_min_pages: 0,
   }
 }
 
@@ -182,11 +216,43 @@ pub fn simplify(
     accumulate_rejected(rejected_totals, analysis.rejected)
     check_verified("range", current)
   }
+  // Phase 10: SSA レベルのメモリ最適化（固定順）。
+  if config.enable_load_fwd {
+    let outcome = load_fwd_pass(current)
+    current = outcome.func
+    accumulate(applied_totals, "load-fwd", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("load-fwd", current)
+  }
+  if config.enable_store_elim {
+    check_verified_before("store-elim", current)
+    let outcome = store_elim_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "store-elim", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("store-elim", current)
+  }
+  // Phase 10: addr / bce / licm は lower 時の解析・コード生成フラグ。
+  // simplify では計画・適用件数を観測する（IR は解析のみで不変）。
+  if config.enable_addr || config.enable_bce {
+    let plan = plan_memory(current, mem_plan_info_of(config))
+    accumulate(applied_totals, "addr", plan.addr_applied)
+    accumulate(applied_totals, "bce", plan.bce_applied)
+    accumulate_rejected(rejected_totals, plan.rejected)
+    check_verified("addr/bce", current)
+  }
+  if config.enable_licm {
+    let plan = plan_licm(current, true)
+    accumulate(applied_totals, "licm", plan.applied)
+    accumulate_rejected(rejected_totals, plan.rejected)
+    check_verified("licm", current)
+  }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []
   for
     key in [
-      "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range",
+      "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+      "store-elim", "licm", "addr", "bce",
     ] {
     let count = match applied_totals.get(key) {
       Some(n) => n

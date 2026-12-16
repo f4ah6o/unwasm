@@ -1,0 +1,175 @@
+///|
+/// Phase 10: 冗長ストア除去パス（P10-4）。
+///
+/// 契約:
+/// - 同じ Region 内の直線的な実行順で、Store A の直後に（透過演算だけを挟んで）
+///   Store B が来て、B が A の全書き込みバイトを上書きする（同じアドレス SSA 値・
+///   同じ u32 オフセット・`width(B) >= width(A)`）なら A を削除する。
+/// - 次のいずれかに当たる場合は削除しない:
+///   - **trap 保存**: A または B が trap し得る場合。OOB で trap すると書き込み
+///     は行われないため、A を消すと trap 後のメモリ内容が変わる。A・B とも
+///     非 trap と証明できた場合だけ削除する。証明は (1) `RangeAnalysis` の
+///     `ValueFact` とモジュール初期メモリ下限による BCE（`mem_bce_provable`）、
+///     または (2) 同じ Region で先行する Load/LoadLane が同じアドレス・
+///     オフセットで幅 >= 対象幅のガードアクセスになっていること（その load が
+///     成功して到達したならメモリは縮小せず、同じ mem_addr も trap しない）。
+///     ガードは Load/LoadLane のみ（このパスは load を削除しない）。
+///   - **観測・effect**: 間に Load/LoadLane（読み取り）、`may_trap`・
+///     `writes_memory`・`calls`・`host_reentry`・`sync`・`control` を持つ演算
+///     （store/grow/bulk/call/call_indirect/atomic/table/trap 演算/制御）が
+///     入る場合。別名の可能性がある store も含む。`phase10_op_transparent`
+///     が true の純粋演算・local 状態・global get/set・非 trap 参照/SIMD
+///     演算だけを跨いで pending を保持する。
+///   - StoreLane は部分書き込みで trap し得るため対象外（`store-elim:lane-unsupported`）。
+///     また、後続の読み書きの別名の可能性があるため pending を無効化する。
+/// - store は出力を持たないため、削除は `RuleCtx.removed`（pos 指定）で行い、
+///   `Op.pos`・ValueId・値型・他の op の順序は不変。
+/// - 不適用理由: `store-elim:trap-preserved`（非 trap 証明なし）、
+///   `store-elim:observed`（load に観測された）、`store-elim:barrier`
+///   （その他の effect / 別名書き込み / 制御）、
+///   `store-elim:not-overwritten`（後続の上書きなし）、
+///   `store-elim:lane-unsupported`（lane store）。
+
+///|
+priv struct StoreElimPending {
+  pos : Int32
+  addr : @ssa.ValueId
+  offset : Int32
+  width : Int32
+}
+
+///|
+priv struct StoreElimGuard {
+  addr : @ssa.ValueId
+  offset : Int32
+  width : Int32
+}
+
+///|
+fn store_elim_flush(
+  ctx : RuleCtx,
+  pending : Array[StoreElimPending],
+  reason : String,
+) -> Unit {
+  for _ in pending {
+    ctx.reject_with("store-elim", reason)
+  }
+  pending.clear()
+}
+
+///|
+/// ストアが trap しないと証明できるか。
+fn store_elim_trap_safe(
+  ranges : RangeAnalysis,
+  info : MemPlanInfo,
+  addr : @ssa.ValueId,
+  offset : Int32,
+  width : Int32,
+  guards : Array[StoreElimGuard],
+) -> Bool {
+  match ranges.get(addr) {
+    Some(fact) => if mem_bce_provable(fact, offset, width, info) { return true }
+    None => ()
+  }
+  for g in guards {
+    if g.offset == offset &&
+      g.width >= width &&
+      phase10_addr_equal(ranges, g.addr, addr) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn store_elim_region(
+  ctx : RuleCtx,
+  region : @ssa.Region,
+  ranges : RangeAnalysis,
+  info : MemPlanInfo,
+) -> Unit {
+  let pending : Array[StoreElimPending] = []
+  let guards : Array[StoreElimGuard] = []
+  for op in region.ops {
+    if op.pos < 0 {
+      continue
+    }
+    match op.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
+        store_elim_flush(ctx, pending, "barrier")
+        store_elim_region(ctx, child, ranges, info)
+      }
+      @ssa.If(_, _, then_region, else_region, _) => {
+        store_elim_flush(ctx, pending, "barrier")
+        store_elim_region(ctx, then_region, ranges, info)
+        store_elim_region(ctx, else_region, ranges, info)
+      }
+      @ssa.Store(kind, memarg, addr, _) => {
+        let width = kind.width()
+        let safe = store_elim_trap_safe(
+          ranges,
+          info,
+          addr,
+          memarg.offset,
+          width,
+          guards,
+        )
+        if !safe {
+          // 上書き側が trap し得る場合、trap 時に pending の書き込みが
+          // 観測されるため pending も消せない。
+          store_elim_flush(ctx, pending, "trap-preserved")
+          ctx.reject_with("store-elim", "trap-preserved")
+        } else {
+          let mut found = -1
+          for i, p in pending {
+            if p.offset == memarg.offset &&
+              phase10_addr_equal(ranges, p.addr, addr) &&
+              width >= p.width {
+              found = i
+              break
+            }
+          }
+          if found >= 0 {
+            let p = pending.remove(found)
+            ctx.removed[p.pos] = true
+            ctx.apply()
+          }
+          // 別名の可能性がある書き込みは他の pending を無効化する。
+          store_elim_flush(ctx, pending, "barrier")
+          pending.push({ pos: op.pos, addr, offset: memarg.offset, width, })
+        }
+      }
+      @ssa.Load(kind, memarg, addr, _) => {
+        store_elim_flush(ctx, pending, "observed")
+        guards.push({ addr, offset: memarg.offset, width: kind.width(), })
+      }
+      @ssa.LoadLane(kind, memarg, _, addr, _, _) => {
+        store_elim_flush(ctx, pending, "observed")
+        guards.push({ addr, offset: memarg.offset, width: kind.width(), })
+      }
+      @ssa.StoreLane(_, _, _, _, _) => {
+        store_elim_flush(ctx, pending, "barrier")
+        ctx.reject_with("store-elim", "lane-unsupported")
+      }
+      kind =>
+        if !phase10_op_transparent(kind) {
+          store_elim_flush(ctx, pending, "barrier")
+        }
+    }
+  }
+  store_elim_flush(ctx, pending, "not-overwritten")
+}
+
+///|
+fn store_elim_pass(f : @ssa.Func, config : PassConfig) -> RuleOutcome {
+  let ctx = RuleCtx::new(f)
+  let ranges = analyze_ranges(f)
+  let info = mem_plan_info_of(config)
+  store_elim_region(ctx, f.body, ranges, info)
+  let rejected = rejected_list(ctx.rejected)
+  if ctx.applied == 0 {
+    return { func: f, applied: 0, rejected, }
+  }
+  let rewritten = ctx.rebuild_func()
+  { func: rewritten, applied: ctx.applied, rejected, }
+}

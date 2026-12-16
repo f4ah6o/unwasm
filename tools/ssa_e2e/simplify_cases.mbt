@@ -2007,5 +2007,482 @@ fn e2e_simplify_cases() -> Array[SimplifyCase] {
         },
       ],
     },
+    // =================================================================
+    // Phase 10: メモリ・ループ最適化（addr / bce / load-fwd / store-elim / licm）。
+    // 各ケースは ON（規則明示）・OFF（規則なし）・engine オラクルの 3 者比較。
+    // trap を含むケースは runner の契約により variant を 1 個にする。
+    // =================================================================
+    // S-ADDR-pos: 1 page メモリ・data 8B。offset=0 の checked load で mem_addr を
+    // 省略（addr=1）。境界内外の通常アドレスで値が一致する。
+    {
+      id: "S-ADDR-pos",
+      fixture: "S10",
+      title: "addr elides mem_addr for offset=0 checked load (in-bounds)",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, 0x28, 0x02, 0x00, // local.get 0; i32.load align=2 offset=0
+        ],
+        1,
+        None,
+        [(0, [0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55])],
+      ),
+      rules: ["addr"],
+      expected_applied: [("addr", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x11223344",
+        },
+        {
+          args: ["i32:0x00000004"],
+          expected_status: "ok",
+          expected_value: "i32:0x55667788",
+        },
+        {
+          args: ["i32:0x00000008"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000000",
+        },
+      ],
+    },
+    // S-ADDR-oob: mem_addr 省略後も checked wrapper の OOB trap が同じ語彙で残る。
+    {
+      id: "S-ADDR-oob",
+      fixture: "S10",
+      title: "addr elision keeps the checked OOB trap for addr > 0x7ffffff0",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        [0x20, 0x00, 0x28, 0x02, 0x00],
+        1,
+        None,
+        [],
+      ),
+      rules: ["addr"],
+      expected_applied: [("addr", 1)],
+      variants: [
+        {
+          args: ["i32:0x7ffffff1"],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-ADDR-const-off: const addr 0 + offset 4 を addr + 4 へ即値化（addr=1）。
+    {
+      id: "S-ADDR-const-off",
+      fixture: "S10",
+      title: "addr folds mem_addr(const 0, 4) to const + 4",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0x00, 0x28, 0x02, 0x04, // i32.const 0; i32.load align=2 offset=4
+        ],
+        1,
+        None,
+        [(0, [0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55])],
+      ),
+      rules: ["addr"],
+      expected_applied: [("addr", 1)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x55667788", },
+      ],
+    },
+    // S-ADDR-wrap: param addr + offset 4 は u32 wrap と mem_addr trap を保存し
+    // 即値化しない（addr=0）。0xfffffffc + 4 を u32 加算で 0 に折ると誤って成功する。
+    {
+      id: "S-ADDR-wrap",
+      fixture: "S10",
+      title: "addr keeps mem_addr for unknown addr + offset (u32 wrap trap preserved)",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, 0x28, 0x02, 0x04, // local.get 0; i32.load align=2 offset=4
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["addr"],
+      expected_applied: [("addr", 0)],
+      variants: [
+        {
+          args: ["i32:0xfffffffc"],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-BCE-pos: const 0 への 4B load は min 1 page で BCE 証明でき checked を
+    // 省略する（bce=1）。
+    {
+      id: "S-BCE-pos",
+      fixture: "S10",
+      title: "bce removes the bounds check for a proved const addr",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load align=2 offset=0
+        ],
+        1,
+        None,
+        [(0, [0x44, 0x33, 0x22, 0x11])],
+      ),
+      rules: ["bce"],
+      expected_applied: [("bce", 1)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x11223344", },
+      ],
+    },
+    // S-BCE-oob: const 65534 + 4B は 65536 超なので BCE せず OOB trap を残す。
+    // addr は offset=0 の checked なので省略される（addr=1, bce=0）。
+    {
+      id: "S-BCE-oob",
+      fixture: "S10",
+      title: "bce does not remove the OOB trap for const 65534 + i32.load",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0xFE, 0xFF, 0x03, // i32.const 65534
+           0x28, 0x02, 0x00, // i32.load align=2 offset=0
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["bce", "addr"],
+      expected_applied: [("addr", 1), ("bce", 0)],
+      variants: [
+        {
+          args: [],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-BCE-zero: 0 page メモリでは下限が 0 なので BCE しない。
+    {
+      id: "S-BCE-zero",
+      fixture: "S10",
+      title: "bce rejects when the module has 0 pages of minimum memory",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [0x41, 0x00, 0x28, 0x02, 0x00],
+        0,
+        None,
+        [],
+      ),
+      rules: ["bce"],
+      expected_applied: [("bce", 0)],
+      variants: [
+        {
+          args: [],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-LOAD-FWD: store i32(42) → load i32 同一アドレスを値へ転送（load-fwd=1）。
+    {
+      id: "S-LOAD-FWD-pos",
+      fixture: "S10",
+      title: "load-fwd forwards a same-width store to the following load",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00, // store 42 at addr
+           0x20, 0x00, 0x28, 0x02, 0x00, // load i32 at addr
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["load-fwd"],
+      expected_applied: [("load-fwd", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002a",
+        },
+        {
+          args: ["i32:0x00000004"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002a",
+        },
+        {
+          args: ["i32:0x0000fffc"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002a",
+        },
+      ],
+    },
+    // S-LOAD-FWD-trap: load を転送しても store の OOB trap は残る。
+    {
+      id: "S-LOAD-FWD-trap",
+      fixture: "S10",
+      title: "load-fwd keeps the store trap when the forwarded memory access is OOB",
+      bytes: e2e_module_mem(
+        [0x7F],
+        [0x7F],
+        [0],
+        [0x20, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00],
+        1,
+        None,
+        [],
+      ),
+      rules: ["load-fwd"],
+      expected_applied: [("load-fwd", 1)],
+      variants: [
+        {
+          args: ["i32:0x0000fffe"],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-LOAD-FWD-width: i32.store → i32.load8_u は幅・拡張が違うので転送しない。
+    {
+      id: "S-LOAD-FWD-width",
+      fixture: "S10",
+      title: "load-fwd does not forward a partial-width load (i32.load8_u)",
+      bytes: e2e_module_mem(
+        [0x7F, 0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, // store i32 val at addr
+           0x20, 0x00, 0x2D, 0x00, 0x00, // i32.load8_u at addr
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["load-fwd"],
+      expected_applied: [("load-fwd", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x0000012c"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002c",
+        },
+        {
+          args: ["i32:0x00000004", "i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000078",
+        },
+        {
+          args: ["i32:0x0000fffc", "i32:0x00000080"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000080",
+        },
+      ],
+    },
+    // S-LOAD-FWD-alias: 重なる別アドレスへの store を挟むので転送しない。
+    // 誤って第一 store を転送すると 0x11223344 になり、正しくは 0x77883344。
+    {
+      id: "S-LOAD-FWD-alias",
+      fixture: "S10",
+      title: "load-fwd does not forward across an overlapping store to addr+2",
+      bytes: e2e_module_mem(
+        [0x7F, 0x7F, 0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, 0x20, 0x01, 0x36, 0x02, 0x00, // store v1 at addr
+           0x20, 0x00, 0x41, 0x02, 0x6A, // addr + 2
+           0x20, 0x02, 0x36, 0x02, 0x00, // store v2 at addr+2
+           0x20, 0x00, 0x28, 0x02, 0x00, // load i32 at addr
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["load-fwd"],
+      expected_applied: [("load-fwd", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x11223344", "i32:0x55667788"],
+          expected_status: "ok",
+          expected_value: "i32:0x77883344",
+        },
+        {
+          args: ["i32:0x00000008", "i32:0x01020304", "i32:0x0a0b0c0d"],
+          expected_status: "ok",
+          expected_value: "i32:0x0c0d0304",
+        },
+      ],
+    },
+    // S-STORE-ELIM-pos: const addr 0 への同幅 2 連続 store。先行 store を除去（1）。
+    {
+      id: "S-STORE-ELIM-pos",
+      fixture: "S10",
+      title: "store-elim removes the overwritten store at a proved const address",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00, // store 1 at 0
+           0x41, 0x00, 0x41, 0x02, 0x36, 0x02, 0x00, // store 2 at 0
+           0x41, 0x00, 0x28, 0x02, 0x00, // load i32 at 0 -> 2
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["store-elim"],
+      expected_applied: [("store-elim", 1)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x00000002", },
+      ],
+    },
+    // S-STORE-ELIM-trap: OOB になる 2 連続 store は BCE できないので除去しない
+    // （store-elim=0。trap は保存される）。
+    {
+      id: "S-STORE-ELIM-trap",
+      fixture: "S10",
+      title: "store-elim keeps stores that may trap (OOB const 65534)",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0xFE, 0xFF, 0x03, 0x41, 0x01, 0x36, 0x02, 0x00, 0x41, 0xFE, 0xFF,
+          0x03, 0x41, 0x02, 0x36, 0x02, 0x00, 0x41, 0x00,
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["store-elim"],
+      expected_applied: [("store-elim", 0)],
+      variants: [
+        {
+          args: [],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-STORE-ELIM-read: store → load → store。間に load があるので先行 store を
+    // 除去しない（store-elim=0。除去すると load が初期値 0 を返すはずで検出可能）。
+    {
+      id: "S-STORE-ELIM-read",
+      fixture: "S10",
+      title: "store-elim keeps a store observed by an intervening load",
+      bytes: e2e_module_mem(
+        [],
+        [0x7F],
+        [0],
+        [
+          0x41, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00, // store 42 at 0
+           0x41, 0x00, 0x28, 0x02, 0x00, // load i32 at 0 -> 42
+           0x41, 0x00, 0x41, 0x07, 0x36, 0x02, 0x00, // store 7 at 0
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["store-elim"],
+      expected_applied: [("store-elim", 0)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x0000002a", },
+      ],
+    },
+    // S-LICM-pos: loop 内の n+n（不変・純粋）をループ外へ hoist し、n 回加算する。
+    // n=0 は本体の加算が実行されない zero-trip だが、hoist は同じ制御位置なので
+    // 余分な trap/副作用はなく結果は 0 のまま。
+    {
+      id: "S-LICM-pos",
+      fixture: "S10",
+      title: "licm hoists invariant n+n out of a loop (zero-trip n=0 safe)",
+      bytes: e2e_module([0x7F], [0x7F], [0x01, 0x02, 0x7F], [
+        0x20, 0x00, 0x21, 0x01, // local1 = n
+         0x02, 0x40, // block
+         0x03, 0x40, // loop
+         0x20, 0x01, 0x45, 0x0D, 0x01, // if local1 == 0 br_if 1 (exit block)
+         0x20, 0x02, // acc
+         0x20, 0x00, 0x20, 0x00, 0x6A, // n + n (invariant)
+         0x6A, 0x21, 0x02, // acc + (n+n) -> acc
+         0x20, 0x01, 0x41, 0x01, 0x6B, 0x21, 0x01, // local1 -= 1
+         0x0C, 0x00, // br 0 (continue)
+         0x0B, // end loop
+         0x0B, // end block
+         0x20, 0x02, // return acc
+      ]),
+      rules: ["licm"],
+      expected_applied: [("licm", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000002",
+        },
+        {
+          args: ["i32:0x00000002"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000008",
+        },
+        {
+          args: ["i32:0x00000005"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000032",
+        },
+      ],
+    },
+    // S-LICM-trap: loop 内の不変な x / d は trap し得るので hoist しない（licm=0）。
+    // cond=1, d=0 では div を実行せず exit するため、誤って hoist すると trap する。
+    {
+      id: "S-LICM-trap",
+      fixture: "S10",
+      title: "licm does not hoist a potentially trapping div past the loop guard",
+      bytes: e2e_module([0x7F, 0x7F, 0x7F], [0x7F], [0], [
+        0x02, 0x40, // block
+         0x03, 0x40, // loop
+         0x20, 0x00, 0x0D, 0x01, // cond != 0 -> br_if 1 (exit block)
+         0x20, 0x01, 0x20, 0x02, 0x6D, 0x1A, // x / d; drop (may trap)
+         0x0C, 0x01, // br 1 (exit block)
+         0x0B, // end loop
+         0x0B, // end block
+         0x20, 0x01, // return x
+      ]),
+      rules: ["licm"],
+      expected_applied: [("licm", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000001", "i32:0x0000002a", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002a",
+        },
+        {
+          args: ["i32:0x00000000", "i32:0x0000002a", "i32:0x00000002"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000002a",
+        },
+      ],
+    },
   ]
 }

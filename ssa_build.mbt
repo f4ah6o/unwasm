@@ -300,10 +300,14 @@ fn SsaBuildStats::record_simplify(
 
 ///|
 /// 簡約パス・解析の規則名（CLI・`SsaOptions.simplify`・統計キーで共通）。
-/// Phase 5 の R01-R05 に、Phase 9 の独立パス constprop / cse / dce / range を
-/// 加えた固定順。CLI の `all` と表示順の正とする。
+/// Phase 5 の R01-R05 に、Phase 9 の独立パス constprop / cse / dce / range、
+/// Phase 10 の load-fwd / store-elim / licm / addr / bce を加えた固定順。
+/// CLI の `all` と表示順の正とする。
 fn ssa_simplify_all_rules() -> Array[String] {
-  ["r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range"]
+  [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce",
+  ]
 }
 
 ///|
@@ -317,7 +321,12 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "constprop"
     | "cse"
     | "dce"
-    | "range" => true
+    | "range"
+    | "load-fwd"
+    | "store-elim"
+    | "licm"
+    | "addr"
+    | "bce" => true
     _ => false
   }
 }
@@ -333,7 +342,7 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     if !ssa_simplify_rule_known(rule) {
       raise TranspileError(
-        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range)",
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce)",
       )
     }
   }
@@ -3161,7 +3170,13 @@ fn build_ssa_func(
   if simplify.length() == 0 {
     return f
   }
-  let simplified = ssa_apply_simplify(f, simplify, stats)
+  let simplified = ssa_apply_simplify(
+    f,
+    simplify,
+    stats,
+    plan.has_memory,
+    plan.mem_min,
+  )
   let errors_after = @ssa.verify(simplified)
   if errors_after.length() > 0 {
     raise TranspileError(
@@ -3179,11 +3194,13 @@ fn ssa_apply_simplify(
   f : @ssa.Func,
   simplify : Array[String],
   stats : SsaBuildStats,
+  has_memory : Bool,
+  mem_min_pages : Int32,
 ) -> @ssa.Func raise TranspileError {
   if simplify.length() == 0 {
     return f
   }
-  let cfg = ssa_pass_config(simplify)
+  let cfg = ssa_pass_config(simplify, has_memory, mem_min_pages)
   let result = @ssa_pass.simplify(f, cfg) catch {
     e =>
       raise TranspileError("internal error: SSA simplify verifier failed: \{e}")
@@ -3194,8 +3211,16 @@ fn ssa_apply_simplify(
 
 ///|
 /// `SsaOptions.simplify` の正規化済み規則列を `PassConfig` へ写す。
-fn ssa_pass_config(simplify : Array[String]) -> @ssa_pass.PassConfig {
-  let mut cfg = @ssa_pass.PassConfig::default()
+fn ssa_pass_config(
+  simplify : Array[String],
+  has_memory : Bool,
+  mem_min_pages : Int32,
+) -> @ssa_pass.PassConfig {
+  let mut cfg : @ssa_pass.PassConfig = {
+    ..@ssa_pass.PassConfig::default(),
+    has_memory,
+    mem_min_pages,
+  }
   for rule in simplify {
     match rule {
       "r01" => cfg = { ..cfg, enable_r01: true, }
@@ -3207,10 +3232,42 @@ fn ssa_pass_config(simplify : Array[String]) -> @ssa_pass.PassConfig {
       "cse" => cfg = { ..cfg, enable_cse: true, }
       "dce" => cfg = { ..cfg, enable_dce: true, }
       "range" => cfg = { ..cfg, enable_range: true, }
+      "load-fwd" => cfg = { ..cfg, enable_load_fwd: true, }
+      "store-elim" => cfg = { ..cfg, enable_store_elim: true, }
+      "licm" => cfg = { ..cfg, enable_licm: true, }
+      "addr" => cfg = { ..cfg, enable_addr: true, }
+      "bce" => cfg = { ..cfg, enable_bce: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }
   cfg
+}
+
+///|
+/// Phase 10: `simplify` の有効規則とモジュールのメモリ情報から lower の
+/// メモリ最適化オプションを作る。規則名は `simplify` と同じ（addr / bce / licm）。
+fn ssa_lower_mem_opts(
+  simplify : Array[String],
+  plan : ModulePlan,
+) -> @moon_backend.LowerMemOpts {
+  let mut enable_addr = false
+  let mut enable_bce = false
+  let mut enable_licm = false
+  for rule in simplify {
+    match rule {
+      "addr" => enable_addr = true
+      "bce" => enable_bce = true
+      "licm" => enable_licm = true
+      _ => ()
+    }
+  }
+  {
+    enable_addr,
+    enable_bce,
+    enable_licm,
+    has_memory: plan.has_memory,
+    mem_min_pages: plan.mem_min,
+  }
 }
 
 ///|
@@ -3235,7 +3292,13 @@ fn emit_ssa_function(
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")
-  let mf = @moon_backend.lower_func(fp.mbt_name, doc, f) catch {
+  let mem_opts = ssa_lower_mem_opts(simplify, plan)
+  let (mf, _) = @moon_backend.lower_func_with_opts(
+    fp.mbt_name,
+    doc,
+    f,
+    mem_opts,
+  ) catch {
     e =>
       raise TranspileError(
         "internal error: SSA lower failed in func #\{fidx}: \{e}",

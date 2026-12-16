@@ -198,9 +198,21 @@ pub(all) enum MLit {
   V128Bits(Int64, Int64)
 }
 
+pub(all) enum MMemAddrMode {
+  AddrMemAddr
+  AddrDirect
+}
+
 pub(all) struct MMemArg {
   align : Int32
   offset : Int32
+  addr_mode : MMemAddrMode
+  check_mode : MMemCheckMode
+}
+
+pub(all) enum MMemCheckMode {
+  AccessChecked
+  AccessUnchecked
 }
 
 pub(all) enum MMemLaneKind {

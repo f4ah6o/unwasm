@@ -64,6 +64,20 @@ arithmetic low-bits bound is the proved instance), arbitrary shift amounts, trap
 preservation of the whole program, or that generated code matches the model.
 See `docs/ssa/design.md` §12.29.
 
+Phase 10 (`addr` / `bce` / `load-fwd` / `store-elim` / `licm`) adds **no new
+`moon prove` lemmas** in this change: no SMT solver was available in the
+implementation environment, so the proof package was not extended and the CI
+ratchet remains **42 proved goals**. The unproved assumptions are listed in
+`docs/ssa/design.md` §12.30 and `docs/ssa/memory-effects.md` §13: soundness of
+the range facts, the BCE bound `umax + offset + width <= min_pages * 65536`
+implying no trap, trap inclusion of the checked wrapper for offset=0
+`mem_addr` elision, LICM purity/dominance, and generated-code correspondence.
+They are covered by counterexample tests (OOB, u32 wrap, 0-page memory, alias,
+partial-width stores, call/grow/atomic barriers, zero-trip/early-exit loops) and
+by the differential e2e suite. Pending lemmas (to be added when a solver is
+available, raising the ratchet at that time): BCE non-trap, offset=0 address
+elision trap equivalence, and offset folding without wrap.
+
 These are **value-level models**: they do not prove that the generated code
 matches the model, that operands are evaluated exactly once, that
 trap/evaluation order is preserved, that the range facts (`umax`, `known_zero`,

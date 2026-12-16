@@ -511,6 +511,27 @@ fn lower_loop(
   let vrc = child.value_result_count
   let completes = region_completes(child, true)
   check_completion_outputs(ctx, completes, outs, "loop")
+  // Phase 10 LICM: ループ不変の純粋・非 trap 演算を Loop op の直前で 1 回だけ
+  // lower し、ループ本体からは省く（lower_ops が hoist_skip を見る）。
+  // hoist 対象は `plan_licm` が Loop op の pos ごとに計画した op のみで、
+  // 入力は Loop op より前に定義済み（または先に hoist した値）のものに限る。
+  // 文の位置は同じ制御位置なので、Loop に到達しない実行では実行されない。
+  let hoist_positions = ctx.licm_plan.hoist_positions(pos)
+  if hoist_positions.length() > 0 {
+    let wanted : Map[Int32, Bool] = Map([])
+    for hp in hoist_positions {
+      wanted[hp] = true
+    }
+    for op in child.ops {
+      match wanted.get(op.pos) {
+        Some(true) => {
+          ctx.hoist_skip[op.pos] = true
+          let _ = lower_op(ctx, op, dests, out_stmts)
+        }
+        _ => ()
+      }
+    }
+  }
   let value_slots = make_value_slots(ctx, outs, vrc, pos)
   let label = match child.label {
     Some(label) => Some(label)
@@ -1274,7 +1295,7 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoad(
         lower_load_kind(kind),
-        lower_memarg(memarg),
+        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
         use_expr(ctx, addr, "\{name} address"),
       )
       if ctx.needed[out.index] {
@@ -1294,7 +1315,7 @@ fn lower_op(
         @moon_ast.Expr(
           @moon_ast.MemStore(
             lower_store_kind(kind),
-            lower_memarg(memarg),
+            lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
             use_expr(ctx, addr, "\{name} address"),
             use_expr(ctx, val, "\{name} value"),
           ),
@@ -1310,7 +1331,7 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoadLane(
         lower_load_lane_kind(kind),
-        lower_memarg(memarg),
+        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
         lane,
         use_expr(ctx, addr, "\{name} address"),
         use_expr(ctx, vec, "\{name} vector"),
@@ -1332,7 +1353,7 @@ fn lower_op(
         @moon_ast.Expr(
           @moon_ast.MemStoreLane(
             lower_store_lane_kind(kind),
-            lower_memarg(memarg),
+            lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
             lane,
             use_expr(ctx, addr, "\{name} address"),
             use_expr(ctx, vec, "\{name} value"),
@@ -1834,6 +1855,11 @@ fn lower_ops(
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
   for op in region.ops {
+    // Phase 10 LICM: Loop 直前で既に lower した不変式を本体から省く。
+    match ctx.hoist_skip.get(op.pos) {
+      Some(true) => continue
+      _ => ()
+    }
     let kind = op.kind
     if !lower_op(ctx, op, dests, out_stmts) {
       return false
@@ -2021,7 +2047,19 @@ pub fn lower_func(
   doc : Array[String],
   f : @ssa.Func,
 ) -> @moon_ast.MFunc raise LowerError {
-  let ctx = make_ctx(name, f)
+  let (mf, _) = lower_func_with_opts(name, doc, f, LowerMemOpts::none())
+  mf
+}
+
+///|
+/// Phase 10: メモリ最適化オプション付きの lower。生成 AST と適用件数を返す。
+pub fn lower_func_with_opts(
+  name : String,
+  doc : Array[String],
+  f : @ssa.Func,
+  opts : LowerMemOpts,
+) -> (@moon_ast.MFunc, LowerStats) raise LowerError {
+  let ctx = make_ctx(name, f, opts)
   validate_func(ctx)
   scan_labels_func(ctx)
   analyze(ctx)
@@ -2113,5 +2151,44 @@ pub fn lower_func(
       emit_abort(body)
     }
   }
-  { doc, name, params, result, body, }
+  let mf : @moon_ast.MFunc = { doc, name, params, result, body, }
+  let rejected = lower_merge_rejected(
+    ctx.memory_plan.rejected,
+    ctx.licm_plan.rejected,
+  )
+  let stats : LowerStats = {
+    addr_applied: ctx.memory_plan.addr_applied,
+    bce_applied: ctx.memory_plan.bce_applied,
+    licm_applied: ctx.licm_plan.applied,
+    rejected,
+  }
+  (mf, stats)
+}
+
+///|
+fn lower_merge_rejected(
+  a : Array[(String, Int32)],
+  b : Array[(String, Int32)],
+) -> Array[(String, Int32)] {
+  let m : Map[String, Int32] = Map([])
+  for pair in a {
+    if pair.1 > 0 {
+      match m.get(pair.0) {
+        Some(n) => m[pair.0] = n + pair.1
+        None => m[pair.0] = pair.1
+      }
+    }
+  }
+  for pair in b {
+    if pair.1 > 0 {
+      match m.get(pair.0) {
+        Some(n) => m[pair.0] = n + pair.1
+        None => m[pair.0] = pair.1
+      }
+    }
+  }
+  let out : Array[(String, Int32)] = []
+  m.each(fn(k, v) { if v > 0 { out.push((k, v)) } })
+  out.sort_by(fn(x, y) { x.0.compare(y.0) })
+  out
 }

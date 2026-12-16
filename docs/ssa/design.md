@@ -1247,6 +1247,131 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `phase9 integration: atomic ops are kept and classified by each pass` で
   trap・副作用を落とさず CSE/constprop/range の対象にしないことを固定する。
 
+### 12.30 Phase 10（メモリ・ループ最適化: アドレス簡約 / BCE / ロード転送 / 冗長ストア除去 / LICM）
+
+- **設定・API**: `internal/ssa_pass.PassConfig` に `enable_addr` / `enable_bce` /
+  `enable_load_fwd` / `enable_store_elim` / `enable_licm` と、BCE・ストア除去の
+  入力である `has_memory` / `mem_min_pages` を加算（既定は全 false / 0 =
+  「メモリ下限不明」）。`simplify` の `applied` は常に 14 要素固定順
+  （`r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce`、
+  0 件を含む）。`SsaOptions.simplify` / CLI `--ssa-simplify` は同じ 14 規則名を
+  受け付け、`all` は 14 規則すべて、`none` は空、未知規則は明示エラー。
+  CLI サマリの `ssa_simplify=[...]` も 14 パスの適用件数を固定順で表示する。
+  `load-fwd` / `store-elim` は SSA IR を書き換える独立パス、`addr` / `bce` /
+  `licm` は lower 時の解析・コード生成フラグで、`simplify` では同じ規則名で
+  計画・適用件数を観測する（IR は解析のみで不変）。root は `ModulePlan` の
+  `has_memory` / `mem_min` を `PassConfig` と lower オプションへ渡す。
+  規則 OFF の dump・生成コード・統計は完全一致。
+- **アドレス簡約・BCE の計画（`memopt.mbt`）**: `plan_memory(f, MemPlanInfo)` が
+  `analyze_ranges(f)` の `ValueFact` と初期メモリ下限から、op `pos` ごとの
+  `MemOpPlan { elide_addr, unchecked }` を返す（IR 不変）。
+  - **BCE**: `umax + offset_u32 + width <= min_pages * 65536` を証明できた
+    load/store/load_lane/store_lane だけ `unchecked = true`。min_pages は
+    1..32767（ランタイムの上限 32767 pages）を要求し、メモリは grow で
+    拡大のみ（縮小しない）なので、初期 min は関数実行中の安全な下限。
+    `umax` は符号なし上界なので、u32 オフセット加算の溢れ・`0x7FFFFFF0`
+    超え・幅込み OOB のいずれも起こらない。OOB になり得るアクセス
+    （事実 ⊤、巨大 offset、min_pages=0、32767 超）は check を消さず
+    `bce:no-min-memory` / `bce:not-provable` を記録する。
+  - **アドレス簡約**: offset=0 の checked アクセスは checked wrapper の
+    境界検査（`addr_u32 > byte_len - width`、byte_len <= `0x7FFF0000`）が
+    `@rt.mem_addr(addr, 0)` の `> 0x7FFFFFF0` trap を包含するため（語彙は同じ
+    `wasm trap: out of bounds memory access`、SSA ではオペランドは評価済みの
+    値）、`mem_addr` を省略して `addr` を直接渡す。mem 情報が不明・32767 超の
+    場合は `umax <= 0x7FFFFFF0` を証明できたときだけ省略する。offset=0 の
+    unchecked は BCE 証明（`sum < min_bytes <= 0x7FFF0000`）から省略できる。
+    offset>0 は `offset >= 0`（u32 ビットで 2^31 未満）かつ
+    `umax + offset <= 0x7FFFFFF0` を証明できたときだけ `addr + offset` へ
+    即値化する（加算は wrap せず `mem_addr` は trap しない）。負の Int32
+    オフセット・不明 addr は即値化せず `addr:unproven`。
+  - **atomic は対象外**（`addr:atomic` / `bce:atomic`）。atomic runtime は
+    整列検査を `mem_addr` より先に行うため、省略で trap 種別（unaligned vs
+    OOB）が変わり得る。Phase 8 atomic の生成形・効果順序は不変。
+  - lower は計画を `@moon_ast.MMemArg` の `addr_mode`（`AddrMemAddr` /
+    `AddrDirect`）と `check_mode`（`AccessChecked` / `AccessUnchecked`）へ写す。
+    Printer の生成形は次: スカラー checked `rt.mem.load_i32(addr)` /
+    `rt.mem.store_i32(addr + off, val)`、unchecked `rt.mem.load_i32_unchecked(...)`
+    / `rt.mem.store_*_unchecked(...)`、v128 は `check_v128`、SIMD
+    拡張/splat/zero/lane は `check_bytes` を BCE 時だけ外して
+    `@simd.<api>(_w2m_mem_data, addr, ...)` へ直接渡す。`MMemArg` の既定は
+    従来の `AddrMemAddr` / `AccessChecked` で、OFF の生成コードは Phase 9 と
+    完全一致。
+- **ロード転送（`load_fwd.mbt`）**: 同一 Region の直線的実行順で、
+  (1) 直前の Store が同じアドレス（同一 SSA 値、または範囲解析で同じ i32
+  定数と分かる別 ValueId）・同じ offset で、フル幅の同一ビット表現
+  （`i32.store`↔`i32.load`、`i64`、`f32`、`f64`、`v128` の 5 組）なら Load の
+  結果を Store の値へ置換して Load を削除、
+  (2) 直前の Load が同じアドレス・offset・同じ `LoadKind` なら後続 Load を
+  前の Load 結果へ置換して削除する。
+  間に `writes_memory`（store / grow / bulk / atomic 書き込み）、`calls` /
+  `host_reentry`（直接・間接 call・import 呼び出し）、`sync`（atomic / fence）、
+  `control`（block / loop / if / br_if）、trap し得る演算、`LoadLane`、
+  `memory.size` などが入るとキャッシュを無効化する。透過は純粋演算・local
+  状態・global get/set・非 trap 参照/SIMD のみ（`phase10_op_transparent`）。
+  部分幅 store（store8/16/32）・幅違い・符号拡張の異なる load は転送しない
+  （`load-fwd:kind-mismatch`）。trap 保存: store が成功して到達したなら同じ
+  実効アドレス・幅の load は境界内、前の load が成功して到達したなら同じ load
+  は trap しない（メモリは縮小しない）。転送で消えるのはこの冗長な trap だけ
+  で、元の store / 前の load の trap は残る。`Op.pos`・ValueId・値型は不変。
+- **冗長ストア除去（`store_elim.mbt`）**: 同一 Region で、Store A の後に
+  透過演算だけを挟んで Store B が来て、B が A の全バイトを上書きする
+  （同じアドレス・同じ offset、`width(B) >= width(A)`）なら A を削除する。
+  A・B とも非 trap と証明できた場合だけ削除する（証明は BCE 条件、または
+  同じ Region の先行 Load/LoadLane が同じアドレス・offset・幅 >= 対象幅の
+  ガードアクセスになっていること）。上書き側 B が trap し得る場合は
+  trap 時に A の書き込みが観測されるため pending も含めて保持する。
+  間に Load/LoadLane の読み取り、trap、call / grow / bulk / atomic / table /
+  制御、別名の可能性がある別 store、lazy な StoreLane が入った場合は削除しない。
+  不適用理由は `store-elim:trap-preserved` / `observed` / `barrier` /
+  `not-overwritten` / `lane-unsupported`。出力を持たない store の削除は
+  `RuleCtx.removed`（pos 指定）で行い、`Op.pos`・ValueId・順序は不変。
+- **LICM（`licm.mbt` + lower）**: `plan_licm(f, enable)` は各 `Loop` op の
+  直下 ops から、`phase10_op_hoistable`（整数 Bin/Un/Cmp、Select、整数 SIMD、
+  RefIsNull/RefFunc）で全入力が Loop op より前に定義済み（または同じループで
+  先に hoist した op の出力）のものを選ぶ。`child.param_values`・ループ内定義・
+  ループ結果・local.get / global.get / memory.size / load 依存は不変とみなさない。
+  除外は trap（`licm:trap`）、メモリ読み書き（`licm:memory`）、call
+  （`licm:call`）、atomic（`licm:atomic`）、global（`licm:global`）、状態
+  （`licm:state`）、table（`licm:table`）、float/NaN（`licm:float-nan`）、
+  非不変（`licm:not-invariant`）。構造 op・br_if は候補外、ネストした
+  Block/If 内の演算は hoist しない。
+  **IR は変更しない**（`Op.pos`・ValueId スコープ・Verifier を壊さないため）。
+  lower は `Loop` op の直前（同じ制御位置）で hoist 対象 op を 1 回だけ let
+  として出し、ループ本体からは `hoist_skip` で省く。これによりゼロ回・即
+  脱出のループでも hoist 文は Loop に到達しない実行では走らず、到達して本体
+  が即分岐する場合も対象は非 trap・副作用なし（NaN 自由度も除外）なので
+  余分な評価は観測不能。trap を早める移動・call/grow/atomic/別名 store で値が
+  変わり得る移動は行わない。
+- **証明と未証明範囲**: 新しい `moon prove` 補題は本環境に SMT ソルバ
+  （z3 等）が無く機械検証できなかったため追加していない（CI ratchet は
+  **42 goals のまま**）。未証明の範囲: (a) `analyze_ranges` のデータフロー
+  健全性と `ValueFact` の上界性（特にループ・join は ⊤）、(b) BCE 条件
+  `umax + offset + width <= min_pages*65536` が実メモリ・実加算・
+  `@rt.mem_addr` の trap 不在を導くこと、(c) checked wrapper の境界検査が
+  offset=0 の `mem_addr` trap を包含すること（`byte_len <= 0x7FFF0000`）、
+  (d) LICM の入力支配・純粋性・trap 非発生、(e) 生成コードとモデルの一致。
+  これらは反例テスト（OOB / 符号なし wrap / min_pages=0 / 別名 / 部分幅 /
+  call / grow / atomic / ゼロ回・即脱出ループ）と差分 e2e で固定している。
+  追加予定補題: BCE の非 trap 定理、offset=0 アドレス省略の trap 等価、
+  offset 即値化の wrap なし定理（Z3 環境で追加し ratchet を引き上げる）。
+- **P10-5 / P10-6 の判断**: P10-5 直接 call 化（同一 chunk・非 override 定義
+  関数を `(rt.fn_sig_*[...])(rt, ...)` から直接呼び出しへ）は、call オーバー
+  ヘッド計測（S7 K1-K4）と override/import/再帰/多値の契約変更を伴うため
+  Phase 10 では実装せず、Phase 11/12 の残件として記録する。P10-6
+  `loop_store` 再評価（Legacy `sink_loop_stores` 相当、Q15）も SSA の
+  ループ状態写像・store 順序契約への影響が大きく、Phase 10 の安全側
+  最適化からは切り離して Phase 12 以降の検討項目として残す。
+- **テスト**: `internal/ssa_pass/phase10_wbtest.mbt`（config / 14 キー /
+  load-fwd・store-elim・licm の適用・不適用・反例・定数アドレス等価・
+  Verifier・決定性）、`internal/moon_backend/phase10_wbtest.mbt`（addr /
+  bce / check_v128 / check_bytes / atomic 非適用 / LICM の生成コード golden と
+  ON/OFF 差分）、root `ssa_wbtest.mbt` の Phase 10 節（dump・生成コード・統計・
+  決定論・SsaOptions 検証）、`cmd/main/phase10_wbtest.mbt`（CLI 規則名・
+  サマリ）、`tools/ssa_e2e` の S-ADDR-* / S-BCE-* / S-LOAD-FWD-* /
+  S-STORE-ELIM-* / S-LICM-*（fixture S10）と self-check、`moon_ast` printer の
+  MMemArg モード。既存の 9 キー固定テストは 14 キー化のみ最小更新（理由コメント
+  は Phase 9 節と本節）。既存テストの削除・skip・ratchet 緩和はなし。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。
