@@ -1034,6 +1034,12 @@ pub(all) enum MExpr {
   // 原子的な式として描画する。型は生成コードの `Runtime` フィールド
   // `mut g_<idx>` と一致する（lower が型検証する）。
   GlobalGet(Int32, MType)
+  // Legacy EH: タグ参照 / 例外値構築 / 例外転送 / タグ照合 / ペイロード展開
+  EhTagRef(Int32)
+  EhThrown(MExpr, Array[(MType, MExpr)], MExpr)
+  EhThrownForward(String, String, MExpr)
+  EhTagMatchIndex(String)
+  EhUnpackPayload(String, Int32, MType)
 }
 
 ///|
@@ -1068,6 +1074,8 @@ pub(all) enum MStmt {
   // `rt.g_<idx> = <value>` の代入文として描画する。GlobalSet は副作用を
   // 持つため lower は削除せず ops 順のまま出力する。
   GlobalSet(Int32, MType, MExpr)
+  Raise(MExpr)
+  TryThrown(Array[MStmt], String, String, String, Array[MStmt])
 }
 
 ///|
@@ -3337,6 +3345,66 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // Phase 7-global: `global.get` は `rt.g_<idx>` のフィールド参照として
     // 描画する（原子的な式。括弧・評価順は既存規則のまま）。
     GlobalGet(idx, ty) => global_get_str(idx, ty)
+    EhTagRef(tag) => "rt.eh_tags[" + tag.to_string() + "]"
+    EhThrown(tag_expr, payloads, skip_expr) => {
+      let sb = StringBuilder()
+      sb.write_string("@rt.Thrown(")
+      sb.write_string(expr_str(tag_expr, 0, false))
+      sb.write_string(", [")
+      for i, pair in payloads {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        let (ty, val) = pair
+        let ctor = eh_payload_ctor(ty)
+        sb.write_string("@rt." + ctor + "(" + expr_str(val, 0, false) + ")")
+      }
+      sb.write_string("], ")
+      sb.write_string(expr_str(skip_expr, 0, false))
+      sb.write_char(')')
+      sb.to_string()
+    }
+    EhThrownForward(tag_var, args_var, skip_expr) =>
+      "@rt.Thrown(" +
+      tag_var +
+      ", " +
+      args_var +
+      ", " +
+      expr_str(skip_expr, 0, false) +
+      ")"
+    EhTagMatchIndex(tag_var) =>
+      "if " +
+      tag_var +
+      ".index >= 0 && " +
+      tag_var +
+      ".index < rt.eh_tags.length() && physical_equal(" +
+      tag_var +
+      ".identity, rt.eh_tags[" +
+      tag_var +
+      ".index].identity) { " +
+      tag_var +
+      ".index } else { -1 }"
+    EhUnpackPayload(args_var, index, ty) => {
+      let ctor = eh_payload_ctor(ty)
+      "match " +
+      args_var +
+      "[" +
+      index.to_string() +
+      "] { @rt." +
+      ctor +
+      "(v) => v; _ => abort(\"exception payload mismatch\") }"
+    }
+  }
+}
+
+///|
+fn eh_payload_ctor(ty : MType) -> String {
+  match ty {
+    Int => "PayloadI32"
+    Int64 => "PayloadI64"
+    Float => "PayloadF32"
+    Double => "PayloadF64"
+    _ => "PayloadI32"
   }
 }
 
@@ -3422,6 +3490,26 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
       sb.write_string(
         pad + global_get_str(idx, ty) + " = " + expr_str(value, 0, false) + "\n",
       )
+    Raise(expr) =>
+      sb.write_string(pad + "raise " + expr_str(expr, 0, false) + "\n")
+    TryThrown(try_body, tag_var, args_var, skip_var, handler) => {
+      sb.write_string(pad + "try {\n")
+      stmt_lines_block(sb, try_body, indent + 2)
+      sb.write_string(pad + "} catch {\n")
+      sb.write_string(
+        pad +
+        "  @rt.Thrown(" +
+        tag_var +
+        ", " +
+        args_var +
+        ", " +
+        skip_var +
+        ") => {\n",
+      )
+      stmt_lines_block(sb, handler, indent + 4)
+      sb.write_string(pad + "  }\n")
+      sb.write_string(pad + "}\n")
+    }
   }
 }
 
@@ -3434,6 +3522,11 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
 /// - 本体は 2 スペース、末尾 `}` + 改行 1 個。
 /// - 関数間の空行は出さない（呼び出し側の連結規則に合わせる）。
 pub fn print_func(f : MFunc) -> String {
+  print_func_with_raise(f, None)
+}
+
+///|
+pub fn print_func_with_raise(f : MFunc, raise_ty : String?) -> String {
   let sb = StringBuilder()
   for line in f.doc {
     sb.write_string(line + "\n")
@@ -3444,7 +3537,11 @@ pub fn print_func(f : MFunc) -> String {
     let (name, ty) = pair
     sb.write_string(", " + name + " : " + mtype_str(ty))
   }
-  sb.write_string(") -> " + mtype_str(f.result) + " {\n")
+  let raise_suffix = match raise_ty {
+    Some(ty) => " raise " + ty
+    None => ""
+  }
+  sb.write_string(") -> " + mtype_str(f.result) + raise_suffix + " {\n")
   for stmt in f.body {
     stmt_lines(sb, stmt, 2)
   }

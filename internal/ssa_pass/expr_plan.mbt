@@ -261,6 +261,20 @@ fn expr_collect_region(
           expr_define(ctx, v, region_id, seq)
         }
       }
+      @ssa.LegacyTry(entry, body, catches, _, outs) => {
+        let bid = expr_new_region(ctx)
+        for v in entry {
+          expr_record_use(ctx, v, bid, 0, 1)
+        }
+        expr_collect_region(ctx, body, bid, region_id)
+        for c in catches {
+          let cid = expr_new_region(ctx)
+          expr_collect_region(ctx, c.region, cid, region_id)
+        }
+        for v in outs {
+          expr_define(ctx, v, region_id, seq)
+        }
+      }
       _ => {
         expr_record_op_uses(ctx, op.kind, region_id, seq)
         let outs = expr_op_outputs(op.kind)
@@ -275,7 +289,10 @@ fn expr_collect_region(
   }
   let tseq = seq + 1
   match region.term {
-    @ssa.Yield(args) | @ssa.Return(args) | @ssa.Br(_, args) =>
+    @ssa.Yield(args)
+    | @ssa.Return(args)
+    | @ssa.Br(_, args)
+    | @ssa.Throw(_, _, args) =>
       for v in args {
         expr_record_use(ctx, v, region_id, tseq, 1)
       }
@@ -289,7 +306,7 @@ fn expr_collect_region(
         expr_record_use(ctx, v, region_id, tseq, arg_mult)
       }
     }
-    @ssa.Unreachable => ()
+    @ssa.Rethrow(_) | @ssa.Unreachable => ()
   }
 }
 
@@ -445,6 +462,7 @@ fn expr_kind_reason(kind : @ssa.OpKind) -> String? {
     @ssa.Block(_, _, _)
     | @ssa.Loop(_, _, _)
     | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _)
     | @ssa.BrIf(_, _, _) => Some("control")
   }
 }

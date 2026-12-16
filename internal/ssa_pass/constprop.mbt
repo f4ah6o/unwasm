@@ -81,6 +81,12 @@ fn constprop_region(ctx : RuleCtx, region : @ssa.Region) -> Unit {
         constprop_region(ctx, then_region)
         constprop_region(ctx, else_region)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        constprop_region(ctx, body)
+        for c in catches {
+          constprop_region(ctx, c.region)
+        }
+      }
       _ => ()
     }
   }

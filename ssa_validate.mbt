@@ -198,6 +198,12 @@ fn ssa_validate_alignment(
         ssa_validate_alignment(then_b, fidx)
         ssa_validate_alignment(else_b, fidx)
       }
+      LegacyTry(_, body, catches, _) => {
+        ssa_validate_alignment(body, fidx)
+        for c in catches {
+          ssa_validate_alignment(c.body, fidx)
+        }
+      }
       _ =>
         match SsaLeaf::of(instr) {
           Some(Load(kind, ma)) =>

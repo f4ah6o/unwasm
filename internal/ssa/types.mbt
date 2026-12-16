@@ -1985,7 +1985,22 @@ pub(all) enum OpKind {
   Block(Array[ValueId], Region, Array[ValueId]) // 入口引数, 領域, 出力
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId]) // cond, 入口引数, then, else, 出力
+  LegacyTry(
+    Array[ValueId],
+    Region,
+    Array[LegacyCatchRegion],
+    Int32?,
+    Array[ValueId],
+  ) // 入口引数, try 本体, catch 節列, delegate skip 数, 出力
   BrIf(ValueId, BranchTarget, Array[ValueId]) // 非分岐時は継続。引数型は Br と同じ
+}
+
+///|
+/// Legacy Wasm Exception Handling の catch / catch_all 領域。
+pub(all) struct LegacyCatchRegion {
+  tag : Int32?
+  payload_types : Array[SType]
+  region : Region
 }
 
 ///|
@@ -1993,9 +2008,11 @@ pub(all) enum OpKind {
 /// `Return` は任意の領域で許される（ネスト return、design 改訂 P1-02）。
 pub(all) enum Terminator {
   Yield(Array[ValueId]) // 通常出口。型 = Region.results
-  Br(LabelId, Array[ValueId]) // Loop なら params / Block・If なら results
+  Br(LabelId, Array[ValueId]) // Loop なら params / Block・If・Try なら results
   BrTable(ValueId, Array[BranchTarget], Array[ValueId]) // index 値、飛び先（先頭が default）
   Return(Array[ValueId]) // 型 = Func.results
+  Throw(Int32, Array[SType], Array[ValueId]) // tag index, payload types, payload args
+  Rethrow(LabelId) // enclosing catch label
   Unreachable
 }
 
@@ -2294,8 +2311,11 @@ fn op_effect(kind : OpKind) -> Effect {
       }
     // 構造化制御は control エフェクトを持つ（design §6.2 改訂）。
     // 構成順の検査なので、内部領域の演算はこの演算の後（DFS）に続く。
-    Block(_, _, _) | Loop(_, _, _) | If(_, _, _, _, _) | BrIf(_, _, _) =>
-      { ..pure, control: true, }
+    Block(_, _, _)
+    | Loop(_, _, _)
+    | If(_, _, _, _, _)
+    | LegacyTry(_, _, _, _, _)
+    | BrIf(_, _, _) => { ..pure, control: true, }
   }
 }
 

@@ -208,6 +208,7 @@ pub fn Builder::br_if(Self, Int32) -> Unit raise BuildError
 pub fn Builder::br_table(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::call(Self, Int32, Int32, Int32, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::call_indirect(Self, Int32, Int32, Int32, Array[SType], Array[SType]) -> Unit raise BuildError
+pub fn Builder::catch_(Self, Int32?, Array[SType]) -> Unit raise BuildError
 pub fn Builder::cmp(Self, CmpOp) -> Unit raise BuildError
 pub fn Builder::const_f32_bits(Self, Int32) -> Unit raise BuildError
 pub fn Builder::const_f64_bits(Self, Int64) -> Unit raise BuildError
@@ -221,6 +222,7 @@ pub fn Builder::else_(Self) -> Unit raise BuildError
 pub fn Builder::end_block(Self) -> Unit raise BuildError
 pub fn Builder::end_if(Self) -> Unit raise BuildError
 pub fn Builder::end_loop(Self) -> Unit raise BuildError
+pub fn Builder::end_try(Self, Int32?) -> Unit raise BuildError
 pub fn Builder::extract_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::fallthrough(Self) -> Unit raise BuildError
 pub fn Builder::finish(Self) -> Func raise BuildError
@@ -249,6 +251,7 @@ pub fn Builder::ref_func(Self, Int32) -> ValueId raise BuildError
 pub fn Builder::ref_is_null(Self) -> ValueId raise BuildError
 pub fn Builder::ref_null(Self, SType) -> ValueId raise BuildError
 pub fn Builder::replace_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
+pub fn Builder::rethrow_op(Self, Int32) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
 pub fn Builder::shuffle(Self, Array[Int32]) -> Unit raise BuildError
@@ -262,6 +265,8 @@ pub fn Builder::table_grow(Self, Int32, SType) -> ValueId raise BuildError
 pub fn Builder::table_init(Self, Int32, Int32) -> Unit raise BuildError
 pub fn Builder::table_set(Self, Int32, SType) -> Unit raise BuildError
 pub fn Builder::table_size(Self, Int32) -> ValueId raise BuildError
+pub fn Builder::throw_op(Self, Int32, Array[SType]) -> Unit raise BuildError
+pub fn Builder::try_(Self, Array[SType], Array[SType]) -> Unit raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 pub fn Builder::v128_cmp(Self, V128CmpKind) -> Unit raise BuildError
@@ -305,6 +310,16 @@ pub(all) struct BuilderFrame {
   mut then_region : Region?
   mut then_reachable : Bool
   mut else_started : Bool
+  mut eh_active : Bool
+  mut eh_in_catch : Bool
+  mut try_region : Region?
+  mut try_reachable : Bool
+  try_catches : Array[LegacyCatchRegion]
+  mut try_catch_tag : Int32?
+  mut try_catch_payload : Array[SType]
+  mut try_catch_params : Array[SType]
+  mut try_catch_param_values : Array[ValueId]
+  mut try_catch_started : Bool
 }
 
 #derive(Eq, @debug.Debug)
@@ -312,6 +327,7 @@ pub(all) enum BuilderRegionKind {
   BlockRegion
   LoopRegion
   IfRegion
+  TryRegion
 }
 
 #derive(Eq, @debug.Debug)
@@ -457,6 +473,12 @@ pub(all) struct LabelId {
   index : Int32
 }
 
+pub(all) struct LegacyCatchRegion {
+  tag : Int32?
+  payload_types : Array[SType]
+  region : Region
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum LoadKind {
   I32Load
@@ -586,6 +608,7 @@ pub(all) enum OpKind {
   Block(Array[ValueId], Region, Array[ValueId])
   Loop(Array[ValueId], Region, Array[ValueId])
   If(ValueId, Array[ValueId], Region, Region, Array[ValueId])
+  LegacyTry(Array[ValueId], Region, Array[LegacyCatchRegion], Int32?, Array[ValueId])
   BrIf(ValueId, BranchTarget, Array[ValueId])
 }
 
@@ -663,6 +686,8 @@ pub(all) enum Terminator {
   Br(LabelId, Array[ValueId])
   BrTable(ValueId, Array[BranchTarget], Array[ValueId])
   Return(Array[ValueId])
+  Throw(Int32, Array[SType], Array[ValueId])
+  Rethrow(LabelId)
   Unreachable
 }
 

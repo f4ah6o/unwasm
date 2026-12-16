@@ -324,6 +324,12 @@ fn lower_exit(
     @ssa.BrTable(index, targets, args) =>
       emit_br_table(ctx, dests, index, targets, args, out_stmts)
     @ssa.Return(args) => emit_return(ctx, args, out_stmts)
+    @ssa.Throw(tag, payload_types, args) =>
+      emit_throw(ctx, tag, payload_types, args, out_stmts)
+    @ssa.Rethrow(label) =>
+      out_stmts.push(
+        @moon_ast.Raise(@moon_ast.Var("_eh_caught_" + label.index.to_string())),
+      )
     @ssa.Unreachable => emit_abort(out_stmts)
     @ssa.Yield(_) =>
       raise LowerError(
@@ -497,6 +503,8 @@ fn lower_block(
       @ssa.Br(_, _)
       | @ssa.BrTable(_, _, _)
       | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
       | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
     }
   }
@@ -608,6 +616,8 @@ fn lower_loop(
         @ssa.Br(_, _)
         | @ssa.BrTable(_, _, _)
         | @ssa.Return(_)
+        | @ssa.Throw(_, _, _)
+        | @ssa.Rethrow(_)
         | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
       }
     }
@@ -626,6 +636,8 @@ fn lower_loop(
         @ssa.Br(_, _)
         | @ssa.BrTable(_, _, _)
         | @ssa.Return(_)
+        | @ssa.Throw(_, _, _)
+        | @ssa.Rethrow(_)
         | @ssa.Unreachable => lower_exit(ctx, child, dests, body)
       }
     }
@@ -755,6 +767,8 @@ fn lower_if(
       @ssa.Br(_, _)
       | @ssa.BrTable(_, _, _)
       | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
       | @ssa.Unreachable => lower_exit(ctx, then_region, dests2, then_stmts)
     }
   }
@@ -766,6 +780,8 @@ fn lower_if(
       @ssa.Br(_, _)
       | @ssa.BrTable(_, _, _)
       | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
       | @ssa.Unreachable => lower_exit(ctx, else_region, dests2, else_stmts)
     }
   }
@@ -1907,6 +1923,10 @@ fn lower_op(
         dests,
         out_stmts,
       )
+    @ssa.LegacyTry(entry_args, body, catches, delegate_skip, outs) =>
+      lower_legacy_try(
+        ctx, op, entry_args, body, catches, delegate_skip, outs, dests, out_stmts,
+      )
   }
 }
 
@@ -1997,6 +2017,24 @@ fn region_mem_data_needs(region : @ssa.Region) -> (Bool, Bool) {
           has_call = true
         }
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        let (mb, cb) = region_mem_data_needs(body)
+        if mb {
+          has_v128_mem = true
+        }
+        if cb {
+          has_call = true
+        }
+        for c in catches {
+          let (mc, cc) = region_mem_data_needs(c.region)
+          if mc {
+            has_v128_mem = true
+          }
+          if cc {
+            has_call = true
+          }
+        }
+      }
       _ => ()
     }
   }
@@ -2058,6 +2096,16 @@ fn lower_body_region(
   match ctx.f.body.term {
     @ssa.Yield(args) | @ssa.Return(args) => {
       emit_return(ctx, args, out_stmts)
+      true
+    }
+    @ssa.Throw(tag, payload_types, args) => {
+      emit_throw(ctx, tag, payload_types, args, out_stmts)
+      true
+    }
+    @ssa.Rethrow(label) => {
+      out_stmts.push(
+        @moon_ast.Raise(@moon_ast.Var("_eh_caught_" + label.index.to_string())),
+      )
       true
     }
     @ssa.Unreachable => {
@@ -2262,4 +2310,281 @@ fn lower_merge_rejected(
   m.each(fn(k, v) { if v > 0 { out.push((k, v)) } })
   out.sort_by(fn(x, y) { x.0.compare(y.0) })
   out
+}
+
+///|
+fn emit_throw(
+  ctx : LowerCtx,
+  tag : Int32,
+  payload_types : Array[@ssa.SType],
+  args : Array[@ssa.ValueId],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let payloads : Array[(@moon_ast.MType, @moon_ast.MExpr)] = []
+  for i = 0; i < payload_types.length(); i = i + 1 {
+    payloads.push(
+      (
+        lower_type(ctx.fname, "eh payload", payload_types[i]),
+        use_expr(ctx, args[i], "throw payload"),
+      ),
+    )
+  }
+  out_stmts.push(
+    @moon_ast.Raise(
+      @moon_ast.EhThrown(
+        @moon_ast.EhTagRef(tag),
+        payloads,
+        @moon_ast.Lit(@moon_ast.MI32(0)),
+      ),
+    ),
+  )
+}
+
+///|
+fn region_uses_rethrow(region : @ssa.Region, label_index : Int32) -> Bool {
+  for op in region.ops {
+    match op.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        if region_uses_rethrow(child, label_index) {
+          return true
+        }
+      @ssa.If(_, _, t, e, _) =>
+        if region_uses_rethrow(t, label_index) ||
+          region_uses_rethrow(e, label_index) {
+          return true
+        }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        if region_uses_rethrow(body, label_index) {
+          return true
+        }
+        for c in catches {
+          if region_uses_rethrow(c.region, label_index) {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  match region.term {
+    @ssa.Rethrow(lbl) => lbl.index == label_index
+    _ => false
+  }
+}
+
+///|
+fn lower_legacy_try(
+  ctx : LowerCtx,
+  op : @ssa.Op,
+  entry_args : Array[@ssa.ValueId],
+  body : @ssa.Region,
+  catches : Array[@ssa.LegacyCatchRegion],
+  delegate_skip : Int32?,
+  outs : Array[@ssa.ValueId],
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  let vrc = body.value_result_count
+  let completes = op_falls_through(op)
+  check_completion_outputs(ctx, completes, outs, "legacy_try")
+  let value_slots = make_value_slots(ctx, outs, vrc, op.pos)
+  let binds = result_slot_binds(ctx, body.results, value_slots)
+  if binds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(binds))
+  }
+  let lbl_id = match body.label {
+    Some(label) => label.index
+    None => op.pos
+  }
+  let labeled = match body.label {
+    Some(label) => label_is_used(ctx, label)
+    None => false
+  }
+  let moon_label = "b" + lbl_id.to_string()
+  let dests2 = dests.copy()
+  match body.label {
+    Some(label) =>
+      if labeled {
+        dests2.push({
+          label: label.index,
+          kind: KBlock,
+          value_slots,
+          moon_label,
+        })
+      }
+    None => ()
+  }
+  let try_stmts : Array[@moon_ast.MStmt] = []
+  bind_params(ctx, body, entry_args, [], true, try_stmts)
+  let body_completes = lower_ops(ctx, body, dests2, try_stmts)
+  if body_completes {
+    match body.term {
+      @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, try_stmts)
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
+      | @ssa.Unreachable => lower_exit(ctx, body, dests2, try_stmts)
+    }
+  }
+  let tag_var = "_eh_tag_" + lbl_id.to_string()
+  let args_var = "_eh_args_" + lbl_id.to_string()
+  let skip_var = "_eh_skip_" + lbl_id.to_string()
+  let caught_var = "_eh_caught_" + lbl_id.to_string()
+  let idx_var = "_eh_idx_" + lbl_id.to_string()
+  let handler_stmts : Array[@moon_ast.MStmt] = []
+  handler_stmts.push(
+    @moon_ast.If(
+      @moon_ast.Cmp(
+        @moon_ast.I32GtS,
+        @moon_ast.Var(skip_var),
+        @moon_ast.Lit(@moon_ast.MI32(0)),
+      ),
+      [
+        @moon_ast.Raise(
+          @moon_ast.EhThrownForward(
+            tag_var,
+            args_var,
+            @moon_ast.Bin(
+              @moon_ast.Sub,
+              @moon_ast.Var(skip_var),
+              @moon_ast.Lit(@moon_ast.MI32(1)),
+            ),
+          ),
+        ),
+      ],
+      [],
+    ),
+  )
+  match delegate_skip {
+    Some(skip) =>
+      handler_stmts.push(
+        @moon_ast.Raise(
+          @moon_ast.EhThrownForward(
+            tag_var,
+            args_var,
+            @moon_ast.Lit(@moon_ast.MI32(skip)),
+          ),
+        ),
+      )
+    None => {
+      if ctx.mem_data_mode == 2 {
+        handler_stmts.push(
+          @moon_ast.Assign(
+            @moon_ast.Var("_w2m_mem_data"),
+            @moon_ast.Field(@moon_ast.Field(@moon_ast.Var("rt"), "mem"), "data"),
+          ),
+        )
+      }
+      let mut has_catch_all = false
+      let mut has_tagged = false
+      let mut uses_rethrow = false
+      for c in catches {
+        match c.tag {
+          None => has_catch_all = true
+          Some(_) => has_tagged = true
+        }
+        if region_uses_rethrow(c.region, lbl_id) {
+          uses_rethrow = true
+        }
+      }
+      if !has_catch_all || uses_rethrow {
+        handler_stmts.push(
+          @moon_ast.Let(
+            caught_var,
+            @moon_ast.EhThrownForward(
+              tag_var,
+              args_var,
+              @moon_ast.Lit(@moon_ast.MI32(0)),
+            ),
+          ),
+        )
+      }
+      if has_tagged {
+        handler_stmts.push(
+          @moon_ast.Let(idx_var, @moon_ast.EhTagMatchIndex(tag_var)),
+        )
+      }
+      let mut tail_stmts : Array[@moon_ast.MStmt] = if has_catch_all {
+        []
+      } else {
+        [@moon_ast.Raise(@moon_ast.Var(caught_var))]
+      }
+      let mut ci = catches.length() - 1
+      while ci >= 0 {
+        let c = catches[ci]
+        let clause_stmts : Array[@moon_ast.MStmt] = []
+        let vpc = c.region.value_param_count
+        for pi = 0; pi < vpc; pi = pi + 1 {
+          let pv = c.region.param_values[pi]
+          if ctx.needed[pv.index] {
+            let mty = lower_type(ctx.fname, "eh payload", c.payload_types[pi])
+            emit_let(
+              ctx,
+              clause_stmts,
+              pv,
+              @moon_ast.EhUnpackPayload(args_var, pi, mty),
+            )
+          }
+        }
+        for j = 0; j < ctx.state_types.length(); j = j + 1 {
+          let pv = c.region.param_values[vpc + j]
+          if ctx.needed[pv.index] {
+            emit_let(
+              ctx,
+              clause_stmts,
+              pv,
+              @moon_ast.Var(local_name(ctx.state_local(j))),
+            )
+          }
+        }
+        let c_completes = lower_ops(ctx, c.region, dests2, clause_stmts)
+        if c_completes {
+          match c.region.term {
+            @ssa.Yield(args) =>
+              emit_exit_copies(ctx, value_slots, args, clause_stmts)
+            @ssa.Br(_, _)
+            | @ssa.BrTable(_, _, _)
+            | @ssa.Return(_)
+            | @ssa.Throw(_, _, _)
+            | @ssa.Rethrow(_)
+            | @ssa.Unreachable =>
+              lower_exit(ctx, c.region, dests2, clause_stmts)
+          }
+        }
+        match c.tag {
+          None => tail_stmts = clause_stmts
+          Some(tag) =>
+            tail_stmts = [
+              @moon_ast.If(
+                @moon_ast.Cmp(
+                  @moon_ast.I32Eq,
+                  @moon_ast.Var(idx_var),
+                  @moon_ast.Lit(@moon_ast.MI32(tag)),
+                ),
+                clause_stmts,
+                tail_stmts,
+              ),
+            ]
+        }
+        ci = ci - 1
+      }
+      for s in tail_stmts {
+        handler_stmts.push(s)
+      }
+    }
+  }
+  let try_stmt = @moon_ast.TryThrown(
+    try_stmts, tag_var, args_var, skip_var, handler_stmts,
+  )
+  if labeled {
+    out_stmts.push(@moon_ast.LabeledBlock(moon_label, [try_stmt]))
+  } else {
+    out_stmts.push(try_stmt)
+  }
+  if completes {
+    emit_out_reads(ctx, outs, value_slots, out_stmts)
+  }
+  completes
 }

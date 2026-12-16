@@ -2076,6 +2076,59 @@ fn SsaScan::close_region(self : SsaScan) -> Bool {
 }
 
 ///|
+fn SsaScan::scan_legacy_try(
+  self : SsaScan,
+  m : WasmModule,
+  plan : ModulePlan,
+  bt : BlockType,
+  body : Array[Instr],
+  catches : Array[LegacyCatch],
+  _delegate : Int32?,
+  num_locals : Int32,
+  idx : Int32,
+) -> Bool {
+  match ssa_blocktype_shape(m, bt) {
+    Err(r) => {
+      self.set_reason(r)
+      return false
+    }
+    Ok(shape) =>
+      match ssa_blocktype_reason(shape) {
+        Some(r) => {
+          self.set_reason(r)
+          return false
+        }
+        None => ()
+      }
+  }
+  self.kinds.push(SsaScanBlock)
+  self.exits.push(false)
+  let mut any_fall = self.scan_instrs(m, plan, body, num_locals)
+  for c in catches {
+    match c.tag {
+      Some(tag) =>
+        if tag < 0 || tag >= m.tags.length() {
+          self.set_reason("catch-invalid-tag@\{idx}")
+        } else {
+          let tidx = m.tags[tag]
+          for vt in m.types[tidx].params {
+            match vt {
+              I32 | I64 | F32 | F64 => ()
+              _ => self.set_reason("catch-nonnumeric-payload@\{idx}")
+            }
+          }
+        }
+      None => ()
+    }
+    if self.scan_instrs(m, plan, c.body, num_locals) {
+      any_fall = true
+    }
+  }
+  let exited = self.close_region()
+  any_fall || exited
+}
+
+///|
 /// 命令列を深さ優先で走査し、終端まで到達可能（fallthrough する）なら true。
 /// 到達不能になった時点で残りは走査しない（設計 §5.5）。構造命令は
 /// 子領域の走査結果と分岐先フラグから親の後続への到達性を決める:
@@ -2119,6 +2172,25 @@ fn SsaScan::scan_instrs(
         )
       If(bt, then_b, else_b) =>
         reachable = self.scan_if(m, plan, bt, then_b, else_b, num_locals, idx)
+      LegacyTry(bt, body, catches, delegate) =>
+        reachable = self.scan_legacy_try(
+          m, plan, bt, body, catches, delegate, num_locals, idx,
+        )
+      Throw(tag) => {
+        if tag < 0 || tag >= m.tags.length() {
+          self.set_reason("throw-invalid-tag@\{idx}")
+        } else {
+          let tidx = m.tags[tag]
+          for vt in m.types[tidx].params {
+            match vt {
+              I32 | I64 | F32 | F64 => ()
+              _ => self.set_reason("throw-nonnumeric-payload@\{idx}")
+            }
+          }
+        }
+        reachable = false
+      }
+      Rethrow(_) => reachable = false
       Br(depth) => {
         self.mark_branch_exit(depth)
         reachable = false
@@ -2747,6 +2819,37 @@ fn ssa_build_instrs(
           ssa_build_instrs(m, plan, b, else_b, stats)
           b.end_if()
         }
+        LegacyTry(bt, body, catches, delegate) => {
+          let (params, results) = ssa_blocktype_build(m, bt)
+          if (catches.is_empty() && delegate is None) || !can_raise_wasm(body) {
+            b.block(params, results)
+            stats.record_op("block")
+            ssa_build_instrs(m, plan, b, body, stats)
+            b.end_block()
+          } else {
+            b.try_(params, results)
+            stats.record_op("try")
+            ssa_build_instrs(m, plan, b, body, stats)
+            for c in catches {
+              let payload_types = match c.tag {
+                Some(tag) => eh_tag_param_stypes(m, tag)
+                None => []
+              }
+              b.catch_(c.tag, payload_types)
+              ssa_build_instrs(m, plan, b, c.body, stats)
+            }
+            b.end_try(delegate)
+          }
+        }
+        Throw(tag) => {
+          let payload_types = eh_tag_param_stypes(m, tag)
+          b.throw_op(tag, payload_types)
+          stats.record_op("throw")
+        }
+        Rethrow(depth) => {
+          b.rethrow_op(depth)
+          stats.record_op("rethrow")
+        }
         Br(depth) => {
           b.br(depth)
           stats.record_op("br")
@@ -3051,7 +3154,56 @@ fn emit_ssa_function(
   stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
     lstats.indirect_calls
   stats.add_simplify_applied("store-elim", lstats.store_sink_applied)
-  @moon_ast.print_func(mf)
+  let raise_ty : String? = if plan.eh {
+    Some("@rt.WasmException")
+  } else {
+    None
+  }
+  @moon_ast.print_func_with_raise(mf, raise_ty)
+}
+
+///|
+fn can_raise_wasm(instrs : Array[Instr]) -> Bool {
+  for instr in instrs {
+    match instr {
+      Throw(_) | Rethrow(_) | Call(_) | CallIndirect(_, _) => return true
+      Block(_, body) | Loop(_, body) => if can_raise_wasm(body) { return true }
+      If(_, lhs, rhs) =>
+        if can_raise_wasm(lhs) || can_raise_wasm(rhs) {
+          return true
+        }
+      LegacyTry(_, body, catches, _) => {
+        if can_raise_wasm(body) {
+          return true
+        }
+        for c in catches {
+          if can_raise_wasm(c.body) {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn eh_tag_param_stypes(m : WasmModule, tag : Int32) -> Array[@ssa.SType] {
+  if tag < 0 || tag >= m.tags.length() {
+    return []
+  }
+  let out : Array[@ssa.SType] = []
+  for vt in m.types[m.tags[tag]].params {
+    match vt {
+      I32 => out.push(@ssa.I32)
+      I64 => out.push(@ssa.I64)
+      F32 => out.push(@ssa.F32)
+      F64 => out.push(@ssa.F64)
+      _ => ()
+    }
+  }
+  out
 }
 
 ///|

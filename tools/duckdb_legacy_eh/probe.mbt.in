@@ -1,0 +1,34 @@
+fn main {
+  let other = @boot.Module::new()
+  let chosen : Ref[@rt.WasmTag] = Ref(other.tag_a())
+  let host : @rt.Host = {
+    env_host_throw: (_rt) => raise @rt.Thrown(chosen.val, [@rt.PayloadI32(35)], 0),
+  }
+  let m = @boot.Module::new(host~)
+  if @env.args().any(fn(arg) { arg == "--probe-trap" }) {
+    // If the trap is accidentally converted into a catchable error, this path
+    // would terminate normally and the shell assertion would fail.
+    let _ = try { m.trap() } catch { _ => -1 }
+    return
+  }
+  try {
+    chosen.val = m.tag_a()
+    let same = m.host_typed()
+    chosen.val = other.tag_a()
+    let foreign = m.host_typed()
+    println("\{m.payload(41)},\{m.wide()},\{m.rethrow_depth()},\{m.delegate_skip()},\{m.normal()},\{same},\{foreign}")
+  } catch {
+    _ => abort("unexpected probe exception")
+  }
+  try {
+    m.uncaught()
+    abort("missing exception")
+  } catch {
+    @rt.Thrown(tag, [@rt.PayloadI32(v)], 0) => {
+      if v != 42 || !physical_equal(tag.identity, m.tag_a().identity) {
+        abort("incorrect escaping exception")
+      }
+    }
+    _ => abort("incorrect uncaught payload")
+  }
+}
