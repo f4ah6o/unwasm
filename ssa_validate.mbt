@@ -124,7 +124,8 @@ fn ssa_validate_eligible_func(
 ///|
 /// アクセス幅（バイト数）から自然 alignment の指数（log2）を返す。
 /// Load/Store/LoadLane/StoreLane の全種別は `width()` が 1/2/4/8/16 のいずれかを
-/// 返すため、この対応表で全 variant を網羅できる（atomic は未対応で対象外）。
+/// 返すため、この対応表で全 variant を網羅できる（atomic は
+/// `ssa_check_atomic_memarg_align` が自然 alignment への一致を検査する）。
 fn ssa_natural_align_exp(width : Int32) -> Int32 {
   match width {
     1 => 0
@@ -159,6 +160,30 @@ fn ssa_check_memarg_align(
     raise TranspileError(
       "invalid wasm: alignment must not be larger than natural alignment: " +
       "\{mnemonic} align=\{shown} (natural max \{natural}) (function #\{fidx})",
+    )
+  }
+}
+
+///|
+/// Phase 8: atomic 命令の memarg alignment 検査。threads 仕様は atomic 命令の
+/// align 指数が自然 alignment に **一致** することを要求する（非 atomic の
+/// 「自然 alignment 以下」とは異なる。`2^align = access width`）。
+/// 不正 Wasm は `invalid wasm: ...` の明示エラーにする。
+fn ssa_check_atomic_memarg_align(
+  mnemonic : String,
+  ma : @ssa.MemArg,
+  natural : Int32,
+  fidx : Int32,
+) -> Unit raise TranspileError {
+  if ma.align != natural {
+    let shown = if ma.align < 0 {
+      ma.align.reinterpret_as_uint().to_string()
+    } else {
+      ma.align.to_string()
+    }
+    raise TranspileError(
+      "invalid wasm: atomic alignment must equal natural alignment: " +
+      "\{mnemonic} align=\{shown} (natural \{natural}) (function #\{fidx})",
     )
   }
 }
@@ -207,6 +232,44 @@ fn ssa_validate_alignment(
               kind.width(),
               fidx,
             )
+          // Phase 8: atomic 67 命令。自然 alignment への一致を要求する。
+          Some(AtomicLoad(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicStore(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicRmw(_, shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicCmpxchg(shape, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              shape.align_exp(),
+              fidx,
+            )
+          Some(AtomicWait(kind, ma)) =>
+            ssa_check_atomic_memarg_align(
+              instr_mnemonic(instr),
+              ma,
+              kind.align_exp(),
+              fidx,
+            )
+          Some(AtomicNotify(ma)) =>
+            ssa_check_atomic_memarg_align(instr_mnemonic(instr), ma, 2, fidx)
           _ => ()
         }
     }

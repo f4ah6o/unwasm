@@ -757,6 +757,60 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
         "store \{kind.mnemonic()} \{lane} value=\{dump_value(vec)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
       )
     }
+    // Phase 8: atomic 命令。format は既存 load/store と同じく offset/align を
+    // u32 10 進で描画し、load/rmw/cmpxchg/wait/notify は `vN = <mnemonic> ... : <ty>`、
+    // store は `store <mnemonic> value=... addr=... offset=... align=...`、
+    // fence は `atomic.fence` の 1 行。
+    AtomicLoad(shape, memarg, addr, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{shape.load_mnemonic()} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AtomicStore(shape, memarg, addr, val) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "store \{shape.store_mnemonic()} value=\{dump_value(val)} addr=\{dump_value(addr)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)}\n",
+      )
+    }
+    AtomicRmw(op, shape, memarg, addr, val, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{shape.rmw_mnemonic(op)} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)}, \{dump_value(val)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AtomicCmpxchg(shape, memarg, addr, expected, replacement, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{shape.cmpxchg_mnemonic()} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)}, expected=\{dump_value(expected)}, replacement=\{dump_value(replacement)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AtomicWait(kind, memarg, addr, expected, timeout, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = \{kind.mnemonic()} offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)}, expected=\{dump_value(expected)}, timeout=\{dump_value(timeout)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AtomicNotify(memarg, addr, count, out) => {
+      self.indent(depth)
+      self.sb.write_string(
+        "\{dump_value(out)} = memory.atomic.notify offset=\{dump_u32(memarg.offset)} align=\{dump_u32(memarg.align)} addr=\{dump_value(addr)}, count=\{dump_value(count)} : ",
+      )
+      self.sb.write_string(dump_type(self.f.values[out.index]))
+      self.sb.write_char('\n')
+    }
+    AtomicFence => {
+      self.indent(depth)
+      self.sb.write_string("atomic.fence\n")
+    }
     // Phase 7-bulk: memory.size/grow と bulk memory。決定的形式で描画する。
     MemorySize(memidx, out) => {
       self.indent(depth)

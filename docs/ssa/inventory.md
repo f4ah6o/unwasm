@@ -13,6 +13,7 @@
 - 実装: 全 265 variant に対応する `emit_instr` の match 腕が存在（265 variant / 259 腕。F32/F64 の比較 6 組が `F32Eq | F64Eq` 形式の共有腕）
 - decoder: 全 265 variant に対応する opcode 生成が存在。SIMD (0xFD) は decoder が `unsupported opcode` で拒否（**未対応**）
 - Phase 別: Phase 1=7, Phase 2=5, Phase 3=5, Phase 4=65, Phase 6=72, Phase 7=44, Phase 8=67（Unreachable は design §15-4 で Phase 1）
+- Phase 8 atomic 67 件は strict SSA で全件対応済み（§13）。SIMD 236 件は `docs/simd/inventory.tsv` で別集計する（合算しない）。
 
 ## 1. 検算（要約。生ログは commands.txt）
 
@@ -64,7 +65,7 @@ opcodes 265 / rows 265 / missingOpcode []
 | 4 | 65 | i32/i64 の算術・論理・比較・計数・シフト・回転・拡張/ラップ（+ 符号拡張） |
 | 6 | 72 | f32/f64・比較・丸め・min/max・reinterpret・飽和/通常変換 |
 | 7 | 44 | メモリ・拡張・一括操作・グローバル・テーブル・参照・直接/間接/ホスト呼び出し・多値 |
-| 8 | 67 | 対応済み SIMD・atomic 等の棚卸し残件 |
+| 8 | 67 | atomic 67 件（strict SSA 対応済み。SIMD 236 件は `docs/simd` で別集計） |
 
 - 判断ルール: 制御は Phase 1/2/3/7、変数は Phase 1/2/7、メモリ・テーブル・参照・グローバル・call は Phase 7、atomic は Phase 8。i32/i64 の整数系と符号拡張・wrap/extend は Phase 4、float 系・飽和変換・reinterpret・float 変換は Phase 6。
 - マスタープロンプト Phase 4 の「拡張」は i32/i64 の算術拡張と解釈し、sign-extension 5 件を Phase 4 に置いた（Phase 7 の「拡張」はメモリ拡張/一括操作と解釈）。この解釈は疑義 Q11 に記録。
@@ -557,7 +558,7 @@ opcodes 265 / rows 265 / missingOpcode []
 | conv | spec conversions_m0 + 単体 | spec: conversions_m0 | OK |
 | signext | if/else 多値テスト + spec | spec: i32/i64 に含まれる | OK |
 | trunc-sat | spec conversions_m0 のみ（単体無し） | spec: conversions_m0 | **要整備** |
-| atomic | **CI spec 対象外。w2m:451 が一部のみ** | spec なし（CI filter に threads 無し） | **要整備** |
+| atomic | w2m:451（一部）+ Phase 8: `internal/ssa/atomic_wbtest` 13 / `ssa_pass` 4 / `lower_wbtest` 8 / root 4 / e2e E67 7 cases | spec threads は CI filter 対象外（engine オラクルと比較） | **対応済み（Phase 8）** |
 
 ## 8. 疑義・リスク（Root 判断が必要なもの）
 
@@ -597,7 +598,7 @@ opcodes 265 / rows 265 / missingOpcode []
 - **Phase 4**（65 件）: i32/i64 整数系 + 符号拡張 + wrap/extend。opt_range の fact と div トラップ省略、R01-R05 の RecoverExpr が密集。
 - **Phase 6**（72 件）: float 系 + 変換/飽和。**Q2 のテスト空白を先に埋める**（f32/f64 の spec 追加または differential fixture）。NaN payload/±0/丸めの契約を決める。
 - **Phase 7**（44 件）: メモリ・テーブル・参照・グローバル・call。**Q4/Q5/Q6/Q12** の前提整備（テスト、trap 表現、memory64/multi-memory の明示拒否、const-expr 一本化）が必要。
-- **Phase 8**（67 件）: atomic。**Q3** の実行意味論（スレッド無し環境での仕様位置づけ）と、effects の `sync` を保持したまま SSA に移す設計判断が必要。SIMD は対象 0 件。
+- **Phase 8**（67 件）: atomic。**Q3** の実行意味論（スレッド無し環境での仕様位置づけ）と、effects の `sync` を保持したまま SSA に移す設計判断が必要（Phase 8 で §13 のとおり 67 件を strict SSA 対応済み。SIMD は本表の対象外で `docs/simd` の 236 件を別集計）。
 
 ## 10. 付録: decoder の受理範囲と未対応
 
@@ -670,4 +671,86 @@ P0/P1 は移行の合格条件に影響し得るため Phase を明示し、P2/P
 | Q16 Wasm validation 層が無い | 入力前提: 「現行 decoder が受理し、Legacy が処理できる Wasm」を正とする。SSA 経路は不正入力を `TranspileError` として表面化し、フォールバックで隠さない。Verifier は IR 内部構造のみを検査する（入力 Wasm の型検査器ではない）。 | Phase 1〜 |
 | Q17 atomic の shared 必須検証が無い | Q3 と同じ。既存挙動を維持。 | Phase 8 |
 
+## 13. Phase 8: atomic 67 命令の棚卸しと実装状況（SIMD と別集計）
+
+- 集計対象: threads proposal の atomic 67 命令（0xFE）。SIMD 236 命令は `docs/simd/inventory.tsv` / `docs/simd/inventory.md` で別集計する。本節の 67 件は SIMD の件数・テストと合算しない。
+- 内訳: atomic load 7 + atomic store 7 + atomic RMW/xchg 42（add/sub/and/or/xor/xchg × 7 形状）+ atomic cmpxchg 7 + wait 2 + notify 1 + fence 1 = **67**。
+- 実装状況: **67/67 対応済み**（strict SSA decode→Builder→Verifier→dump→lower→生成パッケージ native 実行）。未対応を成功扱いするスタブ・Legacy フォールバックは無い。残件 0。
+- テスト件数（Phase 8 追加分）: `internal/ssa/atomic_wbtest.mbt` 13 tests、`internal/ssa_pass/atomic_wbtest.mbt` 4 tests、`internal/moon_backend/lower_wbtest.mbt` 8 tests（`lower phase8 atomic`）、root `ssa_wbtest.mbt` 4 tests（A8）+ 既存 5 tests の未対応代表差し替え（A41/A63/A68/A100/A103）、e2e `tools/ssa_e2e` E67 系 7 cases（engine オラクル比較）。
+- Legacy 経路（`decoder.mbt` / `ast.mbt` / `emitter_func.mbt` / `emitter_rt.mbt`）は従来どおり。SSA は同じ Runtime メソッドを 1:1 で呼ぶ。
+
+| # | variant | opcode | wasm mnemonic | SSA IR | lower (rt.mem.*) | align (自然=一致) | effects | status |
+|---:|---|---|---|---|---|---:|---|---|
+| 1 | `MemoryAtomicNotify` | 0xFE/00 | `memory.atomic.notify` | `AtomicNotify` | `atomic_notify` | 2 | sync;mem-r;reenter;trap | 対応済み |
+| 2 | `MemoryAtomicWait32` | 0xFE/01 | `memory.atomic.wait32` | `AtomicWait(Wait32)` | `atomic_wait32` | 2 | sync;mem-r;reenter;trap | 対応済み |
+| 3 | `MemoryAtomicWait64` | 0xFE/02 | `memory.atomic.wait64` | `AtomicWait(Wait64)` | `atomic_wait64` | 3 | sync;mem-r;reenter;trap | 対応済み |
+| 4 | `AtomicFence` | 0xFE/03 | `atomic.fence` | `AtomicFence` | `atomic_fence` | — | sync | 対応済み |
+| 5 | `I32AtomicLoad` | 0xFE/10 | `i32.atomic.load` | `AtomicLoad(AtomicI32)` | `atomic_load_i32` | 2 | sync;mem-r;trap | 対応済み |
+| 6 | `I64AtomicLoad` | 0xFE/11 | `i64.atomic.load` | `AtomicLoad(AtomicI64)` | `atomic_load_i64` | 3 | sync;mem-r;trap | 対応済み |
+| 7 | `I32AtomicLoad8U` | 0xFE/12 | `i32.atomic.load8_u` | `AtomicLoad(AtomicI32_8U)` | `atomic_load_i8_u` | 0 | sync;mem-r;trap | 対応済み |
+| 8 | `I32AtomicLoad16U` | 0xFE/13 | `i32.atomic.load16_u` | `AtomicLoad(AtomicI32_16U)` | `atomic_load_i16_u` | 1 | sync;mem-r;trap | 対応済み |
+| 9 | `I64AtomicLoad8U` | 0xFE/14 | `i64.atomic.load8_u` | `AtomicLoad(AtomicI64_8U)` | `atomic_load_i64_8_u` | 0 | sync;mem-r;trap | 対応済み |
+| 10 | `I64AtomicLoad16U` | 0xFE/15 | `i64.atomic.load16_u` | `AtomicLoad(AtomicI64_16U)` | `atomic_load_i64_16_u` | 1 | sync;mem-r;trap | 対応済み |
+| 11 | `I64AtomicLoad32U` | 0xFE/16 | `i64.atomic.load32_u` | `AtomicLoad(AtomicI64_32U)` | `atomic_load_i64_32_u` | 2 | sync;mem-r;trap | 対応済み |
+| 12 | `I32AtomicStore` | 0xFE/17 | `i32.atomic.store` | `AtomicStore(AtomicI32)` | `atomic_store_i32` | 2 | sync;mem-w;trap | 対応済み |
+| 13 | `I64AtomicStore` | 0xFE/18 | `i64.atomic.store` | `AtomicStore(AtomicI64)` | `atomic_store_i64` | 3 | sync;mem-w;trap | 対応済み |
+| 14 | `I32AtomicStore8` | 0xFE/19 | `i32.atomic.store8` | `AtomicStore(AtomicI32_8U)` | `atomic_store_8` | 0 | sync;mem-w;trap | 対応済み |
+| 15 | `I32AtomicStore16` | 0xFE/1A | `i32.atomic.store16` | `AtomicStore(AtomicI32_16U)` | `atomic_store_16` | 1 | sync;mem-w;trap | 対応済み |
+| 16 | `I64AtomicStore8` | 0xFE/1B | `i64.atomic.store8` | `AtomicStore(AtomicI64_8U)` | `atomic_store_8` | 0 | sync;mem-w;trap | 対応済み |
+| 17 | `I64AtomicStore16` | 0xFE/1C | `i64.atomic.store16` | `AtomicStore(AtomicI64_16U)` | `atomic_store_16` | 1 | sync;mem-w;trap | 対応済み |
+| 18 | `I64AtomicStore32` | 0xFE/1D | `i64.atomic.store32` | `AtomicStore(AtomicI64_32U)` | `atomic_store_i32` | 2 | sync;mem-w;trap | 対応済み |
+| 19 | `I32AtomicRmwAdd` | 0xFE/1E | `i32.atomic.rmw.add` | `AtomicRmw(RmwAdd, AtomicI32)` | `atomic_rmw_add_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 20 | `I64AtomicRmwAdd` | 0xFE/1F | `i64.atomic.rmw.add` | `AtomicRmw(RmwAdd, AtomicI64)` | `atomic_rmw_add_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 21 | `I32AtomicRmw8AddU` | 0xFE/20 | `i32.atomic.rmw8.add_u` | `AtomicRmw(RmwAdd, AtomicI32_8U)` | `atomic_rmw8_add_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 22 | `I32AtomicRmw16AddU` | 0xFE/21 | `i32.atomic.rmw16.add_u` | `AtomicRmw(RmwAdd, AtomicI32_16U)` | `atomic_rmw16_add_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 23 | `I64AtomicRmw8AddU` | 0xFE/22 | `i64.atomic.rmw8.add_u` | `AtomicRmw(RmwAdd, AtomicI64_8U)` | `atomic_rmw8_add_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 24 | `I64AtomicRmw16AddU` | 0xFE/23 | `i64.atomic.rmw16.add_u` | `AtomicRmw(RmwAdd, AtomicI64_16U)` | `atomic_rmw16_add_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 25 | `I64AtomicRmw32AddU` | 0xFE/24 | `i64.atomic.rmw32.add_u` | `AtomicRmw(RmwAdd, AtomicI64_32U)` | `atomic_rmw32_add_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 26 | `I32AtomicRmwSub` | 0xFE/25 | `i32.atomic.rmw.sub` | `AtomicRmw(RmwSub, AtomicI32)` | `atomic_rmw_sub_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 27 | `I64AtomicRmwSub` | 0xFE/26 | `i64.atomic.rmw.sub` | `AtomicRmw(RmwSub, AtomicI64)` | `atomic_rmw_sub_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 28 | `I32AtomicRmw8SubU` | 0xFE/27 | `i32.atomic.rmw8.sub_u` | `AtomicRmw(RmwSub, AtomicI32_8U)` | `atomic_rmw8_sub_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 29 | `I32AtomicRmw16SubU` | 0xFE/28 | `i32.atomic.rmw16.sub_u` | `AtomicRmw(RmwSub, AtomicI32_16U)` | `atomic_rmw16_sub_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 30 | `I64AtomicRmw8SubU` | 0xFE/29 | `i64.atomic.rmw8.sub_u` | `AtomicRmw(RmwSub, AtomicI64_8U)` | `atomic_rmw8_sub_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 31 | `I64AtomicRmw16SubU` | 0xFE/2A | `i64.atomic.rmw16.sub_u` | `AtomicRmw(RmwSub, AtomicI64_16U)` | `atomic_rmw16_sub_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 32 | `I64AtomicRmw32SubU` | 0xFE/2B | `i64.atomic.rmw32.sub_u` | `AtomicRmw(RmwSub, AtomicI64_32U)` | `atomic_rmw32_sub_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 33 | `I32AtomicRmwAnd` | 0xFE/2C | `i32.atomic.rmw.and` | `AtomicRmw(RmwAnd, AtomicI32)` | `atomic_rmw_and_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 34 | `I64AtomicRmwAnd` | 0xFE/2D | `i64.atomic.rmw.and` | `AtomicRmw(RmwAnd, AtomicI64)` | `atomic_rmw_and_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 35 | `I32AtomicRmw8AndU` | 0xFE/2E | `i32.atomic.rmw8.and_u` | `AtomicRmw(RmwAnd, AtomicI32_8U)` | `atomic_rmw8_and_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 36 | `I32AtomicRmw16AndU` | 0xFE/2F | `i32.atomic.rmw16.and_u` | `AtomicRmw(RmwAnd, AtomicI32_16U)` | `atomic_rmw16_and_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 37 | `I64AtomicRmw8AndU` | 0xFE/30 | `i64.atomic.rmw8.and_u` | `AtomicRmw(RmwAnd, AtomicI64_8U)` | `atomic_rmw8_and_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 38 | `I64AtomicRmw16AndU` | 0xFE/31 | `i64.atomic.rmw16.and_u` | `AtomicRmw(RmwAnd, AtomicI64_16U)` | `atomic_rmw16_and_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 39 | `I64AtomicRmw32AndU` | 0xFE/32 | `i64.atomic.rmw32.and_u` | `AtomicRmw(RmwAnd, AtomicI64_32U)` | `atomic_rmw32_and_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 40 | `I32AtomicRmwOr` | 0xFE/33 | `i32.atomic.rmw.or` | `AtomicRmw(RmwOr, AtomicI32)` | `atomic_rmw_or_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 41 | `I64AtomicRmwOr` | 0xFE/34 | `i64.atomic.rmw.or` | `AtomicRmw(RmwOr, AtomicI64)` | `atomic_rmw_or_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 42 | `I32AtomicRmw8OrU` | 0xFE/35 | `i32.atomic.rmw8.or_u` | `AtomicRmw(RmwOr, AtomicI32_8U)` | `atomic_rmw8_or_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 43 | `I32AtomicRmw16OrU` | 0xFE/36 | `i32.atomic.rmw16.or_u` | `AtomicRmw(RmwOr, AtomicI32_16U)` | `atomic_rmw16_or_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 44 | `I64AtomicRmw8OrU` | 0xFE/37 | `i64.atomic.rmw8.or_u` | `AtomicRmw(RmwOr, AtomicI64_8U)` | `atomic_rmw8_or_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 45 | `I64AtomicRmw16OrU` | 0xFE/38 | `i64.atomic.rmw16.or_u` | `AtomicRmw(RmwOr, AtomicI64_16U)` | `atomic_rmw16_or_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 46 | `I64AtomicRmw32OrU` | 0xFE/39 | `i64.atomic.rmw32.or_u` | `AtomicRmw(RmwOr, AtomicI64_32U)` | `atomic_rmw32_or_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 47 | `I32AtomicRmwXor` | 0xFE/3A | `i32.atomic.rmw.xor` | `AtomicRmw(RmwXor, AtomicI32)` | `atomic_rmw_xor_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 48 | `I64AtomicRmwXor` | 0xFE/3B | `i64.atomic.rmw.xor` | `AtomicRmw(RmwXor, AtomicI64)` | `atomic_rmw_xor_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 49 | `I32AtomicRmw8XorU` | 0xFE/3C | `i32.atomic.rmw8.xor_u` | `AtomicRmw(RmwXor, AtomicI32_8U)` | `atomic_rmw8_xor_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 50 | `I32AtomicRmw16XorU` | 0xFE/3D | `i32.atomic.rmw16.xor_u` | `AtomicRmw(RmwXor, AtomicI32_16U)` | `atomic_rmw16_xor_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 51 | `I64AtomicRmw8XorU` | 0xFE/3E | `i64.atomic.rmw8.xor_u` | `AtomicRmw(RmwXor, AtomicI64_8U)` | `atomic_rmw8_xor_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 52 | `I64AtomicRmw16XorU` | 0xFE/3F | `i64.atomic.rmw16.xor_u` | `AtomicRmw(RmwXor, AtomicI64_16U)` | `atomic_rmw16_xor_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 53 | `I64AtomicRmw32XorU` | 0xFE/40 | `i64.atomic.rmw32.xor_u` | `AtomicRmw(RmwXor, AtomicI64_32U)` | `atomic_rmw32_xor_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 54 | `I32AtomicRmwXchg` | 0xFE/41 | `i32.atomic.rmw.xchg` | `AtomicRmw(RmwXchg, AtomicI32)` | `atomic_rmw_xchg_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 55 | `I64AtomicRmwXchg` | 0xFE/42 | `i64.atomic.rmw.xchg` | `AtomicRmw(RmwXchg, AtomicI64)` | `atomic_rmw_xchg_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 56 | `I32AtomicRmw8XchgU` | 0xFE/43 | `i32.atomic.rmw8.xchg_u` | `AtomicRmw(RmwXchg, AtomicI32_8U)` | `atomic_rmw8_xchg_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 57 | `I32AtomicRmw16XchgU` | 0xFE/44 | `i32.atomic.rmw16.xchg_u` | `AtomicRmw(RmwXchg, AtomicI32_16U)` | `atomic_rmw16_xchg_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 58 | `I64AtomicRmw8XchgU` | 0xFE/45 | `i64.atomic.rmw8.xchg_u` | `AtomicRmw(RmwXchg, AtomicI64_8U)` | `atomic_rmw8_xchg_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 59 | `I64AtomicRmw16XchgU` | 0xFE/46 | `i64.atomic.rmw16.xchg_u` | `AtomicRmw(RmwXchg, AtomicI64_16U)` | `atomic_rmw16_xchg_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 60 | `I64AtomicRmw32XchgU` | 0xFE/47 | `i64.atomic.rmw32.xchg_u` | `AtomicRmw(RmwXchg, AtomicI64_32U)` | `atomic_rmw32_xchg_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 61 | `I32AtomicRmwCmpxchg` | 0xFE/48 | `i32.atomic.rmw.cmpxchg` | `AtomicCmpxchg(AtomicI32)` | `atomic_rmw_cmpxchg_i32` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+| 62 | `I64AtomicRmwCmpxchg` | 0xFE/49 | `i64.atomic.rmw.cmpxchg` | `AtomicCmpxchg(AtomicI64)` | `atomic_rmw_cmpxchg_i64` | 3 | sync;mem-r;mem-w;trap | 対応済み |
+| 63 | `I32AtomicRmw8CmpxchgU` | 0xFE/4A | `i32.atomic.rmw8.cmpxchg_u` | `AtomicCmpxchg(AtomicI32_8U)` | `atomic_rmw8_cmpxchg_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 64 | `I32AtomicRmw16CmpxchgU` | 0xFE/4B | `i32.atomic.rmw16.cmpxchg_u` | `AtomicCmpxchg(AtomicI32_16U)` | `atomic_rmw16_cmpxchg_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 65 | `I64AtomicRmw8CmpxchgU` | 0xFE/4C | `i64.atomic.rmw8.cmpxchg_u` | `AtomicCmpxchg(AtomicI64_8U)` | `atomic_rmw8_cmpxchg_u` | 0 | sync;mem-r;mem-w;trap | 対応済み |
+| 66 | `I64AtomicRmw16CmpxchgU` | 0xFE/4D | `i64.atomic.rmw16.cmpxchg_u` | `AtomicCmpxchg(AtomicI64_16U)` | `atomic_rmw16_cmpxchg_u` | 1 | sync;mem-r;mem-w;trap | 対応済み |
+| 67 | `I64AtomicRmw32CmpxchgU` | 0xFE/4E | `i64.atomic.rmw32.cmpxchg_u` | `AtomicCmpxchg(AtomicI64_32U)` | `atomic_rmw32_cmpxchg_u` | 2 | sync;mem-r;mem-w;trap | 対応済み |
+
+- `align` 列は memarg align に要求する自然アラインメント指数（`2^align = access width`）。atomic は非 atomic の `align <= natural` ではなく **一致** を要求する（`fence` は memarg なし）。
+- effects 列は Legacy 棚卸しの語彙（`sync;mem-r;trap` 等）。SSA の Effect では対応するフラグ（`sync=true` 等）を立て、`orders_ops=true`・DCE 不可とする（`docs/ssa/memory-effects.md` §11）。
+- shared flag: threads 仕様は atomic の検証条件に shared を要求せず、shared/unshared の両方で有効。wait のみ unshared で実行時 trap する仕様だが、既存 Legacy runtime は単一スレッド近似で shared を検査しないため、SSA も Legacy と同じ挙動を維持する（Q3/Q17 の既知制約。e2e は shared で wait/notify を、unshared で wait 以外の atomic を検証する）。
+- 検算: `awk -F'\t' 'NR>1 && $3=="atomic" {n++} END {print n}' docs/ssa/inventory.tsv` は 67。各 atomic 行の `notes` と `tests` に Phase 8 SSA 実装・テストの根拠を付記した（行数・variant 集合・順序は Phase 0 の 265 行から不変）。
 

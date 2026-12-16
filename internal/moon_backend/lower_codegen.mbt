@@ -717,6 +717,63 @@ fn lower_if(
 }
 
 ///|
+/// Phase 8: atomic 命令の実効アドレス式。既存の `MemLoad`/`MemStore` と同じく
+/// `@rt.mem_addr(addr, offset)` を常に経由する（offset 0 でも省略しない。
+/// `offset` は u32 ビット保持の Int32 をそのまま `MI32` リテラルにして
+/// Legacy と同じ符号付き十進へ描画する）。
+fn atomic_mem_addr_expr(
+  memarg : @ssa.MemArg,
+  addr : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
+  @moon_ast.Call(@moon_ast.Var("@rt.mem_addr"), [
+    addr,
+    @moon_ast.Lit(@moon_ast.MI32(memarg.offset)),
+  ])
+}
+
+///|
+/// Phase 8: `rt.mem.<method>(args...)` のメソッド呼び出し式。
+fn atomic_mem_call(
+  method_name : String,
+  args : Array[@moon_ast.MExpr],
+) -> @moon_ast.MExpr {
+  @moon_ast.MethodCall(
+    @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+    method_name,
+    args,
+  )
+}
+
+///|
+/// Phase 8: i64 → Int の切り詰め（Legacy `emit_atomic_*` の `to_int()`）。
+fn atomic_to_int(expr : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.MethodCall(expr, "to_int", [])
+}
+
+///|
+/// Phase 8: Int → i64 の拡張（Legacy `emit_atomic_rmw` / `emit_atomic_cmpxchg`
+/// の `to_int64()`）。
+fn atomic_to_int64(expr : @moon_ast.MExpr) -> @moon_ast.MExpr {
+  @moon_ast.MethodCall(expr, "to_int64", [])
+}
+
+///|
+/// Phase 8: atomic load/rmw/cmpxchg/wait/notify の結果を、使用時は `let v_N =`、
+/// 未使用時も trap・sync 効果を残すため `let _ =` で束縛する（DCE 不可）。
+fn emit_atomic_result(
+  ctx : LowerCtx,
+  out_stmts : Array[@moon_ast.MStmt],
+  out : @ssa.ValueId,
+  expr : @moon_ast.MExpr,
+) -> Unit raise LowerError {
+  if ctx.needed[out.index] {
+    emit_let(ctx, out_stmts, out, expr)
+  } else {
+    out_stmts.push(@moon_ast.Let("_", expr))
+  }
+}
+
+///|
 /// 1 演算を lower する。戻り値は「後続へ抜けるか」。
 fn lower_op(
   ctx : LowerCtx,
@@ -1282,6 +1339,120 @@ fn lower_op(
           ),
         ),
       )
+      true
+    }
+    // Phase 8: atomic 命令（67 命令）。Legacy `emitter_func.mbt` の
+    // `emit_atomic_load_opt` / `emit_atomic_store_opt` / `emit_atomic_rmw` /
+    // `emit_atomic_cmpxchg` と 1:1 の Runtime 呼び出しへ写す。すべて sync・
+    // trap・メモリ効果を持つため、結果が未使用でも文を残す（DCE 不可）。
+    // 評価順は addr → val（cmpxchg は addr → expected → replacement、wait は
+    // addr → expected → timeout、notify は addr → count）。Runtime メソッドが
+    // 整列・境界検査と trap を行う。
+    @ssa.AtomicLoad(shape, memarg, addr, out) => {
+      let name = shape.load_mnemonic()
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      let expr = atomic_mem_call(shape.load_method(), [addr_expr])
+      emit_atomic_result(ctx, out_stmts, out, expr)
+      true
+    }
+    @ssa.AtomicStore(shape, memarg, addr, val) => {
+      let name = shape.store_mnemonic()
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      let raw_val = use_expr(ctx, val, "\{name} value")
+      let val_expr = if shape.store_needs_to_int() {
+        atomic_to_int(raw_val)
+      } else {
+        raw_val
+      }
+      out_stmts.push(
+        @moon_ast.Expr(
+          atomic_mem_call(shape.store_method(), [addr_expr, val_expr]),
+        ),
+      )
+      true
+    }
+    @ssa.AtomicRmw(op, shape, memarg, addr, val, out) => {
+      let name = shape.rmw_mnemonic(op)
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      let raw_val = use_expr(ctx, val, "\{name} value")
+      let val_expr = if shape.is_i64_subword() {
+        atomic_to_int(raw_val)
+      } else {
+        raw_val
+      }
+      let raw_expr = atomic_mem_call(shape.rmw_method(op), [addr_expr, val_expr])
+      let expr = if shape.is_i64_subword() {
+        atomic_to_int64(raw_expr)
+      } else {
+        raw_expr
+      }
+      emit_atomic_result(ctx, out_stmts, out, expr)
+      true
+    }
+    @ssa.AtomicCmpxchg(shape, memarg, addr, expected, replacement, out) => {
+      let name = shape.cmpxchg_mnemonic()
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      let raw_expected = use_expr(ctx, expected, "\{name} expected")
+      let raw_replacement = use_expr(ctx, replacement, "\{name} replacement")
+      let expected_expr = if shape.is_i64_subword() {
+        atomic_to_int(raw_expected)
+      } else {
+        raw_expected
+      }
+      let replacement_expr = if shape.is_i64_subword() {
+        atomic_to_int(raw_replacement)
+      } else {
+        raw_replacement
+      }
+      let raw_expr = atomic_mem_call(shape.cmpxchg_method(), [
+        addr_expr, expected_expr, replacement_expr,
+      ])
+      let expr = if shape.is_i64_subword() {
+        atomic_to_int64(raw_expr)
+      } else {
+        raw_expr
+      }
+      emit_atomic_result(ctx, out_stmts, out, expr)
+      true
+    }
+    @ssa.AtomicWait(kind, memarg, addr, expected, timeout, out) => {
+      let name = kind.mnemonic()
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "\{name} address"),
+      )
+      let expected_expr = use_expr(ctx, expected, "\{name} expected")
+      let timeout_expr = use_expr(ctx, timeout, "\{name} timeout")
+      let expr = atomic_mem_call(kind.runtime_method(), [
+        addr_expr, expected_expr, timeout_expr,
+      ])
+      emit_atomic_result(ctx, out_stmts, out, expr)
+      true
+    }
+    @ssa.AtomicNotify(memarg, addr, count, out) => {
+      let addr_expr = atomic_mem_addr_expr(
+        memarg,
+        use_expr(ctx, addr, "memory.atomic.notify address"),
+      )
+      let count_expr = use_expr(ctx, count, "memory.atomic.notify count")
+      let expr = atomic_mem_call("atomic_notify", [addr_expr, count_expr])
+      emit_atomic_result(ctx, out_stmts, out, expr)
+      true
+    }
+    @ssa.AtomicFence => {
+      out_stmts.push(@moon_ast.Expr(atomic_mem_call("atomic_fence", [])))
       true
     }
     // Phase 7-bulk: memory.size / memory.grow / bulk memory。Legacy と同じ

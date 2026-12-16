@@ -6064,6 +6064,333 @@ fn e2e_e66_multi_partial_drop_bytes() -> Bytes {
 }
 
 ///|
+// Phase 8: atomic 67 命令（E67）の fixture。
+// 67 命令を 4 ケース（load/store 14・RMW 42・cmpxchg 7・wait/notify/fence 4）に
+// 分け、shared memory 上の実行を Node engine オラクルと比較する。trap は
+// 整列違反と OOB の 2 ケース、unshared memory 上の atomic は 1 ケースで確認する。
+// ---------------------------------------------------------------------------
+
+///|
+fn e2e_a8_i32_const(v : Int32) -> Array[Int32] {
+  let out : Array[Int32] = [0x41]
+  out.append(e2e_sleb64(v.to_int64()))
+  out
+}
+
+///|
+fn e2e_a8_i64_const(v : Int64) -> Array[Int32] {
+  let out : Array[Int32] = [0x42]
+  out.append(e2e_sleb64(v))
+  out
+}
+
+///|
+fn e2e_a8_push_val(b : Array[Int32], is_i64 : Bool, v : Int64) -> Unit {
+  if is_i64 {
+    b.append(e2e_a8_i64_const(v))
+  } else {
+    b.append(e2e_a8_i32_const(v.to_int()))
+  }
+}
+
+///|
+fn e2e_a8_memarg(b : Array[Int32], align : Int32, offset : Int32) -> Unit {
+  b.push(align)
+  b.append(e2e_uleb(offset))
+}
+
+///|
+/// 7 shape の自然アラインメント指数（AtomicI32, AtomicI64, AtomicI32_8U,
+/// AtomicI32_16U, AtomicI64_8U, AtomicI64_16U, AtomicI64_32U）。
+fn e2e_a8_aligns() -> Array[Int32] {
+  [2, 3, 0, 1, 0, 1, 2]
+}
+
+///|
+fn e2e_a8_is_i64() -> Array[Bool] {
+  [false, true, false, false, true, true, true]
+}
+
+///|
+/// ローカル 0（i64 accumulator）へ、直前にスタックへ積まれた i32/i64 値を
+/// 加算して戻す。i32 は i64.extend_i32_u（0xAD）でゼロ拡張する。
+fn e2e_a8_acc_end(b : Array[Int32], is_i64 : Bool) -> Unit {
+  if !is_i64 {
+    b.push(0xAD)
+  }
+  b.append([0x7C, 0x21, 0x00]) // i64.add; local.set 0
+}
+
+///|
+/// E67-atomic-load-store: shared memory（min=1, max=4）で 7 atomic load と
+/// 7 atomic store を実行し、初期 load + store 後 load を i64 へ累積する。
+/// data は offset 0 の 64 バイトパターン。全命令 addr = i*8、memarg offset=8
+/// （実効アドレス 8..56 は 8 の倍数で全幅の自然アラインメント）。
+fn e2e_e67_load_store_bytes() -> Bytes {
+  let aligns = e2e_a8_aligns()
+  let is_i64 = e2e_a8_is_i64()
+  let body : Array[Int32] = []
+  body.append([0x42, 0x00, 0x21, 0x00]) // i64.const 0; local.set 0
+  for i = 0; i < 7; i = i + 1 {
+    let addr = i * 8
+    let align = aligns[i]
+    // load initial -> acc
+    body.append([0x20, 0x00])
+    body.append(e2e_a8_i32_const(addr))
+    body.append([0xFE, 0x10 + i])
+    e2e_a8_memarg(body, align, 8)
+    e2e_a8_acc_end(body, is_i64[i])
+    // atomic store new value
+    body.append(e2e_a8_i32_const(addr))
+    e2e_a8_push_val(body, is_i64[i], 0x1122334455667788L)
+    body.append([0xFE, 0x17 + i])
+    e2e_a8_memarg(body, align, 8)
+    // load back -> acc
+    body.append([0x20, 0x00])
+    body.append(e2e_a8_i32_const(addr))
+    body.append([0xFE, 0x10 + i])
+    e2e_a8_memarg(body, align, 8)
+    e2e_a8_acc_end(body, is_i64[i])
+  }
+  body.append([0x20, 0x00])
+  let data : Array[Int32] = []
+  for j = 0; j < 64; j = j + 1 {
+    data.push((j * 7 + 3) & 0xFF)
+  }
+  e2e_module_mem_shared([], [0x7E], [1, 1, 0x7E], body, 1, 4, [(0, data)])
+}
+
+///|
+/// E67-atomic-rmw: shared memory 上で 42 RMW（add/sub/and/or/xor/xchg × 7 形状）
+/// を実行し、各命令の旧値と直後の atomic load の新値（shape の結果型）を
+/// i64 へ累積する。shape i / 演算 j は実効アドレス i*32 + j*8（すべて 8 の
+/// 倍数）。data は offset 0 の 256 バイトパターン。
+fn e2e_e67_rmw_bytes() -> Bytes {
+  let aligns = e2e_a8_aligns()
+  let is_i64 = e2e_a8_is_i64()
+  let bases : Array[Int32] = [0x1E, 0x25, 0x2C, 0x33, 0x3A, 0x41]
+  let body : Array[Int32] = []
+  body.append([0x42, 0x00, 0x21, 0x00])
+  for i = 0; i < 7; i = i + 1 {
+    for j, base in bases {
+      let addr = i * 32 + j * 8
+      let align = aligns[i]
+      // old value -> acc
+      body.append([0x20, 0x00])
+      body.append(e2e_a8_i32_const(addr))
+      e2e_a8_push_val(body, is_i64[i], 0x0102030405060708L)
+      body.append([0xFE, base + i])
+      e2e_a8_memarg(body, align, 0)
+      e2e_a8_acc_end(body, is_i64[i])
+      // new value -> acc
+      body.append([0x20, 0x00])
+      body.append(e2e_a8_i32_const(addr))
+      body.append([0xFE, 0x10 + i])
+      e2e_a8_memarg(body, align, 0)
+      e2e_a8_acc_end(body, is_i64[i])
+    }
+  }
+  body.append([0x20, 0x00])
+  let data : Array[Int32] = []
+  for j = 0; j < 256; j = j + 1 {
+    data.push((j * 13 + 5) & 0xFF)
+  }
+  e2e_module_mem_shared([], [0x7E], [1, 1, 0x7E], body, 1, 4, [(0, data)])
+}
+
+///|
+/// E67-atomic-cmpxchg: shared memory 上で 7 形状の cmpxchg をそれぞれ
+/// 2 回（一致→置換、不一致→不変）実行し、戻り値と最終 load を i64 へ累積する。
+/// 一致時の expected には sub-width 形状で上位ビットを立て、Runtime/Legacy の
+/// マスク（expected & mask）と replacement の切り詰めを検証する。各形状の
+/// 実効アドレスは i*16。
+fn e2e_e67_cmpxchg_bytes() -> Bytes {
+  let aligns = e2e_a8_aligns()
+  let is_i64 = e2e_a8_is_i64()
+  // (初期値 store, 一致 expected, replacement, 不一致 expected)
+  let vals : Array[(Int64, Int64, Int64, Int64)] = [
+    (0x11223344L, 0x11223344L, 0x55667788L, 0x11223345L),
+    (
+      0x1122334455667788L, 0x1122334455667788L, 0x0102030405060708L, 0x1122334455667789L,
+    ),
+    (0x44L, 0x144L, 0x1234L, 0x44L),
+    (0x3344L, 0x13344L, 0x1234CCDDL, 0x3344L),
+    (0x88L, 0x0000000100000088L, 0x1122334455667777L, 0x88L),
+    (0x7788L, 0x0000000100007788L, 0x112233445566AABBL, 0x7788L),
+    (0x55667788L, 0x0000000155667788L, 0x1234567811223344L, 0x55667788L),
+  ]
+  let body : Array[Int32] = []
+  body.append([0x42, 0x00, 0x21, 0x00])
+  for i = 0; i < 7; i = i + 1 {
+    let addr = i * 16
+    let align = aligns[i]
+    let (init_v, match_e, repl, mismatch_e) = vals[i]
+    // atomic store 初期値
+    body.append(e2e_a8_i32_const(addr))
+    e2e_a8_push_val(body, is_i64[i], init_v)
+    body.append([0xFE, 0x17 + i])
+    e2e_a8_memarg(body, align, 0)
+    // 一致 cmpxchg -> acc
+    body.append([0x20, 0x00])
+    body.append(e2e_a8_i32_const(addr))
+    e2e_a8_push_val(body, is_i64[i], match_e)
+    e2e_a8_push_val(body, is_i64[i], repl)
+    body.append([0xFE, 0x48 + i])
+    e2e_a8_memarg(body, align, 0)
+    e2e_a8_acc_end(body, is_i64[i])
+    // 不一致 cmpxchg -> acc
+    body.append([0x20, 0x00])
+    body.append(e2e_a8_i32_const(addr))
+    e2e_a8_push_val(body, is_i64[i], mismatch_e)
+    e2e_a8_push_val(body, is_i64[i], repl)
+    body.append([0xFE, 0x48 + i])
+    e2e_a8_memarg(body, align, 0)
+    e2e_a8_acc_end(body, is_i64[i])
+    // 最終 load -> acc
+    body.append([0x20, 0x00])
+    body.append(e2e_a8_i32_const(addr))
+    body.append([0xFE, 0x10 + i])
+    e2e_a8_memarg(body, align, 0)
+    e2e_a8_acc_end(body, is_i64[i])
+  }
+  body.append([0x20, 0x00])
+  e2e_module_mem_shared([], [0x7E], [1, 1, 0x7E], body, 1, 4, [])
+}
+
+///|
+/// E67-atomic-wait-notify-fence: shared memory 上で wait32/wait64 の
+/// not-equal（1）と equal+timeout（2）、notify（0）、fence を実行し、戻り値の
+/// 合計を返す。memory[0]=0x2A、memory[8]=0x2B を active data で初期化。
+fn e2e_e67_wait_notify_bytes() -> Bytes {
+  let body : Array[Int32] = []
+  body.append([0x42, 0x00, 0x21, 0x00])
+  // wait32 mismatch -> 1
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41, 0x2B])
+  body.append([0x42])
+  body.append(e2e_sleb64(1000L))
+  body.append([0xFE, 0x01, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // wait32 equal timeout -> 2
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41, 0x2A])
+  body.append([0x42])
+  body.append(e2e_sleb64(1000L))
+  body.append([0xFE, 0x01, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // wait64 mismatch -> 1 (addr=8, expected=0x2C)
+  body.append([0x20, 0x00, 0x41, 0x08, 0x42, 0x2C])
+  body.append([0x42])
+  body.append(e2e_sleb64(1000L))
+  body.append([0xFE, 0x02, 3, 0])
+  e2e_a8_acc_end(body, false)
+  // wait64 equal timeout -> 2 (addr=8, expected=0x2B)
+  body.append([0x20, 0x00, 0x41, 0x08, 0x42, 0x2B])
+  body.append([0x42])
+  body.append(e2e_sleb64(1000L))
+  body.append([0xFE, 0x02, 3, 0])
+  e2e_a8_acc_end(body, false)
+  // notify (addr=0, count=1) -> 0
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41, 0x01, 0xFE, 0x00, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // fence
+  body.append([0xFE, 0x03, 0x00])
+  body.append([0x20, 0x00])
+  let data : Array[Int32] = [
+    0x2A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2B, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+  ]
+  e2e_module_mem_shared([], [0x7E], [1, 1, 0x7E], body, 1, 4, [(0, data)])
+}
+
+///|
+/// E67-atomic-trap-unaligned: shared memory 上の i32.atomic.load を addr=2
+/// （memarg align=2 は自然アラインメントで妥当だが実効アドレスが 4 の倍数で
+/// ない）で実行し、runtime の整列 trap を Node オラクルと比較する。
+fn e2e_e67_unaligned_trap_bytes() -> Bytes {
+  e2e_module_mem_shared(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x02, // i32.const 2
+       0xFE, 0x10, 2, 0, // i32.atomic.load align=2 offset=0
+       0x1A, // drop
+       0x41, 0x00,
+    ],
+    1,
+    4,
+    [],
+  )
+}
+
+///|
+/// E67-atomic-trap-oob: shared memory（1 ページ）の範囲外 addr=65536 で
+/// i32.atomic.load を実行し、OOB trap を Node オラクルと比較する。
+fn e2e_e67_oob_trap_bytes() -> Bytes {
+  let body : Array[Int32] = []
+  body.append(e2e_a8_i32_const(65536))
+  body.append([0xFE, 0x10, 2, 0, 0x1A, 0x41, 0x00])
+  e2e_module_mem_shared([], [0x7F], [0], body, 1, 4, [])
+}
+
+///|
+/// E67-atomic-unshared: unshared memory 上でも atomic load/store/rmw/
+/// cmpxchg/notify/fence が動くこと（threads 仕様は shared を要求しない）を
+/// Node オラクルと比較する。wait は unshared で Node が trap する既知差異が
+/// あるため含めない。
+fn e2e_e67_unshared_bytes() -> Bytes {
+  let body : Array[Int32] = []
+  body.append([0x42, 0x00, 0x21, 0x00])
+  // i32.atomic.store(0, 0x11223344)
+  body.append([0x41, 0x00, 0x41])
+  body.append(e2e_sleb64(0x11223344L))
+  body.append([0xFE, 0x17, 2, 0])
+  // load -> acc
+  body.append([0x20, 0x00, 0x41, 0x00, 0xFE, 0x10, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // rmw.add(0, 0x11111111) old -> acc
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41])
+  body.append(e2e_sleb64(0x11111111L))
+  body.append([0xFE, 0x1E, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // rmw8.xor_u(0, 0xFF) old -> acc
+  body.append([0x20, 0x00, 0x41, 0x00])
+  body.append(e2e_a8_i32_const(0xFF))
+  body.append([0xFE, 0x3C, 0, 0])
+  e2e_a8_acc_end(body, false)
+  // load8_u -> acc
+  body.append([0x20, 0x00, 0x41, 0x00, 0xFE, 0x12, 0, 0])
+  e2e_a8_acc_end(body, false)
+  // cmpxchg(0, expected=0x223344AA, repl=0x01020304) old -> acc
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41])
+  body.append(e2e_sleb64(0x223344AAL))
+  body.append([0x41])
+  body.append(e2e_sleb64(0x01020304L))
+  body.append([0xFE, 0x48, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // load -> acc
+  body.append([0x20, 0x00, 0x41, 0x00, 0xFE, 0x10, 2, 0])
+  e2e_a8_acc_end(body, false)
+  // i64.atomic.store(8, 0x1122334455667788)
+  body.append([0x41, 0x08, 0x42])
+  body.append(e2e_sleb64(0x1122334455667788L))
+  body.append([0xFE, 0x18, 3, 0])
+  // i64.atomic.rmw.xchg(8, 0x0102030405060708) old -> acc
+  body.append([0x20, 0x00, 0x41, 0x08, 0x42])
+  body.append(e2e_sleb64(0x0102030405060708L))
+  body.append([0xFE, 0x42, 3, 0])
+  e2e_a8_acc_end(body, true)
+  // i64.atomic.load(8) -> acc
+  body.append([0x20, 0x00, 0x41, 0x08, 0xFE, 0x11, 3, 0])
+  e2e_a8_acc_end(body, true)
+  // memory.atomic.notify(0, 1) -> 0
+  body.append([0x20, 0x00, 0x41, 0x00, 0x41, 0x01, 0xFE, 0x00, 2, 0])
+  e2e_a8_acc_end(body, false)
+  body.append([0xFE, 0x03, 0x00])
+  body.append([0x20, 0x00])
+  e2e_module_mem([], [0x7E], [1, 1, 0x7E], body, 1, None, [])
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -10939,6 +11266,111 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000005",
       expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-load-store: shared memory 上の atomic load/store 14 命令。
+    {
+      id: "E67-atomic-load-store",
+      fixture: "E67",
+      title: "strict atomic load/store 14 commands on shared memory",
+      bytes: e2e_e67_load_store_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0xb5bfc9d57999ebed",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-rmw: shared memory 上の atomic RMW/xchg 42 命令。
+    {
+      id: "E67-atomic-rmw",
+      fixture: "E67",
+      title: "strict atomic RMW/xchg 42 commands on shared memory",
+      bytes: e2e_e67_rmw_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x60dd5decb045efda",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-cmpxchg: shared memory 上の atomic cmpxchg 7 命令（一致・不一致）。
+    {
+      id: "E67-atomic-cmpxchg",
+      fixture: "E67",
+      title: "strict atomic cmpxchg 7 commands with mask/truncation on shared memory",
+      bytes: e2e_e67_cmpxchg_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x1326394d9310221a",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-wait-notify-fence: wait32/wait64/notify/fence の契約。
+    {
+      id: "E67-atomic-wait-notify-fence",
+      fixture: "E67",
+      title: "strict atomic wait/notify/fence contract on shared memory",
+      bytes: e2e_e67_wait_notify_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x0000000000000006",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-trap-unaligned: 自然アラインメント違反の実行時 trap。
+    {
+      id: "E67-atomic-trap-unaligned",
+      fixture: "E67",
+      title: "strict atomic load at misaligned effective address traps unaligned",
+      bytes: e2e_e67_unaligned_trap_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:unaligned_atomic",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-trap-oob: atomic load の OOB trap。
+    {
+      id: "E67-atomic-trap-oob",
+      fixture: "E67",
+      title: "strict atomic load out of bounds traps",
+      bytes: e2e_e67_oob_trap_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E67-atomic-unshared: unshared memory 上の atomic（wait を除く）。
+    {
+      id: "E67-atomic-unshared",
+      fixture: "E67",
+      title: "strict atomic ops on unshared memory match engine",
+      bytes: e2e_e67_unshared_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i64:0x122436489fe62dc5",
+      expected_ssa_functions: 1,
       expected_fallback: 0,
       expected_reason: None,
       expected_error: None,

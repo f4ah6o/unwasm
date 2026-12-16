@@ -231,6 +231,65 @@ fn e2e_module_mem(
 }
 
 ///|
+/// Phase 8: 1 memory（32-bit、shared）付きのモジュール。threads 仕様では
+/// shared memory は max 必須のため flags=0x03（has_max | shared）で
+/// min/max を両方エンコードする。export "f" = func 0 と "memory" = memory 0
+/// は `e2e_module_mem` と同一。data は active data segment の `(offset, bytes)`。
+/// SSA の `MEM_SHARED` 定数と runtime の単一スレッド atomic 意味論を
+/// Node engine オラクルと比較するために使う。
+fn e2e_module_mem_shared(
+  params : Array[Int32],
+  results : Array[Int32],
+  locals_decl : Array[Int32],
+  body : Array[Int32],
+  min_pages : Int32,
+  max_pages : Int32,
+  data : Array[(Int32, Array[Int32])],
+) -> Bytes {
+  let type_sec : Array[Int32] = [1, 0x60]
+  type_sec.push(params.length())
+  type_sec.append(params)
+  type_sec.push(results.length())
+  type_sec.append(results)
+  // memory section: count=1、flags 0x03（min + max + shared）。
+  let mem_sec : Array[Int32] = [1, 0x03]
+  mem_sec.append(e2e_uleb(min_pages))
+  mem_sec.append(e2e_uleb(max_pages))
+  let body_full : Array[Int32] = []
+  body_full.append(locals_decl)
+  body_full.append(body)
+  body_full.push(0x0B)
+  let code_payload : Array[Int32] = [1]
+  code_payload.append(e2e_uleb(body_full.length()))
+  code_payload.append(body_full)
+  let sections : Array[(Int32, Array[Int32])] = [
+    (1, type_sec),
+    (3, [1, 0]),
+    (5, mem_sec),
+    (
+      7,
+      [
+        2, 1, 0x66, 0x00, 0x00, 6, 0x6D, 0x65, 0x6D, 0x6F, 0x72, 0x79, 0x02, 0x00,
+      ],
+    ),
+    (10, code_payload),
+  ]
+  if data.length() > 0 {
+    let data_payload : Array[Int32] = [data.length()]
+    for entry in data {
+      let (offset, bytes) = entry
+      data_payload.append([0x00, 0x41])
+      data_payload.append(e2e_sleb64(offset.to_int64()))
+      data_payload.push(0x0B)
+      data_payload.append(e2e_uleb(bytes.length()))
+      data_payload.append(bytes)
+    }
+    sections.push((11, data_payload))
+  }
+  e2e_sections(sections)
+}
+
+///|
 /// 16 進文字列を Int にする（`0x` prefix なし）。arg spec の変換用。
 fn e2e_parse_hex(s : String) -> Int32 {
   let mut v = 0
