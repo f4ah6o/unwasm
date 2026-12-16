@@ -355,7 +355,7 @@ fn expr_un_may_nan(op : @ssa.UnOp) -> Bool {
 
 ///|
 /// `kind` が式復元の対象外なら理由（`expr:` を除く）を返す。None は候補。
-fn expr_kind_reason(kind : @ssa.OpKind) -> String? {
+fn expr_kind_reason(kind : @ssa.OpKind, values : Array[@ssa.SType]) -> String? {
   match kind {
     @ssa.Const(_, _) => None
     @ssa.Bin(op, _, _, _) =>
@@ -380,7 +380,15 @@ fn expr_kind_reason(kind : @ssa.OpKind) -> String? {
       } else {
         Some("float-nan")
       }
-    @ssa.Select(_, _, _, _) => None
+    @ssa.Select(_, _, _, out) =>
+      if out.index >= 0 && out.index < values.length() {
+        match values[out.index] {
+          @ssa.SType::F32 | @ssa.SType::F64 => Some("float-select")
+          _ => None
+        }
+      } else {
+        None
+      }
     @ssa.ExtractLane(_, _, _, _)
     | @ssa.ReplaceLane(_, _, _, _, _)
     | @ssa.Splat(_, _, _)
@@ -645,7 +653,7 @@ pub fn plan_expr(
   }
   expr_collect_region(ctx, f.body, 0, -1)
   for cand in ctx.cands {
-    if expr_kind_reason(cand.kind) is Some(reason) {
+    if expr_kind_reason(cand.kind, f.values) is Some(reason) {
       expr_reject(ctx, reason)
       continue
     }
