@@ -315,8 +315,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=35 applied=[cse=2,dce=7,r01=3,r02=4,r03=7,r04=13,r05=6,range=2,constprop=1] rejected=[cse:trap-op=2,dce:kept-trap=1,range:unbounded=1,r02:in-width-extend=1,...]
-self_check: 1198/1198 tampered cases detected
-ssa_e2e: cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586
+self_check: 1226/1226 tampered cases detected
+ssa_e2e: cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -445,15 +445,18 @@ ssa_e2e: cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586
   `let _ = ...` の生成コードを 4 target のビルドと engine オラクルで検証した。
   E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
   partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
-- Phase 9 時点（S09 の 8 ケース追加後）: `cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586`、`self_check=1198/1198`、`ssa_e2e simplify: cases=35`。
-  簡約 35 ケースの規則別適用回数は `cse=2, dce=7, r01=3, r02=4, r03=7, r04=13, r05=6, range=2, constprop=1`（Phase 5 の R 規則 + Phase 9 の独立パス）、不適用理由は 13 種。
-- 内訳: E01-E66（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + S7b + bulk/ref/table/multi、計 239 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases = 35）。
 - Phase 8 追加後: `cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498`、
   `self_check=1194/1194`。E67 系 7 ケース（atomic load/store、RMW/xchg 42、cmpxchg 7、
   wait/notify/fence、unaligned trap、OOB trap、unshared）を追加した。E67 は shared/unshared
   memory を持つモジュールを Node engine オラクルと比較し、unaligned を `trap:unaligned_atomic`
   に正規化する。
-- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- Phase 8 + Phase 9 統合後: `cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642`、
+  `self_check=1226/1226`、`ssa_e2e simplify: cases=35`。S09 の 8 ケース（constprop/cse/dce/range の
+  ON/OFF 3 者比較）を追加し、Phase 8 atomic は各パスで安全側に分類される（DCE は kept-trap /
+  kept-effect、CSE は effectful-op、constprop は unsupported-op、range は ⊤）。
+  簡約 35 ケースの規則別適用回数は `cse=2, dce=7, r01=3, r02=4, r03=7, r04=13, r05=6, range=2, constprop=1`
+  （Phase 5 の R 規則 + Phase 9 の独立パス）、不適用理由は 13 種。
+- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases = 35）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
