@@ -119,3 +119,36 @@
   funcref/externref のみを SSA 適格とし、非参照 table は `table-type:<name>` で不適格。
 - imported 関数・imported global・imported table は runtime の既存スロット
   （`rt.fn_sig_*` / `rt.g_N` / `rt.tables`）をそのまま使う。ホストからの値注入は未実装。
+
+
+## 11. Phase 9 最適化パス（constprop / cse / dce / range）の効果契約
+
+- 基準: worktree `feat/p9-opt`（base `838a8a6` = feat/p7-multi、Phase 8 atomic 統合前）。
+  Phase 8 の atomic op は本節の分類表に未反映であり、統合時に
+  `op_effect` / `op_is_removable` / `op_output` / `op_inputs` / `cse_decision` へ追加して
+  「trap・副作用を落とさない・CSE/constprop の対象にしない・range は ⊤」を固定すること。
+- **DCE**（`internal/ssa_pass/dce.mbt`）: 削除するのは `op_is_removable` が true の演算
+  （`Const`・非 trap 整数 `Bin`/`Un`・`Cmp`・`Select`・`GlobalGet`・`MemorySize`・
+  `TableSize`・`RefIsNull`・`RefFunc`・pure SIMD）で、結果が未使用かつ trap しないもの。
+  残す（`dce:kept-trap` / `dce:kept-effect` / `dce:kept-call` / `dce:kept-state` /
+  `dce:kept-control`）: div/rem・trunc・load/load_lane/table.get、store/store_lane・
+  global.set・memory.grow・bulk・table 書き込み・elem/data.drop、call/call_indirect、
+  local.set/local.tee、block/loop/if/br_if。`Drop` は `op_effect` が pure で評価は入力の
+  定義 op が担うため除去し、その入力が movable なら連鎖削除する（trap/効果の入力 op は残る）。
+  `local_inits` の合成 init Const（pos < 0）と状態写像は削除しない。DCE の前後で
+  `@ssa.verify` を実行し、違反は `SimplifyError`（不正 IR を DCE で隠さない）。
+- **CSE**（`cse.mbt`）: 同一 Region 内の純粋・非 trap 整数演算だけを統合する。trap
+  （`cse:trap-op`）、浮動小数点（`nan` 効果、`cse:float-nan`）、メモリ/global/table/call/
+  bulk/atomic（`cse:effectful-op`）、状態（`cse:state-op`）、SIMD/参照型
+  （`cse:unsupported-op`）は対象外。読み取り再実行をまとめないため、`global.get`・
+  `memory.size`・`table.size`・load はたとえ同じ入力でも CSE しない。領域を跨ぐ移動・
+  可換性の正規化はしない。
+- **定数伝播**（`constprop.mbt`）: 整数 `Bin`/`Un`/`Cmp`/`Select` のみ。浮動小数点・
+  trunc/reinterpret・v128/参照型・メモリ/global/table/call には触れない。div/rem は
+  trap しないと値レベルで確認できる場合だけ折り畳み、`b == 0` や `div_s(MIN,-1)` は
+  元の op と trap を残す（`constprop:trap-preserved`）。副作用 op の結果・順序は変えない。
+- **範囲解析**（`range.mbt`）: メモリ・global・table・呼び出しの効果はモデル化しない。
+  load/global.get/call/table.get 等の整数結果は ⊤（`range:unsupported-op`）、
+  trap し得る div/rem/trunc の結果も ⊤ で、trap を削除する判断はしない。解析は IR を
+  変更せず、Phase 10 の BCE/アドレス簡約が事実を使う際に trap 保存の証明と反例テストを
+  別途要求する。

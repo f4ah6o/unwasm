@@ -1,0 +1,169 @@
+///|
+/// Phase 9 lemmas: soundness of the value-level guards used by the
+/// independent optimization passes.
+///
+/// Mapping to the implementation:
+/// - `p9_wrap_add_no_overflow` / `p9_wrap_mul_const` /
+///   `p9_wrap_sub_no_underflow`: constant folding (`int_fold.mbt`) and the
+///   range `add`/`mul`/`sub` transfer (`range.mbt`) only return a narrowed
+///   unsigned range when the operation does not wrap.
+/// - `p9_wrap_sub_self` / `p9_wrap_add_comm`: value identities used by
+///   `range.mbt` (`x - x = 0`) and constant folding commutativity.
+/// - `p9_shl_range` / `p9_shr_u_range`: the `shl`/`shr_u` range transfer for
+///   shift amount 4 (multiplication/division by 16); the general low-5/6-bit
+///   shift semantics is the same as the Phase 5 R04 model.
+/// - `p9_low_bits_bound`: `x & (2^k - 1)` is bounded by `2^k - 1` (modeled for
+///   k = 4 as `low_bits(u, 16) <= 15`), justifying the `and`-mask range and
+///   the `known_zero` upper bound in `range.mbt`.
+/// - `p9_sint32_range` / `p9_sext8_range` / `p9_sext16_range`: the signed range
+///   derived from an unsigned range and the `extend8_s`/`extend16_s` ranges.
+/// - `p9_extend_u_range`: `i64.extend_i32_u` results lie in `[0, 2^32 - 1]`.
+/// - `p9_rem_min_minus_one_safe`: the trap-condition split used by
+///   `int_fold.mbt` and `constprop.mbt` (`div_s` traps on MIN/-1, `rem_s` does
+///   not; the pass folds only the non-trapping case).
+///
+/// Not proved here: soundness of the whole dataflow (that facts stay in the
+/// abstract domain across joins/loops), the `known_zero`/`known_one` bitwise
+/// transfer for `and`/`or`/`xor`/shifts/rotates (needs a bitwise semantics that
+/// `moon prove` does not support; the low-bit bound above is the arithmetic
+/// instance), `shl`/`shr` for arbitrary shift amounts (modeled for amount 4),
+/// trap preservation of the whole program, and that the emitted MoonBit code
+/// matches the value models.
+
+///|
+/// Constant folding / range add: without unsigned overflow, `i32` wrap of the
+/// sum is the sum itself.
+lemma p9_wrap_add_no_overflow(a : Int64, b : Int64) where {
+  proof_require: in_u32(a),
+  proof_require: in_u32(b),
+  proof_require: a + b < 4294967296L,
+  proof_ensure: wrap32(a + b) == a + b,
+} {
+}
+
+///|
+/// Constant folding / range add: addition is commutative after wrapping.
+lemma p9_wrap_add_comm(a : Int64, b : Int64) where {
+  proof_require: in_u32(a),
+  proof_require: in_u32(b),
+  proof_ensure: wrap32(a + b) == wrap32(b + a),
+} {
+}
+
+///|
+/// Range mul: multiplying by 16 without overflow gives the exact product
+/// (model for the non-wrapping `mul` range rule with a constant operand).
+lemma p9_wrap_mul_const(a : Int64) where {
+  proof_require: in_u32(a),
+  proof_require: a * 16L < 4294967296L,
+  proof_ensure: wrap32(a * 16L) == a * 16L,
+} {
+}
+
+///|
+/// Range sub: without underflow, `i32` wrap of the difference is exact.
+lemma p9_wrap_sub_no_underflow(a : Int64, b : Int64) where {
+  proof_require: in_u32(a),
+  proof_require: in_u32(b),
+  proof_require: b <= a,
+  proof_ensure: wrap32(a - b) == a - b,
+} {
+}
+
+///|
+/// Range sub: `x - x` wraps to zero.
+lemma p9_wrap_sub_self(a : Int64) where {
+  proof_require: in_u32(a),
+  proof_ensure: wrap32(a - a) == 0L,
+} {
+}
+
+///|
+/// Range shl (amount 4): when `umax * 16` fits in 32 bits, the wrapped shift
+/// stays within the shifted bound.
+lemma p9_shl_range(u : Int64, umax : Int64) where {
+  proof_require: in_u32(u),
+  proof_require: in_u32(umax),
+  proof_require: u <= umax,
+  proof_require: umax * 16L < 4294967296L,
+  proof_ensure: p9_shl_ok(u, umax),
+} {
+}
+
+///|
+/// Range shr_u (amount 4): division by 16 is monotone on non-negative values.
+lemma p9_shr_u_range(u : Int64, umax : Int64) where {
+  proof_require: in_u32(u),
+  proof_require: in_u32(umax),
+  proof_require: u <= umax,
+  proof_ensure: u / 16L <= umax / 16L,
+} {
+}
+
+///|
+/// Range and-mask: the low 4 bits of any i32 value are at most 15
+/// (model for `x & 0xf`'s `umax` and `known_zero` high bits).
+lemma p9_low_bits_bound(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: p9_low_bits_ok(u),
+} {
+}
+
+///|
+/// Range signed-from-unsigned: the signed interpretation of any i32 bit pattern
+/// lies in the signed i32 range.
+lemma p9_sint32_range(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: in_i32(sint32(u)),
+} {
+}
+
+///|
+/// Range extend8_s: sign-extending the low 8 bits yields a value in [-128, 127].
+lemma p9_sext8_range(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: p9_sext8_ok(u),
+} {
+}
+
+///|
+/// Range extend16_s: sign-extending the low 16 bits yields [-32768, 32767].
+lemma p9_sext16_range(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: p9_sext16_ok(u),
+} {
+}
+
+///|
+/// Range extend_i32_u: zero-extending an i32 bit pattern stays in [0, 2^32 - 1].
+lemma p9_extend_u_range(u : Int64) where {
+  proof_require: in_u32(u),
+  proof_ensure: p9_extend_u_ok(u),
+} {
+}
+
+///|
+/// Constant propagation select: a nonzero constant condition selects `a`.
+lemma p9_select_nonzero(c : Int64, a : Int64, b : Int64) where {
+  proof_require: c != 0L,
+  proof_ensure: select_val(c, a, b) == a,
+} {
+}
+
+///|
+/// Constant propagation select: a zero constant condition selects `b`.
+lemma p9_select_zero(c : Int64, a : Int64, b : Int64) where {
+  proof_require: c == 0L,
+  proof_ensure: select_val(c, a, b) == b,
+} {
+}
+
+///|
+/// Constant propagation / trap preservation: `rem_s(MIN, -1)` does not trap
+/// (the only trap is a zero divisor), while `div_s(MIN, -1)` and `div_s(a, -1)`
+/// for `a != MIN` follow the condition used by `int_fold.mbt`.
+lemma p9_rem_min_minus_one_safe(a : Int64) where {
+  proof_require: in_i32(a),
+  proof_ensure: p9_trap_split_ok(a),
+} {
+}

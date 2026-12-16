@@ -573,6 +573,11 @@ pub fn transpile_with_ssa(
 - 各パスは `Func -> Func` の純粋関数として `internal/ssa` 内の独立ファイルに置き、ON/OFF 可能・適用件数・不適用理由を記録する。
 - パスの前後で Verifier を実行する。意味保存が自明でないパスは、前提・負例・専用テスト・差分検証を揃え、必要なら形式検証へ依頼する。
 - 「意味保存の移行」と「新しい最適化」を同一 PR に混ぜない。新規の簡約規則は、原則として等価性補題の証明後に有効化する（既存規則の機械的移行は未証明範囲を記録）。
+- Phase 9 の独立パス（`constprop` / `cse` / `dce` / `range`）は `internal/ssa_pass` に置き、
+  既存 `PassConfig` を後方互換に拡張して個別 ON/OFF する（§12.28）。実行順は
+  r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
+  DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
+  （Verifier も通さない）で、dump・生成コード・統計が従来と完全一致する。
 
 ## 11. テスト・計測
 
@@ -1061,6 +1066,83 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   A103 の多値ケースを strict SSA 成功へ更新。`tools/common` の戻り型パーサにタプル戻り型
   テストを追加。core spec の多値結果を含む `call` / `func` / `block` / `br` / `if` / `loop` /
   `select` を strict SSA で再実行して確認する。
+
+### 12.28 Phase 9（DCE / CSE / 定数伝播 / 範囲解析の独立 ON/OFF と証明）
+
+- **設定・API**: `internal/ssa_pass.PassConfig` に `enable_constprop` / `enable_cse` /
+  `enable_dce` / `enable_range` を加算（既定は全 false）。`simplify(f, config) -> SimplifyResult`
+  の `applied` は常に 9 要素固定順（`r01,r02,r03,r04,r05,constprop,cse,dce,range`、0 件を含む）。
+  `rejected` は `String::compare`（shortlex）昇順。既存 `SsaOptions.simplify` / CLI
+  `--ssa-simplify` は `r01..r05` に加えて `constprop,cse,dce,range` を受け付ける。
+  `none` は空、`all` は 9 規則すべて、未知規則は明示エラー、`--ssa=legacy` /
+  `--no-opt` / `--no-recover` / `--recover` との既存制約は不変。CLI サマリの
+  `ssa_simplify=[...]` は 9 パスの適用件数を固定順で表示する。統計は関数横断で加算し、
+  適用 0 のキーは記録しない。
+- **DCE（`dce.mbt`）**: 関数全体（block/loop/if 子領域・スコープ跨ぎ）の使用回数を数え、
+  使用回数 0 の movable（`op_is_removable` = 純粋・非 trap・副作用なし）な定義を削除し、
+  新たに未使用になった入力へ再帰伝播する。`Drop` は `op_effect(Drop)` が pure で、評価は
+  入力の定義 op が担うため透過的に除去する（入力を削除できるのは movable な場合だけ）。
+  残す: trap（div/rem・trunc・load/table.get 等、`dce:kept-trap`）、副作用・状態・制御
+  （`dce:kept-effect` / `dce:kept-call` / `dce:kept-state` / `dce:kept-control`）、
+  `local_inits` の合成 init Const（pos < 0、`dce:kept-local-init`）、領域引数・構造 op の
+  出力・関数引数。Verifier は DCE の直前と直後に実行し、違反は `SimplifyError`。
+  決定論は DFS の op 順。`applied` は削除 op 数、`rejected` は残した未使用定義の理由別件数。
+  `func.local_inits` と `values` の対応は壊さない（削除値は values に未使用で残る）。
+- **CSE（`cse.mbt`）**: **同一 Region 内**で、同じ整数演算・同じ即値・同じ SSA 値 ID の
+  入力を持つ純粋・非 trap の演算（`Const`(i32/i64)、整数 `Bin`（div/rem を除く）、整数 `Un`
+  （trunc を除く）、整数 `Cmp`、i32/i64 結果の `Select`）の後者を前者の既存値へ置換し、
+  後の op を削除する。対象は `internal/ssa_pass/cse.mbt` の `cse_decision`。入力は置換解決後の
+  ValueId で正規化する。`Op.pos` は再採番しない。**領域を跨ぐ統合はしない**（親子・then/else・
+  ループ運搬値は各領域の独立 `seen`）。**可換な入力順の入れ替えは扱わない**（`add a,b` と
+  `add b,a` は別式）。不適用: trap（`cse:trap-op`）、浮動小数点・NaN（`cse:float-nan`）、
+  メモリ/global/table/call/bulk（`cse:effectful-op`）、local.tee 等の状態（`cse:state-op`）、
+  v128/参照型（`cse:unsupported-op`）。合成 init Const（pos < 0）は候補にしない。
+  CSE は重複 op を削除するだけで、未使用入力を削除しない（DCE の責務）。
+- **定数伝播（`constprop.mbt` + `int_fold.mbt`）**: i32/i64 の純粋整数 `Bin` / `Un` / `Cmp` を、
+  オペランドが定数（`Const`、または `LocalTee` 入力を辿って解決）なら `Const` へ差し替える。
+  チェーンは 1 パス内で伝播する（`rewrites` 経由）。`Select` は cond が定数なら選ばれた枝の
+  既存値へ置換し、cond 非定数でも両枝が同一 SSA 値ならその値へ置換、両枝が同じ定数値なら
+  その `Const` にする。div/rem は trap しないと値レベルで確認できる場合だけ折り畳む
+  （`div_s(MIN,-1)` / ゼロ除算は `constprop:trap-preserved` で元の op と trap を残す。
+  `rem_s(MIN,-1)=0` は trap しないので折り畳む）。f32/f64（NaN payload・丸め・±0・snan）、
+  trunc/reinterpret、v128/SIMD、参照型は折り畳まない（`constprop:unsupported-op`）。
+  非定数オペランドは `constprop:operand-not-constant`、select の非定数 cond は
+  `constprop:cond-not-constant`。折り畳みで未使用になった定義は削除しない（DCE の責務）。
+  `Op.pos` と出力 ValueId は不変。
+- **範囲解析（`range.mbt`）**: **解析のみ**の独立パス。単体では IR を変更しない（dump・生成コード
+  不変、統計のみ）。`analyze_ranges(f) -> RangeAnalysis` が値ごとの `ValueFact`
+  （`ty` / `constant : Int64?` / `umin` / `umax` / `smin` / `smax` / `known_zero` / `known_one`）
+  を返し、`RangeAnalysis::get(v)`（無ければ None = ⊤）、`fact_or_top(f, v)`、
+  `RangeAnalysis::dump(f)`（値 ID 順、不明は `?`）を公開する。i32/i64 の const / and / or /
+  xor / shl / shr_s / shr_u / rotl / rotr / add / sub / mul / wrap / extend8_s/16_s/32_s /
+  extend_i32_s/u / eqz / clz / ctz / popcnt / 整数 cmp / select を transfer し、それ以外の
+  整数型出力（load/call/global/table/trunc/float cmp 等）と block/loop/if 結果は ⊤
+  （理由 `range:unsupported-op` / `range:control-result`）。整数 transfer が不明に落ちた
+  場合は `range:unbounded`。`applied` は ⊤ より精密な事実を得た値数（`Const` 単体と単なる
+  `LocalTee` 別名は数えない）。未対応出力型（f32/f64/v128/ref）は対象外で拒否件数にも数えない。
+  wrap・シフト量の下位 5/6bit・符号拡張・trap し得る結果は ⊤ を守る。ループ・合流は ⊤ から
+  始める保守的近似。trap 削除・BCE は行わない（Phase 10 の独立パスと証明の責務）。
+- **証明**: `internal/lemmas/p9` に 15 補題を追加（`moon prove` は div_guard 1 +
+  lemmas 11 + lemmas/p5 15 + lemmas/p9 15 = **42 goals**。CI ratchet は 42）。
+  `p9_*` は wrap なし add/sub/mul・shl/shr_u の範囲（量 4 のモデル）・low-bits 上界・
+  signed-from-unsigned・extend8_s/16_s の範囲・extend_u の範囲・select の定数 cond・
+  div/rem の trap 条件を値レベルで証明する。未証明は `README.mbt.md` に明記:
+  既知ビットのビット演算 transfer、任意シフト量、データフロー全体の健全性（join/ループ）、
+  trap 保存の全体、生成コードとの一致。
+- **テスト**: `internal/ssa_pass/phase9_wbtest.mbt`（各パス独立 ON/OFF・適用/不適用・
+  件数・trap/副作用保存・構造/スコープ・DCE 前後 Verifier・決定論・事実 API・dump）、
+  root `ssa_wbtest.mbt` の Phase 9 節（constprop/cse/dce/range の dump・生成コード・統計の
+  ON/OFF 差分、SsaOptions 検証、固定順・決定論）、`cmd/main` の規則名/サマリ wbtest、
+  `tools/ssa_e2e` の S-CONSTPROP-* / S-CSE-* / S-DCE-* / S-RANGE-* 8 ケース（OFF/ON/engine
+  3 者比較 + self-check）、workflow の CLI matrix と ratchet 42。既存 R01-R05 の期待値は
+  9 キー化と `PassConfig::all()` の新パス分のみ最小更新。
+- **Phase 10 への引き継ぎ**: BCE / アドレス簡約は `analyze_ranges` の `ValueFact` を入力にし、
+  メモリ op の `addr` 値の `umax` / `known_zero` と offset から境界を導く。trap を消す判断は
+  独立パス + 前提の健全性証明 + 反例テストを伴う。現時点の範囲解析は整数演算と
+  mask/シフト/extend が中心で、load 結果・call 結果・ループ運搬値は ⊤、`If`/`Block` 結果も ⊤。
+  既知ビットの一般的な transfer は `RangeAnalysis` 内部で実装済みだが機械証明は
+  low-bits 上界のみ。atomic（Phase 8）は統合時に `op_effect` / `op_is_removable` /
+  `cse_decision` / `range` の分類へ追加し、trap・副作用を落とさないことをテストで固定する。
 
 ## 13. 未決事項
 

@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
+
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
 
 // Errors
@@ -21,15 +23,43 @@ pub(all) struct PassConfig {
   enable_r03 : Bool
   enable_r04 : Bool
   enable_r05 : Bool
+  enable_constprop : Bool
+  enable_cse : Bool
+  enable_dce : Bool
+  enable_range : Bool
 }
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self
+
+pub(all) struct RangeAnalysis {
+  facts : Map[Int32, ValueFact]
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn RangeAnalysis::dump(Self, @ssa.Func) -> String
+pub fn RangeAnalysis::fact_or_top(Self, @ssa.Func, @ssa.ValueId) -> ValueFact
+pub fn RangeAnalysis::get(Self, @ssa.ValueId) -> ValueFact?
 
 pub(all) struct SimplifyResult {
   func : @ssa.Func
   applied : Array[(String, Int32)]
   rejected : Array[(String, Int32)]
 }
+
+pub(all) struct ValueFact {
+  ty : @ssa.SType
+  constant : Int64?
+  umin : UInt64
+  umax : UInt64
+  smin : Int64
+  smax : Int64
+  known_zero : Int64
+  known_one : Int64
+}
+pub fn ValueFact::constant_i32(Self) -> Int32?
+pub fn ValueFact::constant_i64(Self) -> Int64?
+pub fn ValueFact::is_top(Self) -> Bool
+pub fn ValueFact::top(@ssa.SType) -> Self
 
 // Type aliases
 

@@ -299,16 +299,25 @@ fn SsaBuildStats::record_simplify(
 }
 
 ///|
-/// Phase 5 の簡約規則名（CLI・`SsaOptions.simplify`・統計キーで共通）。
-/// 並びは 1 始まりの番号順で、CLI の `all` と表示順の正とする。
+/// 簡約パス・解析の規則名（CLI・`SsaOptions.simplify`・統計キーで共通）。
+/// Phase 5 の R01-R05 に、Phase 9 の独立パス constprop / cse / dce / range を
+/// 加えた固定順。CLI の `all` と表示順の正とする。
 fn ssa_simplify_all_rules() -> Array[String] {
-  ["r01", "r02", "r03", "r04", "r05"]
+  ["r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range"]
 }
 
 ///|
 fn ssa_simplify_rule_known(rule : String) -> Bool {
   match rule {
-    "r01" | "r02" | "r03" | "r04" | "r05" => true
+    "r01"
+    | "r02"
+    | "r03"
+    | "r04"
+    | "r05"
+    | "constprop"
+    | "cse"
+    | "dce"
+    | "range" => true
     _ => false
   }
 }
@@ -3008,6 +3017,10 @@ fn ssa_pass_config(simplify : Array[String]) -> @ssa_pass.PassConfig {
       "r03" => cfg = { ..cfg, enable_r03: true, }
       "r04" => cfg = { ..cfg, enable_r04: true, }
       "r05" => cfg = { ..cfg, enable_r05: true, }
+      "constprop" => cfg = { ..cfg, enable_constprop: true, }
+      "cse" => cfg = { ..cfg, enable_cse: true, }
+      "dce" => cfg = { ..cfg, enable_dce: true, }
+      "range" => cfg = { ..cfg, enable_range: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }

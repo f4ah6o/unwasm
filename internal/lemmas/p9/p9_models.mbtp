@@ -1,0 +1,118 @@
+///|
+/// Phase 9 value-level models for constant propagation, CSE, DCE and range
+/// analysis (`internal/ssa_pass/{int_fold,constprop,cse,dce,range}.mbt`).
+///
+/// These are mathematical restatements of the i32/i64 value operations used by
+/// the Phase 9 passes. The bridge between a model and the executable code
+/// (MoonBit `Int32`/`Int64` arithmetic, `@rt` helpers, emitted code) is an
+/// explicit assumption, as for the Phase 5 lemmas; see `README.mbt.md`.
+///
+/// Reference: Wasm core spec 2.0, i32/i64 add/sub/mul (two's-complement wrap),
+/// shl/shr_u (shift by 4 modeled as multiplication/division by 16), and
+/// extend8_s/16_s/extend_i32_u.
+
+///|
+/// Unsigned i32 bit pattern: `0 <= u < 2^32`.
+predicate in_u32(u : Int64) {
+  0L <= u && u < 4294967296L
+}
+
+///|
+/// Signed i32 mathematical value: `-2^31 <= s <= 2^31 - 1`.
+predicate in_i32(s : Int64) {
+  -2147483648L <= s && s <= 2147483647L
+}
+
+///|
+/// Non-negative low bits of `x` modulo `m > 0` (two's-complement low-bit view).
+fn low_bits(x : Int64, m : Int64) -> Int64 {
+  if x % m < 0L { x % m + m } else { x % m }
+}
+
+///|
+/// `i32` wrap: the unsigned low 32 bits of a mathematical integer.
+fn wrap32(x : Int64) -> Int64 {
+  low_bits(x, 4294967296L)
+}
+
+///|
+/// Signed interpretation of an unsigned i32 bit pattern.
+fn sint32(u : Int64) -> Int64 {
+  if u < 2147483648L { u } else { u - 4294967296L }
+}
+
+///|
+/// `i32.extend8_s`: sign-extend the low 8 bits of a bit pattern.
+fn sext8(u : Int64) -> Int64 {
+  if low_bits(u, 256L) < 128L {
+    low_bits(u, 256L)
+  } else {
+    low_bits(u, 256L) - 256L
+  }
+}
+
+///|
+/// `i32.extend16_s`: sign-extend the low 16 bits of a bit pattern.
+fn sext16(u : Int64) -> Int64 {
+  if low_bits(u, 65536L) < 32768L {
+    low_bits(u, 65536L)
+  } else {
+    low_bits(u, 65536L) - 65536L
+  }
+}
+
+///|
+/// `select(c, a, b)`: choose `a` when the i32 condition is nonzero.
+fn select_val(c : Int64, a : Int64, b : Int64) -> Int64 {
+  if c != 0L { a } else { b }
+}
+
+///|
+/// `i32.div_s` trap condition: zero divisor or `MIN / -1`.
+predicate div_traps(a : Int64, b : Int64) {
+  b == 0L || (a == -2147483648L && b == -1L)
+}
+
+///|
+/// `i32.rem_s` trap condition: zero divisor only (`MIN` rem `-1` is 0).
+predicate rem_traps(b : Int64) {
+  b == 0L
+}
+
+///|
+/// `p9_shl_range` conclusion: no overflow and the shifted bound holds.
+predicate p9_shl_ok(u : Int64, umax : Int64) {
+  wrap32(u * 16L) == u * 16L && u * 16L <= umax * 16L
+}
+
+///|
+/// `p9_low_bits_bound` conclusion: the low 4 bits are in [0, 15].
+predicate p9_low_bits_ok(u : Int64) {
+  0L <= low_bits(u, 16L) && low_bits(u, 16L) <= 15L
+}
+
+///|
+/// `p9_sext8_range` conclusion: [-128, 127].
+predicate p9_sext8_ok(u : Int64) {
+  -128L <= sext8(u) && sext8(u) <= 127L
+}
+
+///|
+/// `p9_sext16_range` conclusion: [-32768, 32767].
+predicate p9_sext16_ok(u : Int64) {
+  -32768L <= sext16(u) && sext16(u) <= 32767L
+}
+
+///|
+/// `p9_extend_u_range` conclusion: [0, 2^32 - 1].
+predicate p9_extend_u_ok(u : Int64) {
+  0L <= u && u <= 4294967295L
+}
+
+///|
+/// `p9_rem_min_minus_one_safe` conclusion: trap-condition split.
+predicate p9_trap_split_ok(a : Int64) {
+  !rem_traps(-1L) &&
+  div_traps(-2147483648L, -1L) &&
+  (div_traps(a, -1L) == (a == -2147483648L))
+}

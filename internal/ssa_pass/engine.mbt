@@ -452,7 +452,18 @@ fn RuleCtx::seed(self : RuleCtx, v : @ssa.ValueId) -> Unit {
 
 ///|
 fn RuleCtx::reject(self : RuleCtx, rule : Rule, reason : String) -> Unit {
-  let key = rule.key() + ":" + reason
+  self.reject_with(rule.key(), reason)
+}
+
+///|
+/// パス名を明示した不適用理由の計上（Phase 9 の dce/cse/constprop/range は
+/// `Rule` 列に属さないため、キーは `<pass>:<reason>` を直接渡す）。
+fn RuleCtx::reject_with(
+  self : RuleCtx,
+  prefix : String,
+  reason : String,
+) -> Unit {
+  let key = prefix + ":" + reason
   match self.rejected.get(key) {
     Some(n) => self.rejected[key] = n + 1
     None => self.rejected[key] = 1

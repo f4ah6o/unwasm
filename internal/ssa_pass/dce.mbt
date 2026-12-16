@@ -1,0 +1,224 @@
+///|
+/// Phase 9: 独立 DCE（未使用値除去）パス。
+///
+/// 契約（`docs/ssa/design.md` §10、§12.28）:
+/// - 関数全体（block/loop/if の子領域を含む）の使用回数を数え、使用回数 0 の
+///   **movable**（`op_is_removable` = 純粋・非 trap・副作用なし）な定義だけを削除する。
+///   削除で新たに使用回数 0 になった入力へ再帰的に伝播する（スコープ付き）。
+/// - 残すもの（削除しない）:
+///   - trap し得る演算（div/rem、float→int trunc、load/table.get 等）: 結果が
+///     未使用でも trap を保存する（`dce:kept-trap`）。
+///   - 副作用・状態更新・制御: store/global.set/memory.grow/bulk/table 書き込み/
+///     call/call_indirect（`dce:kept-effect` / `dce:kept-call`）、
+///     local.set/local.tee（`dce:kept-state`）、block/loop/if/br_if
+///     （`dce:kept-control`）。
+///   - `Drop` は評価結果を捨てるだけで追加の効果を持たない（`op_effect(Drop)` は
+///     pure）。そこで DCE は `Drop` を除去し、その入力が pure なら連鎖して削除する。
+///     入力が trap/効果を持つ場合は入力の定義 op を残すため、trap・副作用は保存される。
+///   - `local_inits` が参照する合成ゼロ初期化 Const（pos < 0）と状態写像の値:
+///     `dce:kept-local-init`（`Func.local_inits` と 1:1 対応を壊さない）。
+///   - 領域引数（`param_values`）・構造 op の出力・関数引数は定義 op を持たないため
+///     そもそも削除候補にならない。`LocalGet.out` は状態値の別名であり使用では
+///     ない（既存 `count_uses_region` と同じ扱い）。状態値を使う `LocalSet`/
+///     `LocalTee` は op 入力として数えるため、生きた状態は削除されない。
+/// - DCE 前の Verifier と DCE 後の Verifier: `simplify` が DCE の直前に
+///   `@ssa.verify`（違反は `SimplifyError`）、直後に同じく `@ssa.verify` を通す。
+///   不正な IR を DCE で隠さない。
+/// - 独立動作: 他のパスと無関係に未使用 movable だけを削除する。OFF なら関数は
+///   そのまま。既存の lower DCE（`internal/moon_backend`）は変更しない。
+/// - 決定論: 定義を DFS の op 順で列挙し、削除はその順で判定する。Map の反復順に
+///   依存しない。`applied` は削除した op 数、`rejected` は削除しなかった
+///   未使用定義の理由別件数。
+/// - 正当性: movable な op は trap せず、メモリ・global・table・呼び出し・
+///   状態・制御の効果を持たないため、結果が未使用なら評価を消しても観測可能な
+///   挙動（返り値・trap・副作用・順序）は変わらない。SSA 値は単一評価で、
+///   削除した値を使用する op が残っていないことは使用回数 0 で保証される。
+///   削除後の IR は Verifier を通す（未定義値の使用が無いことの確認）。
+
+///|
+/// 定義を DFS の op 順で列挙する（`collect_defs` と同じ集合・決定的順序）。
+fn collect_def_order(
+  region : @ssa.Region,
+  defs : Map[Int32, @ssa.Op],
+  order : Array[Int32],
+) -> Unit {
+  for op in region.ops {
+    match op_output(op.kind) {
+      Some(out) => {
+        defs[out.index] = op
+        order.push(out.index)
+      }
+      None => ()
+    }
+    match op.kind {
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        collect_def_order(child, defs, order)
+      @ssa.If(_, _, then_region, else_region, _) => {
+        collect_def_order(then_region, defs, order)
+        collect_def_order(else_region, defs, order)
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// `Drop` を透過的に除去する。SSA では値の評価は定義 op が担い、`Drop` 自身は
+/// 評価結果を捨てるだけで追加の効果を持たない（`op_effect(Drop)` は pure）。
+/// 効果・trap を持つ入力の定義 op は削除しないため、`Drop` を消しても
+/// 観測可能な挙動は変わらない。除去した `Drop` の個数を返す。
+fn strip_drops_region(region : @ssa.Region) -> (@ssa.Region, Int32) {
+  let ops : Array[@ssa.Op] = []
+  let mut removed : Int32 = 0
+  for op in region.ops {
+    match op.kind {
+      @ssa.Drop(_) =>
+        if op.pos >= 0 {
+          removed = removed + 1
+        } else {
+          ops.push(op)
+        }
+      @ssa.Block(entry, child, out) => {
+        let (c, n) = strip_drops_region(child)
+        removed = removed + n
+        ops.push({ pos: op.pos, kind: @ssa.Block(entry, c, out), })
+      }
+      @ssa.Loop(entry, child, out) => {
+        let (c, n) = strip_drops_region(child)
+        removed = removed + n
+        ops.push({ pos: op.pos, kind: @ssa.Loop(entry, c, out), })
+      }
+      @ssa.If(cond, entry, then_region, else_region, out) => {
+        let (t, nt) = strip_drops_region(then_region)
+        let (e, ne) = strip_drops_region(else_region)
+        removed = removed + nt + ne
+        ops.push({ pos: op.pos, kind: @ssa.If(cond, entry, t, e, out), })
+      }
+      _ => ops.push(op)
+    }
+  }
+  ({ ..region, ops, }, removed)
+}
+
+///|
+/// 未使用だが削除しなかった定義の理由キー（`dce:<reason>`）。
+fn dce_keep_reason(kind : @ssa.OpKind) -> String {
+  match kind {
+    @ssa.LocalSet(_, _) | @ssa.LocalTee(_, _, _) => "dce:kept-state"
+    @ssa.Drop(_) => "dce:kept-effect"
+    @ssa.Block(_, _, _) | @ssa.Loop(_, _, _) | @ssa.If(_, _, _, _, _) =>
+      "dce:kept-control"
+    @ssa.BrIf(_, _, _) => "dce:kept-control"
+    @ssa.Call(_, _, _, _, _, _, _)
+    | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => "dce:kept-call"
+    @ssa.Bin(op, _, _, _) =>
+      if op.may_trap() {
+        "dce:kept-trap"
+      } else {
+        "dce:kept-effect"
+      }
+    @ssa.Un(op, _, _) =>
+      if op.may_trap() {
+        "dce:kept-trap"
+      } else {
+        "dce:kept-effect"
+      }
+    @ssa.Load(_, _, _, _)
+    | @ssa.LoadLane(_, _, _, _, _, _)
+    | @ssa.TableGet(_, _, _, _) => "dce:kept-trap"
+    @ssa.GlobalSet(_, _, _)
+    | @ssa.Store(_, _, _, _)
+    | @ssa.StoreLane(_, _, _, _, _)
+    | @ssa.MemoryGrow(_, _, _)
+    | @ssa.MemoryInit(_, _, _, _, _)
+    | @ssa.DataDrop(_)
+    | @ssa.MemoryCopy(_, _, _, _, _)
+    | @ssa.MemoryFill(_, _, _, _)
+    | @ssa.TableSet(_, _, _, _)
+    | @ssa.TableGrow(_, _, _, _, _)
+    | @ssa.TableFill(_, _, _, _, _)
+    | @ssa.TableCopy(_, _, _, _, _)
+    | @ssa.TableInit(_, _, _, _, _)
+    | @ssa.ElemDrop(_) => "dce:kept-effect"
+    _ => "dce:kept-effect"
+  }
+}
+
+///|
+fn dce_pass(f : @ssa.Func) -> RuleOutcome {
+  // Drop は評価を捨てるだけの no-op（入力の効果は入力の定義 op が保持する）。
+  let (body0, drops_removed) = strip_drops_region(f.body)
+  let defs : Map[Int32, @ssa.Op] = Map([])
+  let order : Array[Int32] = []
+  collect_def_order(body0, defs, order)
+  let counts : Map[Int32, Int32] = Map([])
+  count_uses_region(body0, counts)
+  let init_values : Map[Int32, Bool] = Map([])
+  for pair in f.local_inits {
+    init_values[pair.1.index] = true
+  }
+  let work : Array[Int32] = []
+  let queued : Map[Int32, Bool] = Map([])
+  for vi in order {
+    let uses = match counts.get(vi) {
+      Some(n) => n
+      None => 0
+    }
+    if uses == 0 {
+      enqueue_dead(queued, work, vi)
+    }
+  }
+  let removed : Map[Int32, Bool] = Map([])
+  let mut removed_defs : Int32 = 0
+  let rejected : Map[String, Int32] = Map([])
+  let mut cursor = 0
+  while cursor < work.length() {
+    let vi = work[cursor]
+    cursor = cursor + 1
+    let uses = match counts.get(vi) {
+      Some(n) => n
+      None => 0
+    }
+    if uses > 0 {
+      continue
+    }
+    match defs.get(vi) {
+      Some(op) =>
+        if op.pos < 0 || map_has(init_values, vi) {
+          // 合成ゼロ初期化 Const / local_inits 参照値は削除しない。
+          bump_dce_reject(rejected, "dce:kept-local-init")
+        } else if op_is_removable(op.kind) {
+          removed[vi] = true
+          removed_defs = removed_defs + 1
+          for input in op_inputs(op.kind) {
+            let left = match counts.get(input.index) {
+              Some(n) => n - 1
+              None => 0
+            }
+            counts[input.index] = left
+            if left == 0 {
+              enqueue_dead(queued, work, input.index)
+            }
+          }
+        } else {
+          bump_dce_reject(rejected, dce_keep_reason(op.kind))
+        }
+      None => ()
+    }
+  }
+  let rejected_list_out = rejected_list(rejected)
+  let applied = drops_removed + removed_defs
+  if applied == 0 {
+    return { func: f, applied: 0, rejected: rejected_list_out, }
+  }
+  let body = filter_removed(body0, removed)
+  { func: { ..f, body, }, applied, rejected: rejected_list_out, }
+}
+
+///|
+fn bump_dce_reject(rejected : Map[String, Int32], key : String) -> Unit {
+  match rejected.get(key) {
+    Some(n) => rejected[key] = n + 1
+    None => rejected[key] = 1
+  }
+}

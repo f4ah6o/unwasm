@@ -850,14 +850,20 @@ test "simd s5b pass: R01-R05 never rewrite float compare/convert ops" {
   for rule in ["r01", "r02", "r03", "r04", "r05"] {
     let result = simplify(f, t_only(rule))
     assert_eq(t_applied_total(result), 0)
-    assert_eq(t_applied_keys(result), "r01,r02,r03,r04,r05")
+    assert_eq(
+      t_applied_keys(result),
+      "r01,r02,r03,r04,r05,constprop,cse,dce,range",
+    )
     assert_eq(t_rejected_total(result), 0)
     assert_eq(t_dump(result.func), before)
     assert_eq(t_error_codes(result.func), "")
   }
   let all = simplify(f, PassConfig::all())
+  // Phase 9: 全パス ON でも IR は不変。CSE は float SIMD 3 op を NaN のため
+  // 適用禁止（cse:float-nan）として記録し、範囲解析は v128 出力を対象外にする。
   assert_eq(t_applied_total(all), 0)
-  assert_eq(t_rejected_total(all), 0)
+  assert_eq(t_rejected(all, "cse:float-nan"), 3)
+  assert_eq(t_rejected_total(all), 3)
   assert_eq(t_dump(all.func), before)
   assert_eq(t_error_codes(all.func), "")
 }

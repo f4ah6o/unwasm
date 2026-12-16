@@ -28,10 +28,10 @@ test "phase7 simplify: load survives DCE when its only user is removed by r01" {
     @ssa.Yield([]),
   )
   assert_eq(t_error_codes(f), "")
-  let result = simplify(f, PassConfig::all())
-  assert_eq(t_applied(result, "r01"), 1)
-  let ops = result.func.body.ops
-  // Load は残り、不要になった extend/popcnt は削除される。
+  // R01 単独: Load は残り、不要になった extend/popcnt は削除される。
+  let r01_only = simplify(f, t_only("r01"))
+  assert_eq(t_applied(r01_only, "r01"), 1)
+  let ops = r01_only.func.body.ops
   assert_eq(ops.length(), 2)
   match ops[0].kind {
     @ssa.Load(kind, ma, addr, out) => {
@@ -52,6 +52,22 @@ test "phase7 simplify: load survives DCE when its only user is removed by r01" {
     _ => abort("phase7-simplify-load-dce: expected rewritten i32.popcnt")
   }
   assert_eq(ops[1].pos, 3)
+  assert_eq(t_error_codes(r01_only.func), "")
+  // 全パス ON: 独立 DCE が未使用の i32.popcnt も削除し、Load だけが残る。
+  let result = simplify(f, PassConfig::all())
+  assert_eq(t_applied(result, "r01"), 1)
+  assert_eq(t_applied(result, "dce"), 1)
+  let all_ops = result.func.body.ops
+  assert_eq(all_ops.length(), 1)
+  match all_ops[0].kind {
+    @ssa.Load(kind, ma, addr, out) => {
+      assert_eq(kind, @ssa.I32Load)
+      assert_eq(ma, m7p_memarg(2, 4))
+      assert_eq(addr.index, 0)
+      assert_eq(out.index, 1)
+    }
+    _ => abort("phase7-simplify-load-dce: expected Load to survive full DCE")
+  }
   assert_eq(t_error_codes(result.func), "")
 }
 
@@ -211,12 +227,12 @@ test "simd s3a simplify: unused v128.load survives dce" {
     @ssa.Yield([]),
   )
   assert_eq(t_error_codes(f), "")
-  let result = simplify(f, PassConfig::all())
-  assert_eq(t_applied(result, "r01"), 1)
-  let ops = result.func.body.ops
-  // popcnt へ書き換えた 1 op（pos 2）+ load + store。extend/popcnt は削除。
+  // R01 単独: popcnt へ書き換えた 1 op（pos 2）+ load + store。
+  let r01_only = simplify(f, t_only("r01"))
+  assert_eq(t_applied(r01_only, "r01"), 1)
+  let ops = r01_only.func.body.ops
   assert_eq(ops.length(), 3)
-  assert_eq(t_positions(result.func), [2, 3, 4])
+  assert_eq(t_positions(r01_only.func), [2, 3, 4])
   match ops[0].kind {
     @ssa.Un(op, v, out) => {
       assert_eq(op, @ssa.I32Popcnt)
@@ -242,6 +258,35 @@ test "simd s3a simplify: unused v128.load survives dce" {
       assert_eq(value.index, 1)
     }
     _ => abort("simd-s3a-simplify-load-dce: expected v128.store to survive DCE")
+  }
+  assert_eq(t_error_codes(r01_only.func), "")
+  // 全パス ON: 独立 DCE が未使用の i32.popcnt も削除し、load + store が残る。
+  let result = simplify(f, PassConfig::all())
+  assert_eq(t_applied(result, "r01"), 1)
+  assert_eq(t_applied(result, "dce"), 1)
+  let all_ops = result.func.body.ops
+  assert_eq(all_ops.length(), 2)
+  assert_eq(t_positions(result.func), [3, 4])
+  match all_ops[0].kind {
+    @ssa.Load(kind, ma, addr, out) => {
+      assert_eq(kind, @ssa.V128Load)
+      assert_eq(ma, m7p_memarg(4, 0))
+      assert_eq(addr.index, 0)
+      assert_eq(out.index, 5)
+    }
+    _ =>
+      abort(
+        "simd-s3a-simplify-load-dce: expected v128.load to survive full DCE",
+      )
+  }
+  match all_ops[1].kind {
+    @ssa.Store(kind, ma, addr, value) => {
+      assert_eq(kind, @ssa.V128Store)
+      assert_eq(ma, m7p_memarg(4, 16))
+      assert_eq(addr.index, 0)
+      assert_eq(value.index, 1)
+    }
+    _ => abort("simd-s3a-simplify-load-dce: expected v128.store to survive")
   }
   assert_eq(t_error_codes(result.func), "")
 }
@@ -356,12 +401,12 @@ test "simd s3b simplify: unused lane load and splat load survive dce" {
     @ssa.Yield([]),
   )
   assert_eq(t_error_codes(f), "")
-  let result = simplify(f, PassConfig::all())
-  assert_eq(t_applied(result, "r01"), 1)
-  let ops = result.func.body.ops
-  // 書き換えた i32.popcnt（pos 2）+ lane load + splat load + lane store。
+  // R01 単独: 書き換えた i32.popcnt（pos 2）+ lane load + splat load + lane store。
+  let r01_only = simplify(f, t_only("r01"))
+  assert_eq(t_applied(r01_only, "r01"), 1)
+  let ops = r01_only.func.body.ops
   assert_eq(ops.length(), 4)
-  assert_eq(t_positions(result.func), [2, 3, 4, 5])
+  assert_eq(t_positions(r01_only.func), [2, 3, 4, 5])
   match ops[0].kind {
     @ssa.Un(op, v, out) => {
       assert_eq(op, @ssa.I32Popcnt)
@@ -392,6 +437,44 @@ test "simd s3b simplify: unused lane load and splat load survive dce" {
       abort("simd-s3b-simplify-lane-dce: expected load64_splat to survive DCE")
   }
   match ops[3].kind {
+    @ssa.StoreLane(kind, ma, lane, addr, vec) => {
+      assert_eq(kind, @ssa.V128Store8Lane)
+      assert_eq(ma, m7p_memarg(0, 40))
+      assert_eq(lane, 7)
+      assert_eq(addr.index, 0)
+      assert_eq(vec.index, 1)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected store8_lane to survive")
+  }
+  assert_eq(t_error_codes(r01_only.func), "")
+  // 全パス ON: 独立 DCE が未使用の i32.popcnt も削除し、load/store 3 op が残る。
+  let result = simplify(f, PassConfig::all())
+  assert_eq(t_applied(result, "r01"), 1)
+  assert_eq(t_applied(result, "dce"), 1)
+  let all_ops = result.func.body.ops
+  assert_eq(all_ops.length(), 3)
+  assert_eq(t_positions(result.func), [3, 4, 5])
+  match all_ops[0].kind {
+    @ssa.LoadLane(kind, ma, lane, addr, vec, out) => {
+      assert_eq(kind, @ssa.V128Load8Lane)
+      assert_eq(ma, m7p_memarg(0, 24))
+      assert_eq(lane, 5)
+      assert_eq(addr.index, 0)
+      assert_eq(vec.index, 1)
+      assert_eq(out.index, 5)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected load8_lane to survive")
+  }
+  match all_ops[1].kind {
+    @ssa.Load(kind, ma, addr, out) => {
+      assert_eq(kind, @ssa.V128Load64Splat)
+      assert_eq(ma, m7p_memarg(3, 32))
+      assert_eq(addr.index, 0)
+      assert_eq(out.index, 6)
+    }
+    _ => abort("simd-s3b-simplify-lane-dce: expected load64_splat to survive")
+  }
+  match all_ops[2].kind {
     @ssa.StoreLane(kind, ma, lane, addr, vec) => {
       assert_eq(kind, @ssa.V128Store8Lane)
       assert_eq(ma, m7p_memarg(0, 40))

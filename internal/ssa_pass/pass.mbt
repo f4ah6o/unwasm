@@ -1,37 +1,50 @@
 ///|
-/// Phase 5 の Structured SSA 簡約パス（R01-R05）公開 API。
+/// Phase 5/9 の独立 SSA 簡約パス・解析の公開 API
+/// （R01-R05 + constprop / cse / dce / range）。
 ///
-/// 位置づけ（`docs/ssa/design.md` §2/§10、`.local/coordination/phase5-plan.md`）:
+/// 位置づけ（`docs/ssa/design.md` §2/§10/§12.28）:
 ///   Builder → Verifier → **本パス（独立・ON/OFF 可）** → 再検証 → lower
 ///
 /// 決定論:
-/// - 規則は r01 → r02 → r03 → r04 → r05 の固定順で 1 回ずつ走査する。
-/// - `applied` は常に r01..r05 の 5 要素（0 件も含む）。`rejected` は件数 > 0 の
+/// - 規則は r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の
+///   固定順で 1 回ずつ走査する（Phase 9 は r01..r05 の後、§12.28）。
+/// - `applied` は常に 9 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
 ///   理由キーだけを `String::compare`（shortlex）昇順で返す。
 /// - Map の反復順・ハッシュ順に依存しない。
 ///
 /// 意味保存:
 /// - 書き換えは既存 op の kind 差し替えと既存値への置換だけで、新しい演算・値を作らない
 ///   （`Op.pos` を再採番しない。design §6.2 追記）。
-/// - trap・副作用を持つ演算は削除しない。削除するのは movable（純粋・非 trap）で
-///   今回の書換えにより未使用になったものだけ（`engine.mbt` のスコープ付き DCE）。
-/// - 書換え対象は R01-R05 の構文パターンに一致する純粋整数演算のみで、
-///   浮動小数点・メモリ・呼び出し・制御には触れない。
+/// - trap・副作用を持つ演算は削除しない。R01-R05 の scoped DCE は今回の書換えで
+///   未使用になった movable 値だけ、独立 DCE は使われない movable 値と no-op の
+///   `Drop` を削除する（`dce.mbt`）。`local_inits` の合成 init Const は削除しない。
+/// - 書換え対象は整数演算・`select` と R01-R05 の構文パターンのみ。浮動小数点
+///   （NaN 自由度）・メモリ・呼び出し・制御・状態写像には触れない。
+/// - `range` は解析のみで IR を変更しない。
 ///
 /// Verifier:
-/// - 有効化された規則の走査・再構築・DCE の後ごとに `@ssa.verify` を通す。
+/// - 有効化されたパスの後ごとに `@ssa.verify` を通し、DCE は直前に前検査も行う。
 ///   違反はバグとして `SimplifyError` を raise し、握り潰さない（design §1-6）。
 ///   root は前後でも verify してよい（二重検査は許容）。
 /// - 無効化された規則のパスは存在しないため、全規則 OFF では何もしない（恒等）。
 
 ///|
-/// R01-R05 の個別 ON/OFF。既定は全 OFF（既存経路の出力を変えない）。
+/// 簡約パス・解析の個別 ON/OFF。既定は全 OFF（既存経路の出力を変えない）。
+///
+/// Phase 5 の R01-R05 に加え、Phase 9 の独立パス
+/// `constprop`（定数伝播）/ `cse`（共通部分式除去）/ `dce`（未使用値除去）/
+/// `range`（範囲解析・解析のみで IR 不変）を個別に制御する。
+/// 規則の実行順は `simplify` の固定順（r01→r05→constprop→cse→dce→range）。
 pub(all) struct PassConfig {
   enable_r01 : Bool
   enable_r02 : Bool
   enable_r03 : Bool
   enable_r04 : Bool
   enable_r05 : Bool
+  enable_constprop : Bool
+  enable_cse : Bool
+  enable_dce : Bool
+  enable_range : Bool
 }
 
 ///|
@@ -42,6 +55,10 @@ pub fn PassConfig::default() -> PassConfig {
     enable_r03: false,
     enable_r04: false,
     enable_r05: false,
+    enable_constprop: false,
+    enable_cse: false,
+    enable_dce: false,
+    enable_range: false,
   }
 }
 
@@ -54,13 +71,18 @@ pub fn PassConfig::all() -> PassConfig {
     enable_r03: true,
     enable_r04: true,
     enable_r05: true,
+    enable_constprop: true,
+    enable_cse: true,
+    enable_dce: true,
+    enable_range: true,
   }
 }
 
 ///|
 /// 1 関数分の簡約結果。
 /// - `func`: 簡約後 IR（規則 OFF なら入力と同一）。
-/// - `applied`: 規則別適用回数（常に r01..r05 の 5 要素、0 件も含む）。
+/// - `applied`: 規則別適用回数（常に 9 要素: r01..r05, constprop, cse, dce,
+///   range の固定順。0 件も含む）。
 /// - `rejected`: 不適用理由キー別件数（件数 > 0 のみ、キー昇順）。
 ///
 /// 件数は Int32。root は関数横断で加算して `TranspileStats` に記録する。
@@ -129,9 +151,43 @@ pub fn simplify(
     accumulate_rejected(rejected_totals, outcome.rejected)
     check_verified("r05", current)
   }
+  // Phase 9: 独立パス（r01..r05 の後、固定順で 1 回ずつ走査する）。
+  if config.enable_constprop {
+    let outcome = constprop_pass(current)
+    current = outcome.func
+    accumulate(applied_totals, "constprop", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("constprop", current)
+  }
+  if config.enable_cse {
+    let outcome = cse_pass(current)
+    current = outcome.func
+    accumulate(applied_totals, "cse", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("cse", current)
+  }
+  if config.enable_dce {
+    // DCE 前の検証を維持する（不正 IR を DCE で隠さない）。
+    check_verified_before("dce", current)
+    let outcome = dce_pass(current)
+    current = outcome.func
+    accumulate(applied_totals, "dce", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("dce", current)
+  }
+  if config.enable_range {
+    // 範囲解析は解析のみ（IR 不変）。事実は analyze_ranges(f) の公開 API から引く。
+    let analysis = analyze_ranges(current)
+    accumulate(applied_totals, "range", analysis.applied)
+    accumulate_rejected(rejected_totals, analysis.rejected)
+    check_verified("range", current)
+  }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []
-  for key in ["r01", "r02", "r03", "r04", "r05"] {
+  for
+    key in [
+      "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range",
+    ] {
     let count = match applied_totals.get(key) {
       Some(n) => n
       None => 0
@@ -160,6 +216,32 @@ fn accumulate_rejected(
 ) -> Unit {
   for pair in rejected {
     accumulate(totals, pair.0, pair.1)
+  }
+}
+
+///|
+/// パス前 Verifier（DCE の前検査）。不正な IR をパスで隠さない。
+fn check_verified_before(
+  pass : String,
+  f : @ssa.Func,
+) -> Unit raise SimplifyError {
+  let errors = @ssa.verify(f)
+  if errors.length() > 0 {
+    let sb = StringBuilder()
+    sb.write_string("verifier failed before ")
+    sb.write_string(pass)
+    sb.write_string(" (")
+    sb.write_string(errors.length().to_string())
+    sb.write_string(" error(s)): ")
+    let mut first = true
+    for e in errors {
+      if !first {
+        sb.write_string("; ")
+      }
+      first = false
+      sb.write_string("\{e}")
+    }
+    raise VerifyFailed(sb.to_string())
   }
 }
 

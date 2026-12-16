@@ -1729,5 +1729,283 @@ fn e2e_simplify_cases() -> Array[SimplifyCase] {
         },
       ],
     },
+    // =================================================================
+    // Phase 9: 独立最適化パス（constprop / cse / dce / range）の 3 者比較。
+    // 各ケースは 1 パスだけを ON にし、OFF / ON / engine オラクルを比較する。
+    // =================================================================
+    // S-CONSTPROP-pos: i64.const 7 * 5 を折り畳み、引数 x を足す。
+    {
+      id: "S-CONSTPROP-pos",
+      fixture: "S09",
+      title: "constprop folds i64.const 7 * 5 before adding x",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x42, 0x07, 0x42, 0x05, 0x7E, // i64.const 7; i64.const 5; i64.mul
+         0x20, 0x00, 0xAD, // local.get 0; i64.extend_i32_u
+         0x7C, // i64.add
+      ]),
+      rules: ["constprop"],
+      expected_applied: [("constprop", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000023",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000024",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000100000022",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000080000023",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000001234569b",
+        },
+      ],
+    },
+    // S-CONSTPROP-trap: 定数 7 / 0 は trap するので折り畳まない（trap 保存）。
+    {
+      id: "S-CONSTPROP-trap",
+      fixture: "S09",
+      title: "constprop preserves the div-by-zero trap (does not fold)",
+      bytes: e2e_module([], [0x7F], [0], [
+        0x41, 0x07, 0x41, 0x00, 0x6D, // i32.const 7; i32.const 0; i32.div_s
+      ]),
+      rules: ["constprop"],
+      expected_applied: [("constprop", 0)],
+      variants: [
+        {
+          args: [],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // S-CSE-pos: 同じ i32.add(x,y) と extend_u の重複を 2 件統合する。
+    {
+      id: "S-CSE-pos",
+      fixture: "S09",
+      title: "cse merges duplicate add and extend (2 applications)",
+      bytes: e2e_module([0x7F, 0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x6A, 0xAD, // zext_u(x + y)
+         0x20, 0x00, 0x20, 0x01, 0x6A, 0xAD, // zext_u(x + y) (duplicate)
+         0x7C, // i64.add
+      ]),
+      rules: ["cse"],
+      expected_applied: [("cse", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001", "i32:0x00000002"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000006",
+        },
+        {
+          args: ["i32:0x7fffffff", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000100000000",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x00000001fffffffc",
+        },
+        {
+          args: ["i32:0x80000000", "i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000100000000",
+        },
+      ],
+    },
+    // S-CSE-neg: 同じ i32.div_s は trap し得るため統合しない（0 件）。
+    {
+      id: "S-CSE-neg",
+      fixture: "S09",
+      title: "cse does not merge trapping divisions",
+      bytes: e2e_module([0x7F, 0x7F], [0x7F], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x6D, // i32.div_s
+         0x20, 0x00, 0x20, 0x01, 0x6D, // i32.div_s (duplicate, trapping)
+         0x6A, // i32.add
+      ]),
+      rules: ["cse"],
+      expected_applied: [("cse", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000007", "i32:0x00000002"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000006",
+        },
+        {
+          args: ["i32:0xffffffff", "i32:0x00000002"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000000",
+        },
+        {
+          args: ["i32:0x00000007", "i32:0xfffffffe"],
+          expected_status: "ok",
+          expected_value: "i32:0xfffffffa",
+        },
+        {
+          args: ["i32:0x00000064", "i32:0x00000007"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000001c",
+        },
+      ],
+    },
+    // S-DCE-pos: drop された純粋な加算・乗算チエーンを 6 個削除する。
+    {
+      id: "S-DCE-pos",
+      fixture: "S09",
+      title: "dce removes dropped pure chains (drop + 4 defs + 2 consts)",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x20, 0x00, 0x41, 0x03, 0x6A, 0x1A, // (x + 3); drop
+         0x20, 0x00, 0x41, 0x05, 0x6C, 0x1A, // (x * 5); drop
+         0x20, 0x00, // x
+      ]),
+      rules: ["dce"],
+      expected_applied: [("dce", 6)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000000",
+        },
+        {
+          args: ["i32:0x12345678"],
+          expected_status: "ok",
+          expected_value: "i32:0x12345678",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i32:0xffffffff",
+        },
+        {
+          args: ["i32:0x80000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x80000000",
+        },
+      ],
+    },
+    // S-DCE-trap: drop だけを消し、div の trap は保存する。
+    {
+      id: "S-DCE-trap",
+      fixture: "S09",
+      title: "dce removes the drop but preserves the div-by-zero trap",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x20, 0x00, 0x41, 0x00, 0x6D, 0x1A, // (x / 0); drop（常に trap）
+         0x41, 0x07, // 7
+      ]),
+      rules: ["dce"],
+      expected_applied: [("dce", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000007"],
+          expected_status: "trap",
+          expected_value: "trap:divide_by_zero",
+        },
+      ],
+    },
+    // S-RANGE-pos: 解析のみ（IR 不変）。and の既知ビットと extend_u の範囲で 2 件。
+    {
+      id: "S-RANGE-pos",
+      fixture: "S09",
+      title: "range analysis refines an and-mask and its zero extension (IR unchanged)",
+      bytes: e2e_module([0x7F], [0x7E], [0], [
+        0x20, 0x00, 0x41, 0x0F, 0x71, // x & 0x0f
+         0xAD, // i64.extend_i32_u
+      ]),
+      rules: ["range"],
+      expected_applied: [("range", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i32:0x00000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000f",
+        },
+        {
+          args: ["i32:0x8000000f"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000f",
+        },
+        {
+          args: ["i32:0x1234567a"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000a",
+        },
+        {
+          args: ["i32:0xfffffff0"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
+    // S-RANGE-neg: 不明な i64.mul は範囲を確定できず適用 0（IR 不変）。
+    {
+      id: "S-RANGE-neg",
+      fixture: "S09",
+      title: "range analysis leaves an unknown i64.mul as top (no applications)",
+      bytes: e2e_module([0x7E, 0x7E], [0x7E], [0], [
+        0x20, 0x00, 0x20, 0x01, 0x7E, // i64.mul
+      ]),
+      rules: ["range"],
+      expected_applied: [("range", 0)],
+      variants: [
+        {
+          args: ["i64:0x0000000000000003", "i64:0x0000000000000005"],
+          expected_status: "ok",
+          expected_value: "i64:0x000000000000000f",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0xffffffffffffffff"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000001",
+        },
+        {
+          args: ["i64:0x8000000000000000", "i64:0x0000000000000002"],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: ["i64:0xffffffffffffffff", "i64:0x0000000000000002"],
+          expected_status: "ok",
+          expected_value: "i64:0xfffffffffffffffe",
+        },
+        {
+          args: ["i64:0x123456789abcdef0", "i64:0x0000000000000001"],
+          expected_status: "ok",
+          expected_value: "i64:0x123456789abcdef0",
+        },
+      ],
+    },
   ]
 }
