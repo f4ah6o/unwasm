@@ -489,7 +489,13 @@ fn collect_bigint_const_dedup(
         while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
           p += 1
         }
-        if is_assign_op_at(src, p) {
+        if is_assign_op_at(src, p) ||
+          (
+            p + 2 < n &&
+            src.code_unit_at(p).to_int() == 97 &&
+            src.code_unit_at(p + 1).to_int() == 115 &&
+            is_ascii_space_code(src.code_unit_at(p + 2).to_int())
+          ) {
           let ident = slice_str(src, start, i)
           mutated[ident] = true
         }
@@ -509,6 +515,11 @@ fn collect_bigint_const_dedup(
   for item in candidates {
     let (decl_start, decl_end, ident, lit) = item
     if mutated.contains(ident) {
+      continue
+    }
+    if lit.length() <= 2 && is_ascii_digit_code(lit.code_unit_at(0).to_int()) {
+      alias_map[ident] = lit
+      skip_ranges.push((decl_start, decl_end))
       continue
     }
     match lit_to_canon.get(lit) {
@@ -1142,6 +1153,7 @@ fn merge_let_decls(src : String) -> String {
   let n = src.length()
   let out = StringBuilder(capacity=n)
   let in_let : Array[Bool] = [false]
+  let mut in_top_var = false
   let mut paren_depth = 0
   let mut bracket_depth = 0
   let mut prev_non_ws = 0
@@ -1233,8 +1245,22 @@ fn merge_let_decls(src : String) -> String {
           continue
         }
       }
+      if bdepth == 0 && paren_depth == 0 && bracket_depth == 0 && in_top_var {
+        if starts_with_at(src, i + 1, "var ") &&
+          i + 5 < n &&
+          is_js_ident_start(src.code_unit_at(i + 5).to_int()) {
+          out.write_char(',')
+          i += 5
+          prev_non_ws = 44
+          prev_ident = ""
+          continue
+        }
+      }
       if paren_depth == 0 && bracket_depth == 0 {
         in_let[bdepth] = false
+        if bdepth == 0 {
+          in_top_var = false
+        }
       }
       out.write_char(';')
       prev_non_ws = 59
@@ -1274,6 +1300,16 @@ fn merge_let_decls(src : String) -> String {
           continue
         }
         in_let[bdepth] = false
+      } else if bdepth == 0 &&
+        paren_depth == 0 &&
+        bracket_depth == 0 &&
+        at_stmt_start &&
+        prev_ident != "export" {
+        if ident == "var" && i < n && src.code_unit_at(i).to_int() == 32 {
+          in_top_var = true
+        } else {
+          in_top_var = false
+        }
       }
       out.write_string(ident)
       prev_non_ws = src.code_unit_at(i - 1).to_int()
@@ -1393,9 +1429,11 @@ pub fn minify_js_chunk(src : String) -> String {
         func_used_non_local = Map([])
       } else if is_global_renameable_ident(raw_ident, prev_non_ws) {
         let ident = alias_map.get(raw_ident).unwrap_or(raw_ident)
-        match global_freq.get(ident) {
-          Some(cnt) => global_freq[ident] = cnt + 1
-          None => global_freq[ident] = 1
+        if !is_ascii_digit_code(ident.code_unit_at(0).to_int()) {
+          match global_freq.get(ident) {
+            Some(cnt) => global_freq[ident] = cnt + 1
+            None => global_freq[ident] = 1
+          }
         }
       } else if is_local_renameable_ident(raw_ident, prev_non_ws) {
         if in_func {
@@ -1556,7 +1594,10 @@ pub fn minify_js_chunk(src : String) -> String {
     i += 1
   }
   let stage1 = out.to_string()
-  let stage2a = collapse_bool_if_chains(stage1)
-  let stage2b = alias_builtin_helpers(stage2a)
-  merge_let_decls(stage2b)
+  let stage2d = elim_dead_undef_locals(stage1)
+  let stage2a = collapse_bool_if_chains(stage2d)
+  let stage2f = collapse_fn_sig_calls(stage2a)
+  let stage2b = alias_builtin_helpers(stage2f)
+  let stage2e = hoist_rt_mem(stage2b)
+  merge_let_decls(stage2e)
 }
