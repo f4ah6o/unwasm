@@ -642,12 +642,12 @@ fn collect_defs(
       TableCopy(_, _, _, _, _) => ()
       TableInit(_, _, _, _, _) => ()
       ElemDrop(_) => ()
-      // Phase 7-call: 結果は 0/1 個。各結果が新しい値の定義点。
+      // Phase 7-call: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
       Call(_, _, _, _, _, _, results) =>
         for v in results {
           record_def(ctx, v, path, op_index, "call output")
         }
-      // Phase 7-indirect: 結果は 0/1 個。各結果が新しい値の定義点。
+      // Phase 7-indirect: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
       CallIndirect(_, _, _, _, _, _, _, results) =>
         for v in results {
           record_def(ctx, v, path, op_index, "call_indirect output")
@@ -2669,8 +2669,7 @@ fn verify_global_set(
 ///
 /// - `param_types` / `result_types` は i32/i64/f32/f64/v128 のみ許可する
 ///   （参照型は TypeMismatch）。
-/// - 現行の Lower/engine は 0/1 結果のみ対応するため、`result_types.length() > 1`
-///   は E_SSA_UNSUPPORTED_SHAPE で拒否する（将来の多値対応で解除する）。
+/// - 多値結果（`result_types.length() > 1`）も Phase 7-multi で対応する。
 /// - 引数は arity・型・可視性を `check_args` で検査する（arity/型違反は
 ///   TypeMismatch、未定義・スコープ違反は use_value のコード）。
 /// - 結果は `results.length() == result_types.length()` を要求し（違反は
@@ -2706,14 +2705,6 @@ fn verify_call(
         "\{what}: unsupported result type \{type_name(ty)} at result \{i} (i32/i64/f32/f64/v128 only)",
       )
     }
-  }
-  if result_types.length() > 1 {
-    ctx.add(
-      UnsupportedShape,
-      path,
-      op_index,
-      "\{what}: multi-value results are not supported (got \{result_types.length()} result types; 0 or 1 only)",
-    )
   }
   check_args(
     ctx,
@@ -2756,8 +2747,7 @@ fn verify_call(
 ///
 /// - `param_types` / `result_types` は i32/i64/f32/f64/v128 のみ許可する
 ///   （参照型は TypeMismatch）。
-/// - 現行の Lower/engine は 0/1 結果のみ対応するため、`result_types.length() > 1`
-///   は E_SSA_UNSUPPORTED_SHAPE で拒否する（将来の多値対応で解除する）。
+/// - 多値結果（`result_types.length() > 1`）も Phase 7-multi で対応する。
 /// - table 要素索引 `index` は I32 を要求する。
 /// - 引数は arity・型・可視性を `check_args` で検査する（arity/型違反は
 ///   TypeMismatch、未定義・スコープ違反は use_value のコード）。
@@ -2796,14 +2786,6 @@ fn verify_call_indirect(
         "\{what}: unsupported result type \{type_name(ty)} at result \{i} (i32/i64/f32/f64/v128 only)",
       )
     }
-  }
-  if result_types.length() > 1 {
-    ctx.add(
-      UnsupportedShape,
-      path,
-      op_index,
-      "\{what}: multi-value results are not supported (got \{result_types.length()} result types; 0 or 1 only)",
-    )
   }
   use_value(
     ctx,

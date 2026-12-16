@@ -111,8 +111,24 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     }
     i += 4
     let ret_start = i
-    while i < n && is_non_ws(chars[i]) {
-      i += 1
+    if i < n && chars[i] == '(' {
+      // 多値結果のタプル戻り型 `(Int, Int64)` は空白を含むため括弧の対応を数える。
+      let mut depth = 0
+      while i < n {
+        if chars[i] == '(' {
+          depth += 1
+        } else if chars[i] == ')' {
+          depth -= 1
+        }
+        i += 1
+        if depth == 0 {
+          break
+        }
+      }
+    } else {
+      while i < n && is_non_ws(chars[i]) {
+        i += 1
+      }
     }
     if i == ret_start {
       continue

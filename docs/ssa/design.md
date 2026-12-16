@@ -276,11 +276,12 @@ Root パッケージの `ssa_build.mbt` が `Instr` を走査して Builder を�
 7. **drop**: `OpKind::Drop`。値生成演算が効果・trap を持つ場合は演算列に残るため、drop が効果を消さない。
 8. **浮動小数点定数**: `F32Bits`/`F64Bits` を保持。`F32Nearest` 等の丸めは演算として表現し、定数折り畳み時も Wasm 仕様の NaN 自由度を尊重する。
 9. **関数適格性**: Root の `ssa_eligibility_reason(ft, body) -> String?` が関数単位で判定し、
-   不適格なら理由キー（最初の 1 個）を返す。検査順は
-   (a) シグネチャ型（Phase 1 は `i32`/`i64` のみ。`type:<name>` 理由）、
-   (b) 結果個数 ≤ 1（`multi-value-result`）、
-   (c) 可変 local なし（`mutable-local`）、
-   (d) 命令ホワイトリスト/位置・非パラメータ `local.get`（`<mnemonic>@<idx>`）。
+   不適格なら理由キー（最初の 1 個）を返す。Phase 1 ではシグネチャ型・結果個数 ≤ 1・
+   可変 local なし・命令ホワイトリストを検査していたが、Phase 3/6/7 で構造制御・f32/f64・
+   v128・参照型・多値結果・imported linking を順次適格化した。現在は関数本体の命令走査が
+   未対応命令・範囲外索引・table 型不一致などを `<mnemonic>@<idx>` / `multi-memory` /
+   `memory64` / `memory-absent` / `call_indirect@<idx>` / `table-type:<name>` 等の理由キーで
+   返す（詳細は §12.20〜§12.27）。
    混在モードは関数全体を Legacy へ回して理由と件数を統計に記録する。
    **Builder の途中失敗・Verifier 失敗・lower 失敗による Legacy フォールバックは禁止**（エラーとして表面化）。
    strict モードでは不適格関数自体が `TranspileError`。
@@ -627,8 +628,8 @@ pub fn transpile_with_ssa(
 - Verifier: design §6.1 の完全化（分岐型/状態 identity、If 両枝 join、Function ターゲットの状態 arity、
   共有 If ラベル、非 body ラベルの必須性）。
 - AST/lower: ラベル付き block / `while true` ループ / if 式、break/continue、多値タプル、状態 slot への
-  コピー。多値**関数**結果は `tools/common/codegen.mbt` の再パース契約が未対応のため root では
-  `multi-value-result` フォールバックを維持（コード生成はタプル対応済み・Phase 7 で解放検討）。
+  コピー。多値**関数**結果は `tools/common/codegen.mbt` の再パース契約（Phase 7-multi で
+  括弧付きタプル戻り型に対応済み）により Phase 7-multi で解放した。
 - テスト: internal/ssa 163、moon_ast/printer 20・lower 70、root SSA 61、e2e 32 cases/189 cells/self-check 63。
 - 送り: 構造制御をまたぐ最適化（Phase 9-11）、多値関数結果の解放（codegen 追随後）。
 
@@ -869,15 +870,17 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 ### 12.20 Phase 7-call（直接呼び出しの SSA 対応）
 
 - IR: `OpKind::Call(func_idx : Int32, sig_id : Int32, slot : Int32, param_types : Array[SType],
-  result_types : Array[SType], args : Array[ValueId], results : Array[ValueId])`。型は I32/I64/F32/F64/V128、
-  結果は 0/1 個（多結果は Verifier が `E_SSA_UNSUPPORTED_SHAPE`、Builder は TypeMismatch）。
+  result_types : Array[SType], args : Array[ValueId], results : Array[ValueId])`。当初の型は
+  I32/I64/F32/F64/V128・結果 0/1 個（多結果は Verifier が `E_SSA_UNSUPPORTED_SHAPE`、Builder は
+  TypeMismatch）だったが、Phase 7-ref で参照型、Phase 7-multi で多値結果を解放した（§12.27）。
   Builder は `call(func_idx, sig_id, slot, params, results)`（args を右から pop、results を push）。
 - 効果: `calls`・`may_trap`・`reads_memory`・`writes_memory`・`reads_global`・`writes_global`・
   `reads_table`・`writes_table`・`host_reentry`・`nan` = true（任意の callee の保守的効果。`orders_ops=true`）。
   DCE 不可、R01-R05 非書換え。dump は `v3 = call 5 : (v128, v128) -> v128` / `call 5 : (i32) -> ()`。
-- Root: 定義関数への直接 `call` を SSA 適格に（sig の型が 5 種・結果 0/1）。`ModulePlan.funcs[callee]` の
-  `sig_id` / `slot_in_sig` を渡す。`call_indirect` は `call_indirect@<idx>`、imported は `call-import`、
-  多値結果は `multi-value-result`、未対応型は `call-param-type:<name>` / `call-result-type:<name>` で不適格。
+- Root: 定義関数への直接 `call` を SSA 適格に（当初 sig の型が 5 種・結果 0/1。imported・参照型・
+  多値結果は後続 Phase で解放）。`ModulePlan.funcs[callee]` の `sig_id` / `slot_in_sig` を渡す。
+  当初は `call_indirect@<idx>` / `call-import` / `multi-value-result` /
+  `call-param-type:<name>` / `call-result-type:<name>` で不適格にしていた。
   v128 シグネチャの定義関数への直接 call は非 strict でも Legacy フォールバック禁止。
 - Lower: `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。0 結果は式文、未使用 1 結果は `let _ = ...`、
   1 結果は let 束縛。引数は左から右の順。printer は callee が Var 以外のとき括弧で包む。
@@ -889,15 +892,16 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
 ### 12.22 Phase 7-indirect（call_indirect の SSA 対応）
 
 - IR: `OpKind::CallIndirect(table_idx, type_idx, sig_id, param_types, result_types, index, args, results)`。
-  `index` は I32、型は I32/I64/F32/F64/V128、結果 0/1（多結果は `E_SSA_UNSUPPORTED_SHAPE`、参照型は TypeMismatch）。
+  `index` は I32。当初の型は I32/I64/F32/F64/V128・結果 0/1（多結果は `E_SSA_UNSUPPORTED_SHAPE`、
+  参照型は TypeMismatch）だったが、Phase 7-ref/table と Phase 7-multi で解放した（§12.26/12.27）。
   Builder は `call_indirect(table_idx, type_idx, sig_id, params, results)`（Wasm のスタック `[args..., index]` を
   index → args の順に pop）。効果は Call と同じ保守的モデル（calls/may_trap/memory/global/table/host_reentry/nan、
   `orders_ops=true`）。DCE 不可、R01-R05 非書換え。dump は `v4 = call_indirect 0 type=2 : (v128) -> v128` /
   `call_indirect 0 type=2 : (i32) -> ()`。
-- Root: table が `m.tables` の範囲・non-imported・funcref、typeidx が `m.types` の範囲、
-  `plan.type_to_sig[typeidx]` の canonical sig が 5 型・結果 0/1 のとき SSA 適格。理由キーは
-  `call_indirect@<idx>`、`call_indirect-table-import`、`call_indirect-table-type:<name>`、
-  `call_indirect-param-type:<name>`、`call_indirect-result-type:<name>`、`multi-value-result`。
+- Root: 当初は table が `m.tables` の範囲・non-imported・funcref、typeidx が `m.types` の範囲、
+  `plan.type_to_sig[typeidx]` の canonical sig が 5 型・結果 0/1 のとき SSA 適格だった。現在は
+  imported table・参照型シグネチャ・多値結果も適格で、理由キーは `call_indirect@<idx>` と
+  `call_indirect-table-type:<name>`（§12.26/12.27）。
   v128 シグネチャの間接呼び出しは SSA 適格（別理由で不適格時は非 strict も Legacy フォールバック禁止）。
 - Lower: 明示 bounds check（`index.reinterpret_as_uint() >= rt.tables[tidx].length()` なら
   `abort("wasm trap: out of bounds table access")`）→ `rt.table_get` → 未初期化 `-1` なら
@@ -1018,7 +1022,7 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     `register_all` は定義 global のみを初期化する。imported 関数は `rt.fn_sig_sig[slot]` に
     ホスト関数が登録される既存経路を使う。
   - 参照型の関数引数・戻り値・local、参照型 global、参照型シグネチャの call/call_indirect を
-    適格にする（multi-value 結果は multi-value PR まで不適格のまま）。
+    適格にする（multi-value 結果は Phase 7-multi §12.27 で適格）。
   - table/ref の範囲・要素型検査: `plan.table_types`（imported + 定義の通し番号）で
     table 索引と funcref/externref を確認し、範囲外は `<mnemonic>@<idx>`、非参照 table は
     `table-type:<name>`、call_indirect は `call_indirect-table-type:<name>`。elem/data 索引の
@@ -1032,6 +1036,31 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   strict SSA で 99 module blocks 中 27 skipped（imports/linking）、72/72 runnable modules が
   Transpile/Compile OK、assert_return 237/237。assert_trap は native `moon test` の
   `panic` テスト unsupported 問題（S8 調査）があるため件数を合格根拠にしない。
+
+### 12.27 Phase 7-multi（多値結果の SSA 対応）
+
+- IR: `Call` / `CallIndirect` の `result_types` / `results` は 2 個以上を許可する。
+  Builder は結果型ごとに `ValueId` を作って左から順に stack に push し、Verifier は
+  `results.length() == result_types.length()` と各結果の型・定義を検査する
+  （`UnsupportedShape` の 0/1 制限を撤廃）。関数シグネチャの結果 >1 も
+  `ssa_eligibility_reason` の `multi-value-result` ゲートを撤廃する。
+- Lower:
+  - 関数結果 >1 は `MType::Tuple`（`(Int, Int64)` 等）と `return (v_a, v_b)` へ lower する
+    （`lower_func` は既存対応）。
+  - `Call` / `CallIndirect` の多値結果はタプル分解 let
+    `let (v_a, v_b) = (rt.fn_sig_<sig_id>[...])(...)` で束縛する。使われる結果だけを名前で
+    受け、未使用結果は `_`（例: `let (_, v_1) = ...`）、全結果未使用なら `let _ = expr` で
+    呼び出し・trap を残す。定義済み値の重複・未定義は LowerError。
+  - `tools/common/codegen.mbt` の `parse_chunk_funcs` は戻り型が `(` で始まる場合に
+    括弧の対応を数えて `(Int, Int64)` のような空白入りタプルを 1 つの `ret_type` として読む。
+- Root: `ssa_call_reason` / `ssa_call_indirect_reason` / `ssa_eligibility_reason` から
+  `multi-value-result` を削除。多値結果の callee を呼ぶ caller も strict SSA で生成する。
+- テスト: internal/ssa の Builder/Verifier 多値負例を正例へ更新し、dump の多値テストを
+  Verifier OK に変更。lower_wbtest に多値 call のタプル束縛・片方未使用・全結果未使用の
+  golden、E66（direct call / call_indirect / partial drop）を追加。root は B11 / A100 /
+  A103 の多値ケースを strict SSA 成功へ更新。`tools/common` の戻り型パーサにタプル戻り型
+  テストを追加。core spec の多値結果を含む `call` / `func` / `block` / `br` / `if` / `loop` /
+  `select` を strict SSA で再実行して確認する。
 
 ## 13. 未決事項
 

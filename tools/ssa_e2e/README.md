@@ -306,8 +306,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1157/1157 tampered cases detected
-ssa_e2e: cases=263 fixtures=71 passed=263 failed=0 cells=2421/2421
+self_check: 1166/1166 tampered cases detected
+ssa_e2e: cases=266 fixtures=72 passed=266 failed=0 cells=2442/2442
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -431,6 +431,10 @@ ssa_e2e: cases=263 fixtures=71 passed=263 failed=0 cells=2421/2421
   72/72 runnable modules が Transpile/Compile OK、assert_return 237/237。
   native の assert_trap は `moon test` の `panic` テスト unsupported 問題があるため
   件数を合格根拠にしない（E65 の trap は runner で実行確認）。
+- Phase 7-multi 追加後: `cases=266 fixtures=72 passed=266 failed=0 cells=2442/2442`、
+  `self_check=1166/1166`。E66 系 3 ケース（多値結果の直接 call、call_indirect、
+  片方の結果だけ使用する partial drop）を追加し、`let (v_a, v_b)` / `let (_, v_b)` /
+  `let _ = ...` の生成コードを 4 target のビルドと engine オラクルで検証した。
   E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
   partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
 - 内訳: E01-E63（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + SIMD S7b、計 221 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
@@ -793,6 +797,22 @@ get/set/size/grow/fill/copy と `call_indirect` の結果和（69）、
 table OOB trap、`E65-table-grow-fail` は max 到達時の grow が trap せず -1 を返すことを
 engine オラクルと比較する。
 
+## Phase 7-multi（E66）
+
+E66 は多値結果の呼び出しを strict SSA で実行検証する。e2e runner の `OK:` 形式は
+export 関数の戻り値多値に未対応のため、export する `f` は i32 を返し、その内部で
+多値結果の callee を呼ぶ形にしている。
+
+- `E66-multi-call-direct`: `(i32)->(i32,i32)` の callee を直接 call し、タプル分解 let で
+  2 結果を受け取って加算する（31）。
+- `E66-multi-call-indirect`: `()->(i32,i32)` の callee を `call_indirect` で呼び、2 結果を
+  タプル分解 let で受け取って加算する（7）。
+- `E66-multi-partial-drop`: callee の 2 結果のうち片方だけを使用し、不要な結果を `_`
+  パターンで捨てる（5）。
+
+export 関数自身が多値結果を返すケースは core spec（`call` / `func` 等）と root wbtest B11 で
+検証する。
+
 ## 既知の制約
 
 - **Node.js が必要**（`node` が PATH 上にあること）。オラクルは Phase 1 で
@@ -808,13 +828,14 @@ engine オラクルと比較する。
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
   `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外
   共有ディレクトリを指定し、`git status` を汚さないこと。
-- 関数の結果は 0/1 値のみ（runner/オラクルの `OK:` 形式は関数結果の多値に未対応。
-  関数結果 >1 は root 適格性で `multi-value-result` として Legacy へ回す）。
-  関数内ブロックの多値（E22 の `block (result i32 i32)`）は SSA で lower するため
-  対象内。f32/f64 は Phase 6 で適格（E44/E45）。参照型（funcref/externref）と
-  table 命令は Phase 7-ref/table で適格（E65）。imported 関数・global・table も
-  SSA 適格だが、E 系のオラクルはクロスモジュール linking を行わないため
-  imported 越しの実行は単体テストで固定する（spec_runner の linking skip も既知）。
+- 関数結果は Phase 7-multi で多値対応になったが、e2e runner/オラクルの `OK:` 形式は
+  export 関数の多値戻り値に未対応のため、E 系では多値 callee を内部で呼ぶ i32 戻り関数で
+  検証する（export 多値は core spec と root wbtest で検証）。関数内ブロックの多値（E22 の
+  `block (result i32 i32)`）も SSA で lower する。f32/f64 は Phase 6 で適格（E44/E45）。
+  参照型（funcref/externref）と table 命令は Phase 7-ref/table で適格（E65）。imported
+  関数・global・table も SSA 適格だが、E 系のオラクルはクロスモジュール linking を行わず、
+  生成コード文字列の確認と単体テストで固定する（ホストからの値注入は未実装。spec_runner の
+  linking skip も既知）。
 
 ## 再現
 

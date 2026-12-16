@@ -95,7 +95,7 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     | @ssa.TableInit(_, _, _, _, _)
     | @ssa.ElemDrop(_) => None
     // Phase 7-call: 呼び出しは 1 結果なら単一出力、0 結果は出力なし。
-    // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
+    // 多値結果は Phase 7-multi で対応したため、全結果を扱う。
     // 防御的に None（規則の対象にもしない）。
     @ssa.Call(_, _, _, _, _, _, results) =>
       if results.length() == 1 {
@@ -104,7 +104,7 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
         None
       }
     // Phase 7-indirect: 間接呼び出しは 1 結果なら単一出力、0 結果は出力なし。
-    // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
+    // 多値結果は Phase 7-multi で対応したため、全結果を扱う。
     // 防御的に None（規則の対象にもしない）。
     @ssa.CallIndirect(_, _, _, _, _, _, _, results) =>
       if results.length() == 1 {

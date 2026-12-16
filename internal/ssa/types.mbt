@@ -1611,9 +1611,8 @@ pub(all) enum OpKind {
   //   引くための情報（Lower が Func 単体でテーブルを引けるようにする。モジュールの
   //   canonical signature と slot は Root が算出する）。
   // - `param_types` / `result_types` を op に保持し、Func 単体で Verifier が
-  //   検証できるようにする（I32/I64/F32/F64/V128 のみ）。
-  // - `args` は Wasm の引数順（左から右）。`results` は 0/1 個（将来の多値用に
-  //   配列で持つが、現行の Verifier は 2 個以上を E_SSA_UNSUPPORTED_SHAPE で拒否）。
+  //   検証できるようにする（参照型・多値結果を含む SType）。
+  // - `args` は Wasm の引数順（左から右）。`results` は多値結果を含む配列。
   Call(
     Int32,
     Int32,
@@ -1630,10 +1629,9 @@ pub(all) enum OpKind {
   // - `sig_id` は canonical signature（Lower が Runtime の
   //   `rt.fn_sig_{sig_id}[slot]` を引くため。type_idx との対応は Root が算出）。
   // - `param_types` / `result_types` を op に保持し、Func 単体で Verifier が
-  //   検証できるようにする（I32/I64/F32/F64/V128 のみ、結果は 0/1 個）。
+  //   検証できるようにする（参照型・多値結果を含む SType）。
   // - `index` は stack 上の table 要素索引（I32）。`args` は Wasm の引数順
-  //   （左から右）。`results` は 0/1 個（将来の多値用に配列で持つが、現行の
-  //   Verifier は 2 個以上を E_SSA_UNSUPPORTED_SHAPE で拒否）。
+  //   （左から右）。`results` は多値結果を含む配列。
   CallIndirect(
     Int32,
     Int32,

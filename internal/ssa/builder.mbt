@@ -1790,9 +1790,8 @@ pub fn Builder::elem_drop(
 ///
 /// スタックから引数を右（最後の引数）から順に pop して型検査し、`args` を
 /// Wasm の引数順（左から右）に並べる。結果は `results` の型ごとに新しい
-/// `ValueId` を作って左から順に stack に push する（0/1 結果）。
-/// 型は I32/I64/F32/F64/V128 のみ許可し、参照型と 2 個以上の結果は
-/// E_SSA_BUILD_TYPE_MISMATCH（多値は現行対象外）、引数不足は
+/// `ValueId` を作って左から順に stack に push する（多値結果対応）。
+/// 型は参照型・多値結果を含む SType を許可し、引数不足は
 /// E_SSA_BUILD_STACK_UNDERFLOW、引数型不一致は E_SSA_BUILD_TYPE_MISMATCH。
 /// 効果は calls/may_trap/読書き memory・global・table 等のため Verifier の
 /// pos 単調検査に参加する。
@@ -1821,12 +1820,6 @@ pub fn Builder::call(
         "call \{func_idx}: unsupported result type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
       )
     }
-  }
-  if results.length() > 1 {
-    raise build_err(
-      TypeMismatch,
-      "call \{func_idx}: multi-value results are not supported (got \{results.length()} result(s); 0 or 1 only)",
-    )
   }
   let n = params.length()
   let popped : Array[ValueId] = Array(capacity=n)
@@ -1868,9 +1861,8 @@ pub fn Builder::call(
 /// Wasm のスタックは `[args..., index]`（index が最上）なので、`index`（I32）を
 /// pop し、引数を右（最後の引数）から順に pop して型検査した上で、`args` を
 /// Wasm の引数順（左から右）に並べる。結果は `results` の型ごとに新しい
-/// `ValueId` を作って左から順に stack に push する（0/1 結果）。
-/// 型は I32/I64/F32/F64/V128 のみ許可し、参照型と 2 個以上の結果は
-/// E_SSA_BUILD_TYPE_MISMATCH（多値は現行対象外）、スタック不足は
+/// `ValueId` を作って左から順に stack に push する（多値結果対応）。
+/// 型は参照型・多値結果を含む SType を許可し、スタック不足は
 /// E_SSA_BUILD_STACK_UNDERFLOW、index/引数型不一致は
 /// E_SSA_BUILD_TYPE_MISMATCH。
 pub fn Builder::call_indirect(
@@ -1899,12 +1891,6 @@ pub fn Builder::call_indirect(
         "\{what}: unsupported result type \{type_name(ty)} (i32/i64/f32/f64/v128 only)",
       )
     }
-  }
-  if results.length() > 1 {
-    raise build_err(
-      TypeMismatch,
-      "\{what}: multi-value results are not supported (got \{results.length()} result(s); 0 or 1 only)",
-    )
   }
   // stack の最上は table 要素索引（i32）。引数より後に積まれる。
   let index = self.pop_typed(I32)
