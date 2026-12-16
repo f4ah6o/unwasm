@@ -1128,25 +1128,31 @@ fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool 
       }
       // unsupported は「未実行」であり合格ではない。trap テスト（native の
       // expected-panic）から優先的に差し引き、残りは return テストから差し引く。
+      // 差し引き上限は既に失敗を除いた pass 数（res.trap_pass / res.ret_pass）に
+      // する（active を上限にすると failed と unsupported の併用時に過大計上する）。
       let mut unsup_left = unsupported_t
       for res in results {
         if unsup_left <= 0 {
           break
         }
-        let active_trap = res.trap_total - res.trap_skip
-        let ut = if unsup_left < active_trap { unsup_left } else { active_trap }
-        let tp = if res.trap_pass > ut { res.trap_pass - ut } else { 0 }
-        res.trap_pass = tp
+        let ut = if unsup_left < res.trap_pass {
+          unsup_left
+        } else {
+          res.trap_pass
+        }
+        res.trap_pass = res.trap_pass - ut
         unsup_left -= ut
       }
       for res in results {
         if unsup_left <= 0 {
           break
         }
-        let active_ret = res.ret_total - res.ret_skip
-        let ur = if unsup_left < active_ret { unsup_left } else { active_ret }
-        let rp = if res.ret_pass > ur { res.ret_pass - ur } else { 0 }
-        res.ret_pass = rp
+        let ur = if unsup_left < res.ret_pass {
+          unsup_left
+        } else {
+          res.ret_pass
+        }
+        res.ret_pass = res.ret_pass - ur
         unsup_left -= ur
       }
       true
