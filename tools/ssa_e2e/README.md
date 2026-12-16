@@ -306,8 +306,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1133/1133 tampered cases detected
-ssa_e2e: cases=255 fixtures=70 passed=255 failed=0 cells=2365/2365
+self_check: 1157/1157 tampered cases detected
+ssa_e2e: cases=263 fixtures=71 passed=263 failed=0 cells=2421/2421
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -422,6 +422,15 @@ ssa_e2e: cases=255 fixtures=70 passed=255 failed=0 cells=2365/2365
   `self_check=1133/1133`。E64 系 7 ケース（bulk init/data.drop/fill/重なり copy/
   size/grow、OOB trap×3、grow 失敗 -1、同一関数 grow 後 v128 再読込）を追加し、
   E63 の grow callee 3 ケースを strict SSA 2 関数へ更新した。
+- Phase 7-ref/table 追加後: `cases=263 fixtures=71 passed=263 failed=0 cells=2421/2421`、
+  `self_check=1157/1157`。E65 系 8 ケース（ref.null/ref.is_null、table
+  get/set/size/grow/fill/copy+call_indirect、table.init/elem.drop、elem.drop 後 trap、
+  table.get/set/fill OOB trap、table.grow 失敗 -1）を追加した。core spec
+  （table_get/set/fill/init/copy/grow/size、ref_func/ref_is_null/ref_null、table、
+  strict SSA native）は 99 module blocks 中 27 skipped（imports/linking）、
+  72/72 runnable modules が Transpile/Compile OK、assert_return 237/237。
+  native の assert_trap は `moon test` の `panic` テスト unsupported 問題があるため
+  件数を合格根拠にしない（E65 の trap は runner で実行確認）。
   E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
   partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
 - 内訳: E01-E63（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + SIMD S7b、計 221 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
@@ -771,6 +780,19 @@ passive data segment 付きのモジュールで、`memory.init` → `data.drop`
 `v128.store`/`v128.load`（`_w2m_mem_data` 再読込）、max 到達時の `memory.grow`
 が trap せず -1 を返すことを engine オラクルと比較する。
 
+## Phase 7-ref/table（E65）
+
+E65 は参照型命令（`ref.null` / `ref.is_null`）と table 命令（`table.get` /
+`table.set` / `table.size` / `table.grow` / `table.fill` / `table.copy` /
+`table.init` / `elem.drop`）を strict SSA で実行検証する。`E65-ref-null-func-isnull`
+は funcref/externref の null 判定、`E65-table-ops` は null table への
+get/set/size/grow/fill/copy と `call_indirect` の結果和（69）、
+`E65-table-init-elem-drop` は passive elem からの table.init と elem.drop（12）、
+`E65-elem-drop-trap` は drop 済みセグメントへの table.init trap、
+`E65-table-get-oob-trap` / `E65-table-set-oob-trap` / `E65-table-fill-oob-trap` は
+table OOB trap、`E65-table-grow-fail` は max 到達時の grow が trap せず -1 を返すことを
+engine オラクルと比較する。
+
 ## 既知の制約
 
 - **Node.js が必要**（`node` が PATH 上にあること）。オラクルは Phase 1 で
@@ -789,8 +811,10 @@ passive data segment 付きのモジュールで、`memory.init` → `data.drop`
 - 関数の結果は 0/1 値のみ（runner/オラクルの `OK:` 形式は関数結果の多値に未対応。
   関数結果 >1 は root 適格性で `multi-value-result` として Legacy へ回す）。
   関数内ブロックの多値（E22 の `block (result i32 i32)`）は SSA で lower するため
-  対象内。f32/f64 は Phase 6 で適格（E44/E45）。参照型（funcref/externref）は
-  適格性外のため E 系では使わない。
+  対象内。f32/f64 は Phase 6 で適格（E44/E45）。参照型（funcref/externref）と
+  table 命令は Phase 7-ref/table で適格（E65）。imported 関数・global・table も
+  SSA 適格だが、E 系のオラクルはクロスモジュール linking を行わないため
+  imported 越しの実行は単体テストで固定する（spec_runner の linking skip も既知）。
 
 ## 再現
 

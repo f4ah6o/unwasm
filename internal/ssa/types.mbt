@@ -20,8 +20,7 @@ pub(all) enum SType {
 /// 参照型 global は対象外）。Builder と Verifier が共有する。
 fn is_global_type(ty : SType) -> Bool {
   match ty {
-    I32 | I64 | F32 | F64 | V128 => true
-    FuncRef | ExternRef => false
+    I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
   }
 }
 
@@ -31,8 +30,16 @@ fn is_global_type(ty : SType) -> Bool {
 /// シグネチャは対象外）。Builder と Verifier が共有する。
 fn is_call_type(ty : SType) -> Bool {
   match ty {
-    I32 | I64 | F32 | F64 | V128 => true
-    FuncRef | ExternRef => false
+    I32 | I64 | F32 | F64 | V128 | FuncRef | ExternRef => true
+  }
+}
+
+///|
+/// 参照型（funcref / externref）か（Phase 7-ref/table）。
+pub fn is_ref_type(ty : SType) -> Bool {
+  match ty {
+    FuncRef | ExternRef => true
+    _ => false
   }
 }
 
@@ -61,6 +68,9 @@ pub(all) enum ConstLit {
   // SIMD v128 定数（S1）。リトルエンディアン 2 ワードでビット保持する:
   // 第 1 引数 = 先頭 8 バイト、第 2 引数 = 後半 8 バイト。
   V128(Int64, Int64)
+  // Phase 7-ref: 参照型の null 値（Runtime では -1 sentinel）。型を保持して
+  // FuncRef / ExternRef の別を Const 単体で検証できるようにする。
+  NullRef(SType)
 }
 
 ///|
@@ -1573,6 +1583,27 @@ pub(all) enum OpKind {
   DataDrop(Int32)
   MemoryCopy(Int32, Int32, ValueId, ValueId, ValueId)
   MemoryFill(Int32, ValueId, ValueId, ValueId)
+  // Phase 7-ref/table: 参照型命令と table 命令。
+  // - RefIsNull: 参照値 -> 出力 1（i32 0/1）。
+  // - RefFunc: 関数索引 -> 出力 1（funcref。Runtime では関数索引 Int）。
+  // - TableGet: tableidx, 要素型, index(i32) -> 出力 1（要素型）。
+  // - TableSet: tableidx, 要素型, index(i32), val(要素型) -> 出力なし。
+  // - TableSize: tableidx -> 出力 1（i32）。
+  // - TableGrow: tableidx, 要素型, init(要素型), delta(i32) -> 出力 1（i32）。
+  // - TableFill: tableidx, 要素型, dst(i32), val(要素型), len(i32) -> 出力なし。
+  // - TableCopy: dst_tableidx, src_tableidx, dst/src/len(i32) -> 出力なし。
+  // - TableInit: elemidx, tableidx, dst/src/len(i32) -> 出力なし。
+  // - ElemDrop: elemidx -> 出力なし。
+  RefIsNull(ValueId, ValueId)
+  RefFunc(Int32, ValueId)
+  TableGet(Int32, SType, ValueId, ValueId)
+  TableSet(Int32, SType, ValueId, ValueId)
+  TableSize(Int32, ValueId)
+  TableGrow(Int32, SType, ValueId, ValueId, ValueId)
+  TableFill(Int32, SType, ValueId, ValueId, ValueId)
+  TableCopy(Int32, Int32, ValueId, ValueId, ValueId)
+  TableInit(Int32, Int32, ValueId, ValueId, ValueId)
+  ElemDrop(Int32)
   // Phase 7-call: 同一モジュール内の定義関数への直接呼び出し（call_indirect と
   // imported 関数は対象外）。
   // - `func_idx` は呼び出し先の関数索引。
@@ -1845,6 +1876,21 @@ fn op_effect(kind : OpKind) -> Effect {
     MemoryCopy(_, _, _, _, _) =>
       { ..pure, may_trap: true, reads_memory: true, writes_memory: true, }
     MemoryFill(_, _, _, _) => { ..pure, may_trap: true, writes_memory: true, }
+    // Phase 7-ref/table: 参照型命令は pure。table 命令は table 読み書きと
+    // OOB trap を持ち、grow は trap せず表を書き換える。ElemDrop はセグメント
+    // 状態を変えるため保守的に writes_table として順序固定する。
+    RefIsNull(_, _) | RefFunc(_, _) => pure
+    TableGet(_, _, _, _) => { ..pure, may_trap: true, reads_table: true, }
+    TableSet(_, _, _, _) => { ..pure, may_trap: true, writes_table: true, }
+    TableSize(_, _) => { ..pure, reads_table: true, }
+    TableGrow(_, _, _, _, _) =>
+      { ..pure, reads_table: true, writes_table: true, }
+    TableFill(_, _, _, _, _) => { ..pure, may_trap: true, writes_table: true, }
+    TableCopy(_, _, _, _, _) =>
+      { ..pure, may_trap: true, reads_table: true, writes_table: true, }
+    TableInit(_, _, _, _, _) =>
+      { ..pure, may_trap: true, reads_table: true, writes_table: true, }
+    ElemDrop(_) => { ..pure, writes_table: true, }
     // Phase 7-call: 直接呼び出しは任意の callee が何をしうるか保守的に扱う。
     // calls/may_trap/メモリ・グローバル・テーブル読み書き/host_reentry/nan を
     // すべて true にし、元命令順の単一順序に固定する（orders_ops=true）。

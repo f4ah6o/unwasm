@@ -8,6 +8,8 @@ import {
 // Values
 pub fn dump(Func) -> String
 
+pub fn is_ref_type(SType) -> Bool
+
 pub fn verify(Func) -> Array[VerifyError]
 
 // Errors
@@ -161,6 +163,7 @@ pub fn Builder::const_i64(Self, Int64) -> Unit raise BuildError
 pub fn Builder::const_v128(Self, Int64, Int64) -> Unit raise BuildError
 pub fn Builder::data_drop(Self, Int32) -> Unit raise BuildError
 pub fn Builder::drop(Self) -> Unit raise BuildError
+pub fn Builder::elem_drop(Self, Int32) -> Unit raise BuildError
 pub fn Builder::else_(Self) -> Unit raise BuildError
 pub fn Builder::end_block(Self) -> Unit raise BuildError
 pub fn Builder::end_if(Self) -> Unit raise BuildError
@@ -189,6 +192,9 @@ pub fn Builder::memory_size(Self, Int32) -> ValueId raise BuildError
 pub fn Builder::new(Array[SType], Array[SType], Array[SType]) -> Self
 pub fn Builder::new_with_mutable_locals(Array[SType], Array[SType], Array[SType], Array[Int32]) -> Self
 pub fn Builder::nop(Self) -> Unit raise BuildError
+pub fn Builder::ref_func(Self, Int32) -> ValueId raise BuildError
+pub fn Builder::ref_is_null(Self) -> ValueId raise BuildError
+pub fn Builder::ref_null(Self, SType) -> ValueId raise BuildError
 pub fn Builder::replace_lane(Self, V128LaneKind, Int32) -> Unit raise BuildError
 pub fn Builder::return_(Self) -> Unit raise BuildError
 pub fn Builder::select(Self, ty? : SType) -> Unit raise BuildError
@@ -196,6 +202,13 @@ pub fn Builder::shuffle(Self, Array[Int32]) -> Unit raise BuildError
 pub fn Builder::splat(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::store(Self, StoreKind, MemArg) -> Unit raise BuildError
 pub fn Builder::store_lane(Self, StoreLaneKind, MemArg, Int32) -> Unit raise BuildError
+pub fn Builder::table_copy(Self, Int32, Int32) -> Unit raise BuildError
+pub fn Builder::table_fill(Self, Int32, SType) -> Unit raise BuildError
+pub fn Builder::table_get(Self, Int32, SType) -> ValueId raise BuildError
+pub fn Builder::table_grow(Self, Int32, SType) -> ValueId raise BuildError
+pub fn Builder::table_init(Self, Int32, Int32) -> Unit raise BuildError
+pub fn Builder::table_set(Self, Int32, SType) -> Unit raise BuildError
+pub fn Builder::table_size(Self, Int32) -> ValueId raise BuildError
 pub fn Builder::un(Self, UnOp) -> Unit raise BuildError
 pub fn Builder::unreachable_(Self) -> Unit raise BuildError
 pub fn Builder::v128_cmp(Self, V128CmpKind) -> Unit raise BuildError
@@ -291,6 +304,7 @@ pub(all) enum ConstLit {
   F32Bits(Int32)
   F64Bits(Int64)
   V128(Int64, Int64)
+  NullRef(SType)
 }
 
 pub(all) struct Effect {
@@ -497,6 +511,16 @@ pub(all) enum OpKind {
   DataDrop(Int32)
   MemoryCopy(Int32, Int32, ValueId, ValueId, ValueId)
   MemoryFill(Int32, ValueId, ValueId, ValueId)
+  RefIsNull(ValueId, ValueId)
+  RefFunc(Int32, ValueId)
+  TableGet(Int32, SType, ValueId, ValueId)
+  TableSet(Int32, SType, ValueId, ValueId)
+  TableSize(Int32, ValueId)
+  TableGrow(Int32, SType, ValueId, ValueId, ValueId)
+  TableFill(Int32, SType, ValueId, ValueId, ValueId)
+  TableCopy(Int32, Int32, ValueId, ValueId, ValueId)
+  TableInit(Int32, Int32, ValueId, ValueId, ValueId)
+  ElemDrop(Int32)
   Call(Int32, Int32, Int32, Array[SType], Array[SType], Array[ValueId], Array[ValueId])
   CallIndirect(Int32, Int32, Int32, Array[SType], Array[SType], ValueId, Array[ValueId], Array[ValueId])
   Block(Array[ValueId], Region, Array[ValueId])

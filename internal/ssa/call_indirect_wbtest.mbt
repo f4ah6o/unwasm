@@ -171,20 +171,21 @@ test "phase7 indirect builder: args and index stack order (v128)" {
 }
 
 ///|
-/// Builder の型・stack 負例: 参照型パラメータ/結果、多結果、引数型不一致、
-/// index 型不一致、スタック不足、右端引数の型不一致（右から pop されることの確認）。
-test "phase7 indirect builder rejects unsupported types, multi-results and bad stacks" {
+/// Builder の型・stack: 参照型パラメータ/結果も SSA で扱える。多結果、
+/// 引数型不一致、index 型不一致、スタック不足、右端引数の型不一致
+/// （右から pop されることの確認）は引き続き拒否する。
+test "phase7 indirect builder accepts refs and rejects multi-results and bad stacks" {
   let ref_param = Builder::new([FuncRef, I32], [], [])
   ref_param.local_get(0)
   ref_param.local_get(1)
-  expect_build_error(TypeMismatch, "phase7-indirect-funcref-param", fn() raise BuildError {
-    ref_param.call_indirect(0, 0, 0, [FuncRef], [])
-  })
-  let ref_result = Builder::new([I32], [], [])
+  ref_param.call_indirect(0, 0, 0, [FuncRef], [])
+  ref_param.fallthrough()
+  expect_verify_ok(ref_param.finish(), "phase7-indirect-funcref-param")
+  let ref_result = Builder::new([I32], [ExternRef], [])
   ref_result.local_get(0)
-  expect_build_error(TypeMismatch, "phase7-indirect-externref-result", fn() raise BuildError {
-    ref_result.call_indirect(0, 0, 0, [], [ExternRef])
-  })
+  ref_result.call_indirect(0, 0, 0, [], [ExternRef])
+  ref_result.fallthrough()
+  expect_verify_ok(ref_result.finish(), "phase7-indirect-externref-result")
   let multi = Builder::new([I32], [], [])
   multi.local_get(0)
   expect_build_error(TypeMismatch, "phase7-indirect-multi-result", fn() raise BuildError {
@@ -395,7 +396,7 @@ test "phase7 verify rejects call_indirect type and arity violations" {
       "call_indirect 0 type=0: multi-value results are not supported (got 2 result types; 0 or 1 only)",
     ),
   )
-  // 参照型パラメータ。
+  // 参照型パラメータも型整合なら通る。
   let ref_param = t_func(
     [FuncRef, I32],
     [],
@@ -406,17 +407,8 @@ test "phase7 verify rejects call_indirect type and arity violations" {
       Yield([]),
     ),
   )
-  expect_verify_first_code(
-    ref_param,
-    TypeMismatch,
-    "phase7-verify-call-indirect-funcref-param",
-  )
-  assert_true(
-    verify(ref_param)[0].message.contains(
-      "call_indirect 0 type=0: unsupported parameter type funcref at param 0 (i32/i64/f32/f64/v128 only)",
-    ),
-  )
-  // 参照型結果。
+  expect_verify_ok(ref_param, "phase7-verify-call-indirect-funcref-param")
+  // 参照型結果も型整合なら通る。
   let ref_result = t_func(
     [I32],
     [],
@@ -427,16 +419,7 @@ test "phase7 verify rejects call_indirect type and arity violations" {
       Unreachable,
     ),
   )
-  expect_verify_first_code(
-    ref_result,
-    TypeMismatch,
-    "phase7-verify-call-indirect-externref-result",
-  )
-  assert_true(
-    verify(ref_result)[0].message.contains(
-      "call_indirect 0 type=0: unsupported result type externref at result 0 (i32/i64/f32/f64/v128 only)",
-    ),
-  )
+  expect_verify_ok(ref_result, "phase7-verify-call-indirect-externref-result")
 }
 
 ///|

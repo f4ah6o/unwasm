@@ -49,7 +49,8 @@ fn zero_lit(ty : SType) -> ConstLit? {
     // SIMD S2: v128 のゼロ値（全ビット 0）。S1 では local/引数/戻りに
     // v128 を使えなかったが、S2 で解禁する（plan §A）。
     V128 => Some(ConstLit::V128(0L, 0L))
-    FuncRef | ExternRef => None
+    // Phase 7-ref: 参照型のゼロ値は null（Runtime の -1 sentinel）。
+    FuncRef | ExternRef => Some(ConstLit::NullRef(ty))
   }
 }
 
@@ -425,6 +426,34 @@ fn Builder::pop_typed(
         id
       }
     None => raise build_err(StackUnderflow, "operand stack underflow")
+  }
+}
+
+///|
+/// 参照型（funcref / externref）の値をスタックから pop する（Phase 7-ref）。
+fn Builder::pop_ref(self : Builder, what : String) -> ValueId raise BuildError {
+  match self.stack.pop() {
+    Some(id) =>
+      if !is_ref_type(self.values[id.index]) {
+        raise build_err(
+          TypeMismatch,
+          "\{what}: operand type mismatch (got \{type_name(self.values[id.index])})",
+        )
+      } else {
+        id
+      }
+    None => raise build_err(StackUnderflow, "operand stack underflow")
+  }
+}
+
+///|
+/// table の要素型が参照型であることを検査する。
+fn check_table_type(what : String, ty : SType) -> Unit raise BuildError {
+  if !is_ref_type(ty) {
+    raise build_err(
+      TypeMismatch,
+      "\{what}: unsupported table element type \{type_name(ty)} (funcref/externref only)",
+    )
   }
 }
 
@@ -1579,6 +1608,179 @@ pub fn Builder::memory_fill(
   let val = self.pop_typed(I32)
   let dst = self.pop_typed(I32)
   self.push_op(pos, MemoryFill(mem_idx, dst, val, len))
+}
+
+///|
+/// Phase 7-ref: `ref.null <ty>`。ty は funcref/externref。null 値（-1 sentinel）
+/// を表す `Const(NullRef(ty))` を発行して結果値を push する。
+pub fn Builder::ref_null(
+  self : Builder,
+  ty : SType,
+) -> ValueId raise BuildError {
+  self.check_open()
+  if !is_ref_type(ty) {
+    raise build_err(
+      TypeMismatch,
+      "ref.null: unsupported type \{type_name(ty)} (funcref/externref only)",
+    )
+  }
+  let out = self.fresh(ty)
+  self.push_op(self.advance(), Const(NullRef(ty), out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-ref: `ref.is_null`。参照値を pop し、i32 0/1 を push する。
+pub fn Builder::ref_is_null(self : Builder) -> ValueId raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let v = self.pop_ref("ref.is_null")
+  let out = self.fresh(I32)
+  self.push_op(pos, RefIsNull(v, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-ref: `ref.func <fidx>`。funcref（Runtime では関数索引 Int）を push する。
+pub fn Builder::ref_func(
+  self : Builder,
+  fidx : Int32,
+) -> ValueId raise BuildError {
+  self.check_open()
+  if fidx < 0 {
+    raise build_err(TypeMismatch, "ref.func index \{fidx} is out of range")
+  }
+  let out = self.fresh(FuncRef)
+  self.push_op(self.advance(), RefFunc(fidx, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-table: `table.get <tidx>`（要素型 ty）。idx（i32）を pop し、ty を push。
+pub fn Builder::table_get(
+  self : Builder,
+  tidx : Int32,
+  ty : SType,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_table_type("table.get", ty)
+  let pos = self.advance()
+  let index = self.pop_typed(I32)
+  let out = self.fresh(ty)
+  self.push_op(pos, TableGet(tidx, ty, index, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-table: `table.set <tidx>`。スタック [index, val] を val → index の順に pop。
+pub fn Builder::table_set(
+  self : Builder,
+  tidx : Int32,
+  ty : SType,
+) -> Unit raise BuildError {
+  self.check_open()
+  check_table_type("table.set", ty)
+  let pos = self.advance()
+  let val = self.pop_typed(ty)
+  let index = self.pop_typed(I32)
+  self.push_op(pos, TableSet(tidx, ty, index, val))
+}
+
+///|
+/// Phase 7-table: `table.size <tidx>`。i32 を push する。
+pub fn Builder::table_size(
+  self : Builder,
+  tidx : Int32,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let out = self.fresh(I32)
+  self.push_op(pos, TableSize(tidx, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-table: `table.grow <tidx>`。スタック [init(ty), delta(i32)] を
+/// delta → init の順に pop し、旧サイズ（失敗時 -1）の i32 を push する。
+pub fn Builder::table_grow(
+  self : Builder,
+  tidx : Int32,
+  ty : SType,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_table_type("table.grow", ty)
+  let pos = self.advance()
+  let delta = self.pop_typed(I32)
+  let init_v = self.pop_typed(ty)
+  let out = self.fresh(I32)
+  self.push_op(pos, TableGrow(tidx, ty, init_v, delta, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 7-table: `table.fill <tidx>`。スタック [dst(i32), val(ty), len(i32)] を
+/// len → val → dst の順に pop する。
+pub fn Builder::table_fill(
+  self : Builder,
+  tidx : Int32,
+  ty : SType,
+) -> Unit raise BuildError {
+  self.check_open()
+  check_table_type("table.fill", ty)
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let val = self.pop_typed(ty)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, TableFill(tidx, ty, dst, val, len))
+}
+
+///|
+/// Phase 7-table: `table.copy dst_t src_t`。スタック [dst, src, len] を
+/// len → src → dst の順に pop する。
+pub fn Builder::table_copy(
+  self : Builder,
+  dst_tidx : Int32,
+  src_tidx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let src = self.pop_typed(I32)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, TableCopy(dst_tidx, src_tidx, dst, src, len))
+}
+
+///|
+/// Phase 7-table: `table.init eidx tidx`。スタック [dst, src, len] を
+/// len → src → dst の順に pop する。
+pub fn Builder::table_init(
+  self : Builder,
+  eidx : Int32,
+  tidx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  let len = self.pop_typed(I32)
+  let src = self.pop_typed(I32)
+  let dst = self.pop_typed(I32)
+  self.push_op(pos, TableInit(eidx, tidx, dst, src, len))
+}
+
+///|
+/// Phase 7-table: `elem.drop eidx`。入力なし・出力なし。
+pub fn Builder::elem_drop(
+  self : Builder,
+  eidx : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  self.push_op(pos, ElemDrop(eidx))
 }
 
 ///|

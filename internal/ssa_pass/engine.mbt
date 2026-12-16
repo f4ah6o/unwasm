@@ -85,6 +85,15 @@ fn op_output(kind : @ssa.OpKind) -> @ssa.ValueId? {
     @ssa.DataDrop(_) => None
     @ssa.MemoryCopy(_, _, _, _, _) => None
     @ssa.MemoryFill(_, _, _, _) => None
+    // Phase 7-ref/table: 単一出力の参照型・table op。
+    @ssa.RefIsNull(_, out) | @ssa.RefFunc(_, out) => Some(out)
+    @ssa.TableGet(_, _, _, out) | @ssa.TableSize(_, out) => Some(out)
+    @ssa.TableGrow(_, _, _, _, out) => Some(out)
+    @ssa.TableSet(_, _, _, _)
+    | @ssa.TableFill(_, _, _, _, _)
+    | @ssa.TableCopy(_, _, _, _, _)
+    | @ssa.TableInit(_, _, _, _, _)
+    | @ssa.ElemDrop(_) => None
     // Phase 7-call: 呼び出しは 1 結果なら単一出力、0 結果は出力なし。
     // 2 結果以上は Verifier が拒否する方針（0/1 結果のみ対応）なので、
     // 防御的に None（規則の対象にもしない）。
@@ -206,6 +215,17 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
     @ssa.DataDrop(_) => []
     @ssa.MemoryCopy(_, _, dst, src, len) => [dst, src, len]
     @ssa.MemoryFill(_, dst, val, len) => [dst, val, len]
+    // Phase 7-ref/table: 入力値の依存方向。
+    @ssa.RefIsNull(v, _) => [v]
+    @ssa.RefFunc(_, _) => []
+    @ssa.TableGet(_, _, index, _) => [index]
+    @ssa.TableSet(_, _, index, val) => [index, val]
+    @ssa.TableSize(_, _) => []
+    @ssa.TableGrow(_, _, init_v, delta, _) => [init_v, delta]
+    @ssa.TableFill(_, _, dst, val, len) => [dst, val, len]
+    @ssa.TableCopy(_, _, dst, src, len) => [dst, src, len]
+    @ssa.TableInit(_, _, dst, src, len) => [dst, src, len]
+    @ssa.ElemDrop(_) => []
     // Phase 7-call: 引数はすべて使用として辿る（呼び出し自体は効果 op）。
     @ssa.Call(_, _, _, _, _, args, _) => args.copy()
     // Phase 7-indirect: 引数（左→右）と table 要素索引を入力として辿る。
@@ -248,6 +268,17 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
     | @ssa.DataDrop(_)
     | @ssa.MemoryCopy(_, _, _, _, _)
     | @ssa.MemoryFill(_, _, _, _) => false
+    // Phase 7-ref/table: ref.is_null / ref.func / table.size は pure で DCE 可。
+    // table.get は may_trap、table.set/fill/copy/init/grow/elem.drop は効果を
+    // 持つため削除しない。
+    @ssa.RefIsNull(_, _) | @ssa.RefFunc(_, _) | @ssa.TableSize(_, _) => true
+    @ssa.TableGet(_, _, _, _)
+    | @ssa.TableSet(_, _, _, _)
+    | @ssa.TableGrow(_, _, _, _, _)
+    | @ssa.TableFill(_, _, _, _, _)
+    | @ssa.TableCopy(_, _, _, _, _)
+    | @ssa.TableInit(_, _, _, _, _)
+    | @ssa.ElemDrop(_) => false
     // Phase 7-call: 呼び出しは calls/may_trap 等の効果を持ち、結果が未使用でも
     // 呼び出し自体と引数評価を保持する（DCE 不可）。
     @ssa.Call(_, _, _, _, _, _, _) => false
@@ -650,6 +681,41 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
         self.resolve(val),
         self.resolve(len),
       )
+    // Phase 7-ref/table: 入力だけを置換写像で解決する。
+    @ssa.RefIsNull(v, out) => @ssa.RefIsNull(self.resolve(v), out)
+    @ssa.RefFunc(fidx, out) => @ssa.RefFunc(fidx, out)
+    @ssa.TableGet(tidx, ty, index, out) =>
+      @ssa.TableGet(tidx, ty, self.resolve(index), out)
+    @ssa.TableSet(tidx, ty, index, val) =>
+      @ssa.TableSet(tidx, ty, self.resolve(index), self.resolve(val))
+    @ssa.TableSize(tidx, out) => @ssa.TableSize(tidx, out)
+    @ssa.TableGrow(tidx, ty, init_v, delta, out) =>
+      @ssa.TableGrow(tidx, ty, self.resolve(init_v), self.resolve(delta), out)
+    @ssa.TableFill(tidx, ty, dst, val, len) =>
+      @ssa.TableFill(
+        tidx,
+        ty,
+        self.resolve(dst),
+        self.resolve(val),
+        self.resolve(len),
+      )
+    @ssa.TableCopy(dst_tidx, src_tidx, dst, src, len) =>
+      @ssa.TableCopy(
+        dst_tidx,
+        src_tidx,
+        self.resolve(dst),
+        self.resolve(src),
+        self.resolve(len),
+      )
+    @ssa.TableInit(eidx, tidx, dst, src, len) =>
+      @ssa.TableInit(
+        eidx,
+        tidx,
+        self.resolve(dst),
+        self.resolve(src),
+        self.resolve(len),
+      )
+    @ssa.ElemDrop(eidx) => @ssa.ElemDrop(eidx)
     // Phase 7-call: 引数だけを置換写像で解決する（func_idx/sig_id/slot/型列/
     // 出力 ValueId は不変）。
     @ssa.Call(func_idx, sig_id, slot, param_types, result_types, args, results) =>
