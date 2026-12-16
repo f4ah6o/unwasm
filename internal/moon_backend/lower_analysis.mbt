@@ -929,8 +929,8 @@ fn validate_op(
         )
       }
     }
-    // Phase 7-bulk: memory.size/grow と bulk memory。メモリ・データ索引は
-    // 非負のみ検査し（モジュール総数は Func 単体では分からない）、
+    // Phase 7-bulk: memory.size/grow と bulk memory。memidx は 0 固定を検査し、
+    // dataidx は負値のみ検査する（モジュール総数は Func 単体では分からない）。
     // スタック引数と出力は i32 に限る。
     @ssa.MemorySize(memidx, out) => {
       if memidx != 0 {
