@@ -197,11 +197,9 @@
 ///|
 priv struct SsaBuildStats {
   mut functions : Int32
-  mut fallback_functions : Int32
   // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
   mut direct_intra_chunk_calls : Int32
   mut indirect_cross_chunk_calls : Int32
-  fallback_reasons : Map[String, Int32]
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
@@ -212,10 +210,8 @@ priv struct SsaBuildStats {
 fn SsaBuildStats::new() -> SsaBuildStats {
   {
     functions: 0,
-    fallback_functions: 0,
     direct_intra_chunk_calls: 0,
     indirect_cross_chunk_calls: 0,
-    fallback_reasons: Map([]),
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
@@ -232,27 +228,11 @@ fn SsaBuildStats::record_op(self : SsaBuildStats, name : String) -> Unit {
 }
 
 ///|
-fn SsaBuildStats::record_fallback(self : SsaBuildStats, key : String) -> Unit {
-  self.fallback_functions += 1
-  match self.fallback_reasons.get(key) {
-    Some(n) => self.fallback_reasons[key] = n + 1
-    None => self.fallback_reasons[key] = 1
-  }
-}
-
-///|
 fn ssa_map_to_sorted_array(m : Map[String, Int32]) -> Array[(String, Int32)] {
   let arr : Array[(String, Int32)] = []
   m.each(fn(k, v) { arr.push((k, v)) })
   arr.sort_by(fn(a, b) { a.0.compare(b.0) })
   arr
-}
-
-///|
-fn SsaBuildStats::fallback_reason_list(
-  self : SsaBuildStats,
-) -> Array[(String, Int32)] {
-  ssa_map_to_sorted_array(self.fallback_reasons)
 }
 
 ///|
@@ -367,14 +347,6 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
         "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr)",
       )
     }
-  }
-  if ssa.mode is Legacy {
-    if ssa.simplify.length() > 0 {
-      raise TranspileError(
-        "SsaOptions.simplify requires mode=ssa-off or ssa-on (mode=legacy)",
-      )
-    }
-    return []
   }
   let enabled : Map[String, Bool] = Map([])
   for rule in ssa.simplify {
@@ -1971,280 +1943,6 @@ fn ssa_find_simd_mnemonic(instrs : Array[Instr]) -> String? {
 }
 
 ///|
-/// 関数本体に SIMD 命令が含まれるか。
-fn ssa_func_uses_simd(fb : FuncBody) -> Bool {
-  ssa_find_simd_mnemonic(fb.body) is Some(_)
-}
-
-///|
-/// Legacy（`--ssa` なし）で SIMD 命令を含むモジュールを変換したときの明示エラー。
-/// CLI はこの prefix を見て非ゼロ終了する（Legacy の他のエラーは exit 0 互換）。
-fn ssa_legacy_simd_error(fidx : Int32, mnemonic : String) -> TranspileError {
-  TranspileError(
-    "SIMD requires --ssa=on: function #\{fidx} contains \{mnemonic}; " +
-    "re-run with --ssa=on",
-  )
-}
-
-///|
-/// モジュールの到達関数（DCE 後）に含まれる最初の SIMD 命令を
-/// `(wasm 関数 index, mnemonic)` として返す。Legacy 明示エラー用。
-fn ssa_module_first_simd(m : WasmModule, plan : ModulePlan) -> (Int32, String)? {
-  for def_i in plan.reachable_def_indices {
-    match ssa_find_simd_mnemonic(m.codes[def_i].body) {
-      Some(op) => return Some((plan.num_imported_funcs + def_i, op))
-      None => ()
-    }
-  }
-  None
-}
-
-///|
-/// モジュールのグローバル初期化式に含まれる最初の SIMD 命令を
-/// `(global index, mnemonic)` として返す。S1 は v128 グローバルを lower できない
-/// （Legacy の v128→Int 写像では `v128.const` がゼロ値に落ちる）ため、どちらの
-/// 経路でも明示エラーにする。
-fn ssa_module_first_global_simd(
-  m : WasmModule,
-  plan : ModulePlan,
-) -> (Int32, String)? {
-  for i = 0; i < m.globals.length(); i = i + 1 {
-    match ssa_find_simd_mnemonic(m.globals[i].init) {
-      Some(op) => return Some((plan.num_imported_globals + i, op))
-      None => ()
-    }
-  }
-  None
-}
-
-///|
-/// 関数型（引数・戻り値）に v128 を含むか。
-fn ssa_ft_uses_v128(ft : FuncType) -> Bool {
-  for p in ft.params {
-    if p == V128 {
-      return true
-    }
-  }
-  for r in ft.results {
-    if r == V128 {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// 関数の宣言型（引数・戻り値・宣言 local）に v128 を含むか。
-/// Legacy の v128→Int 写像による黙った誤生成を防ぐため、SIMD 命令を
-/// 持たない v128 型だけの関数も Legacy フォールバックの対象外にする（S2）。
-fn ssa_func_decl_uses_v128(ft : FuncType, fb : FuncBody) -> Bool {
-  if ssa_ft_uses_v128(ft) {
-    return true
-  }
-  for l in fb.locals {
-    if l == V128 {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// モジュールの到達関数（DCE 後）が v128 を型（引数・戻り値・宣言 local）に
-/// 使う最初の箇所を `(wasm 関数 index, 説明)` として返す。Legacy 明示エラー用。
-fn ssa_module_first_v128_type(
-  m : WasmModule,
-  plan : ModulePlan,
-) -> (Int32, String)? {
-  for def_i in plan.reachable_def_indices {
-    let fidx = plan.num_imported_funcs + def_i
-    let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
-    for i = 0; i < ft.params.length(); i = i + 1 {
-      if ft.params[i] == V128 {
-        return Some((fidx, "parameter #\{i}"))
-      }
-    }
-    for i = 0; i < ft.results.length(); i = i + 1 {
-      if ft.results[i] == V128 {
-        return Some((fidx, "result #\{i}"))
-      }
-    }
-    let fb = m.codes[def_i]
-    for i = 0; i < fb.locals.length(); i = i + 1 {
-      if fb.locals[i] == V128 {
-        return Some((fidx, "local #\{ft.params.length() + i}"))
-      }
-    }
-  }
-  None
-}
-
-///|
-/// 命令列が v128 を境界に出す呼び出しを含むか（シグネチャに v128 を使う
-/// 関数への直接呼び出し、または v128 型の間接呼び出し）。非 strict の Legacy
-/// フォールバックが v128 値を Int slot で運ぶ前に検出する（S2 / Phase 7-call /
-/// Phase 7-indirect）。
-///
-/// Phase 7-call で定義関数への直接呼び出しが SSA 適格になったが、呼び出し側が
-/// 別理由で Legacy へフォールバックした場合、Legacy emitter は v128 型の関数を
-/// Int slot で呼び出してしまう。imported 関数に限らず、シグネチャに v128 を使う
-/// 定義関数への直接呼び出しもフォールバック禁止（安全側）にする。
-/// 呼び出し先シグネチャがスカラー型だけなら、SSA/Legacy の関数表現は互換
-/// （`rt` + スカラー引数/戻り値）なのでフォールバックを許す。
-///
-/// Phase 7-indirect で v128 シグネチャの `call_indirect` は SSA 適格になったが、
-/// 呼び出し側が別理由で不適格になった場合の非 strict フォールバックは引き続き
-/// 禁止する（Legacy の Int slot 写像で v128 を運ばない）。canonical signature は
-/// `plan.type_to_sig` から解決する。
-fn ssa_instrs_call_v128(
-  m : WasmModule,
-  plan : ModulePlan,
-  instrs : Array[Instr],
-) -> Bool {
-  for instr in instrs {
-    match instr {
-      Call(fidx) =>
-        if fidx >= 0 && fidx < plan.funcs.length() {
-          let fp = plan.funcs[fidx]
-          if ssa_ft_uses_v128(plan.canonical_sigs[fp.sig_id]) {
-            return true
-          }
-        }
-      CallIndirect(tidx, _) =>
-        match ssa_call_indirect_sig(m, plan, tidx) {
-          Some((_, ft)) => if ssa_ft_uses_v128(ft) { return true }
-          None => ()
-        }
-      Block(_, body) | Loop(_, body) =>
-        if ssa_instrs_call_v128(m, plan, body) {
-          return true
-        }
-      If(_, then_b, else_b) =>
-        if ssa_instrs_call_v128(m, plan, then_b) ||
-          ssa_instrs_call_v128(m, plan, else_b) {
-          return true
-        }
-      _ => ()
-    }
-  }
-  false
-}
-
-///|
-/// 命令列が v128 global の get/set を含むか（構造命令の中も含む）。
-/// SSA 不適格で Legacy へフォールバックする際、Legacy emitter は v128 global
-/// を Int として描画するため、SIMD 命令や v128 型の宣言が無くても黙って
-/// 誤生成・生成パッケージの型エラーになる。非 strict でもフォールバックを
-/// 禁止する判定に使う（Phase 7-global）。
-fn ssa_instrs_use_v128_global(m : WasmModule, instrs : Array[Instr]) -> Bool {
-  for instr in instrs {
-    match instr {
-      GlobalGet(gidx) | GlobalSet(gidx) =>
-        match ssa_global_info(m, gidx) {
-          Some(info) => if info.val_type == V128 { return true }
-          None => ()
-        }
-      Block(_, body) | Loop(_, body) =>
-        if ssa_instrs_use_v128_global(m, body) {
-          return true
-        }
-      If(_, then_b, else_b) =>
-        if ssa_instrs_use_v128_global(m, then_b) ||
-          ssa_instrs_use_v128_global(m, else_b) {
-          return true
-        }
-      _ => ()
-    }
-  }
-  false
-}
-
-///|
-/// モジュールの import 関数が v128 を型（引数・戻り値）に使う最初の箇所を
-/// `(import 関数 index, 説明)` として返す。Legacy emitter は v128 値を Int の
-/// 仮想スタック slot で運ぶため、import 呼び出しを含む Legacy 関数が v128 を
-/// 境界に出す前に明示エラーにする（S2）。
-fn ssa_module_first_import_v128(plan : ModulePlan) -> (Int32, String)? {
-  for i = 0; i < plan.funcs.length(); i = i + 1 {
-    let fp = plan.funcs[i]
-    match fp.import_field {
-      Some(_) => {
-        let ft = plan.canonical_sigs[fp.sig_id]
-        for j = 0; j < ft.params.length(); j = j + 1 {
-          if ft.params[j] == V128 {
-            return Some((i, "parameter #\{j}"))
-          }
-        }
-        for j = 0; j < ft.results.length(); j = j + 1 {
-          if ft.results[j] == V128 {
-            return Some((i, "result #\{j}"))
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  None
-}
-
-///|
-/// Legacy（`--ssa` なし）で v128 を型に使う import 関数を持つモジュールを
-/// 変換したときの明示エラー。import 呼び出しの v128 値を Legacy の Int slot で
-/// 運ばせない（誤生成・生成パッケージの型エラーを入口で防ぐ）。
-fn ssa_legacy_import_v128_error(fidx : Int32, what : String) -> TranspileError {
-  TranspileError(
-    "SIMD requires --ssa=on: imported function #\{fidx} uses v128 in \{what}; " +
-    "re-run with --ssa=on",
-  )
-}
-
-///|
-/// Legacy（`--ssa` なし）で v128 を型に使う到達関数を変換したときの明示エラー。
-/// 0xFD 命令が無くても Legacy emitter は v128 を Int として描画するため、
-/// 誤生成する前に `--ssa=on` を要求する（S2 の仕様変更）。
-fn ssa_legacy_v128_type_error(fidx : Int32, what : String) -> TranspileError {
-  TranspileError(
-    "SIMD requires --ssa=on: function #\{fidx} uses v128 in \{what}; " +
-    "re-run with --ssa=on",
-  )
-}
-
-///|
-/// Legacy（`--ssa` なし）で v128 global（v128 型の global、または初期化式に
-/// SIMD 命令を含む global）を持つモジュールを変換したときの明示エラー。
-/// v128 global は Phase 7-global で SSA 経路が対応したため、Legacy 経路では
-/// `--ssa=on` を要求する（Legacy emitter は v128 を Int に写像し、boot の
-/// 初期化式にも `@simd` import を付けられない）。
-fn ssa_legacy_global_v128_error(gidx : Int32, what : String) -> TranspileError {
-  TranspileError(
-    "SIMD requires --ssa=on: global #\{gidx} uses v128 in \{what}; " +
-    "re-run with --ssa=on",
-  )
-}
-
-///|
-/// v128 を使う global の最初の箇所を `(global index, 説明)` として返す。
-/// 対象は 1) global 型が v128、2) 定義 global の初期化式に SIMD 命令を含む
-/// 場合（型の整合は decoder が保証しないため防御的に検査する）。
-///
-/// Phase 7-global 以降、SSA 経路は v128 global を lower できるため、この
-/// 関数は Legacy モードの入口ゲート専用（`ssa_legacy_global_v128_error`）。
-fn ssa_module_first_global_v128(
-  m : WasmModule,
-  plan : ModulePlan,
-) -> (Int32, String)? {
-  for i = 0; i < plan.global_types.length(); i = i + 1 {
-    if plan.global_types[i] == V128 {
-      return Some((i, "v128 type"))
-    }
-  }
-  match ssa_module_first_global_simd(m, plan) {
-    Some((gidx, mnemonic)) => Some((gidx, mnemonic + " initializer"))
-    None => None
-  }
-}
-
-///|
 /// Wasm のブロック型を SSI の (params, results) へ解決する。
 ///
 /// `TypeIdx` はモジュールの型表（関数型）を引く。多値ブロック型は
@@ -3350,64 +3048,38 @@ fn emit_ssa_function(
 }
 
 ///|
-/// 関数単位の経路選択。Legacy は従来どおり。
+/// 関数単位の SSA 生成（Phase 14 で Legacy 経路を撤去）。
 fn emit_function(
   m : WasmModule,
   plan : ModulePlan,
   def_idx : Int32,
-  opt_stats : OptStats,
   ssa : SsaOptions,
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
 ) -> String raise TranspileError {
-  match ssa.mode {
-    Legacy => emit_defined_function(m, plan, def_idx, opt_stats)
-    SsaOff | SsaOn => {
-      let fidx = plan.num_imported_funcs + def_idx
-      let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
-      let fb = m.codes[def_idx]
-      match ssa_eligibility_reason(m, plan, ft, fb) {
-        Some(reason) =>
-          if reason.has_prefix("global-immutable-set:") {
-            // immutable global への global.set は不正 Wasm。Legacy の既存挙動
-            // （素通し）は Legacy モードに限って維持し、SSA 経路（strict / 非
-            // strict / SsaOff）では Legacy へフォールバックせず明示エラーにする。
-            raise TranspileError(
-              "invalid wasm: global.set to immutable global (\{reason}, " +
-              "function #\{fidx})",
-            )
-          } else if ssa.strict {
-            raise TranspileError(
-              "strict SSA: function #\{fidx} is not eligible: \{reason}",
-            )
-          } else if ssa_func_uses_simd(fb) ||
-            ssa_func_decl_uses_v128(ft, fb) ||
-            ssa_instrs_call_v128(m, plan, fb.body) ||
-            ssa_instrs_use_v128_global(m, fb.body) {
-            // SIMD 関数と v128 を型に使う関数は、Legacy の v128→スカラー写像では
-            // 意味を保てないため、非 strict でもフォールバックせず明示エラーに
-            // する（S1 plan §0-2 / S2 plan §A）。0xFD 命令を持たない v128 型だけの
-            // 関数（signature/local の Int 写像）と、v128 型の import 関数を呼ぶ
-            // 関数（v128 値を Int slot で運ぶ）、v128 global を get/set する関数
-            // （Phase 7-global。Legacy は v128 global を Int として描画する）も対象。
-            raise TranspileError(
-              "SSA cannot fall back to legacy for SIMD function #\{fidx} " +
-              "(not eligible: \{reason})",
-            )
-          } else {
-            stats.record_fallback(reason)
-            emit_defined_function(m, plan, def_idx, opt_stats)
-          }
-        None =>
-          emit_ssa_function(
-            m,
-            plan,
-            def_idx,
-            ssa_simplify_rules(ssa),
-            stats,
-            direct_callees,
-          )
+  let fidx = plan.num_imported_funcs + def_idx
+  let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
+  let fb = m.codes[def_idx]
+  match ssa_eligibility_reason(m, plan, ft, fb) {
+    Some(reason) =>
+      if reason.has_prefix("global-immutable-set:") {
+        raise TranspileError(
+          "invalid wasm: global.set to immutable global (\{reason}, " +
+          "function #\{fidx})",
+        )
+      } else {
+        raise TranspileError(
+          "strict SSA: function #\{fidx} is not eligible: \{reason}",
+        )
       }
-    }
+    None =>
+      emit_ssa_function(
+        m,
+        plan,
+        def_idx,
+        ssa_simplify_rules(ssa),
+        stats,
+        direct_callees,
+      )
   }
 }

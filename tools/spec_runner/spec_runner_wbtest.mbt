@@ -239,52 +239,15 @@ test "fmt_check handles host f32 sNaN quieting only for sNaN and respects strict
 }
 
 ///|
-test "parse_args supports --ssa off|on|strict and rejects invalid values" {
+test "parse_args rejects removed --ssa option and defaults to strict SSA runner" {
   match parse_args([]) {
-    Ok(a) => assert_eq(a.ssa, "off")
-    Err(msg) => fail("unexpected error: \{msg}")
-  }
-  match parse_args(["--ssa", "on"]) {
-    Ok(a) => assert_eq(a.ssa, "on")
+    Ok(a) => assert_eq(a.target, "js")
     Err(msg) => fail("unexpected error: \{msg}")
   }
   match parse_args(["--ssa", "strict"]) {
-    Ok(a) => assert_eq(a.ssa, "strict")
-    Err(msg) => fail("unexpected error: \{msg}")
-  }
-  match parse_args(["--ssa", "bogus"]) {
-    Ok(_) => fail("expected error for invalid --ssa value")
+    Ok(_) => fail("expected removed --ssa option to be rejected")
     Err(msg) => assert_true(msg.contains("--ssa"))
   }
-  match parse_args(["--ssa"]) {
-    Ok(_) => fail("expected error for missing --ssa value")
-    Err(msg) => assert_true(msg.contains("--ssa"))
-  }
-}
-
-///|
-test "ssa_options_for maps CLI modes to SsaOptions" {
-  let off = ssa_options_for("off")
-  match off.mode {
-    @w2m.SsaMode::Legacy => ()
-    _ => fail("off must map to Legacy")
-  }
-  assert_eq(off.strict, false)
-  assert_eq(off.simplify.length(), 0)
-  let on = ssa_options_for("on")
-  match on.mode {
-    @w2m.SsaMode::SsaOn => ()
-    _ => fail("on must map to SsaOn")
-  }
-  assert_eq(on.strict, false)
-  assert_eq(on.simplify.length(), 0)
-  let strict = ssa_options_for("strict")
-  match strict.mode {
-    @w2m.SsaMode::SsaOn => ()
-    _ => fail("strict must map to SsaOn")
-  }
-  assert_eq(strict.strict, true)
-  assert_eq(strict.simplify.length(), 0)
 }
 
 ///|

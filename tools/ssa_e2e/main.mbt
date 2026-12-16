@@ -303,28 +303,9 @@ fn CaseOutcome::check(self : CaseOutcome, ok : Bool, what : String) -> Unit {
 }
 
 ///|
-fn e2e_reason_present(list : Array[(String, Int32)], key : String) -> Bool {
-  for pair in list {
-    let (k, _) = pair
-    if k == key {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// 統計（ssa_functions / fallback 数 / fallback 理由）がケースの期待値と
-/// 一致するか。self-check が「期待値の 1 ビット改ざん」を検出できることの
-/// 検査にも同じ関数を使う。
+/// SSA 生成関数数がケースの期待値と一致するか。self-check の統計改ざん検出にも使う。
 fn e2e_stats_match(stats : @w2m.TranspileStats, c : E2eCase) -> Bool {
-  let reason_ok = match c.expected_reason {
-    Some(key) => e2e_reason_present(stats.ssa_fallback_reasons, key)
-    None => stats.ssa_fallback_reasons.length() == 0
-  }
-  stats.ssa_functions == c.expected_ssa_functions &&
-  stats.ssa_fallback_functions == c.expected_fallback &&
-  reason_ok
+  stats.ssa_functions == c.expected_ssa_functions
 }
 
 ///|
@@ -1105,7 +1086,7 @@ fn e2e_run_reject(c : E2eCase, o : CaseOutcome, case_dir : String) -> Unit {
   let reject_msg : String? = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict: true, simplify: [], }
+    let ssa : @w2m.SsaOptions = { simplify: [], }
     let _ = @w2m.transpile_with_ssa(m, cfg, ssa)
     None
   } catch {
@@ -3440,11 +3421,6 @@ fn e2e_run_exec(
   wasm_path : String,
 ) -> Unit {
   let mod_name = "ssa_e2e_" + e2e_sanitize(c.id)
-  let strict = match c.mode {
-    Strict => true
-    Fallback => false
-    StrictReject => true
-  }
   // 1. 期待値を Node engine オラクルで独立に取得
   let oracle_kind = match
     e2e_detect_result_kind_for(c.bytes, e2e_oracle_export(c.id)) {
@@ -3483,7 +3459,7 @@ fn e2e_run_exec(
   let out_res : Result[@w2m.TranspileOutput, String] = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict, simplify: [], }
+    let ssa : @w2m.SsaOptions = { simplify: [], }
     Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
   } catch {
     e => Err("\{e}")
@@ -3496,14 +3472,9 @@ fn e2e_run_exec(
     }
   }
   o.stats = Some(out.stats)
-  let expected_reason_text = match c.expected_reason {
-    Some(r) => r
-    None => "-"
-  }
   o.check(
     e2e_stats_match(out.stats, c),
-    "ssa-stats expected=(\{c.expected_ssa_functions}/\{c.expected_fallback}/\{expected_reason_text}) " +
-    "actual=(\{out.stats.ssa_functions}/\{out.stats.ssa_fallback_functions}/[\{e2e_format_reasons(out.stats.ssa_fallback_reasons)}])",
+    "ssa-stats expected=(\{c.expected_ssa_functions}) actual=(\{out.stats.ssa_functions})",
   )
   let expected_ops = e2e_expected_ops(c.id)
   o.check(
@@ -3869,7 +3840,7 @@ fn e2e_run_case(c : E2eCase, opts : E2eOptions) -> CaseOutcome {
   }
   match c.mode {
     StrictReject => e2e_run_reject(c, o, case_dir)
-    Strict | Fallback => e2e_run_exec(c, o, opts, case_dir, wasm_path)
+    Strict => e2e_run_exec(c, o, opts, case_dir, wasm_path)
   }
   o
 }
@@ -3956,13 +3927,13 @@ fn e2e_self_check(
           }
           _ => ()
         }
-        // (d) Phase 4: 統計期待値の改ざん（fallback 数を +1）を検出できること。
+        // (d) Phase 4: 統計期待値の改ざん（ssa_functions を +1）を検出できること。
         match o.stats {
           Some(stats) => {
             total += 1
             let tampered_stats : @w2m.TranspileStats = {
               ..stats,
-              ssa_fallback_functions: stats.ssa_fallback_functions + 1,
+              ssa_functions: stats.ssa_functions + 1,
             }
             if !e2e_stats_match(tampered_stats, c) {
               detected += 1

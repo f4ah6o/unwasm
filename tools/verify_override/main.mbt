@@ -186,11 +186,7 @@ pub fn run_verify_bytes(
     drop_overridden_bodies: false,
   }
   // Phase 13: 既定 API が strict SSA になったため、override 検証の Legacy 経路を明示する。
-  let out = @w2m.transpile_with_ssa(m, tcfg, {
-    mode: @w2m.SsaMode::Legacy,
-    strict: false,
-    simplify: [],
-  }) catch {
+  let out = @w2m.transpile_with_ssa(m, tcfg, { simplify: [], }) catch {
     @w2m.TranspileError(msg) =>
       return {
         passed: false,

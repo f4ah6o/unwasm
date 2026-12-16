@@ -283,14 +283,8 @@ fn ssa_test_unsupported_wasm() -> Bytes {
 ///|
 test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let m = decode(ssa_test_add_mul_wasm())
-  let out = transpile_with_ssa(m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
-    simplify: [],
-  })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 1),
     ("i32.mul", 1),
@@ -309,41 +303,17 @@ test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let out2 = transpile_with_ssa(
     decode(ssa_test_add_mul_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
   assert_eq(out2.ssa_dump, out.ssa_dump)
 }
 
 ///|
-test "ssa: unsupported function falls back with recorded reason" {
-  let m = decode(ssa_test_unsupported_wasm())
-  let out = transpile_with_ssa(m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: false,
-    simplify: [],
-  })
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  // 未対応命令は最初の 1 個を `<mnemonic>@<instr_index>` で報告する（設計 §9.2）。
-  // Phase 6 で f32.const が適格になったため、代表を飽和 trunc に変更した。
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
-  // フォールバック先は既存 Legacy 出力（スタック slot を持つ）
-  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-  assert_true(funcs.contains("let mut s_i32_0 : Int = 0"))
-  // フォールバック関数は dump に出さない
-  assert_eq(out.ssa_dump, "")
-}
-
-///|
 test "ssa: strict mode rejects unsupported instruction" {
   let m = decode(ssa_test_unsupported_wasm())
   try {
-    let _ = transpile_with_ssa(m, ssa_test_cfg(), {
-      mode: SsaOn,
-      strict: true,
-      simplify: [],
-    })
+    let _ = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
     assert_true(false)
   } catch {
     e => {
@@ -359,13 +329,8 @@ test "ssa: strict mode rejects unsupported instruction" {
 test "ssa: dead code after return does not force fallback" {
   // () -> i32: const 1, return, const 2, drop (到達不能)
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x0F, 0x41, 2, 0x1A]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
-    simplify: [],
-  })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_eq(
     funcs, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 1\n  return v_0\n}\n",
@@ -375,11 +340,7 @@ test "ssa: dead code after return does not force fallback" {
 ///|
 test "ssa: unreachable terminator lowers to the wasm trap abort" {
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x00]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
-    simplify: [],
-  })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_eq(
     funcs, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  abort(\"wasm trap: unreachable\")\n}\n",
@@ -389,56 +350,18 @@ test "ssa: unreachable terminator lowers to the wasm trap abort" {
 ///|
 test "ssa: unit function and i64 identity function" {
   let unit_m = decode(ssa_test_wasm([], [], [0], []))
-  let unit_out = transpile_with_ssa(unit_m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
-    simplify: [],
-  })
+  let unit_out = transpile_with_ssa(unit_m, ssa_test_cfg(), { simplify: [], })
   assert_eq(
     ssa_test_find(unit_out.files, "chunk_000/funcs.mbt"),
     "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  return\n}\n",
   )
   let i64_m = decode(ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0]))
-  let i64_out = transpile_with_ssa(i64_m, ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
-    simplify: [],
-  })
+  let i64_out = transpile_with_ssa(i64_m, ssa_test_cfg(), { simplify: [], })
   assert_eq(
     ssa_test_find(i64_out.files, "chunk_000/funcs.mbt"),
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64) -> Int64 {\n  return p_0\n}\n",
   )
 }
-
-///|
-test "ssa: explicit legacy path is unchanged and produces no ssa dump" {
-  let m = decode(ssa_test_add_mul_wasm())
-  let legacy = ssa_test_transpile_legacy(m, ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_eq(legacy.stats.ssa_fallback_functions, 0)
-  assert_eq(legacy.ssa_dump, "")
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
-      "let mut s_i32_0 : Int = 0",
-    ),
-  )
-  // ssa-off も Phase 1 では同じ新経路（最適化パスの有無のみが異なる）
-  let off = transpile_with_ssa(m, ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
-    simplify: [],
-  })
-  assert_eq(off.stats.ssa_functions, 1)
-  assert_eq(
-    ssa_test_find(off.files, "chunk_000/funcs.mbt"),
-    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = p_0 + p_1\n  let v_3 = 5\n  let v_4 = v_2 * v_3\n  return v_4\n}\n",
-  )
-}
-
-// ---------------------------------------------------------------------------
-// fixtures A/B/D（docs/ssa/fixtures.md）。期待値は元 Wasm の意味から計算し、
-// fixture ID をテスト名に含める。Phase 1 の実装範囲は design.md §12。
-// ---------------------------------------------------------------------------
 
 ///|
 /// A10 用の Wasm: 2 関数（type0: ()->i32, type1: (i32)->i32、func 0 のみ export）。
@@ -479,16 +402,6 @@ fn ssa_test_cfg_no_dce() -> TranspileConfig {
 }
 
 ///|
-/// Phase 13: 既定 API が strict SSA になったため、旧来の Legacy 出力を検証する
-/// テストは Legacy 設定を明示する（Phase 14 で Legacy 経路撤去時に置換/削除）。
-fn ssa_test_transpile_legacy(
-  m : WasmModule,
-  cfg : TranspileConfig,
-) -> TranspileOutput raise TranspileError {
-  transpile_with_ssa(m, cfg, { mode: Legacy, strict: false, simplify: [], })
-}
-
-///|
 fn ssa_test_files_equal(
   a : Array[GeneratedFile],
   b : Array[GeneratedFile],
@@ -519,13 +432,9 @@ fn ssa_test_op_count(list : Array[(String, Int32)], key : String) -> Int32 {
 /// strict SSA 経路で変換する（decode 失敗はテスト失敗）。
 fn ssa_test_ssa(
   bytes : Bytes,
-  strict : Bool,
+  _strict : Bool,
 ) -> TranspileOutput raise TranspileError {
-  transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict,
-    simplify: [],
-  })
+  transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), { simplify: [], })
 }
 
 // ---------------------------------------------------------------------------
@@ -538,7 +447,6 @@ fn ssa_test_ssa(
 test "ssa: A01 parameter local.get emits no IR op" {
   let out = ssa_test_ssa(ssa_test_wasm([0x7F], [0x7F], [0], [0x20, 0]), true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts.length(), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 1)
   assert_eq(
@@ -556,7 +464,6 @@ test "ssa: A01 parameter local.get emits no IR op" {
 test "ssa: A02 i32.const" {
   let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], [0x41, 0x2A]), true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 1)
   assert_eq(
     out.ssa_dump,
@@ -576,7 +483,6 @@ test "ssa: A03 i32.add" {
     true,
   )
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
   assert_eq(
@@ -619,7 +525,6 @@ test "ssa: A05 early return discards unreachable code" {
     true,
   )
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 1)
   assert_eq(
     out.ssa_dump,
@@ -637,7 +542,6 @@ test "ssa: A05 early return discards unreachable code" {
 test "ssa: A06 zero params and zero results" {
   let out = ssa_test_ssa(ssa_test_wasm([], [], [0], []), true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts.length(), 0)
   assert_eq(
     out.ssa_dump,
@@ -674,7 +578,6 @@ test "ssa: A07 const and mul/add combination" {
 test "ssa: A08 unreachable discards following code" {
   let out = ssa_test_ssa(ssa_test_wasm([], [0x7F], [0], [0x00, 0x41, 1]), true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "unreachable"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.const"), 0)
   assert_eq(
@@ -694,10 +597,9 @@ test "ssa: A10 multi-function DCE on/off" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(on.stats.ssa_functions, 1)
-  assert_eq(on.stats.ssa_fallback_functions, 0)
   assert_eq(on.stats.num_dropped_funcs, 1)
   let funcs_on = ssa_test_find(on.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -711,7 +613,7 @@ test "ssa: A10 multi-function DCE on/off" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(off.stats.ssa_functions, 2)
   assert_eq(off.stats.num_dropped_funcs, 0)
@@ -733,8 +635,6 @@ test "ssa: A11 i64.const is SSA-eligible in Phase 4" {
   let bytes = ssa_test_wasm([], [0x7E], [0], [0x42, 5])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.const"), 1)
   assert_eq(
     out.ssa_dump,
@@ -760,7 +660,6 @@ test "ssa: A12 i64.const -1 keeps all bits (Phase 4 eligible)" {
   let bytes = ssa_test_wasm([], [0x7E], [0], [0x42, 0x7F])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.const"), 1)
   assert_eq(
     out.ssa_dump,
@@ -878,23 +777,6 @@ test "ssa: B05 return arity (a: extra values discarded, b: underflow)" {
 }
 
 ///|
-/// B06: 未対応命令を含む関数は非 strict で関数単位フォールバック。
-/// 意味: f() = { f32.const 0; i32.trunc_sat_f32_s; drop; 1 }。生成物は Legacy と全一致。
-/// Phase 6 で float の通常命令が SSA 対象になったため、代表を飽和 trunc
-/// （i32.trunc_sat_f32_s、Phase 6 のホワイトリスト外）へ変更した。
-test "ssa: B06 unsupported instruction falls back to legacy with reason" {
-  let bytes = ssa_test_unsupported_wasm()
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
-  assert_eq(out.stats.ssa_op_counts.length(), 0)
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  assert_eq(out.ssa_dump, "")
-}
-
-///|
 /// B07: strict モードは未対応命令で TranspileError（フォールバック禁止）。
 /// 文言は現行実装で凍結: "strict SSA: function #<fidx> is not eligible: <reason>"。
 test "ssa: B07 strict mode rejects unsupported instruction" {
@@ -913,22 +795,6 @@ test "ssa: B07 strict mode rejects unsupported instruction" {
 }
 
 ///|
-/// B08: 未対応命令の報告は関数内で最初の 1 個のみ。
-/// f() = { f32.const 0; trunc_sat; drop; f32.const 1; trunc_sat; drop; 1 } は
-/// 1 番目の trunc_sat だけを報告し、2 個目の trunc_sat@4 は理由に出さない。
-test "ssa: B08 fallback reports only the first unsupported instruction" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [
-    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x43, 0, 0, 0x80, 0x3F, 0xFC, 0x00, 0x1A,
-    0x41, 1,
-  ])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons.length(), 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
-}
-
-///|
 /// B09: 可変 local を含む関数（Phase 2a で SSA 対象。design §15-2 の解除）。
 /// Phase 1 の `mutable-local` フォールバックを撤廃したことの回帰固定。
 /// f(x) = x を local 経由で返す（A13 と同じ入力。詳細な dump/生成物は A13）。
@@ -938,13 +804,10 @@ test "ssa: B09 mutable local is SSA-eligible in Phase 2a" {
   ])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_true(out.ssa_dump.contains("local.set"))
   // strict でもフォールバックせず生成できる。
   let strict = ssa_test_ssa(bytes, true)
   assert_eq(strict.stats.ssa_functions, 1)
-  assert_eq(strict.stats.ssa_fallback_functions, 0)
   assert_eq(strict.ssa_dump, out.ssa_dump)
 }
 
@@ -956,7 +819,6 @@ test "ssa: B10 funcref signature is eligible in SSA" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_true(out.ssa_dump.contains("params=[funcref] results=[funcref]"))
     assert_eq(
       ssa_test_find(out.files, "chunk_000/funcs.mbt"),
@@ -973,7 +835,6 @@ test "ssa: B11 multi-value result is eligible in SSA" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_true(out.ssa_dump.contains("results=[i32, i32]"))
     assert_eq(
       ssa_test_find(out.files, "chunk_000/funcs.mbt"),
@@ -981,40 +842,6 @@ test "ssa: B11 multi-value result is eligible in SSA" {
     )
   }
 }
-
-///|
-/// B12: v128 identity。S1 は `type:v128` で Legacy へフォールバックしていたが、
-/// **S2 の仕様変更**で v128 の引数・戻り値が SSA 対象になった（plan §A）。
-/// そのため旧期待（fallback）を「strict SSA で生成でき、Legacy は明示エラー」へ
-/// 更新する。v128 型だけの関数も Legacy の Int 写像を通さない（A47）。
-test "ssa: B12 v128 signature is eligible in SSA (S2 spec change)" {
-  let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
-  let out = ssa_test_ssa(bytes, true)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
-  assert_eq(
-    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime, p_0 : V128) -> V128 {\n" +
-    "  return p_0\n" +
-    "}\n",
-  )
-  // Legacy は v128→Int の写像で黙って誤生成するため、明示エラーにする。
-  let msg = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("SIMD requires --ssa=on:"))
-  assert_true(msg.contains("function #0"))
-  assert_true(msg.contains("parameter #0"))
-}
-
-// ---------------------------------------------------------------------------
-// D. golden / dump 決定性（dump スキーマは現行形式を Phase 1 で凍結）
-// ---------------------------------------------------------------------------
 
 ///|
 /// D01: 同一 Wasm から 2 回構築して dump が完全一致（A03）。
@@ -1074,8 +901,6 @@ test "ssa: A09 dead block after return is ignored" {
     true,
   )
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(
     out.ssa_dump,
     "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n  v0 = const 1 : i32\n  return v0\n\n",
@@ -1103,7 +928,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(
     on.ssa_dump,
@@ -1112,7 +937,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   let expected = "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n" +
     "  v0 = const 42 : i32\n  yield v0\n\n" +
@@ -1138,41 +963,25 @@ test "ssa: D07 dump has no volatile content" {
 }
 
 ///|
-/// D08: 生成パッケージの決定性（dump 以外）。A03 と A10 を SsaOff/SsaOn で
-/// 2 回ずつ変換し、(path, content) と data_bin の有無が一致する。
-test "ssa: D08 generated package is deterministic for SsaOff/SsaOn" {
+/// D08: 生成パッケージの決定性（dump 以外）。A03 と A10 を 2 回ずつ変換し、
+/// (path, content) と data_bin の有無が一致する。
+test "ssa: D08 generated package is deterministic" {
   let cases : Array[Bytes] = [
     ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [0x20, 0, 0x20, 1, 0x6A]),
     ssa_test_two_funcs_wasm(),
   ]
-  let modes : Array[SsaMode] = [SsaOff, SsaOn]
   for bytes in cases {
-    for mode in modes {
-      let first = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-        mode,
-        strict: true,
-        simplify: [],
-      })
-      let second = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-        mode,
-        strict: true,
-        simplify: [],
-      })
-      assert_true(ssa_test_files_equal(second.files, first.files))
-      assert_eq(second.data_bin is None, first.data_bin is None)
-      assert_eq(second.ssa_dump, first.ssa_dump)
-    }
+    let first = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      simplify: [],
+    })
+    let second = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      simplify: [],
+    })
+    assert_true(ssa_test_files_equal(second.files, first.files))
+    assert_eq(second.data_bin is None, first.data_bin is None)
+    assert_eq(second.ssa_dump, first.ssa_dump)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Phase 2a fixtures（A13-A18 / B13-B15）
-//
-// docs/ssa/fixtures.md の Phase 2a 追加分に対応する。dump の local 行・生成コードの
-// 可変 local 表現（`let mut l_<idx>` / 代入 / 参照）、select の値返し if、drop の
-// 効果保持、除算の Runtime ヘルパ呼び出しを固定する。実行時の値・trap は
-// tools/ssa_e2e（E11-E16）が engine オラクルと比較する。
-// ---------------------------------------------------------------------------
 
 ///|
 /// 生成パッケージの Runtime ヘルパ定義（rt/ops.mbt）を取り出す。
@@ -1190,7 +999,6 @@ test "ssa: A13 local.set and local.get reflect the mutable local" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
   // dump: 関数行の locals に宣言ローカル型が出て、init / set / get の行が並ぶ。
@@ -1252,7 +1060,6 @@ test "ssa: A13 immutable non-parameter local.get uses the zero value" {
   let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x7F], [0x20, 0])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 1)
   assert_true(!out.ssa_dump.contains("local.get l0"))
   assert_eq(
@@ -1298,7 +1105,6 @@ test "ssa: A15 select lowers both operands and a value-returning if" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "select"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 1)
@@ -1437,8 +1243,6 @@ test "ssa: B13 mutable local is eligible and threads state" {
   ])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 2)
@@ -1471,7 +1275,6 @@ test "ssa: B13 funcref declared local is eligible in SSA" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(
       ssa_test_find(out.files, "chunk_000/funcs.mbt"),
       "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let v_0 = 1\n  return v_0\n}\n",
@@ -1488,8 +1291,6 @@ test "ssa: B14 block is SSA-eligible in Phase 3" {
   let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x7F, 0x41, 0x07, 0x0B])
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
   assert_true(out.ssa_dump.contains("block entry="))
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -1503,27 +1304,7 @@ test "ssa: B15 strict mode accepts a structural instruction" {
   let bytes = ssa_test_wasm([], [0x7F], [0], [0x02, 0x7F, 0x41, 0x07, 0x0B])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
-}
-
-///|
-/// B16: 未対応命令が構造内にあっても非 strict は関数単位フォールバック。
-/// 理由キーの `<instr_index>` は AST の深さ優先通し位置
-/// （block@0, f32.const@1, trunc_sat@2, drop@3, const@4）。生成物は Legacy と
-/// 全一致し、dump には現れない。代表は Phase 6 のホワイトリスト外である
-/// 飽和 trunc（i32.trunc_sat_f32_s）。
-test "ssa: B16 unsupported instruction inside block falls back with DFS index" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [
-    0x02, 0x7F, 0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0x07, 0x0B,
-  ])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@2", 1)])
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  assert_eq(out.ssa_dump, "")
 }
 
 ///|
@@ -1561,8 +1342,6 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "return"), 1)
   assert_true(!out.ssa_dump.contains("f32"))
@@ -1579,7 +1358,6 @@ test "ssa: B18 unsupported instruction after return in if branch is ignored" {
   ])
   let dead_out = ssa_test_ssa(dead_bytes, true)
   assert_eq(dead_out.stats.ssa_functions, 1)
-  assert_eq(dead_out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "return"), 2)
   assert_eq(ssa_test_op_count(dead_out.stats.ssa_op_counts, "i32.const"), 2)
@@ -1654,7 +1432,6 @@ test "ssa: A19 value-returning if builds an If op with two regions" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 2)
   assert_true(out.ssa_dump.contains("if cond="))
@@ -1683,7 +1460,6 @@ test "ssa: A20 block self-branch exits with the result values" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br"), 1)
   // 到達不能な const 99 は IR に現れない。
@@ -1720,7 +1496,6 @@ test "ssa: A21 loop carries params through br_if continue" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "loop"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.div_u"), 1)
@@ -1748,7 +1523,6 @@ test "ssa: A22 br_table dispatches to the default label" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_table"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br"), 1)
@@ -1775,7 +1549,6 @@ test "ssa: A23 nested block/if builds nested regions" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   // 入れ子の深さ: if の else 枝の中の block region は深さ 3 以上に現れる。
@@ -1802,7 +1575,6 @@ test "ssa: A24 multi-value block builds two result values" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "block"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.add"), 1)
   assert_true(out.ssa_dump.contains("results=[i32 :"))
@@ -1829,7 +1601,6 @@ test "ssa: A25 early return discards unreachable code in the branch" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "return"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 0)
@@ -1858,7 +1629,6 @@ test "ssa: A26 mutable local state joins across structured control" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.set"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.mul"), 2)
@@ -1890,7 +1660,6 @@ test "ssa: A27 i32 sub/and/or/xor build and lower" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.sub"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.and"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.or"), 1)
@@ -1922,7 +1691,6 @@ test "ssa: A28 i32 div/rem use the runtime helpers" {
   // Phase 4 で rem_s は単独でも SSA 生成できる（Phase 2a/3 は fallback）。
   let rem_only = ssa_test_ssa(ssa_test_rem_s_wasm(), true)
   assert_eq(rem_only.stats.ssa_functions, 1)
-  assert_eq(rem_only.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(rem_only.stats.ssa_op_counts, "i32.rem_s"), 1)
   let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
     0x20, 0, 0x20, 1, 0x6D, // div_s
@@ -1932,7 +1700,6 @@ test "ssa: A28 i32 div/rem use the runtime helpers" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.div_s"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.rem_s"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32.div_u"), 1)
@@ -1993,7 +1760,6 @@ test "ssa: A30 i64 sub/and/or/xor build and lower" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.sub"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.and"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.or"), 1)
@@ -2369,8 +2135,6 @@ test "ssa: B19 i64.const is eligible (no fallback) in Phase 4" {
   let bytes = ssa_test_wasm([], [0x7E], [0], [0x42, 7])
   let nonstrict = ssa_test_ssa(bytes, false)
   assert_eq(nonstrict.stats.ssa_functions, 1)
-  assert_eq(nonstrict.stats.ssa_fallback_functions, 0)
-  assert_eq(nonstrict.stats.ssa_fallback_reasons, [])
   assert_true(nonstrict.ssa_dump.contains("const 7L"))
   let strict = ssa_test_ssa(bytes, true)
   assert_eq(strict.stats.ssa_functions, 1)
@@ -2385,8 +2149,6 @@ test "ssa: B20 f32.const is eligible in Phase 6" {
   let bytes = ssa_test_wasm([], [0x7D], [0], [0x43, 0x00, 0x00, 0xC0, 0x3F])
   let nonstrict = ssa_test_ssa(bytes, false)
   assert_eq(nonstrict.stats.ssa_functions, 1)
-  assert_eq(nonstrict.stats.ssa_fallback_functions, 0)
-  assert_eq(nonstrict.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(nonstrict.stats.ssa_op_counts, "f32.const"), 1)
   assert_true(nonstrict.ssa_dump.contains("f32.const 0x3fc00000"))
   assert_true(
@@ -2408,7 +2170,6 @@ test "ssa: B21 f64.const is eligible in Phase 6" {
   let bytes = ssa_test_wasm([], [0x7C], [0], [0x44, 0, 0, 0, 0, 0, 0, 0, 0x80])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "f64.const"), 1)
   assert_true(out.ssa_dump.contains("f64.const 0x8000000000000000"))
   assert_true(
@@ -2429,96 +2190,10 @@ test "ssa: B21 f64.const is eligible in Phase 6" {
 fn ssa_test_ssa_rules(
   bytes : Bytes,
   rules : Array[String],
-  mode : SsaMode,
 ) -> TranspileOutput raise TranspileError {
   transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode,
-    strict: true,
     simplify: rules,
   })
-}
-
-///|
-test "ssa: default options are strict SSA with all 15 simplify rules" {
-  let def = SsaOptions::default()
-  assert_true(def.mode is SsaOn)
-  assert_true(def.strict)
-  assert_eq(def.simplify, [
-    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-    "store-elim", "licm", "addr", "bce", "expr",
-  ])
-  let bytes = ssa_test_add_mul_wasm()
-  // 明示 simplify=[] の SsaOff / SsaOn は互いに一致し、パス適用 0。
-  let off = ssa_test_ssa_rules(bytes, [], SsaOff)
-  let on = ssa_test_ssa_rules(bytes, [], SsaOn)
-  assert_true(ssa_test_files_equal(off.files, on.files))
-  assert_eq(off.ssa_dump, on.ssa_dump)
-  assert_eq(off.stats.ssa_simplify_applied, [])
-  assert_eq(off.stats.ssa_simplify_rejected, [])
-  // 既定 SsaOptions は transpile と transpile_with_ssa(default) が一致し、
-  // strict SSA 経路＋全 15 規則で生成する（fallback なし）。
-  let default = transpile_with_ssa(
-    ssa_test_decode(bytes),
-    ssa_test_cfg(),
-    SsaOptions::default(),
-  )
-  let default_transpile = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(default.files, default_transpile.files))
-  assert_eq(default.ssa_dump, default_transpile.ssa_dump)
-  assert_eq(default.stats.ssa_functions, 1)
-  assert_eq(default.stats.ssa_fallback_functions, 0)
-  assert_true(default.stats.ssa_simplify_applied.length() > 0)
-  // 明示 Legacy は従来の出力のまま（Phase 14 で撤去予定）。
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(!ssa_test_files_equal(legacy.files, default.files))
-  // 既定 strict は不適格関数でフォールバックせず strict エラーにする。
-  let bad = ssa_test_unsupported_wasm()
-  let mut caught = false
-  try {
-    let _ = transpile(ssa_test_decode(bad), ssa_test_cfg())
-    abort("expected strict SSA TranspileError")
-  } catch {
-    e => {
-      caught = true
-      assert_true("\{e}".contains("strict SSA"))
-    }
-  }
-  assert_true(caught)
-  let legacy_bad = ssa_test_transpile_legacy(
-    ssa_test_decode(bad),
-    ssa_test_cfg(),
-  )
-  assert_eq(legacy_bad.stats.ssa_functions, 0)
-  // Phase 13: Legacy 専用の enable_opt / enable_recover=false は SSA 経路で
-  // 黙って無視せず明示エラーにする。明示 Legacy では従来どおり有効。
-  let opt_off_cfg : TranspileConfig = { ..ssa_test_cfg(), enable_opt: false, }
-  let opt_msg = try {
-    let _ = transpile(ssa_test_decode(bytes), opt_off_cfg)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(opt_msg.contains("enable_opt=false is legacy-only"))
-  let legacy_opt_off = ssa_test_transpile_legacy(
-    ssa_test_decode(bytes),
-    opt_off_cfg,
-  )
-  assert_eq(legacy_opt_off.stats.ssa_functions, 0)
-  let rec_off_cfg : TranspileConfig = {
-    ..ssa_test_cfg(),
-    enable_recover: false,
-  }
-  let rec_msg = try {
-    let _ = transpile_with_ssa(
-      ssa_test_decode(bytes),
-      rec_off_cfg,
-      SsaOptions::default(),
-    )
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(rec_msg.contains("enable_recover=false is legacy-only"))
 }
 
 ///|
@@ -2526,7 +2201,7 @@ test "ssa: simplify R01 applies to popcnt of a zero-extended i32" {
   let bytes = ssa_test_wasm([0x7F], [0x7E], [0], [
     0x20, 0, 0xAD, 0x7B, 0xA7, 0xAD,
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r01"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r01"])
   assert_eq(out.stats.ssa_simplify_applied, [("r01", 1)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(out.ssa_dump.contains("i32.popcnt"))
@@ -2541,7 +2216,7 @@ test "ssa: simplify R01 applies to popcnt of a zero-extended i32" {
 test "ssa: simplify R01 does not apply to unsigned/signed 64-bit popcnt operands" {
   // 任意 i64 の popcnt（ゼロ拡張でない）
   let arbitrary = ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0, 0x7B, 0xA7, 0xAD])
-  let out = ssa_test_ssa_rules(arbitrary, ["r01"], SsaOn)
+  let out = ssa_test_ssa_rules(arbitrary, ["r01"])
   assert_eq(out.stats.ssa_simplify_applied, [])
   assert_eq(out.stats.ssa_simplify_rejected, [
     ("r01:popcnt-operand-not-zero-extended-i32", 1),
@@ -2552,7 +2227,7 @@ test "ssa: simplify R01 does not apply to unsigned/signed 64-bit popcnt operands
   let signed = ssa_test_wasm([0x7F], [0x7E], [0], [
     0x20, 0, 0xAC, 0x7B, 0xA7, 0xAD,
   ])
-  let out_s = ssa_test_ssa_rules(signed, ["r01"], SsaOn)
+  let out_s = ssa_test_ssa_rules(signed, ["r01"])
   assert_eq(out_s.stats.ssa_simplify_applied, [])
   assert_eq(
     ssa_test_op_count(
@@ -2570,7 +2245,7 @@ test "ssa: simplify R02 removes both wrap/extend directions for each use" {
      0x20, 0, 0xAC, 0xA7, 0xAD, // zext_s; wrap; zext_u
      0x7C, // add
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r02"])
   assert_eq(out.stats.ssa_simplify_applied, [("r02", 2)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(!out.ssa_dump.contains("i32.wrap_i64"))
@@ -2583,7 +2258,7 @@ test "ssa: simplify R02 does not apply to an in-width i64 extend" {
   let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
     0x20, 0, 0xC2, 0xA7, 0xAD, // i64.extend8_s; wrap; zext_u
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r02"])
   assert_eq(out.stats.ssa_simplify_applied, [])
   assert_eq(out.stats.ssa_simplify_rejected, [("r02:in-width-extend", 1)])
   assert_true(out.ssa_dump.contains("i32.wrap_i64"))
@@ -2596,7 +2271,7 @@ test "ssa: simplify R03 duals comparisons and counts nested eqz applications" {
   let single = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x48, 0x45, 0xAD,
   ])
-  let out = ssa_test_ssa_rules(single, ["r03"], SsaOn)
+  let out = ssa_test_ssa_rules(single, ["r03"])
   assert_eq(out.stats.ssa_simplify_applied, [("r03", 1)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(out.ssa_dump.contains("i32.ge_s"))
@@ -2605,7 +2280,7 @@ test "ssa: simplify R03 duals comparisons and counts nested eqz applications" {
   let twice = ssa_test_wasm([0x7F, 0x7F], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x48, 0x45, 0x45, 0xAD,
   ])
-  let out2 = ssa_test_ssa_rules(twice, ["r03"], SsaOn)
+  let out2 = ssa_test_ssa_rules(twice, ["r03"])
   assert_eq(out2.stats.ssa_simplify_applied, [("r03", 2)])
   assert_true(out2.ssa_dump.contains("i32.lt_s"))
   assert_true(!out2.ssa_dump.contains("i32.eqz"))
@@ -2618,7 +2293,7 @@ test "ssa: simplify R03 does not apply to nested eqz without a comparison" {
      0x20, 0, 0x20, 1, 0x73, 0x45, 0xAD, // extend_u(eqz(x ^ y))
      0x7C, // 合成
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r03"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r03"])
   assert_eq(out.stats.ssa_simplify_applied, [])
   assert_eq(
     ssa_test_op_count(
@@ -2646,7 +2321,7 @@ test "ssa: simplify R04 drops constant zero-mask shifts and keeps order" {
      0x20, 0, 0x41, 0x00, 0x76, 0xAD, // i32.shr_u x, 0
      0x7C, // add
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r04"])
   assert_eq(out.stats.ssa_simplify_applied, [("r04", 3)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(!out.ssa_dump.contains("i32.shl"))
@@ -2661,7 +2336,7 @@ test "ssa: simplify R04 removes a redundant and mask on the shift amount" {
   let bytes = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86, // shl(a, n & 63)
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r04"])
   assert_eq(out.stats.ssa_simplify_applied, [("r04", 1)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(out.ssa_dump.contains("i64.shl v0, v1"))
@@ -2673,7 +2348,7 @@ test "ssa: simplify R04 records a nonzero constant shift as rejected" {
   let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
     0x20, 0, 0x42, 0x01, 0x86, // shl(a, 1L)
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r04"])
   assert_eq(out.stats.ssa_simplify_applied, [])
   assert_eq(out.stats.ssa_simplify_rejected, [("r04:nonzero-constant-shift", 1)])
   assert_true(out.ssa_dump.contains("i64.shl"))
@@ -2684,7 +2359,7 @@ test "ssa: simplify R05 removes the redundant wrap/extend of a proven value" {
   let bytes = ssa_test_wasm([0x7F], [0x7E], [0], [
     0x20, 0, 0xAD, 0xA7, 0xAD, // zext_u; wrap; zext_u
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r05"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r05"])
   assert_eq(out.stats.ssa_simplify_applied, [("r05", 1)])
   assert_eq(out.stats.ssa_simplify_rejected, [])
   assert_true(!out.ssa_dump.contains("i32.wrap_i64"))
@@ -2696,7 +2371,7 @@ test "ssa: simplify R05 does not apply when the upper 32 bits are unknown" {
   let bytes = ssa_test_wasm([0x7E], [0x7E], [0], [
     0x20, 0, 0xA7, 0xAD, // wrap; zext_u
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r05"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r05"])
   assert_eq(out.stats.ssa_simplify_applied, [])
   assert_eq(out.stats.ssa_simplify_rejected, [("r05:upper32-not-proven", 1)])
   assert_true(out.ssa_dump.contains("i32.wrap_i64"))
@@ -2708,7 +2383,7 @@ test "ssa: simplify preserves a trapping div in the rewritten chain" {
     0x20, 0, 0x20, 1, 0x6D, // i32.div_s（0 除算で trap）
      0xAD, 0xA7, 0xAD, // extend_u; wrap; zext_u
   ])
-  let out = ssa_test_ssa_rules(bytes, ["r02"], SsaOn)
+  let out = ssa_test_ssa_rules(bytes, ["r02"])
   assert_eq(out.stats.ssa_simplify_applied, [("r02", 1)])
   assert_true(out.ssa_dump.contains("i32.div_s"))
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -2722,8 +2397,8 @@ test "ssa: simplify is available on SsaOff with identical results and stats" {
   let bytes = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86,
   ])
-  let off = ssa_test_ssa_rules(bytes, ["r04"], SsaOff)
-  let on = ssa_test_ssa_rules(bytes, ["r04"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, ["r04"])
+  let on = ssa_test_ssa_rules(bytes, ["r04"])
   assert_true(ssa_test_files_equal(off.files, on.files))
   assert_eq(off.ssa_dump, on.ssa_dump)
   assert_eq(off.stats.ssa_simplify_applied, [("r04", 1)])
@@ -2736,14 +2411,14 @@ test "ssa: simplify ON differs from OFF only when a rule applies" {
   let positive = ssa_test_wasm([0x7E, 0x7E], [0x7E], [0], [
     0x20, 0, 0x20, 1, 0x42, 0x3F, 0x83, 0x86,
   ])
-  let off = ssa_test_ssa_rules(positive, [], SsaOn)
-  let on = ssa_test_ssa_rules(positive, ["r04"], SsaOn)
+  let off = ssa_test_ssa_rules(positive, [])
+  let on = ssa_test_ssa_rules(positive, ["r04"])
   assert_true(!ssa_test_files_equal(off.files, on.files))
   assert_true(off.ssa_dump != on.ssa_dump)
   // 適用されない形（非ゼロ定数シフト）: 生成コードも dump も OFF と同一。
   let negative = ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0, 0x42, 0x01, 0x86])
-  let off_neg = ssa_test_ssa_rules(negative, [], SsaOn)
-  let on_neg = ssa_test_ssa_rules(negative, ["r04"], SsaOn)
+  let off_neg = ssa_test_ssa_rules(negative, [])
+  let on_neg = ssa_test_ssa_rules(negative, ["r04"])
   assert_true(ssa_test_files_equal(off_neg.files, on_neg.files))
   assert_eq(off_neg.ssa_dump, on_neg.ssa_dump)
   assert_eq(on_neg.stats.ssa_simplify_applied, [])
@@ -2755,8 +2430,8 @@ test "ssa: simplify stats are sorted per rule and deterministic across runs" {
     0x20, 0, 0xAD, 0xA7, 0xAD, 0x20, 0, 0xAC, 0xA7, 0xAD, 0x20, 0, 0x20, 1, 0x48,
     0x45, 0xAD, 0x7C, 0x7C,
   ])
-  let first = ssa_test_ssa_rules(bytes, ["r02", "r03"], SsaOn)
-  let second = ssa_test_ssa_rules(bytes, ["r03", "r02"], SsaOn)
+  let first = ssa_test_ssa_rules(bytes, ["r02", "r03"])
+  let second = ssa_test_ssa_rules(bytes, ["r03", "r02"])
   // 入力順に依存せず、キー昇順の規則別件数になる。
   assert_eq(first.stats.ssa_simplify_applied, [("r02", 2), ("r03", 1)])
   assert_eq(second.stats.ssa_simplify_applied, first.stats.ssa_simplify_applied)
@@ -2770,21 +2445,10 @@ test "ssa: invalid simplify configuration is an explicit error" {
   let bytes = ssa_test_add_mul_wasm()
   // 未知の規則名
   try {
-    let _ = ssa_test_ssa_rules(bytes, ["r99"], SsaOn)
+    let _ = ssa_test_ssa_rules(bytes, ["r99"])
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
-  }
-  // 明示 Legacy との併用
-  try {
-    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: Legacy,
-      strict: false,
-      simplify: ["r01"],
-    })
-    assert_true(false)
-  } catch {
-    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
 
@@ -2821,8 +2485,6 @@ test "ssa: A41 SIMD const/xor/extract_lane IR and generated golden" {
   let bytes = ssa_test_simd_wasm()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("v128.xor", 1),
     ("v128.const", 2),
@@ -2866,153 +2528,10 @@ test "ssa: A41 SIMD const/xor/extract_lane IR and generated golden" {
   )
   // SsaOff も同じ SSA 経路（最適化パスの有無だけが違う）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_eq(off.stats.ssa_functions, 1)
-  assert_eq(off.stats.ssa_fallback_functions, 0)
 }
-
-///|
-/// A41: 明示 Legacy は SIMD を含む到達関数を明示エラーにする（Phase 13 で既定は strict SSA）。
-/// 誤生成・ゼロ値置換をせず、`--ssa=on` を要求する文言を返す。
-test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
-  let bytes = ssa_test_simd_wasm()
-  let msg = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("SIMD requires --ssa=on:"))
-  assert_true(msg.contains("function #0"))
-  assert_true(msg.contains("v128.const"))
-  // `--ssa=legacy` を明示しても同じ（strict の有無に依存しない）。
-  let msg_explicit = try {
-    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: Legacy,
-      strict: false,
-      simplify: [],
-    })
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg_explicit.contains("SIMD requires --ssa=on:"))
-}
-
-///|
-/// A41: SIMD 関数が他の理由（ここでは memory64 ゲート）で不適格な場合、非 strict
-/// でも Legacy へフォールバックせず TranspileError にする（plan §0-2）。
-/// Phase 8 で `atomic.fence` が SSA 適格になったため、未対応代表を
-/// `atomic.fence` から memory64 ゲート（`i32.load` を含む memory64 モジュール）へ
-/// 差し替えた（非 SIMD 関数の memory64 は A63 で Legacy フォールバックすることを
-/// 固定する）。
-test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    [
-      0xFD, 0x0C, // v128.const A
-       0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33, 0x44,
-      0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
-       0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-      0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-       0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（memory64 ゲート）
-       0x1A, // drop
-       0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
-    ],
-    [1, 0x04, 1], // memory64（flags=0x04、min=1）
-    [],
-  )
-  let msg = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("SIMD"))
-  assert_true(msg.contains("not eligible"))
-  assert_true(msg.contains("memory64"))
-}
-
-///|
-/// A41 用の 2 関数モジュール。func0（export "f"）は `i32.const 1`、func1 は
-/// SIMD 3 命令。func1 は未 export・未被参照なので DCE で落ちる。
-fn ssa_test_two_funcs_dead_simd_wasm() -> Bytes {
-  let body1 : Array[Int32] = [
-    0x00, // local decl 0
-     0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
-    0x33, 0x44, 0x44, 0x44, 0x44, 0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-     0xFD, 0x1B, 0x00, // i32x4.extract_lane 0
-     0x0B, // end
-  ]
-  let code_payload : Array[Int32] = [2, 4, 0x00, 0x41, 0x01, 0x0B]
-  code_payload.append(ssa_test_uleb(body1.length()))
-  code_payload.append(body1)
-  let sections : Array[(Int32, Array[Int32])] = [
-    (1, [1, 0x60, 0, 1, 0x7F]),
-    (3, [2, 0, 0]),
-    (7, [1, 1, 0x66, 0, 0]),
-    (10, code_payload),
-  ]
-  let out : Array[Byte] = [
-    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
-  ]
-  for sec in sections {
-    let (id, payload) = sec
-    out.push(id.to_byte())
-    for b in ssa_test_uleb(payload.length()) {
-      out.push(b.to_byte())
-    }
-    for v in payload {
-      out.push(v.to_byte())
-    }
-  }
-  Bytes::from_array(out)
-}
-
-///|
-/// A41: Legacy の SIMD 明示エラーは DCE 後の到達関数だけを対象にする。
-/// 未到達の SIMD 関数は DCE で落ちれば Legacy 成功、DCE 無効なら関数 #1 を
-/// 指してエラーになる。
-test "ssa: A41 legacy SIMD gate only scans DCE-reachable functions" {
-  let bytes = ssa_test_two_funcs_dead_simd_wasm()
-  // DCE 既定: func1 は未到達なので落ち、Legacy は成功する。
-  let out = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(out.stats.num_defined_funcs, 1)
-  assert_eq(out.stats.num_dropped_funcs, 1)
-  assert_eq(out.stats.ssa_functions, 0)
-  // DCE 無効: func1 が到達関数になるため Legacy は明示エラーにする。
-  let msg = try {
-    let _ = ssa_test_transpile_legacy(
-      ssa_test_decode(bytes),
-      ssa_test_cfg_no_dce(),
-    )
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("SIMD requires --ssa=on:"))
-  assert_true(msg.contains("function #1"))
-}
-
-// ---------------------------------------------------------------------------
-// SIMD S2: v128 の受け渡し（引数・戻り値・local・select）と整数 lane 命令。
-//
-// S2 の仕様変更:
-// - v128 を型（引数・戻り値・宣言 local）に使う関数は SSA 対象（B12 更新）。
-// - Legacy は v128 型を Int に写像するため、到達関数の v128 型で明示エラー。
-// - v128 global は SSA IR が global を扱えない（Phase 7）ため両モードで
-//   明示エラー（A44。get/set の生成はしない）。
-// - chunk の `@simd` import は「実際に `@simd` 式を出すか」で決める。SIMD 演算
-//   が 1 つも無く v128 が param/return だけの chunk は import しない（未使用
-//   import が生成パッケージの `moon check --deny-warn` を壊すため。P1 修正）。
-//   v128 local のゼロ初期化（`@simd.i32x4_const`）を出す chunk は import する。
-// ---------------------------------------------------------------------------
 
 ///|
 /// A44 用: 定義 global 1 個（v128、mutability 指定、init = v128.const）と
@@ -3116,18 +2635,6 @@ fn ssa_test_i32_global_with_v128_init_wasm() -> Bytes {
 }
 
 ///|
-/// Legacy 経路（`transpile` = SsaMode::Legacy）の変換エラー文字列を返す。
-/// 成功した場合は "no error"。
-fn ssa_test_legacy_error(bytes : Bytes) -> String {
-  try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-}
-
-///|
 /// SSA 経路（strict / 非 strict）の変換エラー文字列を返す。成功なら "no error"。
 fn ssa_test_ssa_error(bytes : Bytes, strict : Bool) -> String {
   try {
@@ -3153,18 +2660,11 @@ test "ssa: A44 v128 globals are supported in SSA and rejected in legacy" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
     }
     let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: SsaOff,
-      strict: true,
       simplify: [],
     })
     assert_eq(off.stats.ssa_functions, 1)
-    let legacy_msg = ssa_test_legacy_error(bytes)
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("global #0"))
-    assert_true(legacy_msg.contains("v128 type"))
   }
   // 型は i32 でも初期化式に SIMD 命令があれば防御的に拒否する（SSA は
   // 明示エラー、Legacy は v128 global ゲートの明示エラー）。
@@ -3176,10 +2676,6 @@ test "ssa: A44 v128 globals are supported in SSA and rejected in legacy" {
     assert_true(msg.contains("v128.const"))
     assert_true(msg.contains("non-v128"))
   }
-  let legacy_bad = ssa_test_legacy_error(bad)
-  assert_true(legacy_bad.contains("SIMD requires --ssa=on:"))
-  assert_true(legacy_bad.contains("global #0"))
-  assert_true(legacy_bad.contains("v128.const initializer"))
 }
 
 ///|
@@ -3191,8 +2687,6 @@ test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
   let bytes = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "local.get"), 1)
   assert_eq(
     out.ssa_dump,
@@ -3220,8 +2714,6 @@ test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
   )
   // SsaOff も同じ SSA 経路（生成コードは同一）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_eq(off.stats.ssa_functions, 1)
@@ -3413,7 +2905,6 @@ fn ssa_test_lane_mix_wasm() -> Bytes {
 test "ssa: A46 integer lane ops dump, stats and generated golden" {
   let out = ssa_test_ssa(ssa_test_lane_mix_wasm(), true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(
     ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.extract_lane_s"),
     1,
@@ -3518,161 +3009,6 @@ test "ssa: A46 integer lane ops dump, stats and generated golden" {
 }
 
 ///|
-/// A47 用: 2 関数モジュール。func0（export "f"）は i32 戻り、func1 は
-/// v128 引数・i32 戻りで未 export・未被参照（DCE 対象）。
-fn ssa_test_two_funcs_dead_v128_wasm() -> Bytes {
-  let body1 : Array[Int32] = [0x00, 0x20, 0x00, 0x1A, 0x41, 0x02, 0x0B]
-  let code_payload : Array[Int32] = [2, 4, 0x00, 0x41, 0x01, 0x0B]
-  code_payload.append(ssa_test_uleb(body1.length()))
-  code_payload.append(body1)
-  let sections : Array[(Int32, Array[Int32])] = [
-    (1, [2, 0x60, 0, 1, 0x7F, 0x60, 1, 0x7B, 1, 0x7F]),
-    (3, [2, 0, 1]),
-    (7, [1, 1, 0x66, 0, 0]),
-    (10, code_payload),
-  ]
-  let out : Array[Byte] = [
-    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
-  ]
-  for sec in sections {
-    let (id, payload) = sec
-    out.push(id.to_byte())
-    for b in ssa_test_uleb(payload.length()) {
-      out.push(b.to_byte())
-    }
-    for v in payload {
-      out.push(v.to_byte())
-    }
-  }
-  Bytes::from_array(out)
-}
-
-///|
-/// A47: Legacy の v128 型ゲート。0xFD 命令を含まなくても、到達関数が
-/// v128 を引数・戻り・local に使う場合に明示エラーになる（S2 の仕様変更）。
-/// SSA（--ssa=on/off）では同じ関数が成功する。
-test "ssa: A47 legacy rejects v128 signature/local explicitly" {
-  // v128 引数 + 戻り
-  let sig = ssa_test_wasm([0x7B], [0x7B], [0], [0x20, 0])
-  let msg_sig = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(sig), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg_sig.contains("SIMD requires --ssa=on:"))
-  assert_true(msg_sig.contains("function #0"))
-  assert_true(msg_sig.contains("parameter #0"))
-  // v128 宣言 local
-  let loc = ssa_test_wasm([0x7F], [0x7F], [1, 1, 0x7B], [0x20, 0])
-  let msg_loc = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(loc), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg_loc.contains("SIMD requires --ssa=on:"))
-  assert_true(msg_loc.contains("function #0"))
-  assert_true(msg_loc.contains("local #1"))
-  // --ssa=on / --ssa=off は成功する（Legacy ゲートは mode == Legacy のみ）。
-  for mode in [SsaOn, SsaOff] {
-    let out = transpile_with_ssa(ssa_test_decode(sig), ssa_test_cfg(), {
-      mode,
-      strict: true,
-      simplify: [],
-    })
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-  }
-}
-
-///|
-/// A47 用: import 関数 h: ()->v128 と g: (v128)->()、定義関数 f: ()->() が
-/// 両方を呼ぶモジュール（v128 が import 境界を越える）。
-fn ssa_test_import_v128_call_wasm() -> Bytes {
-  let type_sec : Array[Int32] = [
-    3, 0x60, 0, 1, 0x7B, // type0: () -> v128
-     0x60, 1, 0x7B, 0, // type1: (v128) -> ()
-     0x60, 0, 0, // type2: () -> ()
-  ]
-  let import_sec : Array[Int32] = [
-    2, 1, 0x6D, 1, 0x68, 0, 0, // "m"."h" func type 0
-     1, 0x6D, 1, 0x67, 0, 1, // "m"."g" func type 1
-  ]
-  let code_payload : Array[Int32] = [1, 6, 0x00, 0x10, 0x00, 0x10, 0x01, 0x0B]
-  let sections : Array[(Int32, Array[Int32])] = [
-    (1, type_sec),
-    (2, import_sec),
-    (3, [1, 2]),
-    (7, [1, 1, 0x66, 0, 2]),
-    (10, code_payload),
-  ]
-  let out : Array[Byte] = [
-    b'\x00', b'\x61', b'\x73', b'\x6D', b'\x01', b'\x00', b'\x00', b'\x00',
-  ]
-  for sec in sections {
-    let (id, payload) = sec
-    out.push(id.to_byte())
-    for b in ssa_test_uleb(payload.length()) {
-      out.push(b.to_byte())
-    }
-    for v in payload {
-      out.push(v.to_byte())
-    }
-  }
-  Bytes::from_array(out)
-}
-
-///|
-/// A47: v128 を境界に出す import 関数の呼び出し。Legacy は import 関数の型を
-/// 見て明示エラーにし（v128 を Int slot で運ばない）。Phase 7-ref で imported
-/// 関数呼び出しが SSA 適格になり、strict / 非 strict とも SSA で生成する。
-test "ssa: A47 v128 import calls are SSA-eligible while legacy stays rejected" {
-  let bytes = ssa_test_import_v128_call_wasm()
-  let msg_legacy = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg_legacy.contains("SIMD requires --ssa=on:"))
-  assert_true(msg_legacy.contains("imported function #0"))
-  assert_true(msg_legacy.contains("result #0"))
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 2)
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("(rt.fn_sig_0[0])(rt)"))
-    assert_true(code.contains("(rt.fn_sig_1[0])(rt, "))
-  }
-}
-
-///|
-/// A47: Legacy の v128 型ゲートは DCE 後の到達関数だけを見る（SIMD 命令の
-/// ゲートと同じ）。未到達の v128 関数は DCE で落ちれば Legacy 成功、
-/// DCE 無効なら関数 #1 を指して明示エラーになる。
-test "ssa: A47 legacy v128 gate only scans DCE-reachable functions" {
-  let bytes = ssa_test_two_funcs_dead_v128_wasm()
-  let out = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(out.stats.num_defined_funcs, 1)
-  assert_eq(out.stats.num_dropped_funcs, 1)
-  let msg = try {
-    let _ = ssa_test_transpile_legacy(
-      ssa_test_decode(bytes),
-      ssa_test_cfg_no_dce(),
-    )
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("SIMD requires --ssa=on:"))
-  assert_true(msg.contains("function #1"))
-  assert_true(msg.contains("parameter #0"))
-}
-
-///|
 /// A48: 非 SIMD 生成物のバイト一致（S2 で従来経路が変わっていないことの固定）。
 /// base（S1）の出力と同じ literal を chunk pkg / funcs.mbt / dump の 3 点で検証し、
 /// SsaOn と SsaOff の全ファイルが一致することも確認する。
@@ -3680,8 +3016,6 @@ test "ssa: A48 non-SIMD output is byte-identical to the S1 golden" {
   let bytes = ssa_test_add_mul_wasm()
   let on = ssa_test_ssa(bytes, true)
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_eq(
@@ -3803,123 +3137,6 @@ fn ssa_test_lines(s : String) -> Array[String] {
 }
 
 ///|
-/// 式が識別子だけか（ヘルパ用: `value_0` 等の別名代入を式比較から除く）。
-fn ssa_test_rhs_is_ident(s : String) -> Bool {
-  if s.length() == 0 {
-    return true
-  }
-  for i = 0; i < s.length(); i = i + 1 {
-    let c = s.get_char(i).unwrap()
-    let ok = (c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') ||
-      (c >= '0' && c <= '9') ||
-      c == '_'
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
-///|
-/// 式の外側括弧を 1 段だけ剥がす（最初の `(` が末尾の `)` で閉じる場合のみ）。
-/// Legacy は二項中置式の全体を `(...)` で包み、Phase 6 の SSA printer も float の
-/// 加減乗除を Legacy と同じ外側括弧付きで描画する。比較時に両側から同じ 1 段を
-/// 落とすための対称な正規化で、式の意味は変えない。
-fn ssa_test_strip_one_paren(s : String) -> String {
-  let n = s.length()
-  if n < 2 {
-    return s
-  }
-  if s.get_char(0).unwrap() != '(' || s.get_char(n - 1).unwrap() != ')' {
-    return s
-  }
-  let mut depth = 0
-  let mut single = true
-  for i = 0; i < n; i = i + 1 {
-    let c = s.get_char(i).unwrap()
-    if c == '(' {
-      depth += 1
-    } else if c == ')' {
-      depth -= 1
-    }
-    if depth == 0 && i < n - 1 {
-      single = false
-    }
-  }
-  if single && depth == 0 {
-    s.unsafe_substring(start=1, end=n - 1)
-  } else {
-    s
-  }
-}
-
-///|
-/// 生成式の正規化（A52 の比較規則）:
-/// 1. Legacy のローカル別名 `l_N` を SSA のパラメータ名 `p_N` へ置換する
-///    （どちらも同じ値の別名。N は 0..7 の範囲）。
-/// 2. 外側括弧を 1 段だけ剥がす（Legacy の二項式は `(a + b)`、SSA は `a + b`）。
-/// それ以外（演算子・ヘルパ名・リテラル・呼び出し引数）はバイト比較する。
-fn ssa_test_normalize_expr(expr : String) -> String {
-  let mut s = expr
-  for i = 0; i < 8; i = i + 1 {
-    s = s.replace(old="l_" + i.to_string(), new="p_" + i.to_string())
-  }
-  ssa_test_strip_one_paren(s)
-}
-
-///|
-/// 生成された funcs.mbt から「演算結果の式」を出現順に抽出する。
-///
-/// - SSA: `  let v_N = <expr>` 行の RHS。
-/// - Legacy: `let value_N = <expr>` と slot 代入 `s_<ty>_N = <expr>` の RHS。
-///   ローカル別名 `let l_N : T = p_N`、slot 宣言 `let mut s_*`、別名だけの
-///   代入（`s_i32_0 = value_0`）は式ではないため除外する。
-///
-/// A52 は単一演算の関数で比較するため、結果は 1 要素になる（切り捨て演算の
-/// Legacy 中間 `value_N` もこれで拾える）。
-fn ssa_test_rhs_list(funcs : String, ssa : Bool) -> Array[String] {
-  let out : Array[String] = []
-  for line in ssa_test_lines(funcs) {
-    let mut take = false
-    if ssa {
-      if line.has_prefix("  let v_") {
-        take = true
-      }
-    } else if line.has_prefix("let value_") ||
-      line.has_prefix("s_") ||
-      line.has_prefix("l_") {
-      take = true
-    }
-    if take {
-      match line.find(" = ") {
-        Some(pos) => {
-          let rhs = line.unsafe_substring(start=pos + 3, end=line.length())
-          if !ssa_test_rhs_is_ident(rhs) {
-            out.push(ssa_test_normalize_expr(rhs))
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  out
-}
-
-///|
-/// 配列を `, ` 区切りにする（失敗メッセージ用）。
-fn ssa_test_join(arr : Array[String]) -> String {
-  let sb = StringBuilder()
-  for i, s in arr {
-    if i > 0 {
-      sb.write_string(", ")
-    }
-    sb.write_string(s)
-  }
-  sb.to_string()
-}
-
-///|
 /// A50 の f32 14 演算（二項 7 + 単項 7）を 1 関数にした wasm。
 /// f(a, b) = (((...((a+b) + (a-b)) + ...) + sqrt(a))。
 fn ssa_test_a50_f32_wasm() -> Bytes {
@@ -3966,7 +3183,6 @@ fn ssa_test_a50_cmp_wasm() -> Bytes {
 test "ssa: A50 f32/f64 arithmetic, unary and comparisons golden" {
   let f32_out = ssa_test_ssa(ssa_test_a50_f32_wasm(), true)
   assert_eq(f32_out.stats.ssa_functions, 1)
-  assert_eq(f32_out.stats.ssa_fallback_functions, 0)
   // 14 演算のうち add は「先頭の a+b」+ 残り 13 演算の畳み込み = 14 回。
   assert_eq(ssa_test_op_count(f32_out.stats.ssa_op_counts, "f32.add"), 14)
   for
@@ -4048,7 +3264,6 @@ test "ssa: A50 f32/f64 arithmetic, unary and comparisons golden" {
   // f64: 同じ 14 演算が Double 用のヘルパ/メソッドへ lower される。
   let f64_out = ssa_test_ssa(ssa_test_a50_f64_wasm(), true)
   assert_eq(f64_out.stats.ssa_functions, 1)
-  assert_eq(f64_out.stats.ssa_fallback_functions, 0)
   let f64_dump = f64_out.ssa_dump
   for
     op in [
@@ -4083,7 +3298,6 @@ test "ssa: A50 f32/f64 arithmetic, unary and comparisons golden" {
   // 比較 12: 結果は i32（`@rt.b2i(<比較>)`）。
   let cmp_out = ssa_test_ssa(ssa_test_a50_cmp_wasm(), true)
   assert_eq(cmp_out.stats.ssa_functions, 1)
-  assert_eq(cmp_out.stats.ssa_fallback_functions, 0)
   for
     op in [
       "f32.eq", "f32.ne", "f32.lt", "f32.gt", "f32.le", "f32.ge", "f64.eq", "f64.ne",
@@ -4202,7 +3416,6 @@ test "ssa: A51 conversion golden and trunc trap retention" {
     let bytes = ssa_test_wasm([param], [result], [0], [0x20, 0, op])
     let out = ssa_test_ssa(bytes, true)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
     assert_true(
       out.ssa_dump.contains("v1 = " + mnemonic + " v0 : " + ssa_name(result)),
@@ -4241,7 +3454,6 @@ test "ssa: A51 conversion golden and trunc trap retention" {
   )
   let trunc_out = ssa_test_ssa(trunc_bytes, true)
   assert_eq(trunc_out.stats.ssa_functions, 1)
-  assert_eq(trunc_out.stats.ssa_fallback_functions, 0)
   assert_eq(
     trunc_out.ssa_dump,
     "// func #0 f_0\n" +
@@ -4278,346 +3490,6 @@ test "ssa: A51 conversion golden and trunc trap retention" {
   assert_true(
     trunc_funcs.contains("let _ = @rt.i64_trunc_f64_s(p_0.to_double())"),
   )
-}
-
-///|
-/// A52 の 1 命令 1 関数テーブル（64 命令）。各関数は単一の演算だけを行い、
-/// オペランドはパラメータ（または定数）なので、生成式を Legacy と比較できる。
-fn ssa_test_a52_ops() -> Array[(String, Bytes)] {
-  let bin = fn(t : Int32, op : Int32) -> Bytes {
-    ssa_test_wasm([t, t], [t], [0], [0x20, 0, 0x20, 1, op])
-  }
-  let un = fn(t : Int32, op : Int32) -> Bytes {
-    ssa_test_wasm([t], [t], [0], [0x20, 0, op])
-  }
-  let cmp = fn(t : Int32, op : Int32) -> Bytes {
-    ssa_test_wasm([t, t], [0x7F], [0], [0x20, 0, 0x20, 1, op])
-  }
-  let conv = fn(p : Int32, r : Int32, op : Int32) -> Bytes {
-    ssa_test_wasm([p], [r], [0], [0x20, 0, op])
-  }
-  [
-    (
-      "f32.const",
-      ssa_test_wasm([], [0x7D], [0], ssa_test_f32_const_bytes(0x3FC00000)),
-    ),
-    (
-      "f64.const",
-      ssa_test_wasm(
-        [],
-        [0x7C],
-        [0],
-        ssa_test_f64_const_bytes(0x3FF8000000000000L),
-      ),
-    ),
-    ("f32.add", bin(0x7D, 0x92)),
-    ("f32.sub", bin(0x7D, 0x93)),
-    ("f32.mul", bin(0x7D, 0x94)),
-    ("f32.div", bin(0x7D, 0x95)),
-    ("f32.min", bin(0x7D, 0x96)),
-    ("f32.max", bin(0x7D, 0x97)),
-    ("f32.copysign", bin(0x7D, 0x98)),
-    ("f32.abs", un(0x7D, 0x8B)),
-    ("f32.neg", un(0x7D, 0x8C)),
-    ("f32.ceil", un(0x7D, 0x8D)),
-    ("f32.floor", un(0x7D, 0x8E)),
-    ("f32.trunc", un(0x7D, 0x8F)),
-    ("f32.nearest", un(0x7D, 0x90)),
-    ("f32.sqrt", un(0x7D, 0x91)),
-    ("f32.eq", cmp(0x7D, 0x5B)),
-    ("f32.ne", cmp(0x7D, 0x5C)),
-    ("f32.lt", cmp(0x7D, 0x5D)),
-    ("f32.gt", cmp(0x7D, 0x5E)),
-    ("f32.le", cmp(0x7D, 0x5F)),
-    ("f32.ge", cmp(0x7D, 0x60)),
-    ("f64.add", bin(0x7C, 0xA0)),
-    ("f64.sub", bin(0x7C, 0xA1)),
-    ("f64.mul", bin(0x7C, 0xA2)),
-    ("f64.div", bin(0x7C, 0xA3)),
-    ("f64.min", bin(0x7C, 0xA4)),
-    ("f64.max", bin(0x7C, 0xA5)),
-    ("f64.copysign", bin(0x7C, 0xA6)),
-    ("f64.abs", un(0x7C, 0x99)),
-    ("f64.neg", un(0x7C, 0x9A)),
-    ("f64.ceil", un(0x7C, 0x9B)),
-    ("f64.floor", un(0x7C, 0x9C)),
-    ("f64.trunc", un(0x7C, 0x9D)),
-    ("f64.nearest", un(0x7C, 0x9E)),
-    ("f64.sqrt", un(0x7C, 0x9F)),
-    ("f64.eq", cmp(0x7C, 0x61)),
-    ("f64.ne", cmp(0x7C, 0x62)),
-    ("f64.lt", cmp(0x7C, 0x63)),
-    ("f64.gt", cmp(0x7C, 0x64)),
-    ("f64.le", cmp(0x7C, 0x65)),
-    ("f64.ge", cmp(0x7C, 0x66)),
-    ("f32.convert_i32_s", conv(0x7F, 0x7D, 0xB2)),
-    ("f32.convert_i32_u", conv(0x7F, 0x7D, 0xB3)),
-    ("f32.convert_i64_s", conv(0x7E, 0x7D, 0xB4)),
-    ("f32.convert_i64_u", conv(0x7E, 0x7D, 0xB5)),
-    ("f64.convert_i32_s", conv(0x7F, 0x7C, 0xB7)),
-    ("f64.convert_i32_u", conv(0x7F, 0x7C, 0xB8)),
-    ("f64.convert_i64_s", conv(0x7E, 0x7C, 0xB9)),
-    ("f64.convert_i64_u", conv(0x7E, 0x7C, 0xBA)),
-    ("i32.trunc_f32_s", conv(0x7D, 0x7F, 0xA8)),
-    ("i32.trunc_f32_u", conv(0x7D, 0x7F, 0xA9)),
-    ("i32.trunc_f64_s", conv(0x7C, 0x7F, 0xAA)),
-    ("i32.trunc_f64_u", conv(0x7C, 0x7F, 0xAB)),
-    ("i64.trunc_f32_s", conv(0x7D, 0x7E, 0xAE)),
-    ("i64.trunc_f32_u", conv(0x7D, 0x7E, 0xAF)),
-    ("i64.trunc_f64_s", conv(0x7C, 0x7E, 0xB0)),
-    ("i64.trunc_f64_u", conv(0x7C, 0x7E, 0xB1)),
-    ("f32.demote_f64", conv(0x7C, 0x7D, 0xB6)),
-    ("f64.promote_f32", conv(0x7D, 0x7C, 0xBB)),
-    ("i32.reinterpret_f32", conv(0x7D, 0x7F, 0xBC)),
-    ("i64.reinterpret_f64", conv(0x7C, 0x7E, 0xBD)),
-    ("f32.reinterpret_i32", conv(0x7F, 0x7D, 0xBE)),
-    ("f64.reinterpret_i64", conv(0x7E, 0x7C, 0xBF)),
-  ]
-}
-
-///|
-/// A52 の 64 mnemonic 一覧（kitchen-sink の統計断言用）。
-fn ssa_test_a52_mnemonics() -> Array[String] {
-  let ops = ssa_test_a52_ops()
-  let out : Array[String] = []
-  for entry in ops {
-    out.push(entry.0)
-  }
-  out
-}
-
-///|
-/// A52 の kitchen-sink: 64 命令を 1 関数で使う wasm。
-/// f(a:i32, b:i64, x:f32, y:f64) -> i64。各命令の結果を
-/// `acc = acc * 1000003 + bits(op)` で畳み込む（実行はしない。構築/lower の
-/// 全命令被覆と統計の固定が目的）。float 定数は NaN payload と -0.0 を含む。
-fn ssa_test_a52_all64_wasm() -> Bytes {
-  let b : Array[Int32] = []
-  let mix = fn() {
-    b.push(0x42)
-    b.append(ssa_test_sleb64(1000003L))
-    b.push(0x7E)
-    b.push(0x7C)
-  }
-  let acc_f32 = fn() {
-    b.push(0xBC)
-    b.push(0xAD)
-    mix()
-  }
-  let acc_f64 = fn() {
-    b.push(0xBD)
-    mix()
-  }
-  let acc_i32 = fn() {
-    b.push(0xAC)
-    mix()
-  }
-  b.push(0x42)
-  b.append(ssa_test_sleb64(0L))
-  b.append(ssa_test_f32_const_bytes(0x7FC00001))
-  acc_f32()
-  b.append(ssa_test_f32_const_bytes(0x80000000))
-  acc_f32()
-  b.append(ssa_test_f64_const_bytes(0x7FF8000000000001L))
-  acc_f64()
-  b.append(ssa_test_f64_const_bytes(0x8000000000000000L))
-  acc_f64()
-  // f32 二項 7（local 2 = x）
-  for op in [0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98] {
-    b.append([0x20, 2, 0x20, 2, op])
-    acc_f32()
-  }
-  // f32 単項 7
-  for op in [0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91] {
-    b.append([0x20, 2, op])
-    acc_f32()
-  }
-  // f32 比較 6
-  for op in [0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60] {
-    b.append([0x20, 2, 0x20, 2, op])
-    acc_i32()
-  }
-  // f64 二項 7（local 3 = y）
-  for op in [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6] {
-    b.append([0x20, 3, 0x20, 3, op])
-    acc_f64()
-  }
-  // f64 単項 7
-  for op in [0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F] {
-    b.append([0x20, 3, op])
-    acc_f64()
-  }
-  // f64 比較 6
-  for op in [0x61, 0x62, 0x63, 0x64, 0x65, 0x66] {
-    b.append([0x20, 3, 0x20, 3, op])
-    acc_i32()
-  }
-  // 変換 22（local 0=i32, 1=i64, 2=f32, 3=f64）。
-  b.append([0x20, 0, 0xB2])
-  acc_f32()
-  b.append([0x20, 0, 0xB3])
-  acc_f32()
-  b.append([0x20, 1, 0xB4])
-  acc_f32()
-  b.append([0x20, 1, 0xB5])
-  acc_f32()
-  b.append([0x20, 0, 0xB7])
-  acc_f64()
-  b.append([0x20, 0, 0xB8])
-  acc_f64()
-  b.append([0x20, 1, 0xB9])
-  acc_f64()
-  b.append([0x20, 1, 0xBA])
-  acc_f64()
-  b.append([0x20, 2, 0xA8])
-  acc_i32()
-  b.append([0x20, 2, 0xA9])
-  acc_i32()
-  b.append([0x20, 3, 0xAA])
-  acc_i32()
-  b.append([0x20, 3, 0xAB])
-  acc_i32()
-  b.append([0x20, 2, 0xAE])
-  mix()
-  b.append([0x20, 2, 0xAF])
-  mix()
-  b.append([0x20, 3, 0xB0])
-  mix()
-  b.append([0x20, 3, 0xB1])
-  mix()
-  b.append([0x20, 3, 0xB6])
-  acc_f32()
-  b.append([0x20, 2, 0xBB])
-  acc_f64()
-  b.append([0x20, 2, 0xBC])
-  acc_i32()
-  b.append([0x20, 3, 0xBD])
-  mix()
-  b.append([0x20, 0, 0xBE])
-  acc_f32()
-  b.append([0x20, 1, 0xBF])
-  acc_f64()
-  ssa_test_wasm([0x7F, 0x7E, 0x7D, 0x7C], [0x7E], [0], b)
-}
-
-///|
-/// 生成 funcs.mbt から最初の `pub fn` 行を取り出す（A52 のシグネチャ比較用）。
-fn ssa_test_first_pub_fn(funcs : String) -> String {
-  for line in ssa_test_lines(funcs) {
-    if line.has_prefix("pub fn f_0(") {
-      return line
-    }
-  }
-  ""
-}
-
-///|
-/// A52: 64 命令の生成式が Legacy と同一であること（正規化比較）。
-///
-/// 正規化規則（式の意味を変えない範囲に限定）:
-/// - `l_N` → `p_N`（Legacy のローカル別名を SSA のパラメータ名へ）
-/// - 外側括弧 1 段の除去（両側とも同じ規則。Legacy の `(a + b)` と SSA の
-///   `(a + b)` から 1 段ずつ落とす）
-/// 一時変数名・slot 宣言の有無は本質的な構造差なので比較対象外
-/// （lead 承認済み。Phase 4 の A03 でも SSA と Legacy の funcs 全文は一致しない）。
-test "ssa: A52 float generation form matches legacy for all 64 instructions" {
-  let ops = ssa_test_a52_ops()
-  assert_eq(ops.length(), 64)
-  let mut checked = 0
-  for entry in ops {
-    let (id, bytes) = entry
-    let ssa_out = ssa_test_ssa(bytes, true)
-    assert_eq(ssa_out.stats.ssa_functions, 1)
-    assert_eq(ssa_out.stats.ssa_fallback_functions, 0)
-    let legacy = ssa_test_transpile_legacy(
-      ssa_test_decode(bytes),
-      ssa_test_cfg(),
-    )
-    let ssa_exprs = ssa_test_rhs_list(
-      ssa_test_find(ssa_out.files, "chunk_000/funcs.mbt"),
-      true,
-    )
-    let leg_exprs = ssa_test_rhs_list(
-      ssa_test_find(legacy.files, "chunk_000/funcs.mbt"),
-      false,
-    )
-    if ssa_exprs != leg_exprs {
-      abort(
-        "A52 \{id}: SSA expr [\{ssa_test_join(ssa_exprs)}] != " +
-        "Legacy expr [\{ssa_test_join(leg_exprs)}]",
-      )
-    }
-    checked += 1
-  }
-  assert_eq(checked, 64)
-}
-
-///|
-/// A52: 全 64 命令を 1 関数で使う kitchen-sink。SSA strict と Legacy の両方が
-/// 成功し、統計に 64 mnemonic が載り、関数シグネチャ行と rt パッケージが
-/// Legacy とバイト一致することを固定する。
-test "ssa: A52 all 64 instructions in one function (SSA and legacy)" {
-  let bytes = ssa_test_a52_all64_wasm()
-  let out = ssa_test_ssa(bytes, true)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  let mnemonics = ssa_test_a52_mnemonics()
-  assert_eq(mnemonics.length(), 64)
-  for name in mnemonics {
-    if ssa_test_op_count(out.stats.ssa_op_counts, name) == 0 {
-      abort("A52 kitchen-sink: missing op count for \{name}")
-    }
-  }
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  // 関数シグネチャ行は Legacy とバイト一致する（呼び出し規約の不変条件）。
-  let ssa_sig = ssa_test_first_pub_fn(
-    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
-  )
-  let leg_sig = ssa_test_first_pub_fn(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt"),
-  )
-  assert_true(ssa_sig.length() > 0)
-  assert_eq(ssa_sig, leg_sig)
-  // rt パッケージは SSA でも Legacy でも同一（新規 rt ヘルパを追加していない）。
-  for suffix in ["rt/moon.pkg", "rt/ops.mbt", "rt/memory.mbt", "rt/runtime.mbt"] {
-    assert_eq(
-      ssa_test_find(out.files, suffix),
-      ssa_test_find(legacy.files, suffix),
-    )
-  }
-}
-
-///|
-/// A53: float 関数が他理由（未対応命令）で不適格になった場合の非 strict
-/// フォールバックは従来方針のまま（Legacy へ回し、生成物は Legacy と全一致）。
-/// strict は TranspileError で拒否する。f(x) = abs(x) + x + trunc_sat(3.5)。
-test "ssa: A53 float function falls back when another instruction is unsupported" {
-  let bytes = ssa_test_wasm([0x7D], [0x7D], [0], [
-    0x20, 0, 0x8B, // local.get x; f32.abs
-     0x20, 0, 0x92, // local.get x; f32.add
-     0x43, 0x00, 0x00, 0x60, 0x40, // f32.const 3.5
-     0xFC, 0x00, // i32.trunc_sat_f32_s（Phase 6 のホワイトリスト外）
-     0xB2, // f32.convert_i32_s
-     0x92, // f32.add
-  ])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@5", 1)])
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  assert_eq(out.ssa_dump, "")
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
-  } catch {
-    e => {
-      let msg = "\{e}"
-      assert_true(msg.contains("strict SSA"))
-      assert_true(msg.contains("i32.trunc_sat_f32_s@5"))
-    }
-  }
 }
 
 ///|
@@ -4754,8 +3626,6 @@ test "ssa: A60 load 14 golden (dump, code, types, offset/align)" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a60_load_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("drop", 14),
     ("f32.load", 1),
@@ -4903,7 +3773,6 @@ test "ssa: A61 store 9 golden (truncate, order, no elimination)" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a61_store_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts, [
     ("f32.const", 1),
     ("f32.store", 1),
@@ -5107,13 +3976,8 @@ test "ssa: A62 simplify rules never remove memory ops" {
     [],
   )
   let plain = ssa_test_ssa(bytes, true)
-  let simplified = ssa_test_ssa_rules(
-    bytes,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let simplified = ssa_test_ssa_rules(bytes, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(simplified.stats.ssa_functions, 1)
-  assert_eq(simplified.stats.ssa_fallback_functions, 0)
   assert_eq(simplified.ssa_dump, plain.ssa_dump)
   assert_eq(
     ssa_test_find(simplified.files, "chunk_000/funcs.mbt"),
@@ -5144,7 +4008,6 @@ test "ssa: A62 memory ops inside if branches keep DFS order" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("op pos="))
   assert_true(out.ssa_dump.contains("i32.load offset=0 align=2"))
   assert_true(out.ssa_dump.contains("i32.load offset=0 align=2 addr="))
@@ -5152,76 +4015,6 @@ test "ssa: A62 memory ops inside if branches keep DFS order" {
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_true(code.contains("rt.mem.load_i32"))
   assert_true(code.contains("rt.mem.store_i32"))
-}
-
-///|
-/// A63: memory64 は SSA 不適格（理由 `memory64`）。非 strict は従来どおり
-/// Legacy へフォールバックし、strict は明示エラーにする。
-test "ssa: A63 memory64 is ineligible with reason memory64" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x00, 0x28, 0x02, 0x00],
-    [1, 0x04, 1],
-    [],
-  )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
-  assert_eq(out.ssa_dump, "")
-  let msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("memory64"))
-}
-
-///|
-/// A63: multi-memory は SSA 不適格（理由 `multi-memory`）。2 memory の
-/// モジュールでも load は decode 済みだが、SSA は memory 0 固定のため回す。
-test "ssa: A63 multi-memory is ineligible with reason multi-memory" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x00, 0x28, 0x02, 0x00],
-    [2, 0x00, 1, 0x00, 1],
-    [],
-  )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
-  let msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("multi-memory"))
-}
-
-///|
-/// A63: memory セクション無しの load は不正 Wasm。decoder は受理するが SSA は
-/// `memory-absent` で不適格にする（Legacy のゼロページ OOB へは回さない）。
-test "ssa: A63 load without a memory section is ineligible" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], [0x41, 0x00, 0x28, 0x02, 0x00])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory-absent", 1)])
-  let msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(msg.contains("memory-absent"))
 }
 
 ///|
@@ -5241,51 +4034,10 @@ test "ssa: A63 imported memory 0 is eligible" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("i32.load offset=0 align=2"))
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.mem.load_i32"),
   )
-}
-
-///|
-/// A63: import された memory64 は不適格（`memory64`）。
-test "ssa: A63 imported memory64 is ineligible" {
-  let import_payload : Array[Int32] = [
-    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x04, 1,
-  ]
-  let bytes = ssa_test_wasm_import_mem_func(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x00, 0x28, 0x02, 0x00],
-    import_payload,
-    None,
-  )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
-}
-
-///|
-/// A63: import メモリ + 定義メモリ = 2 memories は `multi-memory`。
-test "ssa: A63 imported plus defined memory is multi-memory" {
-  let import_payload : Array[Int32] = [
-    1, 3, 0x65, 0x6E, 0x76, 3, 0x6D, 0x65, 0x6D, 0x02, 0x00, 1,
-  ]
-  let bytes = ssa_test_wasm_import_mem_func(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x00, 0x28, 0x02, 0x00],
-    import_payload,
-    Some([1, 0x00, 1]),
-  )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
 }
 
 ///|
@@ -5296,44 +4048,12 @@ test "ssa: A63 memory.size is eligible in SSA" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.size"), 1)
     assert_true(out.ssa_dump.contains("memory.size 0"))
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
     assert_true(code.contains("rt.mem.size()"))
   }
 }
-
-///|
-/// A63: load を含む memory 関数でも、他に不適格ゲート（ここでは multi-memory:
-/// 2 個の memory 宣言）があれば関数全体が従来どおり Legacy へフォールバックする
-/// （memory 関数だからと方針を変えない）。Phase 8 で `atomic.fence` が SSA
-/// 適格になったため、未対応代表を multi-memory ゲートへ差し替えた。
-test "ssa: A63 memory function with another unsupported op falls back" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    [
-      0x41, 0x00, 0x28, 0x02, 0x00, // i32.load(0)
-       0x1A, // drop
-       0x41, 0x00, // return 0
-    ],
-    [2, 0x00, 1, 0x00, 1], // 2 memories（multi-memory ゲート）
-    [],
-  )
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
-  // 生成物は Legacy 経路（メモリアクセスを含む）で、空ではない。
-  assert_true(
-    ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
-  )
-}
-
-// Phase 7-memory-1 + SIMD S3a: 16B の v128.load / v128.store（A64/A65）。
-// ---------------------------------------------------------------------------
 
 ///|
 /// A64 の v128.const パターン（`start` から 16 個の連番バイト）。
@@ -5382,8 +4102,6 @@ test "ssa: A64 v128.load/store golden (dump, checked address, unused retention)"
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a64_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // `ssa_map_to_sorted_array` は String::compare（shortlex: 長さ→辞書順）。
   assert_eq(out.stats.ssa_op_counts, [
     ("drop", 1),
@@ -5455,75 +4173,6 @@ fn ssa_test_a65_v128_load_body() -> Array[Int32] {
 }
 
 ///|
-/// A65: strict/非 strict の不適格エラー文字列（エラーが出なければ "no error"）。
-fn ssa_test_a65_error(bytes : Bytes, strict : Bool) -> String {
-  try {
-    let _ = ssa_test_ssa(bytes, strict)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-}
-
-///|
-/// A65: v128.load の memory64 不適格理由は Phase 7 の基本 load/store と共通。
-/// strict は `memory64` を理由に TranspileError、非 strict も SIMD 関数のため
-/// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
-test "ssa: A65 v128.load memory64 is ineligible with reason memory64" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    ssa_test_a65_v128_load_body(),
-    [1, 0x04, 1],
-    [],
-  )
-  let strict_msg = ssa_test_a65_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("memory64"))
-  let fallback_msg = ssa_test_a65_error(bytes, false)
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("memory64"))
-}
-
-///|
-/// A65: v128.load の multi-memory 不適格理由は Phase 7 と共通（`multi-memory`）。
-test "ssa: A65 v128.load multi-memory is ineligible with reason multi-memory" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    ssa_test_a65_v128_load_body(),
-    [2, 0x00, 1, 0x00, 1],
-    [],
-  )
-  let strict_msg = ssa_test_a65_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("multi-memory"))
-  let fallback_msg = ssa_test_a65_error(bytes, false)
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("multi-memory"))
-}
-
-///|
-/// A65: memory セクション無しの v128.load は `memory-absent`（Phase 7 と共通）。
-test "ssa: A65 v128.load without a memory section is ineligible" {
-  let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a65_v128_load_body())
-  let strict_msg = ssa_test_a65_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("memory-absent"))
-  let fallback_msg = ssa_test_a65_error(bytes, false)
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("memory-absent"))
-}
-
-///|
 /// A65: import された memory 0 は v128.load でも適格（Phase 7 の A63 と同じ
 /// メモリ数え方）。`Memory::check_v128` 経由の生成形になることを確認する。
 test "ssa: A65 v128.load with imported memory 0 is eligible" {
@@ -5540,7 +4189,6 @@ test "ssa: A65 v128.load with imported memory 0 is eligible" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("v128.load offset=0 align=4"))
   // S7b: v128 メモリ式は関数先頭の `let _w2m_mem_data = rt.mem.data` を参照する
   // （call/call_indirect を含まないため immutable、再読込なし）。
@@ -5653,8 +4301,6 @@ test "ssa: A66 v128 widen/splat/zero load golden (dump, code, rt, stats)" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a66_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("drop", 11),
     ("i32.const", 12),
@@ -5787,7 +4433,6 @@ test "ssa: A67 v128 lane load/store golden (dump, code, unused retention)" {
   let bytes = ssa_test_wasm_mem([0x7B], [0x7F], [0], ssa_test_a67_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts, [
     ("drop", 3),
     ("i32.const", 8),
@@ -5876,7 +4521,6 @@ test "ssa: A67 v128 lane load/store evaluates address before vector" {
   let bytes = ssa_test_wasm_mem([], [0x7F], [0], ssa_test_a67_order_body(), 1, [])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(
     out.ssa_dump,
     "// func #0 f_0\n" +
@@ -6026,76 +4670,6 @@ fn ssa_test_a68_family_body(kind : Int32) -> Array[Int32] {
 }
 
 ///|
-/// A68: strict/非 strict で SSA 変換を試み、エラー文字列を返す。
-fn ssa_test_a68_ssa_error(bytes : Bytes, strict : Bool) -> String {
-  try {
-    let _ = ssa_test_ssa(bytes, strict)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-}
-
-///|
-/// A68: memory64 / multi-memory は S3b のメモリ命令でも SSA 不適格（理由は
-/// Phase 7/S3a と共通の `memory64` / `multi-memory`）。5 系統の代表命令すべてで、
-/// strict は理由付き TranspileError、非 strict も SIMD 関数のため Legacy へ
-/// フォールバックせず明示エラーになる。
-test "ssa: A68 S3b instructions are ineligible for memory64 and multi-memory" {
-  let names = [
-    "v128.load8x8_s", "v128.load8_splat", "v128.load32_zero", "v128.load8_lane",
-    "v128.store8_lane",
-  ]
-  let payloads : Array[Array[Int32]] = [[1, 0x04, 1], [2, 0x00, 1, 0x00, 1]]
-  let reasons = ["memory64", "multi-memory"]
-  for i = 0; i < 2; i = i + 1 {
-    let payload = payloads[i]
-    let reason = reasons[i]
-    for kind = 0; kind < 5; kind = kind + 1 {
-      let bytes = ssa_test_wasm_mem_payload(
-        [],
-        [0x7F],
-        [0],
-        ssa_test_a68_family_body(kind),
-        payload,
-        [],
-      )
-      let strict_msg = ssa_test_a68_ssa_error(bytes, true)
-      assert_true(strict_msg.contains("strict SSA"))
-      assert_true(strict_msg.contains("not eligible"))
-      assert_true(strict_msg.contains(reason))
-      let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
-      assert_true(
-        fallback_msg.contains(
-          "SSA cannot fall back to legacy for SIMD function",
-        ),
-      )
-      assert_true(fallback_msg.contains(reason))
-      // 代表命令の mnemonic が関数に含まれること（{names[kind]} の取り違え防止）。
-      let n = names[kind]
-      assert_true(n.length() > 0)
-    }
-  }
-}
-
-///|
-/// A68: memory セクション無しの S3b メモリ命令は `memory-absent` で不適格
-/// （Phase 7/S3a と同じ。非 strict も SIMD 関数のため明示エラー）。
-test "ssa: A68 S3b instructions without a memory section are ineligible" {
-  for kind = 0; kind < 5; kind = kind + 1 {
-    let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a68_family_body(kind))
-    let strict_msg = ssa_test_a68_ssa_error(bytes, true)
-    assert_true(strict_msg.contains("strict SSA"))
-    assert_true(strict_msg.contains("memory-absent"))
-    let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
-    assert_true(
-      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-    )
-    assert_true(fallback_msg.contains("memory-absent"))
-  }
-}
-
-///|
 /// A68: import された memory 0 は S3b のメモリ命令でも適格（Phase 7/S3a と
 /// 同じメモリ数え方）。`check_bytes` 経由の生成形になることを確認する。
 test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
@@ -6112,7 +4686,6 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_true(out.ssa_dump.contains("v128.load8_lane 0 offset=0 align=0"))
   // S7b: lane load も関数先頭の `let _w2m_mem_data = rt.mem.data` を参照する
   // （call/call_indirect なし → immutable、再読込なし）。
@@ -6121,116 +4694,6 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
       "@simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(",
     ),
   )
-}
-
-///|
-/// A68: S3b 命令を含む関数が別理由（multi-memory ゲート）で不適格な場合、非 strict
-/// でも Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。Phase 8 で
-/// `atomic.fence` が SSA 適格になったため、未対応代表を multi-memory ゲートへ
-/// 差し替えた。
-test "ssa: A68 S3b function with multi-memory gate refuses legacy fallback" {
-  let bytes = ssa_test_wasm_mem_payload(
-    [],
-    [0x7F],
-    [0],
-    [
-      0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00, // load8x8_s; extract 0
-    ],
-    [2, 0x00, 1, 0x00, 1], // 2 memories（multi-memory ゲート）
-    [],
-  )
-  let strict_msg = ssa_test_a68_ssa_error(bytes, true)
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("multi-memory"))
-  let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("multi-memory"))
-}
-
-///|
-/// A68: S3b 20 命令の (mnemonic, subopcode, is_lane, is_store) 表。
-fn ssa_test_a68_legacy_cases() -> Array[(String, Int32, Bool, Bool)] {
-  [
-    ("v128.load8x8_s", 0x01, false, false),
-    ("v128.load8x8_u", 0x02, false, false),
-    ("v128.load16x4_s", 0x03, false, false),
-    ("v128.load16x4_u", 0x04, false, false),
-    ("v128.load32x2_s", 0x05, false, false),
-    ("v128.load32x2_u", 0x06, false, false),
-    ("v128.load8_splat", 0x07, false, false),
-    ("v128.load16_splat", 0x08, false, false),
-    ("v128.load32_splat", 0x09, false, false),
-    ("v128.load64_splat", 0x0A, false, false),
-    ("v128.load8_lane", 0x54, true, false),
-    ("v128.load16_lane", 0x55, true, false),
-    ("v128.load32_lane", 0x56, true, false),
-    ("v128.load64_lane", 0x57, true, false),
-    ("v128.store8_lane", 0x58, true, true),
-    ("v128.store16_lane", 0x59, true, true),
-    ("v128.store32_lane", 0x5A, true, true),
-    ("v128.store64_lane", 0x5B, true, true),
-    ("v128.load32_zero", 0x5C, false, false),
-    ("v128.load64_zero", 0x5D, false, false),
-  ]
-}
-
-///|
-/// A68: S3b 20 命令の Legacy 明示エラー。モジュール入口のゲート（transpile）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// をそれぞれ全 20 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A68 legacy rejects all 20 S3b SIMD memory mnemonics explicitly" {
-  let cases = ssa_test_a68_legacy_cases()
-  assert_eq(cases.length(), 20)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, sub, is_lane, is_store) = entry
-    let body : Array[Int32] = if is_lane {
-      let b : Array[Int32] = [
-        0x41, 0x00, 0x20, 0x00, 0xFD, sub, 0x00, 0x00, 0x00,
-      ]
-      if is_store {
-        b.append([0x41, 0x00])
-      } else {
-        b.append([0xFD, 0x1B, 0x00])
-      }
-      b
-    } else {
-      [0x41, 0x00, 0xFD, sub, 0x00, 0x00, 0xFD, 0x1B, 0x00]
-    }
-    let params : Array[Int32] = if is_lane { [0x7B] } else { [] }
-    let bytes = ssa_test_wasm_mem(params, [0x7F], [0], body, 1, [])
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 20)
 }
 
 ///|
@@ -6246,8 +4709,6 @@ test "ssa: A69 v128 block result (br 0) and if result golden" {
   ])
   let block_out = ssa_test_ssa(block_bytes, true)
   assert_eq(block_out.stats.ssa_functions, 1)
-  assert_eq(block_out.stats.ssa_fallback_functions, 0)
-  assert_eq(block_out.stats.ssa_fallback_reasons, [])
   assert_eq(
     block_out.ssa_dump,
     "// func #0 f_0\n" +
@@ -6284,7 +4745,6 @@ test "ssa: A69 v128 block result (br 0) and if result golden" {
   ])
   let if_out = ssa_test_ssa(if_bytes, true)
   assert_eq(if_out.stats.ssa_functions, 1)
-  assert_eq(if_out.stats.ssa_fallback_functions, 0)
   assert_eq(
     if_out.ssa_dump,
     "// func #0 f_0\n" +
@@ -6322,16 +4782,7 @@ test "ssa: A69 v128 block result (br 0) and if result golden" {
   let ref_bytes = ssa_test_wasm([], [0x7F], [0], [
     0x02, 0x70, 0xD0, 0x70, 0x0B, 0x1A, 0x41, 0x00,
   ])
-  let ref_out = ssa_test_ssa(ref_bytes, false)
-  assert_eq(ref_out.stats.ssa_functions, 0)
-  assert_eq(ref_out.stats.ssa_fallback_functions, 1)
-  assert_eq(ref_out.stats.ssa_fallback_reasons, [("type:funcref", 1)])
-  let ref_msg = try {
-    let _ = ssa_test_ssa(ref_bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
+  let ref_msg = ssa_test_ssa_error(ref_bytes, true)
   assert_true(ref_msg.contains("strict SSA"))
   assert_true(ref_msg.contains("type:funcref"))
 }
@@ -6354,8 +4805,6 @@ test "ssa: A70 v128 loop param/result with br_if backedge golden" {
   ])
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "loop"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "br_if"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.xor"), 1)
@@ -6511,8 +4960,6 @@ test "ssa: A71 v128.not/and/andnot/or/bitselect dump, stats and generated golden
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a71_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 4),
     ("v128.or", 1),
@@ -6639,40 +5086,6 @@ test "ssa: A71 v128.not/and/andnot/or/bitselect dump, stats and generated golden
 }
 
 ///|
-/// A71: S4a 命令を含む関数が別理由（ここでは Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする（S1/S2/S3 の SIMD 方針）。
-test "ssa: A71 S4a function with another unsupported op refuses legacy fallback" {
-  let body : Array[Int32] = [0xFD, 0x0C]
-  for _i = 0; _i < 16; _i = _i + 1 {
-    body.push(0)
-  }
-  body.append([0xFD, 0x4D, 0xFD, 0x1B, 0x00, 0x1A]) // not; extract; drop
-  body.append([0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A]) // f32.const 0; trunc_sat; drop
-  body.append([0x41, 0x00]) // i32.const 0
-  let bytes = ssa_test_wasm([], [0x7F], [0], body)
-  let strict_msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@5"))
-  let fallback_msg = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@5"))
-}
-
-///|
 /// A72 の body: 16 lane 即値 [0, 15, 16, 31, 1, 14, 17, 30, 2, 13, 18, 29, 3,
 /// 12, 19, 28] の shuffle の出力 lane 0..3（A[0]=0x10, A[15]=0x1F, B[0]=0xE0,
 /// B[15]=0xEF）と、境界即値 0/31 の交互列 [31, 0, ...] の出力 lane 0/15
@@ -6708,7 +5121,6 @@ test "ssa: A72 i8x16.shuffle 16-lane immediate boundary 0/31 dump and generated 
   let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x7B], ssa_test_a72_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 5),
     ("local.get", 6),
@@ -6830,7 +5242,6 @@ test "ssa: A73 i8x16.swizzle dump, stats and generated golden" {
   let bytes = ssa_test_wasm([], [0x7F], [1, 1, 0x7B], ssa_test_a73_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 4),
     ("local.get", 4),
@@ -7040,96 +5451,6 @@ test "ssa: A73 unknown 0xFD subopcode remains an explicit decode error" {
 }
 
 ///|
-/// A73: S4a 7 命令の Legacy 明示エラー用 (mnemonic, body) 表。body はすべて
-/// 対象命令を先頭に置く（モジュール入口ゲートと emitter がその命令の
-/// 明示エラーを返すことを確認する。decode はスタック型を検査しない）。
-fn ssa_test_a73_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  // 論理 5 命令（not / and / andnot / or / bitselect）
-  let unary_bin : Array[(String, Int32)] = [
-    ("v128.not", 0x4D),
-    ("v128.and", 0x4E),
-    ("v128.andnot", 0x4F),
-    ("v128.or", 0x50),
-    ("v128.bitselect", 0x52),
-  ]
-  for entry in unary_bin {
-    let (name, sub) = entry
-    cases.push((name, [0xFD, sub]))
-  }
-  // i8x16.shuffle（16 lane 即値 0..15）
-  let b_sh : Array[Int32] = [0xFD, 0x0D]
-  b_sh.append([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
-  cases.push(("i8x16.shuffle", b_sh))
-  // i8x16.swizzle
-  cases.push(("i8x16.swizzle", [0xFD, 0x0E]))
-  cases
-}
-
-///|
-/// A73: S4a 7 命令の Legacy 明示エラーと `ssa_simd_mnemonic` の写像。
-/// モジュール入口のゲート（transpile）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 7 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A73 legacy rejects all 7 S4a SIMD mnemonics explicitly" {
-  let cases = ssa_test_a73_legacy_cases()
-  assert_eq(cases.length(), 7)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic が 7 命令すべてを wasm の mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 7)
-}
-
-// SIMD S4b: i8x16 整数演算 17 命令（A74-A76）。
-//
-// 単項 3（abs/neg/popcnt）・二項 11（add/add_sat_s/add_sat_u/sub/sub_sat_s/
-// sub_sat_u/min_s/min_u/max_s/max_u/avgr_u）・shift 3（shl/shr_s/shr_u）を
-// IR・dump・生成コード（実 API 名）・型検査・Legacy 明示エラー・decode 負例・
-// ゲーティングまで固定する。実行意味論（-128 の abs/neg、飽和境界、count & 7 の
-// マスク）は tools/ssa_e2e の E52 が native 実行 + Node engine オラクルで比較する。
-// ---------------------------------------------------------------------------
-
-///|
 /// A74 の body: params [v128, v128] の値を単項 3 と二項 11 にそれぞれ適用し、
 /// 各結果の lane 0..13 を 1 個ずつ `i8x16.extract_lane_u` で取り出して
 /// i32.add で足し合わせる。最初の結果が v2/v3、以降は v4.. と続く。
@@ -7167,8 +5488,6 @@ test "ssa: A74 i8x16 unary 3 and binary 11 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a74_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 13),
     ("i8x16.abs", 1),
@@ -7320,8 +5639,6 @@ test "ssa: A75 i8x16.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7F], [0x7F], [0], ssa_test_a75_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 2),
     ("i8x16.shl", 1),
@@ -7482,92 +5799,6 @@ test "ssa: A76 unknown 0xFD subopcode around S4b is an explicit decode error" {
 }
 
 ///|
-/// A76: S4b 17 命令の Legacy 明示エラー用 (mnemonic, body) 表。body は対象命令を
-/// 先頭に置く（モジュール入口ゲートと Legacy emitter がその mnemonic の明示
-/// エラーを返すことを確認する。decode はスタック型を検査しない）。
-fn ssa_test_a76_legacy_cases() -> Array[(String, Array[Int32])] {
-  [
-    ("i8x16.abs", [0xFD, 0x60]),
-    ("i8x16.neg", [0xFD, 0x61]),
-    ("i8x16.popcnt", [0xFD, 0x62]),
-    ("i8x16.shl", [0xFD, 0x6B]),
-    ("i8x16.shr_s", [0xFD, 0x6C]),
-    ("i8x16.shr_u", [0xFD, 0x6D]),
-    ("i8x16.add", [0xFD, 0x6E]),
-    ("i8x16.add_sat_s", [0xFD, 0x6F]),
-    ("i8x16.add_sat_u", [0xFD, 0x70]),
-    ("i8x16.sub", [0xFD, 0x71]),
-    ("i8x16.sub_sat_s", [0xFD, 0x72]),
-    ("i8x16.sub_sat_u", [0xFD, 0x73]),
-    ("i8x16.min_s", [0xFD, 0x76]),
-    ("i8x16.min_u", [0xFD, 0x77]),
-    ("i8x16.max_s", [0xFD, 0x78]),
-    ("i8x16.max_u", [0xFD, 0x79]),
-    ("i8x16.avgr_u", [0xFD, 0x7B]),
-  ]
-}
-
-///|
-/// A76: S4b 17 命令の Legacy 明示エラーと `ssa_simd_mnemonic` の写像。
-/// モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 17 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A76 legacy rejects all 17 S4b SIMD mnemonics explicitly" {
-  let cases = ssa_test_a76_legacy_cases()
-  assert_eq(cases.length(), 17)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic が 17 命令すべてを wasm の mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 17)
-  // 未到達な 17 命令の一覧が重複しないことも固定する（17 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 17)
-}
-
-///|
 /// A76: S4b 17 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。単項は [v128]→v128、二項は [v128, v128]→v128、shift は
 /// [v128, i32]→v128 の最小関数で 1 命令ずつ確認する。
@@ -7606,68 +5837,12 @@ test "ssa: A76 all 17 S4b mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
     }
     checked += 1
   }
   assert_eq(checked, 17)
 }
-
-///|
-/// A76: S4b 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする（S1-S4a の SIMD 方針を維持）。
-/// あわせて `ssa_module_first_simd` / `ssa_simd_mnemonic` が S4b を検出することを
-/// 通して、Legacy モードのモジュール入口ゲートもこの命令で発火する。
-test "ssa: A76 S4b function with another unsupported op refuses legacy fallback" {
-  let body : Array[Int32] = [
-    0xFD, 0x60, // i8x16.abs（instr 0）
-     0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-     0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-     0x1A, // drop（instr 3）
-     0x41, 0x00, // i32.const 0（instr 4）
-  ]
-  let bytes = ssa_test_wasm([], [0x7F], [0], body)
-  let strict_msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-  let fallback_msg = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-  // Legacy モードの入口ゲートも S4b mnemonic で明示エラーになる。
-  let legacy_msg = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-  assert_true(legacy_msg.contains("i8x16.abs"))
-}
-
-// SIMD S4c: 整数比較 36 命令（A77-A79）。
-//
-// i8x16/i16x8/i32x4 の 10 演算ずつと i64x2 の符号付き 6 演算を、IR・dump・
-// 生成コード（実 API 名・2 引数・結果は V128 マスク）・型検査・Legacy 明示
-// エラー・decode 負例・ゲーティング・未使用比較の DCE まで固定する。
-// 実行意味論（lane 全ビット 1/0 のマスク、signed/unsigned の境界）は
-// tools/ssa_e2e の E53 が native 実行 + Node engine オラクルで比較する。
-// ---------------------------------------------------------------------------
 
 ///|
 /// S4c 36 命令の (wasm mnemonic, 0xFD subopcode) 表（inventory の 0x23-0x2C /
@@ -7864,8 +6039,6 @@ test "ssa: A77 i8x16/i16x8 comparison 20 ops dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a77_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   let ops = ssa_test_a79_ops()
   for i = 0; i < 20; i = i + 1 {
     let (mnemonic, _) = ops[i]
@@ -8034,8 +6207,6 @@ test "ssa: A77 S4c i8x16 comparison result is a V128 mask" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.lt_s"), 1)
   assert_eq(
     out.ssa_dump,
@@ -8120,8 +6291,6 @@ test "ssa: A78 i32x4/i64x2 comparison 16 ops dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a78_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   let ops = ssa_test_a79_ops()
   for i = 20; i < 36; i = i + 1 {
     let (mnemonic, _) = ops[i]
@@ -8276,8 +6445,6 @@ test "ssa: A78 S4c i64x2 comparison result is a V128 mask" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.ge_s"), 1)
   assert_eq(
     out.ssa_dump,
@@ -8357,70 +6524,6 @@ test "ssa: A79 unknown 0xFD subopcode around S4c is an explicit decode error" {
 }
 
 ///|
-/// A79: S4c 36 命令の Legacy 明示エラーと `ssa_simd_mnemonic` / `instr_mnemonic`
-/// の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 36 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A79 legacy rejects all 36 S4c SIMD mnemonics explicitly" {
-  let entries = ssa_test_a79_ops()
-  assert_eq(entries.length(), 36)
-  let mut checked = 0
-  for entry in entries {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4c_cmp(body, sub)
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic と instr_mnemonic が 36 命令すべてを wasm の
-    // mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 36)
-  // 36 命令の一覧が重複しないことも固定する（36 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in entries {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 36)
-}
-
-///|
 /// A79: S4c 36 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。[v128, v128]→v128 の最小関数で 1 命令ずつ確認し、dump が
 /// `v2 = <mnemonic> v0, v1 : v128`、生成コードが `@simd.<mnemonic の . を _ に
@@ -8437,8 +6540,6 @@ test "ssa: A79 all 36 S4c mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       assert_true(out.ssa_dump.contains("v2 = " + mnemonic + " v0, v1 : v128"))
       let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -8456,50 +6557,6 @@ test "ssa: A79 all 36 S4c mnemonics are SSA-eligible with no fallback" {
 }
 
 ///|
-/// A79: S4c 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする（S1-S4b の SIMD 方針を維持）。
-/// あわせて Legacy モードのモジュール入口ゲートが S4c mnemonic で発火する。
-test "ssa: A79 S4c function with another unsupported op refuses legacy fallback" {
-  let body : Array[Int32] = [
-    0xFD, 0x37, // i32x4.eq（instr 0）
-     0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-     0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-     0x1A, // drop（instr 3）
-     0x41, 0x00, // i32.const 0（instr 4）
-  ]
-  let bytes = ssa_test_wasm([], [0x7F], [0], body)
-  let strict_msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-  let fallback_msg = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-  // Legacy モードの入口ゲートも S4c mnemonic で明示エラーになる。
-  let legacy_msg = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-  assert_true(legacy_msg.contains("i32x4.eq"))
-}
-
-///|
 /// A79: S4c 比較は pure（may_trap=false）なので、未使用の比較は lower の DCE で
 /// 入力（v128.const 等）ごと落ちる。統計には root が実行した比較が載るが、
 /// 生成コードには残らない（chunk の @simd import も付かない）。
@@ -8509,7 +6566,6 @@ test "ssa: A79 unused S4c comparisons are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a79_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.eq"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
@@ -8554,7 +6610,6 @@ test "ssa: A79 unused S4c comparisons are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i8x16.lt_s"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i64x2.eq"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 4)
@@ -8708,48 +6763,6 @@ fn ssa_test_a82_dce_mixed_body() -> Array[Int32] {
 }
 
 ///|
-/// A82: S4d 18 命令の (wasm mnemonic, body の先頭に置く命令バイト列) 表。
-/// Legacy 明示エラーと mnemonic 写像の検査に使う。
-fn ssa_test_a82_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  for entry in [("i16x8.abs", 0x80), ("i16x8.neg", 0x81)] {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4d_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  for
-    entry in [
-      ("i16x8.q15mulr_sat_s", 0x82),
-      ("i16x8.add", 0x8E),
-      ("i16x8.add_sat_s", 0x8F),
-      ("i16x8.add_sat_u", 0x90),
-      ("i16x8.sub", 0x91),
-      ("i16x8.sub_sat_s", 0x92),
-      ("i16x8.sub_sat_u", 0x93),
-      ("i16x8.mul", 0x95),
-      ("i16x8.min_s", 0x96),
-      ("i16x8.min_u", 0x97),
-      ("i16x8.max_s", 0x98),
-      ("i16x8.max_u", 0x99),
-      ("i16x8.avgr_u", 0x9B),
-    ] {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4d_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  for
-    entry in [("i16x8.shl", 0x8B), ("i16x8.shr_s", 0x8C), ("i16x8.shr_u", 0x8D)] {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4d_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  cases
-}
-
-///|
 /// A80: i16x8 の単項 2（abs/neg）と二項 13（q15mulr_sat_s/add/add_sat_s/
 /// add_sat_u/sub/sub_sat_s/sub_sat_u/mul/min_s/min_u/max_s/max_u/avgr_u）の
 /// dump・統計・生成コード golden。生成コードは実 API 名（wasm mnemonic の
@@ -8758,8 +6771,6 @@ test "ssa: A80 i16x8 unary 2 and binary 13 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a80_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 15 命令（単項 2 + 二項 13）がそれぞれ 1 回、extract 15・i32.add 14・
   // local.get 28。op_counts は 18 種。
   let ops : Array[String] = [
@@ -8909,8 +6920,6 @@ test "ssa: A81 i16x8.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7F], [0x7F], [0], ssa_test_a81_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.shl"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.shr_s"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.shr_u"), 1)
@@ -9114,68 +7123,6 @@ test "ssa: A82 unknown 0xFD subopcode around S4d is an explicit decode error" {
 }
 
 ///|
-/// A82: S4d 18 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
-/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 18 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A82 legacy rejects all 18 S4d SIMD mnemonics explicitly" {
-  let cases = ssa_test_a82_legacy_cases()
-  assert_eq(cases.length(), 18)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic と instr_mnemonic が 18 命令すべてを wasm の
-    // mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 18)
-  // 18 命令の一覧が重複しないことも固定する（18 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 18)
-}
-
-///|
 /// A82: S4d 18 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。単項は [v128]→v128、二項は [v128, v128]→v128、shift は
 /// [v128, i32]→v128 の最小関数で 1 命令ずつ確認し、dump が
@@ -9218,8 +7165,6 @@ test "ssa: A82 all 18 S4d mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       // 単項は param 1 個（v0）の次が v1、二項/shift は param 2 個の次が v2。
       let dump_line = if kind == 0 {
@@ -9243,51 +7188,6 @@ test "ssa: A82 all 18 S4d mnemonics are SSA-eligible with no fallback" {
 }
 
 ///|
-/// A82: S4d 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする（S1-S4c の SIMD 方針を維持）。
-/// あわせて Legacy モードのモジュール入口ゲートが S4d mnemonic で発火する。
-test "ssa: A82 S4d function with another unsupported op refuses legacy fallback" {
-  let body : Array[Int32] = []
-  ssa_test_s4d_op(body, 0x80) // i16x8.abs（instr 0）
-  body.append([
-    0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-     0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-     0x1A, // drop（instr 3）
-     0x41, 0x00, // i32.const 0（instr 4）
-  ])
-  let bytes = ssa_test_wasm([], [0x7F], [0], body)
-  let strict_msg = try {
-    let _ = ssa_test_ssa(bytes, true)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("not eligible"))
-  assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-  let fallback_msg = try {
-    let _ = ssa_test_ssa(bytes, false)
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(
-    fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-  )
-  assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-  // Legacy モードの入口ゲートも S4d mnemonic で明示エラーになる。
-  let legacy_msg = try {
-    let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-  assert_true(legacy_msg.contains("i16x8.abs"))
-}
-
-///|
 /// A82: S4d の演算は pure（may_trap=false）なので、未使用の結果は lower の
 /// DCE で入力（v128.const 等）ごと落ちる。統計には root が実行した演算が載るが、
 /// 生成コードには残らない（chunk の @simd import も付かない）。使用された
@@ -9297,7 +7197,6 @@ test "ssa: A82 unused S4d ops are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a82_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(
     ssa_test_op_count(out.stats.ssa_op_counts, "i16x8.q15mulr_sat_s"),
     1,
@@ -9344,7 +7243,6 @@ test "ssa: A82 unused S4d ops are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i16x8.add"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i16x8.abs"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 3)
@@ -9576,21 +7474,6 @@ fn ssa_test_a85_table() -> Array[(String, Int32, Int32)] {
 }
 
 ///|
-/// A85: S4e 20 命令の (wasm mnemonic, body) 表（Legacy 明示エラーと
-/// mnemonic 写像の検査用）。body は対象命令 1 個だけを積む（decode は
-/// スタック型を検査しない）。
-fn ssa_test_a85_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  for entry in ssa_test_a85_table() {
-    let (mnemonic, sub, _) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4e_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  cases
-}
-
-///|
 /// S4e の shift 型検査テスト用: 例外メッセージを返す（成功なら "no error"）。
 fn ssa_test_a85_ssa_error(bytes : Bytes, strict : Bool) -> String {
   try {
@@ -9609,8 +7492,6 @@ test "ssa: A83 i32x4 unary 2 and binary 7 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a83_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 9 命令（単項 2 + 二項 7）がそれぞれ 1 回、extract 9・i32.add 8・local.get 18。
   let ops : Array[String] = [
     "i32x4.abs", "i32x4.neg", "i32x4.add", "i32x4.sub", "i32x4.mul", "i32x4.min_s",
@@ -9723,8 +7604,6 @@ test "ssa: A83 i32x4.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shl"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shr_s"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.shr_u"), 1)
@@ -9832,8 +7711,6 @@ test "ssa: A84 i64x2 unary 2 and binary 3 with i64 constants dump and generated 
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7E], [0], ssa_test_a84_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 5 命令（単項 2 + 二項 3）がそれぞれ 1 回、i64 定数 2・extract 5・
   // i64.add 5・local.get 8。op_counts は 9 種。
   let ops : Array[String] = [
@@ -9933,8 +7810,6 @@ test "ssa: A84 i64x2.shl/shr_s/shr_u [v128, i32] dump and generated golden" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shl"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shr_s"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.shr_u"), 1)
@@ -10091,68 +7966,6 @@ test "ssa: A85 unknown 0xFD subopcode around S4e is an explicit decode error" {
 }
 
 ///|
-/// A85: S4e 20 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
-/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 20 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A85 legacy rejects all 20 S4e SIMD mnemonics explicitly" {
-  let cases = ssa_test_a85_legacy_cases()
-  assert_eq(cases.length(), 20)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic と instr_mnemonic が 20 命令すべてを wasm の
-    // mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 20)
-  // 20 命令の一覧が重複しないことも固定する（20 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 20)
-}
-
-///|
 /// A85: S4e 20 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。単項は [v128]→v128、二項は [v128, v128]→v128、shift は
 /// [v128, i32]→v128 の最小関数で 1 命令ずつ確認し、dump が
@@ -10175,8 +7988,6 @@ test "ssa: A85 all 20 S4e mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       // 単項は param 1 個（v0）の次が v1、二項/shift は param 2 個の次が v2。
       let dump_line = if kind == 0 {
@@ -10200,55 +8011,6 @@ test "ssa: A85 all 20 S4e mnemonics are SSA-eligible with no fallback" {
 }
 
 ///|
-/// A85: S4e 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする（S1-S4d の SIMD 方針を維持）。
-/// あわせて Legacy モードのモジュール入口ゲートが S4e mnemonic で発火する。
-/// 代表は i32x4.abs と i64x2.mul の 2 命令。
-test "ssa: A85 S4e function with another unsupported op refuses legacy fallback" {
-  for entry in [("i32x4.abs", 0xA0), ("i64x2.mul", 0xD5)] {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4e_op(body, sub) // instr 0
-    body.append([
-      0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-       0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-       0x1A, // drop（instr 3）
-       0x41, 0x00, // i32.const 0（instr 4）
-    ])
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let strict_msg = try {
-      let _ = ssa_test_ssa(bytes, true)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(strict_msg.contains("strict SSA"))
-    assert_true(strict_msg.contains("not eligible"))
-    assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-    let fallback_msg = try {
-      let _ = ssa_test_ssa(bytes, false)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(
-      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-    )
-    assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-    // Legacy モードの入口ゲートも S4e mnemonic で明示エラーになる。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains(mnemonic))
-  }
-}
-
-///|
 /// A85: S4e の演算は pure（may_trap=false）なので、未使用の結果は lower の
 /// DCE で入力（v128.const 等）ごと落ちる。統計には root が実行した演算が載るが、
 /// 生成コードには残らない（chunk の @simd import も付かない）。使用された
@@ -10259,7 +8021,6 @@ test "ssa: A85 unused S4e ops are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a85_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.mul"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64x2.add"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 4)
@@ -10308,7 +8069,6 @@ test "ssa: A85 unused S4e ops are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i32x4.add"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "i64x2.abs"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 3)
@@ -10477,21 +8237,6 @@ fn ssa_test_a88_table() -> Array[(String, Int32, Int32)] {
 }
 
 ///|
-/// A88: S4f 33 命令の (wasm mnemonic, body) 表（Legacy 明示エラーと mnemonic
-/// 写像の検査用）。body は対象命令 1 個だけを積む（decode はスタック型を
-/// 検査しない）。
-fn ssa_test_a88_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  for entry in ssa_test_a88_table() {
-    let (mnemonic, sub, _) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4f_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  cases
-}
-
-///|
 /// A88 の型検査テスト用: 例外メッセージを返す（成功なら "no error"）。
 fn ssa_test_a88_ssa_error(bytes : Bytes, strict : Bool) -> String {
   try {
@@ -10574,8 +8319,6 @@ test "ssa: A86 narrow 4 and extend 12 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a86_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 16 命令（narrow 4 + extend 12）がそれぞれ 1 回、extract 16・i32.add 15・
   // local.get 20（narrow は 2 入力 × 4、extend は 1 入力 × 12）。
   let mnemonics : Array[String] = [
@@ -10753,8 +8496,6 @@ test "ssa: A87 extmul 12, extadd_pairwise 4 and dot dump, stats and generated go
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a87_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 17 命令（extmul 12 + extadd 4 + dot 1）がそれぞれ 1 回、extract 17・
   // i32.add 16・local.get 30（extmul 2 入力 × 12、extadd 1 入力 × 4、dot 2 入力）。
   let mnemonics : Array[String] = [
@@ -10982,68 +8723,6 @@ test "ssa: A88 unknown 0xFD subopcode around S4f is an explicit decode error" {
 }
 
 ///|
-/// A88: S4f 33 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
-/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 33 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A88 legacy rejects all 33 S4f SIMD mnemonics explicitly" {
-  let cases = ssa_test_a88_legacy_cases()
-  assert_eq(cases.length(), 33)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    // ssa_simd_mnemonic と instr_mnemonic が 33 命令すべてを wasm の
-    // mnemonic へ写す。
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 33)
-  // 33 命令の一覧が重複しないことも固定する（33 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 33)
-}
-
-///|
 /// A88: S4f 33 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。1 入力（extend / extadd_pairwise）は [v128]→v128、2 入力
 /// （narrow / extmul / dot）は [v128, v128]→v128 の最小関数で 1 命令ずつ確認し、
@@ -11067,8 +8746,6 @@ test "ssa: A88 all 33 S4f mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       let dump_line = if kind == 0 {
         "v1 = " + mnemonic + " v0 : v128"
@@ -11190,54 +8867,6 @@ test "ssa: A88 S4f operand types enforce v128 stack shapes" {
 }
 
 ///|
-/// A88: S4f 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする。あわせて Legacy モードの
-/// モジュール入口ゲートが S4f mnemonic で発火する。代表は narrow と dot の 2 命令。
-test "ssa: A88 S4f function with another unsupported op refuses legacy fallback" {
-  for entry in [("i8x16.narrow_i16x8_s", 0x65), ("i32x4.dot_i16x8_s", 0xBA)] {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s4f_op(body, sub) // instr 0
-    body.append([
-      0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-       0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-       0x1A, // drop（instr 3）
-       0x41, 0x00, // i32.const 0（instr 4）
-    ])
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let strict_msg = try {
-      let _ = ssa_test_ssa(bytes, true)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(strict_msg.contains("strict SSA"))
-    assert_true(strict_msg.contains("not eligible"))
-    assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-    let fallback_msg = try {
-      let _ = ssa_test_ssa(bytes, false)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(
-      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-    )
-    assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-    // Legacy モードの入口ゲートも S4f mnemonic で明示エラーになる。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains(mnemonic))
-  }
-}
-
-///|
 /// A88: S4f の演算は pure（may_trap=false）なので、未使用の結果は lower の
 /// DCE で入力（v128.const 等）ごと落ちる。統計には root が実行した演算が載るが、
 /// 生成コードには残らない（chunk の @simd import も付かない）。使用された
@@ -11249,7 +8878,6 @@ test "ssa: A88 unused S4f ops are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a88_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(
     ssa_test_op_count(out.stats.ssa_op_counts, "i8x16.narrow_i16x8_s"),
     1,
@@ -11316,7 +8944,6 @@ test "ssa: A88 unused S4f ops are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(
     ssa_test_op_count(mixed.stats.ssa_op_counts, "i8x16.narrow_i16x8_s"),
     1,
@@ -11757,26 +9384,6 @@ fn ssa_test_a91_is_f64(sub : Int32) -> Bool {
 }
 
 ///|
-/// A91: S5a 36 命令の Legacy 明示エラー用 (mnemonic, body) 表。body は対象命令
-/// 1 個（lane 系は valid な lane 即値付き）を積む（decode はスタック型を検査
-/// しない）。
-fn ssa_test_a91_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  for entry in ssa_test_a91_table() {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    let lane = ssa_test_a91_lane(sub)
-    if lane >= 0 {
-      ssa_test_s5a_op_lane(body, sub, lane)
-    } else {
-      ssa_test_s5a_op(body, sub)
-    }
-    cases.push((mnemonic, body))
-  }
-  cases
-}
-
-///|
 /// A91 の DCE body（未使用のみ）: f32.const → f32x4.splat → drop、
 /// v128.const ×2 → f32x4.add → drop、v128.const → f64x2.nearest → drop、
 /// v128.const → f32.const → f32x4.replace_lane 1 → drop、
@@ -11907,8 +9514,6 @@ test "ssa: A89 f32x4/f64x2 arith 22 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a89_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 22 命令がそれぞれ 1 回、v128.xor 21 回（22 結果の畳み込み）、
   // i32x4.extract_lane 1 回、local.get 38 回（単項 6 × 1 + 二項 16 × 2）。
   for entry in ssa_test_a89_api_calls() {
@@ -12115,8 +9720,6 @@ test "ssa: A90 rounding 8, splat 2 and lane 4 dump, stats and generated golden" 
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   // 16 命令（丸め 8・splat 4 回・replace 4 回・extract 2 回）+ v128.xor 14 回
   // + f32/f64 定数 4 + reinterpret/wrap/xor。
   for entry in ssa_test_a90_api_calls() {
@@ -12336,66 +9939,6 @@ test "ssa: A91 decode rejects out-of-range lanes, missing immediates and unknown
 }
 
 ///|
-/// A91: S5a 36 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
-/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 36 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A91 legacy rejects all 36 S5a SIMD mnemonics explicitly" {
-  let cases = ssa_test_a91_legacy_cases()
-  assert_eq(cases.length(), 36)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 36)
-  // 36 命令の一覧が重複しないことも固定する（36 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 36)
-}
-
-///|
 /// A91: S5a 36 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。命令種別ごとの最小関数で 1 命令ずつ確認し、dump が
 /// splat `v1 = <mnemonic> v0 : v128`、extract `v1 = <mnemonic> L v0 : f32/f64`、
@@ -12434,8 +9977,6 @@ test "ssa: A91 all 36 S5a mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       let dump_line = if kind == 0 {
         "v1 = " + mnemonic + " v0 : v128"
@@ -12602,63 +10143,6 @@ test "ssa: A91 S5a operand types enforce float/v128 stack shapes" {
 }
 
 ///|
-/// A91: S5a 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする。あわせて Legacy モードの
-/// モジュール入口ゲートが S5a mnemonic で発火する。代表は f32x4.add と
-/// f64x2.replace_lane（lane 即値付き）の 2 命令。
-test "ssa: A91 S5a function with another unsupported op refuses legacy fallback" {
-  let reps : Array[(String, Int32, Int32)] = [
-    ("f32x4.add", 0xE4, -1),
-    ("f64x2.replace_lane", 0x22, 0),
-  ]
-  for entry in reps {
-    let (mnemonic, sub, lane) = entry
-    let body : Array[Int32] = []
-    if lane >= 0 {
-      ssa_test_s5a_op_lane(body, sub, lane)
-    } else {
-      ssa_test_s5a_op(body, sub)
-    }
-    body.append([
-      0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-       0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-       0x1A, // drop（instr 3）
-       0x41, 0x00, // i32.const 0（instr 4）
-    ])
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let strict_msg = try {
-      let _ = ssa_test_ssa(bytes, true)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(strict_msg.contains("strict SSA"))
-    assert_true(strict_msg.contains("not eligible"))
-    assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-    let fallback_msg = try {
-      let _ = ssa_test_ssa(bytes, false)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(
-      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-    )
-    assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-    // Legacy モードの入口ゲートも S5a mnemonic で明示エラーになる。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains(mnemonic))
-  }
-}
-
-///|
 /// A91: S5a の演算は pure（may_trap=false）なので、未使用の結果は lower の
 /// DCE で入力（f32.const / v128.const 等）ごと落ちる。統計には root が実行した
 /// 演算が載るが、生成コードには残らない（chunk の @simd import も付かない）。
@@ -12673,7 +10157,6 @@ test "ssa: A91 unused S5a ops are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a91_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "f32x4.splat"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "f32x4.add"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "f64x2.nearest"), 1)
@@ -12701,7 +10184,6 @@ test "ssa: A91 unused S5a ops are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 3)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "f32x4.add"), 1)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "f64x2.sqrt"), 1)
@@ -12730,14 +10212,9 @@ test "ssa: A91 R01-R05 never rewrite float SIMD ops" {
     ssa_test_a91_rules_body(),
   )
   let plain = ssa_test_ssa(bytes, true)
-  let simp = ssa_test_ssa_rules(
-    bytes,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let simp = ssa_test_ssa_rules(bytes, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(plain.stats.ssa_functions, 1)
   assert_eq(simp.stats.ssa_functions, 1)
-  assert_eq(simp.stats.ssa_fallback_functions, 0)
   // R02 が置いたスカラー int パターン（wrap(extend(x))）だけを書き換える。
   assert_eq(simp.stats.ssa_simplify_applied, [("r02", 1)])
   assert_eq(simp.stats.ssa_simplify_rejected, [])
@@ -12891,20 +10368,6 @@ fn ssa_test_s5b_all() -> Array[(String, Int32, Int32)] {
 }
 
 ///|
-/// A94: S5b 22 命令の Legacy 明示エラー用 (mnemonic, body) 表。body は対象命令
-/// 1 個を積む（decode はスタック型を検査しない）。
-fn ssa_test_s5b_legacy_cases() -> Array[(String, Array[Int32])] {
-  let cases : Array[(String, Array[Int32])] = []
-  for entry in ssa_test_s5b_all() {
-    let (mnemonic, sub, _) = entry
-    let body : Array[Int32] = []
-    ssa_test_s5b_op(body, sub)
-    cases.push((mnemonic, body))
-  }
-  cases
-}
-
-///|
 /// A94 の DCE body（未使用のみ）: v128.const ×2 → f32x4.eq → drop、変換 4 種
 /// （demote / promote / trunc_sat_f64x2_u_zero / convert_low_i32x4_s）を
 /// v128.const → 変換 → drop し、最後に i32.const 7。pure な S5b 命令は入力ごと
@@ -13002,8 +10465,6 @@ test "ssa: A92 f32x4/f64x2 cmp 12 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B, 0x7B], [0x7F], [0], ssa_test_a92_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   let table = ssa_test_a92_table()
   assert_eq(table.length(), 12)
   for entry in table {
@@ -13100,8 +10561,6 @@ test "ssa: A93 f32x4/f64x2 convert 10 dump, stats and generated golden" {
   let bytes = ssa_test_wasm([0x7B], [0x7F], [0], ssa_test_a93_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   let table = ssa_test_a93_table()
   assert_eq(table.length(), 10)
   for entry in table {
@@ -13241,66 +10700,6 @@ test "ssa: A94 decode accepts all 22 S5b subopcodes and rejects truncated and un
 }
 
 ///|
-/// A94: S5b 22 命令の Legacy 明示エラーと `ssa_simd_mnemonic` /
-/// `instr_mnemonic` の写像。モジュール入口のゲート（transpile、--ssa なし）は
-/// `SIMD requires --ssa=on: function #0 contains <mnemonic>; re-run with --ssa=on`、
-/// Legacy emitter 本体（emit_defined_function 直接呼び出し）は
-/// `SIMD requires --ssa=on: <mnemonic> is not supported by the legacy emitter`
-/// を全 22 mnemonic で返す（黙って Int に写像しない）。
-test "ssa: A94 legacy rejects all 22 S5b SIMD mnemonics explicitly" {
-  let cases = ssa_test_s5b_legacy_cases()
-  assert_eq(cases.length(), 22)
-  let mut checked = 0
-  for entry in cases {
-    let (mnemonic, body) = entry
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let m0 = ssa_test_decode(bytes)
-    let mut mapped = false
-    for instr in m0.codes[0].body {
-      assert_eq(instr_mnemonic(instr), mnemonic)
-      match ssa_simd_mnemonic(instr) {
-        Some(op) => if op == mnemonic { mapped = true }
-        None => ()
-      }
-    }
-    assert_true(mapped)
-    // モジュール入口の Legacy ゲート（--ssa なし）。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains("function #0"))
-    assert_true(legacy_msg.contains(mnemonic))
-    // Legacy emitter 本体の明示エラー（モジュール入口ゲートを迂回して確認）。
-    let m = ssa_test_decode(bytes)
-    let plan = build_module_plan(m, ssa_test_cfg())
-    let emitter_msg = try {
-      let _ = emit_defined_function(m, plan, 0, OptStats::new())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_eq(
-      emitter_msg,
-      "SIMD requires --ssa=on: " +
-      mnemonic +
-      " is not supported by the legacy emitter",
-    )
-    checked += 1
-  }
-  assert_eq(checked, 22)
-  // 22 命令の一覧が重複しないことも固定する（22 ユニーク）。
-  let names : Map[String, Bool] = Map([])
-  for entry in cases {
-    names[entry.0] = true
-  }
-  assert_eq(names.length(), 22)
-}
-
-///|
 /// A94: S5b 22 命令すべてが SSA 適格（strict/非 strict とも fallback 0）で
 /// あること。比較は `v2 = <mnemonic> v0, v1 : v128`、変換は
 /// `v1 = <mnemonic> v0 : v128` の dump になり、生成コードは実 API 名・正しい
@@ -13323,8 +10722,6 @@ test "ssa: A94 all 22 S5b mnemonics are SSA-eligible with no fallback" {
     for strict in [true, false] {
       let out = ssa_test_ssa(bytes, strict)
       assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(out.stats.ssa_fallback_reasons, [])
       assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, mnemonic), 1)
       let dump_line = if arity == 2 {
         "v2 = " + mnemonic + " v0, v1 : v128"
@@ -13434,59 +10831,6 @@ test "ssa: A94 S5b operand types enforce v128 stack shapes" {
 }
 
 ///|
-/// A94: S5b 命令を含む関数が別理由（Phase 6 ホワイトリスト外の
-/// `i32.trunc_sat_f32_s`）で不適格な場合、strict は理由付きで拒否し、非 strict
-/// も Legacy へフォールバックせず明示エラーにする。あわせて Legacy モードの
-/// モジュール入口ゲートが S5b mnemonic で発火する。代表は比較 f32x4.eq と
-/// 変換 i32x4.trunc_sat_f32x4_u の 2 命令。
-test "ssa: A94 S5b function with another unsupported op refuses legacy fallback" {
-  let reps : Array[(String, Int32)] = [
-    ("f32x4.eq", 0x41),
-    ("i32x4.trunc_sat_f32x4_u", 0xF9),
-  ]
-  for entry in reps {
-    let (mnemonic, sub) = entry
-    let body : Array[Int32] = []
-    ssa_test_s5b_op(body, sub)
-    body.append([
-      0x43, 0, 0, 0, 0, // f32.const 0（instr 1）
-       0xFC, 0x00, // i32.trunc_sat_f32_s（instr 2）
-       0x1A, // drop（instr 3）
-       0x41, 0x00, // i32.const 0（instr 4）
-    ])
-    let bytes = ssa_test_wasm([], [0x7F], [0], body)
-    let strict_msg = try {
-      let _ = ssa_test_ssa(bytes, true)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(strict_msg.contains("strict SSA"))
-    assert_true(strict_msg.contains("not eligible"))
-    assert_true(strict_msg.contains("i32.trunc_sat_f32_s@2"))
-    let fallback_msg = try {
-      let _ = ssa_test_ssa(bytes, false)
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(
-      fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
-    )
-    assert_true(fallback_msg.contains("i32.trunc_sat_f32_s@2"))
-    // Legacy モードの入口ゲートも S5b mnemonic で明示エラーになる。
-    let legacy_msg = try {
-      let _ = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-      "no error"
-    } catch {
-      e => "\{e}"
-    }
-    assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-    assert_true(legacy_msg.contains(mnemonic))
-  }
-}
-
-///|
 /// A94: S5b の比較・変換は pure（may_trap=false）なので、未使用の結果は lower の
 /// DCE で入力（v128.const 等）ごと落ちる。統計には root が実行した演算が載るが、
 /// 生成コードには残らない（chunk の @simd import も付かない）。使用された
@@ -13497,7 +10841,6 @@ test "ssa: A94 unused S5b ops are DCE'd by lower" {
   let bytes = ssa_test_wasm([], [0x7F], [0], ssa_test_a94_dce_unused_body())
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 6)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "f32x4.eq"), 1)
   assert_eq(
@@ -13535,7 +10878,6 @@ test "ssa: A94 unused S5b ops are DCE'd by lower" {
   )
   let mixed = ssa_test_ssa(mixed_bytes, true)
   assert_eq(mixed.stats.ssa_functions, 1)
-  assert_eq(mixed.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "v128.const"), 3)
   assert_eq(ssa_test_op_count(mixed.stats.ssa_op_counts, "f32x4.ne"), 1)
   assert_eq(
@@ -13568,14 +10910,9 @@ test "ssa: A94 R01-R05 never rewrite float compare/convert ops" {
     ssa_test_a94_rules_body(),
   )
   let plain = ssa_test_ssa(bytes, true)
-  let simp = ssa_test_ssa_rules(
-    bytes,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let simp = ssa_test_ssa_rules(bytes, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(plain.stats.ssa_functions, 1)
   assert_eq(simp.stats.ssa_functions, 1)
-  assert_eq(simp.stats.ssa_fallback_functions, 0)
   // R02 が置いたスカラー int パターン（wrap(extend(x))）だけを書き換える。
   assert_eq(simp.stats.ssa_simplify_applied, [("r02", 1)])
   assert_eq(simp.stats.ssa_simplify_rejected, [])
@@ -13651,16 +10988,6 @@ fn ssa_test_global_i32(v : Int32, is_mut : Bool) -> Array[Int32] {
 }
 
 ///|
-/// 定義 global 1 個分のエントリ（i64）。
-fn ssa_test_global_i64(v : Int64, is_mut : Bool) -> Array[Int32] {
-  let mut_flag = if is_mut { 0x01 } else { 0x00 }
-  let out : Array[Int32] = [0x7E, mut_flag, 0x42]
-  out.append(ssa_test_sleb64(v))
-  out.push(0x0B)
-  out
-}
-
-///|
 /// 定義 global 1 個分のエントリ（f32、init は IEEE 754 のビット）。
 fn ssa_test_global_f32(bits : Int32, is_mut : Bool) -> Array[Int32] {
   let mut_flag = if is_mut { 0x01 } else { 0x00 }
@@ -13691,13 +11018,6 @@ fn ssa_test_global_v128(lanes : Array[Int32], is_mut : Bool) -> Array[Int32] {
   }
   out.push(0x0B)
   out
-}
-
-///|
-/// 定義 global 1 個分のエントリ（参照型、init は `ref.null <vt>`）。
-fn ssa_test_global_ref(vt : Int32, is_mut : Bool) -> Array[Int32] {
-  let mut_flag = if is_mut { 0x01 } else { 0x00 }
-  [vt, mut_flag, 0xD0, vt, 0x0B]
 }
 
 ///|
@@ -13772,129 +11092,6 @@ fn ssa_test_wasm_globals(
 }
 
 ///|
-/// A95: scalar global（i32/i64/f32/f64）の get/set の dump・統計・生成コード
-/// golden。定義 global の const 初期化、immutable get、mutable set→get、
-/// 可変 global の set/get/set 順序を 1 関数で固定する。strict SSA 適格
-/// （fallback 0）で、SsaOff も同じ SSA 出力、Legacy も既存の global 経路で
-/// 成功する。
-test "ssa: A95 scalar global get/set dump, stats and generated golden" {
-  let globals = ssa_test_globals([
-    ssa_test_global_i32(42, true),
-    ssa_test_global_i64(-7L, true),
-    ssa_test_global_f32(0x3FC00000, false),
-    ssa_test_global_f64(0xC004000000000000L, true),
-  ])
-  let body : Array[Int32] = [
-    0x23, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, // global.get 0; +1; global.set 0
-     0x23, 0x00, // global.get 0
-     0x23, 0x01, 0xA7, 0x6A, // global.get 1; i32.wrap_i64; i32.add
-     0x23, 0x02, 0xA8, 0x6A, // global.get 2; i32.trunc_f32_s; i32.add
-     0x23, 0x03, 0xAA, 0x6A, // global.get 3; i32.trunc_f64_s; i32.add
-     0x41, 0xE4, 0x00, 0x24, 0x00, // i32.const 100; global.set 0
-     0x23, 0x00, 0x41, 0x05, 0x6A, 0x24, 0x00, // global.get 0; +5; global.set 0
-     0x23, 0x00, 0x6A, // global.get 0; i32.add
-  ]
-  let bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    body,
-    None,
-    Some(globals),
-    [],
-  )
-  let out = ssa_test_ssa(bytes, true)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
-  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 7)
-  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 3)
-  assert_eq(
-    out.ssa_dump,
-    "// func #0 f_0\n" +
-    "func params=[] results=[i32] locals=[]\n" +
-    "  v0 = global.get 0 : i32\n" +
-    "  v1 = const 1 : i32\n" +
-    "  v2 = i32.add v0, v1 : i32\n" +
-    "  store global.set 0 value=v2 : i32\n" +
-    "  v3 = global.get 0 : i32\n" +
-    "  v4 = global.get 1 : i64\n" +
-    "  v5 = i32.wrap_i64 v4 : i32\n" +
-    "  v6 = i32.add v3, v5 : i32\n" +
-    "  v7 = global.get 2 : f32\n" +
-    "  v8 = i32.trunc_f32_s v7 : i32\n" +
-    "  v9 = i32.add v6, v8 : i32\n" +
-    "  v10 = global.get 3 : f64\n" +
-    "  v11 = i32.trunc_f64_s v10 : i32\n" +
-    "  v12 = i32.add v9, v11 : i32\n" +
-    "  v13 = const 100 : i32\n" +
-    "  store global.set 0 value=v13 : i32\n" +
-    "  v14 = global.get 0 : i32\n" +
-    "  v15 = const 5 : i32\n" +
-    "  v16 = i32.add v14, v15 : i32\n" +
-    "  store global.set 0 value=v16 : i32\n" +
-    "  v17 = global.get 0 : i32\n" +
-    "  v18 = i32.add v12, v17 : i32\n" +
-    "  yield v18\n\n",
-  )
-  assert_eq(
-    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
-    "  let v_0 = rt.g_0\n" +
-    "  let v_1 = 1\n" +
-    "  let v_2 = v_0 + v_1\n" +
-    "  rt.g_0 = v_2\n" +
-    "  let v_3 = rt.g_0\n" +
-    "  let v_4 = rt.g_1\n" +
-    "  let v_5 = v_4.to_int()\n" +
-    "  let v_6 = v_3 + v_5\n" +
-    "  let v_7 = rt.g_2\n" +
-    "  let v_8 = @rt.i32_trunc_f64_s(v_7.to_double())\n" +
-    "  let v_9 = v_6 + v_8\n" +
-    "  let v_10 = rt.g_3\n" +
-    "  let v_11 = @rt.i32_trunc_f64_s(v_10)\n" +
-    "  let v_12 = v_9 + v_11\n" +
-    "  let v_13 = 100\n" +
-    "  rt.g_0 = v_13\n" +
-    "  let v_14 = rt.g_0\n" +
-    "  let v_15 = 5\n" +
-    "  let v_16 = v_14 + v_15\n" +
-    "  rt.g_0 = v_16\n" +
-    "  let v_17 = rt.g_0\n" +
-    "  let v_18 = v_12 + v_17\n" +
-    "  return v_18\n" +
-    "}\n",
-  )
-  // 初期化コードは型付き（i32/i64/f32/f64）でビット保持。
-  let boot = ssa_test_find(out.files, "boot/register.mbt")
-  assert_true(boot.contains("  rt.g_0 = 42\n"))
-  assert_true(boot.contains("  rt.g_1 = -7L\n"))
-  assert_true(
-    boot.contains("  rt.g_2 = Float::reinterpret_from_int(1069547520)\n"),
-  )
-  assert_true(
-    boot.contains(
-      "  rt.g_3 = (-4610560118520545280L).reinterpret_as_double()\n",
-    ),
-  )
-  // SsaOff も同じ SSA 出力（生成コード・dump とも一致）。
-  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
-    simplify: [],
-  })
-  assert_eq(off.ssa_dump, out.ssa_dump)
-  assert_true(ssa_test_files_equal(off.files, out.files))
-  // Legacy も既存の global 経路で成功する。
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
-  )
-}
-
-///|
 /// A95: 未使用の `global.get` は lower の DCE で生成コードから消え、
 /// `global.set` は（結果を使わなくても）順序のまま保持される。IR の dump は
 /// 未使用 get を残す（DCE は lower の仕事）。immutable global の get は
@@ -13921,7 +11118,6 @@ test "ssa: A95 unused global.get is DCE'd while global.set stays in order" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 3)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
@@ -14001,7 +11197,6 @@ test "ssa: A95 f32/f64 global init, get and set preserve IEEE 754 bits" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
   assert_eq(
@@ -14089,14 +11284,9 @@ test "ssa: A95 R01-R05 never rewrite or remove global get/set" {
     [],
   )
   let plain = ssa_test_ssa(bytes, true)
-  let simp = ssa_test_ssa_rules(
-    bytes,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let simp = ssa_test_ssa_rules(bytes, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(plain.stats.ssa_functions, 1)
   assert_eq(simp.stats.ssa_functions, 1)
-  assert_eq(simp.stats.ssa_fallback_functions, 0)
   assert_eq(simp.stats.ssa_simplify_applied, [("r02", 1)])
   assert_eq(simp.stats.ssa_simplify_rejected, [])
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "global.get"), 2)
@@ -14150,8 +11340,6 @@ test "ssa: A96 v128 global init/get/set/SIMD dump, stats and generated golden" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 3)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
@@ -14219,8 +11407,6 @@ test "ssa: A96 v128 global init/get/set/SIMD dump, stats and generated golden" {
   )
   // SsaOff も同じ SSA 出力。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_eq(off.ssa_dump, out.ssa_dump)
@@ -14305,102 +11491,15 @@ fn ssa_test_wasm_mem_funcs(
 
 ///|
 /// SsaOff（`SsaMode::SsaOff`）経路の変換エラー文字列を返す。成功なら "no error"。
-fn ssa_test_ssa_off_error(bytes : Bytes, strict : Bool) -> String {
+fn ssa_test_ssa_off_error(bytes : Bytes, _strict : Bool) -> String {
   try {
     let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: SsaOff,
-      strict,
       simplify: [],
     })
     "no error"
   } catch {
     e => "\{e}"
   }
-}
-
-///|
-/// A104: 未使用・export されない関数の中の型不正・スタック不正は、関数が
-/// DCE で落ちる前に検証され拒否される。旧来は DCE が先に走って受理されていた
-/// （S6 の assert_invalid 621 件と同じ構造）。strict / 非 strict / SsaOff の
-/// すべてで同じ `invalid wasm:` エラーになり、Legacy の既存挙動（DCE 後の
-/// 関数だけを生成）は変えない。有効な未使用関数は従来どおり DCE される。
-test "ssa: A104 unused function type and stack errors are rejected before DCE" {
-  // 関数 0（export "f"）は有効、関数 1（未使用・未 export）が型不正。
-  let bad_type_bytes = ssa_test_wasm_mem_funcs(
-    [([], [0x7F]), ([], [])],
-    [0, 1],
-    [("f", 0)],
-    [
-      ([0], [0x41, 42]),
-      // f32.const 0; i32.const 1; i32.add → i32.add の第 2 オペランドが f32。
-      ([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A]),
-    ],
-    None,
-  )
-  let type_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #1)"
-  assert_eq(ssa_test_ssa_error(bad_type_bytes, true), type_msg)
-  assert_eq(ssa_test_ssa_error(bad_type_bytes, false), type_msg)
-  assert_eq(ssa_test_ssa_off_error(bad_type_bytes, true), type_msg)
-  assert_eq(ssa_test_ssa_off_error(bad_type_bytes, false), type_msg)
-  // DCE 無効でも同じ検証エラー（検証は DCE 設定に依存しない）。
-  let no_dce_msg = try {
-    let _ = transpile_with_ssa(
-      ssa_test_decode(bad_type_bytes),
-      ssa_test_cfg_no_dce(),
-      { mode: SsaOn, strict: true, simplify: [], },
-    )
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_eq(no_dce_msg, type_msg)
-  // 関数 1（未使用・未 export）がスタック不足。
-  let bad_stack_bytes = ssa_test_wasm_mem_funcs(
-    [([], [0x7F]), ([], [])],
-    [0, 1],
-    [("f", 0)],
-    [([0], [0x41, 42]), ([0], [0x6A])],
-    None,
-  )
-  let stack_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_STACK_UNDERFLOW: operand stack underflow (function #1)"
-  assert_eq(ssa_test_ssa_error(bad_stack_bytes, true), stack_msg)
-  assert_eq(ssa_test_ssa_error(bad_stack_bytes, false), stack_msg)
-  assert_eq(ssa_test_ssa_off_error(bad_stack_bytes, true), stack_msg)
-  // export が 1 つも無いモジュール（全関数が DCE 対象）でも検証される。
-  let no_export_bytes = ssa_test_wasm_mem_funcs(
-    [([], [0x7F])],
-    [0],
-    [],
-    [([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A])],
-    None,
-  )
-  let no_export_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #0)"
-  assert_eq(ssa_test_ssa_error(no_export_bytes, true), no_export_msg)
-  assert_eq(ssa_test_ssa_error(no_export_bytes, false), no_export_msg)
-  // Legacy は従来どおり（DCE で関数 1 を落とし、関数 0 だけを生成）。
-  let legacy = ssa_test_transpile_legacy(
-    ssa_test_decode(bad_type_bytes),
-    ssa_test_cfg(),
-  )
-  assert_eq(legacy.stats.ssa_functions, 0)
-  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(legacy_funcs.contains("pub fn f_0"))
-  assert_true(!legacy_funcs.contains("pub fn f_1"))
-  // 対照: 未使用関数が有効なら従来どおり DCE され、生成は到達関数だけ。
-  let valid_unused_bytes = ssa_test_wasm_mem_funcs(
-    [([], [0x7F]), ([], [])],
-    [0, 1],
-    [("f", 0)],
-    [([0], [0x41, 42]), ([0], [])],
-    None,
-  )
-  let out = ssa_test_ssa(valid_unused_bytes, true)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(
-    out.ssa_dump,
-    "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n  v0 = const 42 : i32\n  yield v0\n\n",
-  )
 }
 
 ///|
@@ -14619,7 +11718,6 @@ test "ssa: A106 alignment above natural is rejected and all memory kinds accept 
       true,
     )
     assert_eq(ok_nat.stats.ssa_functions, 1)
-    assert_eq(ok_nat.stats.ssa_fallback_functions, 0)
     let low = if natural > 0 { natural - 1 } else { 0 }
     let ok_low = ssa_test_ssa(
       ssa_test_mem_load_module(result_type, prefix, low, 0),
@@ -14725,11 +11823,9 @@ test "ssa: A106 alignment is checked in SSA-ineligible functions" {
   ]
   let bad_bytes = ssa_test_wasm_mem([], [0x7F], [0], bad_body, 1, [])
   let expected = "invalid wasm: alignment must not be larger than natural alignment: i32.load align=3 (natural max 2) (function #0)"
-  // 非 strict（SsaOn）は i32.trunc_sat_f32_s@1 で不適格だが、alignment 検査が
-  // 先に走り拒否する。
-  assert_eq(ssa_test_ssa_error(bad_bytes, false), expected)
-  assert_eq(ssa_test_ssa_off_error(bad_bytes, false), expected)
-  // 正常 alignment（align=2）なら従来どおり。
+  // 不適格関数（i32.trunc_sat_f32_s@1）でも alignment 検査が先に走り拒否する。
+  assert_eq(ssa_test_ssa_error(bad_bytes, true), expected)
+  // 正常 alignment（align=2）なら不適格理由が報告される。
   let ok_body : Array[Int32] = [
     0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x28, 2, 0,
   ]
@@ -14738,18 +11834,13 @@ test "ssa: A106 alignment is checked in SSA-ineligible functions" {
   assert_true(strict_msg.contains("strict SSA"))
   assert_true(strict_msg.contains("not eligible"))
   assert_true(strict_msg.contains("i32.trunc_sat_f32_s@1"))
-  let fb = ssa_test_ssa(ok_bytes, false)
-  assert_eq(fb.stats.ssa_functions, 0)
-  assert_eq(fb.stats.ssa_fallback_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("i32.trunc_sat_f32_s@1", 1)])
 }
 
 ///|
 /// A107: unknown local の検証。範囲外 local 参照を含む関数は SSA 不適格
-/// （`local.get@<instr_index>` 等）なので、非 strict / SsaOff は静的 local 索引
-/// スキャンが `invalid wasm: unknown local <idx>` で拒否し、strict は従来どおり
-/// `strict SSA:` が先（B04 と同じ契約）。`local.set` と入れ子ブロックも走査する。
-test "ssa: A107 unknown local is rejected in strict and non-strict SSA paths" {
+/// （`local.get@<instr_index>` 等）なので strict SSA エラーになる。終端命令
+/// 以降の unknown local は静的 local 索引スキャンで検出する。
+test "ssa: A107 unknown local is rejected in strict SSA paths" {
   // (memory 1) (func (drop (v128.load (local.get 2))))（simd_load.20 と同型）。
   let unknown_get = ssa_test_wasm_mem(
     [],
@@ -14759,41 +11850,23 @@ test "ssa: A107 unknown local is rejected in strict and non-strict SSA paths" {
     1,
     [],
   )
-  let unknown_get_msg = "invalid wasm: unknown local 2 (locals = 0) (function #0)"
-  assert_eq(ssa_test_ssa_error(unknown_get, false), unknown_get_msg)
-  assert_eq(ssa_test_ssa_off_error(unknown_get, false), unknown_get_msg)
   let get_strict = "strict SSA: function #0 is not eligible: local.get@0"
   assert_eq(ssa_test_ssa_error(unknown_get, true), get_strict)
   assert_eq(ssa_test_ssa_off_error(unknown_get, true), get_strict)
-  // 不適格関数（i32.trunc_sat_f32_s@1）の非 strict: 静的 local スキャン。
+  // 不適格関数（i32.trunc_sat_f32_s@1）では不適格理由が先（B04 と同じ契約）。
   let bad_local_get : Array[Int32] = [
     0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x02, 0x40, 0x20, 5, 0x1A, 0x0B,
   ]
   let inel_bytes = ssa_test_wasm_mem([], [], [0], bad_local_get, 1, [])
-  let unknown_msg = "invalid wasm: unknown local 5 (locals = 0) (function #0)"
-  assert_eq(ssa_test_ssa_error(inel_bytes, false), unknown_msg)
-  assert_eq(ssa_test_ssa_off_error(inel_bytes, false), unknown_msg)
-  // strict は従来どおり不適格理由が先（既存 B04 と同じ契約）。
   let strict_msg = ssa_test_ssa_error(inel_bytes, true)
   assert_eq(
     strict_msg, "strict SSA: function #0 is not eligible: i32.trunc_sat_f32_s@1",
-  )
-  // local.set の範囲外も検出する（不適格関数・非 strict）。
-  let bad_local_set : Array[Int32] = [
-    0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 0, 0x21, 3,
-  ]
-  let set_bytes = ssa_test_wasm_mem([], [], [0], bad_local_set, 1, [])
-  assert_eq(
-    ssa_test_ssa_error(set_bytes, false),
-    "invalid wasm: unknown local 3 (locals = 0) (function #0)",
   )
   // 終端命令（unreachable）以降の unknown local も適格関数で拒否する
   // （Builder/SsaScan は終端で打ち切るため、静的 local スキャンで検出する）。
   let after_term = ssa_test_wasm([], [], [0], [0x00, 0x20, 2])
   let after_term_msg = "invalid wasm: unknown local 2 (locals = 0) (function #0)"
-  assert_eq(ssa_test_ssa_error(after_term, false), after_term_msg)
   assert_eq(ssa_test_ssa_error(after_term, true), after_term_msg)
-  assert_eq(ssa_test_ssa_off_error(after_term, false), after_term_msg)
   assert_eq(ssa_test_ssa_off_error(after_term, true), after_term_msg)
 }
 
@@ -14823,7 +11896,6 @@ test "ssa: A96 v128 global get is DCE'd when unused and set stays in order" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
@@ -14893,7 +11965,6 @@ test "ssa: A96 v128 global.set is retained in order even when unused" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.const"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 0)
@@ -14939,7 +12010,6 @@ test "ssa: A96 mixed scalar and v128 globals keep independent types" {
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 4)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
   assert_eq(
@@ -14990,68 +12060,6 @@ test "ssa: A96 mixed scalar and v128 globals keep independent types" {
 }
 
 ///|
-/// A97: Phase 7-ref で imported global の get/set も SSA 適格になった。
-/// strict / 非 strict とも SSA で `rt.g_0` の読み書きを生成し、定義 global の
-/// 初期化（boot/register）には imported global が現れないことを固定する。
-test "ssa: A97 imported global is SSA-eligible and preserves legacy behavior" {
-  let imported = ssa_test_import_global_payload(0x7F, true)
-  let body : Array[Int32] = [0x23, 0x00, 0x41, 0x01, 0x6A]
-  let bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    body,
-    Some(imported),
-    None,
-    [],
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
-    assert_true(out.ssa_dump.contains("global.get 0 : i32"))
-    assert_true(
-      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
-    )
-  }
-  // Legacy は既存の imported global 経路で成功する。
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(legacy_funcs.contains("rt.g_0"))
-  assert_true(
-    !ssa_test_find(legacy.files, "boot/register.mbt").contains("rt.g_0 ="),
-  )
-  // global.set も SSA 適格。
-  let set_bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
-    Some(ssa_test_import_global_payload(0x7F, true)),
-    None,
-    [],
-  )
-  for strict in [true, false] {
-    let set_out = ssa_test_ssa(set_bytes, strict)
-    assert_eq(set_out.stats.ssa_functions, 1)
-    assert_eq(set_out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(set_out.stats.ssa_op_counts, "global.set"), 1)
-    assert_true(
-      ssa_test_find(set_out.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
-    )
-  }
-  let set_legacy = ssa_test_transpile_legacy(
-    ssa_test_decode(set_bytes),
-    ssa_test_cfg(),
-  )
-  assert_true(
-    ssa_test_find(set_legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
-  )
-}
-
-///|
 /// A97: Phase 7-ref で imported v128 global を参照する関数も SSA 適格になった。
 /// Legacy は v128 global を Int として描画するため引き続き明示エラー。
 test "ssa: A97 imported v128 global is SSA-eligible while legacy rejects" {
@@ -15069,7 +12077,6 @@ test "ssa: A97 imported v128 global is SSA-eligible while legacy rejects" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
     assert_true(out.ssa_dump.contains("global.get 0 : v128"))
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -15089,7 +12096,6 @@ test "ssa: A97 imported v128 global is SSA-eligible while legacy rejects" {
   for strict in [true, false] {
     let drop_out = ssa_test_ssa(drop_bytes, strict)
     assert_eq(drop_out.stats.ssa_functions, 1)
-    assert_eq(drop_out.stats.ssa_fallback_functions, 0)
   }
   // imported v128 global が関数から参照されなければ SSA 適格。
   let unused = ssa_test_wasm_globals(
@@ -15104,143 +12110,6 @@ test "ssa: A97 imported v128 global is SSA-eligible while legacy rejects" {
   for strict in [true, false] {
     let out = ssa_test_ssa(unused, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-  }
-  // Legacy はモジュール入口の v128 global ゲートで明示エラー。
-  let legacy_msg = ssa_test_legacy_error(unused)
-  assert_true(legacy_msg.contains("SIMD requires --ssa=on:"))
-  assert_true(legacy_msg.contains("global #0"))
-  assert_true(legacy_msg.contains("v128 type"))
-}
-
-///|
-/// A97: immutable global への `global.set`（不正 Wasm）は SSA の strict / 非
-/// strict / SsaOff のすべてで明示エラーにし、Legacy へフォールバックしない。
-/// Legacy 経路の既存挙動（素通しで代入文を出す）は変えない。mutable なら SSA
-/// 適格であることも対照として固定する。
-test "ssa: A97 immutable global.set is rejected in SSA and legacy behavior is unchanged" {
-  let imm_bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
-    None,
-    Some(ssa_test_globals([ssa_test_global_i32(1, false)])),
-    [],
-  )
-  for strict in [true, false] {
-    let msg = ssa_test_ssa_error(imm_bytes, strict)
-    assert_true(msg.contains("invalid wasm: global.set to immutable global"))
-    assert_true(msg.contains("global-immutable-set:0"))
-    assert_true(msg.contains("function #0"))
-  }
-  let off_msg = try {
-    let _ = transpile_with_ssa(ssa_test_decode(imm_bytes), ssa_test_cfg(), {
-      mode: SsaOff,
-      strict: true,
-      simplify: [],
-    })
-    "no error"
-  } catch {
-    e => "\{e}"
-  }
-  assert_true(off_msg.contains("global-immutable-set:0"))
-  // Legacy は既存どおり素通し（既存挙動を変えない）。
-  let legacy = ssa_test_transpile_legacy(
-    ssa_test_decode(imm_bytes),
-    ssa_test_cfg(),
-  )
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0 = (5)"),
-  )
-  // mutable なら SSA 適格。
-  let mut_bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
-    None,
-    Some(ssa_test_globals([ssa_test_global_i32(1, true)])),
-    [],
-  )
-  let out = ssa_test_ssa(mut_bytes, true)
-  assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
-}
-
-///|
-/// A97: Legacy の scalar global（get/set・const 初期化）の既存挙動が壊れない
-/// こと。Legacy は `rt.g_N` の読み書きと `register_all` の初期化を従来どおり
-/// 生成し、SSA（strict / 非 strict）もフォールバックせず同じ関数を扱う。
-test "ssa: A97 legacy scalar global get/set behavior is preserved" {
-  let globals = ssa_test_globals([
-    ssa_test_global_i32(42, true),
-    ssa_test_global_f64(0xC004000000000000L, false),
-  ])
-  let body : Array[Int32] = [
-    0x23, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, 0x23, 0x00,
-  ]
-  let bytes = ssa_test_wasm_globals(
-    [],
-    [0x7F],
-    [0],
-    body,
-    None,
-    Some(globals),
-    [],
-  )
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  let funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(funcs.contains("rt.g_0"))
-  assert_true(funcs.contains("rt.g_0 ="))
-  let boot = ssa_test_find(legacy.files, "boot/register.mbt")
-  assert_true(boot.contains("  rt.g_0 = 42\n"))
-  assert_true(
-    boot.contains(
-      "  rt.g_1 = (-4610560118520545280L).reinterpret_as_double()\n",
-    ),
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-  }
-}
-
-///|
-/// A97: Phase 7-ref で参照型 global（funcref / externref）の get も SSA 適格に
-/// なった。Legacy と同じく Int（-1 sentinel）で lower し、Legacy 経路も従来どおり
-/// 成功する。
-test "ssa: A97 reference-typed globals are eligible in SSA" {
-  for (vt, vt_name) in [(0x70, "funcref"), (0x6F, "externref")] {
-    let bytes = ssa_test_wasm_globals(
-      [],
-      [vt],
-      [0],
-      [0x23, 0x00],
-      None,
-      Some(ssa_test_globals([ssa_test_global_ref(vt, false)])),
-      [],
-    )
-    for strict in [true, false] {
-      let out = ssa_test_ssa(bytes, strict)
-      assert_eq(out.stats.ssa_functions, 1)
-      assert_eq(out.stats.ssa_fallback_functions, 0)
-      assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
-      assert_true(out.ssa_dump.contains("global.get 0 : " + vt_name))
-      let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-      assert_true(code.contains("rt.g_0"))
-      assert_true(code.contains("-> Int"))
-    }
-    let legacy = ssa_test_transpile_legacy(
-      ssa_test_decode(bytes),
-      ssa_test_cfg(),
-    )
-    assert_true(
-      ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
-    )
   }
 }
 
@@ -15584,8 +12453,6 @@ test "ssa: A98 direct calls carry i32/i64/f32/f64/v128 and match dump and genera
   let bytes = ssa_test_a98_types_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 6)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 5)
   assert_eq(
     out.ssa_dump,
@@ -15706,8 +12573,6 @@ test "ssa: A98 direct calls carry i32/i64/f32/f64/v128 and match dump and genera
   assert_eq(nonstrict.ssa_dump, out.ssa_dump)
   assert_true(ssa_test_files_equal(nonstrict.files, out.files))
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_eq(off.ssa_dump, out.ssa_dump)
@@ -15723,7 +12588,6 @@ test "ssa: A98 zero-result and dropped-result calls keep statements and order" {
   let bytes = ssa_test_a98_void_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 4)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 4)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
   assert_eq(
@@ -15804,7 +12668,6 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
   let bytes = ssa_test_a98_rec_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 4)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 6)
   // dump: 各再帰呼び出しが call 行として現れる（引数・型列つき）。
   assert_true(out.ssa_dump.contains("v6 = call 0 : (i32) -> i32")) // fact
@@ -15889,7 +12752,6 @@ test "ssa: A99 call argument evaluation order and effect order" {
   let bytes = ssa_test_a99_arg_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 2)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 2)
   assert_eq(
@@ -15984,7 +12846,6 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
   let bytes = ssa_test_a99_effects_bytes()
   let plain = ssa_test_ssa(bytes, true)
   assert_eq(plain.stats.ssa_functions, 3)
-  assert_eq(plain.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "call"), 2)
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "drop"), 2)
   let plain_funcs = ssa_test_find(plain.files, "chunk_000/funcs.mbt")
@@ -16027,12 +12888,9 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
   // R01-R05 全適用: R04 が `5 << 0` を `5` に書き換える（R04=1 適用）が、
   // call/drop は R01-R05 のいずれにも書き換えられない。
   let simp = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
     simplify: ["r01", "r02", "r03", "r04", "r05"],
   })
   assert_eq(simp.stats.ssa_functions, 3)
-  assert_eq(simp.stats.ssa_fallback_functions, 0)
   assert_eq(simp.stats.ssa_simplify_applied, [("r04", 1)])
   assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "call"), 2)
   assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "drop"), 2)
@@ -16072,215 +12930,6 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
 }
 
 ///|
-/// A100: Phase 7-ref/table で `table.get` も SSA 適格になった。funcref table の
-/// 要素を取得して `ref.is_null` に渡す関数を strict / 非 strict とも SSA で生成し、
-/// 明示 bounds check と `rt.table_get` を確認する。Legacy 経路は不変。
-test "ssa: A100 table.get is eligible in SSA and legacy output is unchanged" {
-  let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
-  let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
-  let bytes = ssa_test_wasm_calls_ex(
-    [([], [0x7F]), ([], [0x7F])],
-    None,
-    [0, 1],
-    [("f", 1)],
-    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0xD1])],
-    None,
-    Some(table),
-    Some(elem),
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 2)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "table.get"), 1)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.is_null"), 1)
-    assert_true(out.ssa_dump.contains("table.get 0 index="))
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("rt.table_get(0, "))
-    assert_true(code.contains("rt.tables[0].length()"))
-  }
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(legacy_funcs.contains("rt.table_get(0,"))
-}
-
-///|
-/// A100: Phase 7-ref で imported 関数呼び出しも SSA 適格になった。strict /
-/// 非 strict とも `(rt.fn_sig_0[0])(rt, p_0)` を生成し、Legacy の import 呼び出し
-/// `(rt.fn_sig_0[0])(rt, l_0)` は不変。
-test "ssa: A100 imported call is SSA-eligible and legacy is unchanged" {
-  let import_payload : Array[Int32] = [1, 0x01, 0x6D, 0x01, 0x68, 0x00, 0x00]
-  let bytes = ssa_test_wasm_calls_ex(
-    [([0x7F], [0x7F])],
-    Some(import_payload),
-    [0],
-    [("f", 1)],
-    [([0], [0x20, 0x00, 0x10, 0x00])],
-    None,
-    None,
-    None,
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
-    assert_true(
-      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
-        "(rt.fn_sig_0[0])(rt, p_0)",
-      ),
-    )
-  }
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
-      "s_i32_0 = (rt.fn_sig_0[0])(rt, l_0)",
-    ),
-  )
-}
-
-///|
-/// A100: Phase 7-multi で多値結果の callee への直接呼び出しも SSA 適格になった。
-/// callee はタプルを返し、caller はタプル分解 let で受け取って加算する。
-test "ssa: A100 multi-value callee results are eligible in SSA" {
-  let bytes = ssa_test_wasm_calls(
-    [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
-    [0, 1],
-    [("f", 1)],
-    [([0], [0x20, 0x00, 0x20, 0x00]), ([0], [0x20, 0x00, 0x10, 0x00, 0x6A])],
-    None,
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(bytes, strict)
-    assert_eq(out.stats.ssa_functions, 2)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("-> (Int, Int)"))
-    assert_true(code.contains("let (v_1, v_2) = f_0(rt, p_0)"))
-    assert_true(code.contains("let v_3 = v_1 + v_2"))
-  }
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
-      "let (_r_0, _r_1) = f_0(rt, l_0)",
-    ),
-  )
-}
-
-///|
-/// A100: Phase 7-ref で参照型シグネチャの callee 呼び出しも SSA 適格になった。
-/// funcref 戻り・funcref 引数の callee を通る caller を strict / 非 strict とも
-/// SSA で生成し、参照値が Int として呼び出し境界を越えることを固定する。
-test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
-  let refr = ssa_test_wasm_calls(
-    [([], [0x7F]), ([], [0x70])],
-    [0, 1],
-    [("f", 0)],
-    [([0], [0x10, 0x01, 0x1A, 0x41, 0x00]), ([0], [0xD0, 0x70])],
-    None,
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(refr, strict)
-    assert_eq(out.stats.ssa_functions, 2)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("f_1(rt)"))
-    assert_true(code.contains("-1"))
-  }
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(refr), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
-      "s_i32_0 = f_1(rt)",
-    ),
-  )
-  let refp = ssa_test_wasm_calls(
-    [([], [0x7F]), ([0x70], [0x7F])],
-    [0, 1],
-    [("f", 0)],
-    [([0], [0xD0, 0x70, 0x10, 0x01]), ([0], [0x41, 0x01])],
-    None,
-  )
-  for strict in [true, false] {
-    let out = ssa_test_ssa(refp, strict)
-    assert_eq(out.stats.ssa_functions, 2)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("f_1(rt, "))
-    assert_true(code.contains("-1"))
-  }
-}
-
-///|
-/// A100: 直接呼び出し先が v128 を型に使う場合、呼び出し側が別理由
-/// （memory-absent ゲート）で不適格なら非 strict でも Legacy フォールバックせず
-/// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。対照として
-/// callee がスカラー型なら同じ caller は非 strict でフォールバックする。
-/// Phase 8 で `atomic.fence` が SSA 適格になったため、未対応代表を
-/// memory セクション無しの `i32.load`（memory-absent ゲート）へ差し替えた。
-test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallback" {
-  let vconst : Array[Int32] = [0xFD, 0x0C]
-  for lane in [1, 2, 3, 4] {
-    vconst.append(ssa_test_le32(lane))
-  }
-  let bytes = ssa_test_wasm_calls(
-    [([], [0x7B]), ([], [0x7F])],
-    [1, 0],
-    [("f", 0)],
-    [
-      (
-        [0],
-        [
-          0x10, 0x01, 0x1A, // call 1; drop
-           0x41, 0x00, 0x28, 0x02, 0x00, 0x1A, // i32.const 0; i32.load; drop
-           0x41, 0x00,
-        ],
-      ),
-      ([0], vconst),
-    ],
-    None,
-  )
-  let msg_ns = ssa_test_ssa_error(bytes, false)
-  assert_true(
-    msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
-  )
-  assert_true(msg_ns.contains("memory-absent"))
-  let msg_s = ssa_test_ssa_error(bytes, true)
-  assert_true(msg_s.contains("strict SSA"))
-  assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("memory-absent"))
-  let scalar = ssa_test_wasm_calls(
-    [([], [0x7F]), ([], [0x7F])],
-    [1, 0],
-    [("f", 0)],
-    [
-      (
-        [0],
-        [
-          0x10, 0x01, 0x1A, // call 1; drop
-           0x41, 0x00, 0x28, 0x02, 0x00, 0x1A, // i32.const 0; i32.load; drop
-           0x41, 0x00,
-        ],
-      ),
-      ([0], [0x41, 0x07]),
-    ],
-    None,
-  )
-  let ctrl = ssa_test_ssa(scalar, false)
-  assert_eq(ctrl.stats.ssa_functions, 1)
-  assert_eq(ctrl.stats.ssa_fallback_functions, 1)
-  assert_eq(ctrl.stats.ssa_fallback_reasons, [("memory-absent", 1)])
-}
-
-///|
 /// A100: 範囲外の call index（不正 Wasm）は他の不正 Wasm と同じく
 /// `call@<instr_index>` で不適格（strict で明示エラー）。
 test "ssa: A100 out-of-range call index is ineligible with call@index" {
@@ -16295,72 +12944,6 @@ test "ssa: A100 out-of-range call index is ineligible with call@index" {
   assert_true(msg.contains("strict SSA"))
   assert_true(msg.contains("call@0"))
 }
-
-///|
-/// A100: Legacy の直接呼び出しは不変（intra-chunk の直接 `f_0(rt, l_0)`）。
-/// SSA も同じ Wasm を同一 chunk の非 override 定義関数なので直接呼び出し
-/// `f_0(rt, p_0)` へ lower する（strict / 非 strict / SsaOff が一致）。
-test "ssa: A100 legacy direct call output is unchanged and SSA also uses direct call" {
-  let bytes = ssa_test_a100_legacy_call_bytes()
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  assert_eq(
-    ssa_test_find(legacy.files, "chunk_000/funcs.mbt"),
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  let l_0 : Int = p_0\n" +
-    "  let mut s_i32_0 : Int = 0\n" +
-    "s_i32_0 = (l_0 + (1))\n" +
-    "return s_i32_0\n" +
-    "}\n" +
-    "\n" +
-    "///|\n" +
-    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  let l_0 : Int = p_0\n" +
-    "  let mut s_i32_0 : Int = 0\n" +
-    "s_i32_0 = f_0(rt, l_0)\n" +
-    "return s_i32_0\n" +
-    "}\n" +
-    "\n",
-  )
-  let out = ssa_test_ssa(bytes, true)
-  assert_eq(out.stats.ssa_functions, 2)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
-  assert_eq(
-    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  let v_1 = 1\n" +
-    "  let v_2 = p_0 + v_1\n" +
-    "  return v_2\n" +
-    "}\n" +
-    "///|\n" +
-    "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  let v_1 = f_0(rt, p_0)\n" +
-    "  return v_1\n" +
-    "}\n",
-  )
-  let nonstrict = ssa_test_ssa(bytes, false)
-  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
-  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
-    simplify: [],
-  })
-  assert_true(ssa_test_files_equal(off.files, out.files))
-}
-
-// ---------------------------------------------------------------------------
-// Phase 7-indirect: funcref table 経由の間接呼び出し（call_indirect）。
-//
-// A101: i32/i64/f32/f64/v128 の 5 型・0/1 結果・v128・table/elem 宣言、
-//       dump・統計・生成コード golden。
-// A102: 効果・評価順・未使用結果保持（DCE 非削除）・R01-R05 非書換え。
-// A103: 不適格/不正（範囲外 table/type、多値結果、参照型、table 無し、
-//       imported table、funcref 以外の table、v128 非 strict フォールバック
-//       禁止）、Legacy 不変。
-// ---------------------------------------------------------------------------
 
 ///|
 /// Phase 7-indirect: 型セクション 1 エントリ（`0x60 params results`）。
@@ -16608,179 +13191,6 @@ fn ssa_test_a102_bytes() -> Bytes {
 }
 
 ///|
-/// A103 用: 範囲外 table index（table 1 は存在しない、不正 Wasm）。
-fn ssa_test_a103_oob_table_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([0x7F], [0x7F]), ([0x7F], [0x7F])],
-    None,
-    [0, 1],
-    [("f", 1)],
-    [([0], [0x20, 0x00]), ([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x01])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-///|
-/// A103 用: 範囲外 type index（type 5 は存在しない、不正 Wasm）。
-fn ssa_test_a103_oob_type_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([0x7F], [0x7F])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x05, 0x00])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-///|
-/// A103 用: table 節が無いモジュール（call_indirect table=0、不正 Wasm）。
-fn ssa_test_a103_no_table_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
-    None,
-    None,
-    None,
-  )
-}
-
-///|
-/// A103 用: 多値結果（2 個）の type を call_indirect する（type 1 は未使用定義）。
-fn ssa_test_a103_multi_result_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F]), ([], [0x7F, 0x7F])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x6A])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-///|
-/// A103 用: 参照型パラメータ（funcref）の type を call_indirect する。
-fn ssa_test_a103_ref_param_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F]), ([0x70], [0x70])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0xD0, 0x70, 0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-///|
-/// A103 用: 参照型結果（externref）の type を call_indirect する。
-fn ssa_test_a103_ref_result_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F]), ([], [0x6F])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-///|
-/// A103 用: imported table（funcref）経由の call_indirect（table import は
-/// Phase 7-indirect の対象外。import payload は module "e", name "t", kind 1,
-/// funcref, limits min 1）。
-fn ssa_test_a103_import_table_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F])],
-    Some([1, 1, 0x65, 1, 0x74, 0x01, 0x70, 0x00, 0x01]),
-    [0],
-    [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
-    None,
-    None,
-    None,
-  )
-}
-
-///|
-/// A103 用: funcref 以外（externref）の table 経由の call_indirect。
-fn ssa_test_a103_extern_table_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F])],
-    None,
-    [0],
-    [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
-    Some([1, 0x6F, 0x00, 0x01]),
-    None,
-    None,
-  )
-}
-
-///|
-/// A103 用: v128 シグネチャ（type 0 = (v128)->v128）の call_indirect を含む
-/// 関数が、別理由（ref.null@4）で不適格になったモジュール。非 strict の
-/// Legacy フォールバックは禁止される（明示エラー）。
-fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
-  let body : Array[Int32] = [0xFD, 0x0C]
-  for _i = 0; _i < 16; _i = _i + 1 {
-    body.push(0x00)
-  }
-  // Phase 8: `atomic.fence` は SSA 適格になったため、未対応代表を
-  // memory-absent ゲート（i32.load; drop）へ差し替える。
-  body.append([
-    0x41, 0x00, // i32.const 0
-     0x11, 0x00, 0x00, // call_indirect (type 0, table 0)
-     0x1A, // drop
-     0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（memory-absent）
-     0x1A, // drop
-     0x41, 0x00,
-  ])
-  ssa_test_wasm_indirect(
-    [([0x7B], [0x7B]), ([], [0x7F])],
-    None,
-    [1],
-    [("f", 0)],
-    [([0], body)],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([])),
-  )
-}
-
-///|
-/// A103 用: Legacy 不変検証。func 0 は ()->i32 で 7 を返し、func 1 が
-/// table 0 の index 0 を ()->i32 で call_indirect して返す。
-fn ssa_test_a103_legacy_bytes() -> Bytes {
-  ssa_test_wasm_indirect(
-    [([], [0x7F]), ([], [0x7F])],
-    None,
-    [0, 1],
-    [("f", 1)],
-    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
-    Some(ssa_test_ci_tables([1])),
-    None,
-    Some(ssa_test_ci_elem0([0])),
-  )
-}
-
-// ---------------------------------------------------------------------------
-// A101-A103: funcref table 経由の間接呼び出し（call_indirect、Phase 7-indirect）。
-// ---------------------------------------------------------------------------
-
-///|
 /// A101: call_indirect が i32/i64/f32/f64/v128 の 5 型・0/1 結果を運び、
 /// dump・統計・生成コード golden が一致する。table/elem 宣言は boot/register の
 /// `rt.table_set` と rt の `tables` 初期化・`func_packed` / `fn_sig` 登録に現れ、
@@ -16789,8 +13199,6 @@ test "ssa: A101 call_indirect carries i32/i64/f32/f64/v128 with dump and generat
   let bytes = ssa_test_a101_types_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 6)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 5)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i32x4.add"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "i64.xor"), 1)
@@ -17024,8 +13432,6 @@ test "ssa: A101 call_indirect carries i32/i64/f32/f64/v128 with dump and generat
   assert_true(ssa_test_files_equal(nonstrict.files, out.files))
   assert_eq(nonstrict.ssa_dump, out.ssa_dump)
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
     simplify: [],
   })
   assert_true(ssa_test_files_equal(off.files, out.files))
@@ -17039,7 +13445,6 @@ test "ssa: A101 call_indirect carries i32/i64/f32/f64/v128 with dump and generat
 test "ssa: A101 call_indirect zero-result statement and dropped result keep calls" {
   let out = ssa_test_ssa(ssa_test_a101_void_bytes(), true)
   assert_eq(out.stats.ssa_functions, 3)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 2)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "drop"), 1)
   assert_eq(
@@ -17155,7 +13560,6 @@ test "ssa: A102 call_indirect effects, order, DCE retention and R01-R05 non-rewr
   let bytes = ssa_test_a102_bytes()
   let plain = ssa_test_ssa(bytes, true)
   assert_eq(plain.stats.ssa_functions, 3)
-  assert_eq(plain.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "call_indirect"), 2)
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "drop"), 2)
   assert_eq(ssa_test_op_count(plain.stats.ssa_op_counts, "i32.shl"), 1)
@@ -17303,13 +13707,8 @@ test "ssa: A102 call_indirect effects, order, DCE retention and R01-R05 non-rewr
   assert_true(funcs.contains("let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n"))
   // R01-R05 全有効: R04 が `5 << 0` を `5` に書き換えるが、call_indirect と
   // drop は書き換わらず、guard と `let _ =` も保持される。
-  let simp = ssa_test_ssa_rules(
-    bytes,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let simp = ssa_test_ssa_rules(bytes, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(simp.stats.ssa_functions, 3)
-  assert_eq(simp.stats.ssa_fallback_functions, 0)
   assert_eq(simp.stats.ssa_simplify_applied, [("r04", 1)])
   assert_eq(simp.stats.ssa_simplify_rejected, [])
   assert_eq(ssa_test_op_count(simp.stats.ssa_op_counts, "call_indirect"), 2)
@@ -17450,284 +13849,6 @@ test "ssa: A102 call_indirect effects, order, DCE retention and R01-R05 non-rewr
     simp_funcs.contains("let _ = (rt.fn_sig_1[_ci_p & 1048575])(rt)\n"),
   )
 }
-
-///|
-/// A103: 範囲外の table index / type index と table 節の無いモジュール
-/// （いずれも不正 Wasm、decoder は受理）は SSA 不適格。理由は他の不正 Wasm と
-/// 同じく `call_indirect@<instr_index>` で、strict は明示エラー、非 strict は
-/// Legacy へフォールバックして Legacy 出力と一致する（範囲外 type の Legacy は
-/// 配列参照で panic するため strict のみ固定する）。
-test "ssa: A103 out-of-range table and type indices are ineligible with call_indirect@index" {
-  // 範囲外 table index（table 1 は存在しない）。
-  let oob_table = ssa_test_a103_oob_table_bytes()
-  let msg_t = ssa_test_ssa_error(oob_table, true)
-  assert_true(msg_t.contains("strict SSA"))
-  assert_true(msg_t.contains("function #1"))
-  assert_true(msg_t.contains("call_indirect@2"))
-  let fb_t = ssa_test_ssa(oob_table, false)
-  assert_eq(fb_t.stats.ssa_functions, 1)
-  assert_eq(fb_t.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_t.stats.ssa_fallback_reasons, [("call_indirect@2", 1)])
-  // フォールバックした関数は Legacy emitter の CallIndirect（table index 1 の
-  // `rt.table_get(1, (0))`）で生成される。
-  assert_true(
-    ssa_test_find(fb_t.files, "chunk_000/funcs.mbt").contains(
-      "let _ci_fidx = rt.table_get(1, (0))",
-    ),
-  )
-  // 範囲外 type index（type 5 は存在しない）。
-  let oob_type = ssa_test_a103_oob_type_bytes()
-  let msg_ty = ssa_test_ssa_error(oob_type, true)
-  assert_true(msg_ty.contains("strict SSA"))
-  assert_true(msg_ty.contains("function #0"))
-  assert_true(msg_ty.contains("call_indirect@2"))
-  // table 節が無いモジュール（table 0 は存在しない）。
-  let no_table = ssa_test_a103_no_table_bytes()
-  let msg_n = ssa_test_ssa_error(no_table, true)
-  assert_true(msg_n.contains("strict SSA"))
-  assert_true(msg_n.contains("function #0"))
-  assert_true(msg_n.contains("call_indirect@1"))
-  let fb_n = ssa_test_ssa(no_table, false)
-  assert_eq(fb_n.stats.ssa_functions, 0)
-  assert_eq(fb_n.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_n.stats.ssa_fallback_reasons, [("call_indirect@1", 1)])
-  let legacy_n = ssa_test_transpile_legacy(
-    ssa_test_decode(no_table),
-    ssa_test_cfg(),
-  )
-  assert_true(ssa_test_files_equal(fb_n.files, legacy_n.files))
-}
-
-///|
-/// A103: Phase 7-multi で多値結果の call_indirect も SSA 適格になった。
-/// funcref 以外（externref）の table は引き続き `call_indirect-table-type:<name>` で
-/// 不適格。参照型シグネチャと imported table（funcref）も SSA 適格。
-test "ssa: A103 multi-value and refs are eligible; non-funcref table stays ineligible" {
-  // 多値結果（2 個）の call_indirect。
-  let multi = ssa_test_a103_multi_result_bytes()
-  for strict in [true, false] {
-    let out = ssa_test_ssa(multi, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
-    assert_true(
-      out.ssa_dump.contains("call_indirect 0 type=1 : () -> (i32, i32)"),
-    )
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(
-      code.contains("let (v_1, v_2) = (rt.fn_sig_1[_ci_p & 1048575])(rt)"),
-    )
-    assert_true(code.contains("let v_3 = v_1 + v_2"))
-  }
-  // 参照型パラメータ（funcref）は SSA 適格。
-  let ref_param = ssa_test_a103_ref_param_bytes()
-  for strict in [true, false] {
-    let out = ssa_test_ssa(ref_param, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
-    assert_true(out.ssa_dump.contains("call_indirect 0 type=1"))
-    assert_true(
-      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
-    )
-  }
-  // 参照型結果（externref）も SSA 適格。
-  let ref_result = ssa_test_a103_ref_result_bytes()
-  for strict in [true, false] {
-    let out = ssa_test_ssa(ref_result, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
-    assert_true(
-      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
-    )
-  }
-  // imported table（funcref）も SSA 適格。
-  let imported = ssa_test_a103_import_table_bytes()
-  for strict in [true, false] {
-    let out = ssa_test_ssa(imported, strict)
-    assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
-    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
-    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("rt.tables[0].length()"))
-    assert_true(code.contains("rt.table_get(0, "))
-  }
-  // funcref 以外（externref）の table。
-  let extern_t = ssa_test_a103_extern_table_bytes()
-  let msg_e = ssa_test_ssa_error(extern_t, true)
-  assert_true(msg_e.contains("strict SSA"))
-  assert_true(msg_e.contains("call_indirect-table-type:externref"))
-  let fb_e = ssa_test_ssa(extern_t, false)
-  assert_eq(fb_e.stats.ssa_functions, 0)
-  assert_eq(fb_e.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_e.stats.ssa_fallback_reasons, [
-    ("call_indirect-table-type:externref", 1),
-  ])
-  let legacy_e = ssa_test_transpile_legacy(
-    ssa_test_decode(extern_t),
-    ssa_test_cfg(),
-  )
-  assert_true(ssa_test_files_equal(fb_e.files, legacy_e.files))
-}
-
-///|
-/// A103: v128 シグネチャの call_indirect を含む関数が別理由（memory-absent
-/// ゲート）で不適格になった場合、非 strict でも Legacy へフォールバックせず
-/// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。strict も
-/// 同理由で拒否。Phase 8 で `atomic.fence` が SSA 適格になったため、未対応
-/// 代表を memory セクション無しの `i32.load`（memory-absent ゲート）へ差し替えた。
-test "ssa: A103 v128 call_indirect with memory-absent gate refuses legacy fallback" {
-  let bytes = ssa_test_a103_v128_fallback_bytes()
-  let msg_s = ssa_test_ssa_error(bytes, true)
-  assert_true(msg_s.contains("strict SSA"))
-  assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("memory-absent"))
-  let msg_ns = ssa_test_ssa_error(bytes, false)
-  assert_true(
-    msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
-  )
-  assert_true(msg_ns.contains("memory-absent"))
-}
-
-///|
-/// A103: Legacy の call_indirect 生成は不変（`let _ci_fidx = rt.table_get(0, (0))`
-/// と Legacy 文言のみで明示 bounds check を持たない）。SSA は同じ Wasm を
-/// 明示 bounds check + 3 guard + `rt.fn_sig_0[_ci_p & 0xFFFFF]` へ lower し、
-/// strict / 非 strict / SsaOff が一致する。
-test "ssa: A103 legacy call_indirect output is unchanged and SSA adds bounds check" {
-  let bytes = ssa_test_a103_legacy_bytes()
-  let legacy = ssa_test_transpile_legacy(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_eq(legacy.stats.ssa_functions, 0)
-  let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_eq(
-    legacy_funcs,
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
-    "  let mut s_i32_0 : Int = 0\n" +
-    "s_i32_0 = (7)\n" +
-    "return s_i32_0\n" +
-    "}\n" +
-    "\n" +
-    "///|\n" +
-    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
-    "  let mut s_i32_0 : Int = 0\n" +
-    "let _ci_fidx = rt.table_get(0, (0))\n" +
-    "if _ci_fidx < 0 { abort(\"wasm trap: uninitialized table element\") }\n" +
-    "let _ci_p = rt.func_packed[_ci_fidx]\n" +
-    "if (_ci_p >> 20) != 0 { abort(\"wasm trap: indirect call type mismatch\") }\n" +
-    "s_i32_0 = (rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)\n" +
-    "return s_i32_0\n" +
-    "}\n" +
-    "\n",
-  )
-  assert_true(legacy_funcs.contains("let _ci_fidx = rt.table_get(0, (0))"))
-  assert_true(
-    legacy_funcs.contains(
-      "if (_ci_p >> 20) != 0 { abort(\"wasm trap: indirect call type mismatch\") }",
-    ),
-  )
-  assert_true(legacy_funcs.contains("(rt.fn_sig_0[_ci_p & 0xFFFFF])(rt)"))
-  assert_true(!legacy_funcs.contains("out of bounds table access"))
-  let out = ssa_test_ssa(bytes, true)
-  assert_eq(out.stats.ssa_functions, 2)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
-  assert_eq(
-    out.ssa_dump,
-    "// func #0 f_0\n" +
-    "func params=[] results=[i32] locals=[]\n" +
-    "  v0 = const 7 : i32\n" +
-    "  yield v0\n" +
-    "\n" +
-    "// func #1 f_1\n" +
-    "func params=[] results=[i32] locals=[]\n" +
-    "  v0 = const 0 : i32\n" +
-    "  v1 = call_indirect 0 type=0 : () -> i32\n" +
-    "  yield v1\n" +
-    "\n",
-  )
-  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-  assert_eq(
-    funcs,
-    "///|\n" +
-    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
-    "  let v_0 = 7\n" +
-    "  return v_0\n" +
-    "}\n" +
-    "///|\n" +
-    "pub fn f_1(rt : @rt.Runtime) -> Int {\n" +
-    "  let v_0 = 0\n" +
-    "  if v_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
-    "    abort(\"wasm trap: out of bounds table access\")\n" +
-    "  } else {\n" +
-    "  }\n" +
-    "  let _ci_fidx = rt.table_get(0, v_0)\n" +
-    "  if _ci_fidx < 0 {\n" +
-    "    abort(\"wasm trap: uninitialized table element\")\n" +
-    "  } else {\n" +
-    "  }\n" +
-    "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
-    "  if (_ci_p >> 20) != 0 {\n" +
-    "    abort(\"wasm trap: indirect call type mismatch\")\n" +
-    "  } else {\n" +
-    "  }\n" +
-    "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n" +
-    "  return v_1\n" +
-    "}\n",
-  )
-  assert_true(
-    funcs.contains(
-      "  if v_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n" +
-      "    abort(\"wasm trap: out of bounds table access\")\n" +
-      "  } else {\n  }\n",
-    ),
-  )
-  assert_true(
-    funcs.contains(
-      "  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n",
-    ),
-  )
-  assert_true(
-    funcs.contains(
-      "  if (_ci_p >> 20) != 0 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n",
-    ),
-  )
-  assert_true(
-    funcs.contains("  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt)\n"),
-  )
-  assert_true(legacy_funcs != funcs)
-  let nonstrict = ssa_test_ssa(bytes, false)
-  assert_true(ssa_test_files_equal(nonstrict.files, out.files))
-  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOff,
-    strict: true,
-    simplify: [],
-  })
-  assert_true(ssa_test_files_equal(off.files, out.files))
-}
-
-// ---------------------------------------------------------------------------
-// SIMD S7b: v128 メモリ式の `_w2m_mem_data` 束縛（A108）。
-//
-// |S7b の生成コード契約:
-// - v128 系メモリ op（v128.load/store・widen/splat/zero load・lane load/store）を
-//   関数内（Block/Loop/If の再帰を含む）に 1 つ以上含む関数は、関数本体先頭
-//   （mutable local の `let mut l_*` の直後、ops 出力前）にデータ配列を束縛する。
-// - Call / CallIndirect を含まない関数: `let _w2m_mem_data = rt.mem.data`
-//   （immutable、再読込なし）。
-// - Call / CallIndirect を含む関数: `let mut _w2m_mem_data : FixedArray[Byte] =
-//   rt.mem.data` とし、各 Call / CallIndirect を lower した文の直後に
-//   `_w2m_mem_data = rt.mem.data` を出力する（結果の使用/未使用、式文、
-//   if/block 内でも同じ位置）。
-// - Printer は v128 メモリ式の第 1 引数だけを `_w2m_mem_data` にし、
-//   `rt.mem.check_v128` / `check_bytes` / `@rt.mem_addr` は従来どおり残す。
-// - v128 メモリ op の無い関数（call のみ・スカラー load/store のみ）は束縛も
-//   再読込も出さず、従来の生成コードとバイト同一。
-// - Phase 7-bulk で MemoryGrow が加わり、再読込トリガは Call / CallIndirect /
-//   同一関数内の MemoryGrow。callee 側の memory.grow も SSA 適格になり、call 後
-//   再読込で意味を保存する（動的検証は tools/ssa_e2e の E63/E64）。
-// ---------------------------------------------------------------------------
 
 ///|
 /// A108: 行の前後空白（空白・タブ・CR）を除く。
@@ -18047,7 +14168,6 @@ test "ssa: A108 call-free v128 memory loop uses immutable data binding without r
   )
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 0)
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -18098,7 +14218,6 @@ test "ssa: A108 direct calls reload memory data immediately after each call" {
   let bytes = ssa_test_a108_calls_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 8)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 6)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 7)
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -18162,7 +14281,6 @@ test "ssa: A108 call_indirect reloads memory data after the indirect call" {
   let bytes = ssa_test_a108_indirect_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 2)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 2)
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -18216,7 +14334,6 @@ test "ssa: A108 functions without v128 memory ops emit no data binding" {
   let bytes = ssa_test_a108_no_v128_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 5)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 2)
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   // 束縛・再読込・`rt.mem.data` 参照が一切ない。
@@ -18264,7 +14381,6 @@ test "ssa: A108 grow callee and caller reload memory data after call" {
   let bytes = ssa_test_a108_grow_callee_bytes()
   let out = ssa_test_ssa(bytes, true)
   assert_eq(out.stats.ssa_functions, 2)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.grow"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 1)
@@ -18316,7 +14432,6 @@ test "ssa: A108 v128 memory function reloads data after memory.grow" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.grow"), 1)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "v128.load"), 2)
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -18365,7 +14480,6 @@ test "ssa: A109 bulk memory and memory.size/grow strict SSA dump and codegen" {
   for strict in [true, false] {
     let out = ssa_test_ssa(bytes, strict)
     assert_eq(out.stats.ssa_functions, 1)
-    assert_eq(out.stats.ssa_fallback_functions, 0)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.init"), 1)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "data.drop"), 1)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "memory.fill"), 1)
@@ -18413,11 +14527,10 @@ fn ssa_test_p9_const_add_wasm() -> Bytes {
 ///|
 test "ssa phase9: constprop ON folds constants in dump, code and stats" {
   let bytes = ssa_test_p9_const_add_wasm()
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["constprop"])
   assert_eq(off.stats.ssa_functions, 1)
   assert_eq(on.stats.ssa_functions, 1)
-  assert_eq(on.stats.ssa_fallback_functions, 0)
   assert_eq(off.stats.ssa_simplify_applied, [])
   assert_eq(off.stats.ssa_simplify_rejected, [])
   assert_eq(on.stats.ssa_simplify_applied, [("constprop", 1)])
@@ -18432,7 +14545,7 @@ test "ssa phase9: constprop ON folds constants in dump, code and stats" {
   assert_true(off_code != on_code)
   assert_true(on_code.contains("12"))
   // 2 回変換しても同じ（決定論）。
-  let again = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["constprop"])
   assert_true(ssa_test_files_equal(on.files, again.files))
   assert_eq(on.ssa_dump, again.ssa_dump)
   assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
@@ -18442,8 +14555,8 @@ test "ssa phase9: constprop ON folds constants in dump, code and stats" {
 test "ssa phase9: constprop preserves traps and never folds float constants" {
   // 7 / 0 は trap し得るので折り畳まない。
   let div = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 0, 0x6D])
-  let off = ssa_test_ssa_rules(div, [], SsaOn)
-  let on = ssa_test_ssa_rules(div, ["constprop"], SsaOn)
+  let off = ssa_test_ssa_rules(div, [])
+  let on = ssa_test_ssa_rules(div, ["constprop"])
   assert_eq(on.stats.ssa_simplify_applied, [])
   assert_eq(on.stats.ssa_simplify_rejected, [("constprop:trap-preserved", 1)])
   assert_eq(on.ssa_dump, off.ssa_dump)
@@ -18456,8 +14569,8 @@ test "ssa phase9: constprop preserves traps and never folds float constants" {
   let fadd = ssa_test_wasm([], [0x7D], [0], [
     0x43, 0x00, 0x00, 0x80, 0x3F, 0x43, 0x00, 0x00, 0x00, 0x40, 0x92,
   ])
-  let foff = ssa_test_ssa_rules(fadd, [], SsaOn)
-  let fon = ssa_test_ssa_rules(fadd, ["constprop"], SsaOn)
+  let foff = ssa_test_ssa_rules(fadd, [])
+  let fon = ssa_test_ssa_rules(fadd, ["constprop"])
   assert_eq(fon.stats.ssa_simplify_applied, [])
   assert_eq(fon.stats.ssa_simplify_rejected, [("constprop:unsupported-op", 1)])
   assert_eq(fon.ssa_dump, foff.ssa_dump)
@@ -18471,8 +14584,8 @@ test "ssa phase9: cse removes the duplicate add in a multi-result function" {
   let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F, 0x7F], [0], [
     0x20, 0, 0x20, 1, 0x6A, 0x20, 0, 0x20, 1, 0x6A,
   ])
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["cse"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["cse"])
   assert_eq(off.stats.ssa_functions, 1)
   assert_eq(on.stats.ssa_functions, 1)
   assert_eq(on.stats.ssa_simplify_applied, [("cse", 1)])
@@ -18506,8 +14619,8 @@ test "ssa phase9: cse does not merge trapping or effectful ops in wasm" {
     1,
     [],
   )
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["cse"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["cse"])
   assert_eq(on.stats.ssa_simplify_applied, [])
   // shortlex（短いキーが先）昇順: `cse:trap-op` < `cse:effectful-op`。
   assert_eq(on.stats.ssa_simplify_rejected, [
@@ -18528,8 +14641,8 @@ test "ssa phase9: dce removes dropped pure chains at SSA level only" {
   ])
   // OFF は lower DCE が純粋 let を落とすため生成コードは同じになるが、
   // SSA dump と統計は DCE ON でだけ変わる（SSA パス独立の観測点）。
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["dce"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["dce"])
   assert_eq(off.stats.ssa_simplify_applied, [])
   assert_eq(off.stats.ssa_simplify_rejected, [])
   // drop 1 + add 1 + const 1 の 3 個を削除。
@@ -18550,8 +14663,8 @@ test "ssa phase9: dce removes dropped pure chains at SSA level only" {
   let trap = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
     0x20, 0, 0x20, 1, 0x6D, 0x1A, 0x41, 0,
   ])
-  let toff = ssa_test_ssa_rules(trap, [], SsaOn)
-  let ton = ssa_test_ssa_rules(trap, ["dce"], SsaOn)
+  let toff = ssa_test_ssa_rules(trap, [])
+  let ton = ssa_test_ssa_rules(trap, ["dce"])
   assert_true(ton.ssa_dump.contains("i32.div_s"))
   assert_true(ton.ssa_dump != toff.ssa_dump) // drop は消える
   assert_eq(ssa_test_a108_line_count(ton.ssa_dump, "i32.div_s"), 1)
@@ -18566,8 +14679,8 @@ test "ssa phase9: dce is the default-off identity and range is analysis-only" {
   // range ON は dump・生成コードを変えず、統計だけを記録する。
   // f(a) -> a & 0x0f: known bits から umax=15 の事実が得られる。
   let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [0x20, 0, 0x41, 0x0F, 0x71])
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["range"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["range"])
   assert_eq(off.stats.ssa_simplify_applied, [])
   assert_eq(off.stats.ssa_simplify_rejected, [])
   assert_eq(on.stats.ssa_simplify_applied, [("range", 1)])
@@ -18578,18 +14691,14 @@ test "ssa phase9: dce is the default-off identity and range is analysis-only" {
   let unknown = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
     0x20, 0, 0x20, 1, 0x6A,
   ])
-  let uoff = ssa_test_ssa_rules(unknown, [], SsaOn)
-  let uon = ssa_test_ssa_rules(unknown, ["range"], SsaOn)
+  let uoff = ssa_test_ssa_rules(unknown, [])
+  let uon = ssa_test_ssa_rules(unknown, ["range"])
   assert_eq(uon.stats.ssa_simplify_applied, [])
   assert_eq(uon.stats.ssa_simplify_rejected, [("range:unbounded", 1)])
   assert_eq(uon.ssa_dump, uoff.ssa_dump)
   assert_true(ssa_test_files_equal(uon.files, uoff.files))
   // r01..r05 だけの指定では新パスは走らない（range は 0 のまま）。
-  let old = ssa_test_ssa_rules(
-    unknown,
-    ["r01", "r02", "r03", "r04", "r05"],
-    SsaOn,
-  )
+  let old = ssa_test_ssa_rules(unknown, ["r01", "r02", "r03", "r04", "r05"])
   assert_eq(old.stats.ssa_simplify_applied, [])
   assert_eq(old.stats.ssa_simplify_rejected, [])
 }
@@ -18598,8 +14707,8 @@ test "ssa phase9: dce is the default-off identity and range is analysis-only" {
 test "ssa phase9: new passes combine in a fixed order and stats are deterministic" {
   // 定数 add: constprop が畳み、DCE が未使用になった定数を落とす。
   let bytes = ssa_test_p9_const_add_wasm()
-  let a = ssa_test_ssa_rules(bytes, ["constprop", "dce", "cse", "range"], SsaOn)
-  let b = ssa_test_ssa_rules(bytes, ["range", "cse", "dce", "constprop"], SsaOn)
+  let a = ssa_test_ssa_rules(bytes, ["constprop", "dce", "cse", "range"])
+  let b = ssa_test_ssa_rules(bytes, ["range", "cse", "dce", "constprop"])
   // shortlex 順（短いキーが先）: "dce" < "constprop"。
   assert_eq(a.stats.ssa_simplify_applied, [("dce", 2), ("constprop", 1)])
   assert_eq(a.stats.ssa_simplify_rejected, [])
@@ -18617,29 +14726,18 @@ test "ssa phase9: new passes combine in a fixed order and stats are deterministi
 test "ssa phase9: new rule names are validated and require the SSA path" {
   let bytes = ssa_test_p9_const_add_wasm()
   // 新規則は SsaOff / SsaOn の両経路で使える。
-  let off = ssa_test_ssa_rules(bytes, ["constprop"], SsaOff)
-  let on = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, ["constprop"])
+  let on = ssa_test_ssa_rules(bytes, ["constprop"])
   assert_true(ssa_test_files_equal(off.files, on.files))
   assert_eq(off.ssa_dump, on.ssa_dump)
   assert_eq(off.stats.ssa_simplify_applied, [("constprop", 1)])
   assert_eq(on.stats.ssa_simplify_applied, [("constprop", 1)])
   // 未知の規則名は明示エラー。
   try {
-    let _ = ssa_test_ssa_rules(bytes, ["dce2"], SsaOn)
+    let _ = ssa_test_ssa_rules(bytes, ["dce2"])
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
-  }
-  // Legacy モードとの併用は明示エラー（新規則も同じ）。
-  try {
-    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: Legacy,
-      strict: false,
-      simplify: ["range"],
-    })
-    assert_true(false)
-  } catch {
-    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
 
@@ -18765,8 +14863,6 @@ test "ssa: A8 all 67 atomic commands are strict SSA eligible and counted separat
   )
   let out = ssa_test_ssa(shared_bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [])
   for m in mnemonics {
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, m), 1)
     assert_true(out.ssa_dump.contains(m))
@@ -18814,7 +14910,6 @@ test "ssa: A8 all 67 atomic commands are strict SSA eligible and counted separat
   )
   let off = ssa_test_ssa(unshared_bytes, true)
   assert_eq(off.stats.ssa_functions, 1)
-  assert_eq(off.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(off.stats.ssa_op_counts, "i32.atomic.load"), 1)
   let rt_off = ssa_test_find(off.files, "rt/runtime.mbt")
   assert_true(rt_off.contains("pub const MEM_SHARED : Bool = false"))
@@ -18830,7 +14925,6 @@ test "ssa: A8 atomic.fence is eligible without memory; atomic memory ops require
   ])
   let out = ssa_test_ssa(fence_bytes, true)
   assert_eq(out.stats.ssa_functions, 1)
-  assert_eq(out.stats.ssa_fallback_functions, 0)
   assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "atomic.fence"), 1)
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_true(funcs.contains("rt.mem.atomic_fence()"))
@@ -18840,10 +14934,6 @@ test "ssa: A8 atomic.fence is eligible without memory; atomic memory ops require
   let strict_msg = ssa_test_ssa_error(load_bytes, true)
   assert_true(strict_msg.contains("strict SSA"))
   assert_true(strict_msg.contains("memory-absent"))
-  let out_fb = ssa_test_ssa(load_bytes, false)
-  assert_eq(out_fb.stats.ssa_functions, 0)
-  assert_eq(out_fb.stats.ssa_fallback_functions, 1)
-  assert_eq(out_fb.stats.ssa_fallback_reasons, [("memory-absent", 1)])
   // load/store/rmw/cmpxchg/wait/notify の全 family が memory-absent で不適格。
   let family_bodies : Array[Array[Int32]] = [
     [0x41, 0x00, 0x41, 0x05, 0xFE, 0x17, 2, 0, 0x41, 0x00], // i32.atomic.store
@@ -18857,8 +14947,6 @@ test "ssa: A8 atomic.fence is eligible without memory; atomic memory ops require
     let bytes = ssa_test_wasm([], [0x7F], [0], body)
     let msg = ssa_test_ssa_error(bytes, true)
     assert_true(msg.contains("memory-absent"))
-    let fb = ssa_test_ssa(bytes, false)
-    assert_eq(fb.stats.ssa_fallback_reasons, [("memory-absent", 1)])
   }
 }
 
@@ -18877,15 +14965,9 @@ test "ssa: A8 atomic memory gate rejects multi-memory and memory64" {
   )
   let msg = ssa_test_ssa_error(multi, true)
   assert_true(msg.contains("multi-memory"))
-  let out = ssa_test_ssa(multi, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
   let mem64 = ssa_test_wasm_mem_payload([], [0x7F], [0], load, [1, 0x04, 1], [])
   let msg = ssa_test_ssa_error(mem64, true)
   assert_true(msg.contains("memory64"))
-  let out = ssa_test_ssa(mem64, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
 }
 
 ///|
@@ -18988,8 +15070,8 @@ fn ssa_test_p10_load_const_wasm() -> Bytes {
 ///|
 test "ssa phase10: addr ON elides mem_addr in code while IR/dump is unchanged" {
   let bytes = ssa_test_p10_load_addr_wasm()
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["addr"])
   assert_eq(on.stats.ssa_functions, 1)
   assert_eq(on.stats.ssa_simplify_applied, [("addr", 1)])
   assert_eq(on.stats.ssa_simplify_rejected, [])
@@ -19001,7 +15083,7 @@ test "ssa phase10: addr ON elides mem_addr in code while IR/dump is unchanged" {
   assert_true(on_code.contains("rt.mem.load_i32(p_0)"))
   assert_false(on_code.contains("@rt.mem_addr(p_0, 0)"))
   // 決定論。
-  let again = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["addr"])
   assert_true(ssa_test_files_equal(on.files, again.files))
   assert_eq(on.ssa_dump, again.ssa_dump)
   assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
@@ -19010,8 +15092,8 @@ test "ssa phase10: addr ON elides mem_addr in code while IR/dump is unchanged" {
 ///|
 test "ssa phase10: bce ON removes only the check (unchecked) and records rejections" {
   let bytes = ssa_test_p10_load_const_wasm()
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["bce"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["bce"])
   assert_eq(on.stats.ssa_simplify_applied, [("bce", 1)])
   assert_eq(on.stats.ssa_simplify_rejected, [])
   assert_eq(on.ssa_dump, off.ssa_dump)
@@ -19028,8 +15110,8 @@ test "ssa phase10: bce ON removes only the check (unchecked) and records rejecti
     1,
     [],
   )
-  let oob_off = ssa_test_ssa_rules(oob, [], SsaOn)
-  let oob_on = ssa_test_ssa_rules(oob, ["bce"], SsaOn)
+  let oob_off = ssa_test_ssa_rules(oob, [])
+  let oob_on = ssa_test_ssa_rules(oob, ["bce"])
   assert_eq(oob_on.stats.ssa_simplify_applied, [])
   assert_eq(oob_on.stats.ssa_simplify_rejected, [("bce:not-provable", 1)])
   assert_eq(oob_on.ssa_dump, oob_off.ssa_dump)
@@ -19054,8 +15136,8 @@ test "ssa phase10: load-fwd rewrites dump/code and preserves the store trap" {
     1,
     [],
   )
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["load-fwd"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["load-fwd"])
   assert_eq(on.stats.ssa_simplify_applied, [("load-fwd", 1)])
   assert_eq(on.stats.ssa_simplify_rejected, [])
   assert_true(off.ssa_dump.contains("i32.load"))
@@ -19066,7 +15148,7 @@ test "ssa phase10: load-fwd rewrites dump/code and preserves the store trap" {
   assert_true(off_code.contains("rt.mem.load_i32"))
   assert_false(on_code.contains("rt.mem.load_i32"))
   assert_true(on_code.contains("rt.mem.store_i32"))
-  let again = ssa_test_ssa_rules(bytes, ["load-fwd"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["load-fwd"])
   assert_true(ssa_test_files_equal(on.files, again.files))
   assert_eq(on.ssa_dump, again.ssa_dump)
 }
@@ -19085,8 +15167,8 @@ test "ssa phase10: store-elim removes overwritten safe store only with memory lo
     1,
     [],
   )
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["store-elim"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["store-elim"])
   assert_eq(on.stats.ssa_simplify_applied, [("store-elim", 1)])
   // 残った 2 番目の store は後続 load に観測されるため保持（observed）。
   assert_eq(on.stats.ssa_simplify_rejected, [("store-elim:observed", 1)])
@@ -19108,8 +15190,8 @@ test "ssa phase10: store-elim removes overwritten safe store only with memory lo
     0,
     [],
   )
-  let zoff = ssa_test_ssa_rules(zero, [], SsaOn)
-  let zon = ssa_test_ssa_rules(zero, ["store-elim"], SsaOn)
+  let zoff = ssa_test_ssa_rules(zero, [])
+  let zon = ssa_test_ssa_rules(zero, ["store-elim"])
   assert_eq(zon.stats.ssa_simplify_applied, [])
   assert_eq(zon.stats.ssa_simplify_rejected, [("store-elim:trap-preserved", 2)])
   assert_eq(zon.ssa_dump, zoff.ssa_dump)
@@ -19129,8 +15211,8 @@ test "ssa phase10: licm hoists invariant pure op in generated code; IR/dump unch
      0x0B, 0x0B, // end loop / end block
      0x20, 0x02,
   ])
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["licm"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["licm"])
   assert_eq(on.stats.ssa_simplify_applied, [("licm", 1)])
   // LICM は IR を変えない（dump 同一、生成コードだけが変わる）。
   assert_eq(on.ssa_dump, off.ssa_dump)
@@ -19143,7 +15225,7 @@ test "ssa phase10: licm hoists invariant pure op in generated code; IR/dump unch
   let on_while = on_code.find("while true").unwrap()
   let on_add = on_code.find("p_0 + p_0").unwrap()
   assert_true(on_add < on_while)
-  let again = ssa_test_ssa_rules(bytes, ["licm"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["licm"])
   assert_true(ssa_test_files_equal(on.files, again.files))
   assert_eq(on.ssa_dump, again.ssa_dump)
 }
@@ -19152,33 +15234,21 @@ test "ssa phase10: licm hoists invariant pure op in generated code; IR/dump unch
 test "ssa phase10: new rule names are validated, independent and require the SSA path" {
   let bytes = ssa_test_p10_load_addr_wasm()
   for rule in ["addr", "bce", "load-fwd", "store-elim", "licm"] {
-    let r = ssa_test_ssa_rules(bytes, [rule], SsaOn)
+    let r = ssa_test_ssa_rules(bytes, [rule])
     assert_eq(r.stats.ssa_functions, 1)
-    assert_eq(r.stats.ssa_fallback_functions, 0)
   }
   // SsaOff でも同じ規則を受け付ける。
-  let off = ssa_test_ssa_rules(bytes, ["addr"], SsaOff)
-  let on = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, ["addr"])
+  let on = ssa_test_ssa_rules(bytes, ["addr"])
   assert_eq(off.stats.ssa_simplify_applied, [("addr", 1)])
   assert_eq(on.stats.ssa_simplify_applied, [("addr", 1)])
   assert_true(ssa_test_files_equal(off.files, on.files))
   // 未知の規則名は明示エラー。
   try {
-    let _ = ssa_test_ssa_rules(bytes, ["load-fwd2"], SsaOn)
+    let _ = ssa_test_ssa_rules(bytes, ["load-fwd2"])
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
-  }
-  // Legacy_mode との併用は明示エラー。
-  try {
-    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: Legacy,
-      strict: false,
-      simplify: ["addr"],
-    })
-    assert_true(false)
-  } catch {
-    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
 
@@ -19202,10 +15272,9 @@ fn ssa_test_p11_expr_wasm() -> Bytes {
 ///|
 test "ssa phase11: expr ON inlines single-use pure chain; IR/dump unchanged; OFF unchanged" {
   let bytes = ssa_test_p11_expr_wasm()
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["expr"])
   assert_eq(on.stats.ssa_functions, 1)
-  assert_eq(on.stats.ssa_fallback_functions, 0)
   assert_eq(on.stats.ssa_simplify_applied, [("expr", 4)])
   assert_eq(on.stats.ssa_simplify_rejected, [])
   // expr は lower のコード生成計画のみで、IR dump は OFF と同一。
@@ -19218,7 +15287,7 @@ test "ssa phase11: expr ON inlines single-use pure chain; IR/dump unchanged; OFF
   assert_eq(ssa_test_a108_line_count(on_code, "let v_"), 0)
   assert_true(on_code.contains("return p_0 * 5 + 7"))
   // 決定的。
-  let again = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["expr"])
   assert_true(ssa_test_files_equal(on.files, again.files))
   assert_eq(on.ssa_dump, again.ssa_dump)
   assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
@@ -19228,8 +15297,8 @@ test "ssa phase11: expr ON inlines single-use pure chain; IR/dump unchanged; OFF
 ///|
 test "ssa phase11: expr inlines a pure address constant but never the load itself" {
   let bytes = ssa_test_p10_load_const_wasm()
-  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
-  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, [])
+  let on = ssa_test_ssa_rules(bytes, ["expr"])
   // const 0（load アドレス）だけが展開され、load は `expr:memory` で不適用。
   assert_eq(on.stats.ssa_simplify_applied, [("expr", 1)])
   assert_eq(on.stats.ssa_simplify_rejected, [("expr:memory", 1)])
@@ -19243,7 +15312,7 @@ test "ssa phase11: expr inlines a pure address constant but never the load itsel
   assert_true(on_code.contains("@rt.mem_addr(0, 0)"))
   // trap/読み取りの順序を変えない: ON/OFF で load は 1 回のまま。
   assert_eq(ssa_test_a108_line_count(off_code, "rt.mem.load_i32("), 1)
-  let again = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  let again = ssa_test_ssa_rules(bytes, ["expr"])
   assert_true(ssa_test_files_equal(on.files, again.files))
 }
 
@@ -19251,35 +15320,24 @@ test "ssa phase11: expr inlines a pure address constant but never the load itsel
 test "ssa phase11: expr rule is validated, independent and requires the SSA path" {
   let bytes = ssa_test_p11_expr_wasm()
   // SsaOff でも同じ規則を受け付け、生成コードは SsaOn と同一。
-  let off = ssa_test_ssa_rules(bytes, ["expr"], SsaOff)
-  let on = ssa_test_ssa_rules(bytes, ["expr"], SsaOn)
+  let off = ssa_test_ssa_rules(bytes, ["expr"])
+  let on = ssa_test_ssa_rules(bytes, ["expr"])
   assert_eq(off.stats.ssa_simplify_applied, [("expr", 4)])
   assert_eq(on.stats.ssa_simplify_applied, [("expr", 4)])
   assert_true(ssa_test_files_equal(off.files, on.files))
   // 未知の規則名は明示エラー。
   try {
-    let _ = ssa_test_ssa_rules(bytes, ["expr2"], SsaOn)
+    let _ = ssa_test_ssa_rules(bytes, ["expr2"])
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
   }
   // CLI 専用の all は API の規則名として受け付けない。
   try {
-    let _ = ssa_test_ssa_rules(bytes, ["all"], SsaOn)
+    let _ = ssa_test_ssa_rules(bytes, ["all"])
     assert_true(false)
   } catch {
     e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
-  }
-  // Legacy mode との併用は明示エラー。
-  try {
-    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-      mode: Legacy,
-      strict: false,
-      simplify: ["expr"],
-    })
-    assert_true(false)
-  } catch {
-    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
 }
 
@@ -19293,7 +15351,7 @@ test "ssa: P10-5 cross-chunk call stays on fn_sig while intra-chunk call is dire
   let out = transpile_with_ssa(
     ssa_test_decode(bytes),
     { ..ssa_test_cfg(), chunk_size: 1, },
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(out.stats.num_chunks, 2)
   assert_eq(out.stats.direct_intra_chunk_calls, 0)
@@ -19320,7 +15378,7 @@ test "ssa: P10-5 override target stays on fn_sig even intra-chunk" {
   let out = transpile_with_ssa(
     ssa_test_decode(bytes),
     { ..ssa_test_cfg(), override_funcs: ["helper"], },
-    { mode: SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   )
   assert_eq(out.stats.num_overridden_funcs, 1)
   assert_eq(out.stats.direct_intra_chunk_calls, 0)
@@ -19353,8 +15411,6 @@ test "ssa: P10-6 loop store is sunk to a single post-loop store" {
     Some([1, 0x00, 1]),
   )
   let on = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
     simplify: ["load-fwd", "store-elim", "bce", "addr"],
   })
   assert_eq(on.stats.ssa_functions, 1)
@@ -19367,8 +15423,6 @@ test "ssa: P10-6 loop store is sunk to a single post-loop store" {
   assert_eq(ssa_test_op_count(on.stats.ssa_simplify_applied, "store-elim"), 1)
   // store-elim 無効: store はループ本体に残る（末尾化しない）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
     simplify: ["load-fwd", "bce", "addr"],
   })
   let code_off = ssa_test_find(off.files, "chunk_000/funcs.mbt")
@@ -19397,8 +15451,6 @@ test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in 
     Some([1, 0x00, 1]),
   )
   let out = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
     simplify: ["store-elim", "bce", "addr"],
   })
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
@@ -19418,8 +15470,6 @@ test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in 
     Some(shared_payload),
   )
   let out2 = transpile_with_ssa(ssa_test_decode(bytes2), ssa_test_cfg(), {
-    mode: SsaOn,
-    strict: true,
     simplify: ["store-elim", "bce", "addr"],
   })
   let code2 = ssa_test_find(out2.files, "chunk_000/funcs.mbt")

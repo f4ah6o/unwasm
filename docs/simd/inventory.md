@@ -638,9 +638,9 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
 
 ## 7. 未解決事項
 
-1. **Legacy 経路の扱い（Phase 13 で既定変更）**: Phase 13 で `transpile` と CLI の既定は strict SSA になった
-   （S8 未達はユーザー判断「未達でも良い」で記録したまま既定化）。Legacy は `--ssa=legacy` または
-   明示 `SsaOptions` で利用でき、Phase 14 で撤去予定。SIMD 命令（`v128.const`/`v128.xor`/
+1. **Legacy 経路の扱い（Phase 13 で既定変更、Phase 14 で撤去）**: Phase 13 で `transpile` と CLI の既定は
+   strict SSA になり（S8 未達はユーザー判断「未達でも良い」で記録したまま既定化）、Phase 14 で
+   Legacy 経路・旧文字列 emitter・`SsaMode`・旧 CLI 切替を撤去した。SIMD 命令（`v128.const`/`v128.xor`/
    `i32x4.extract_lane`）を含むモジュールを Legacy で transpile した場合は
    `TranspileError("SIMD requires --ssa=on: ...")` を返す（`--ssa=on` 必須）。
    v128 **型のみ**（命令なし）の既存挙動は変えない（従来どおり `type:v128` フォールバック / strict でエラー）。

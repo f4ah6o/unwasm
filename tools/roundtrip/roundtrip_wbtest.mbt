@@ -16,7 +16,7 @@ test "parse_args rejects unknown, empty, and duplicate flags" {
   assert_true(parse_args(["rt", "--oracle", "unknown"]) is Err(_))
   assert_true(parse_args(["rt", "--oracle", ""]) is Err(_))
   assert_true(parse_args(["rt", "--oracle", "engine,engine"]) is Err(_))
-  assert_true(parse_args(["rt", "--modes", "off,off"]) is Err(_))
+  assert_true(parse_args(["rt", "--modes", "ssa"]) is Err(_))
   assert_true(parse_args(["rt", "--modes", "invalid"]) is Err(_))
   assert_true(parse_args(["rt", "--targets", "js,js"]) is Err(_))
   assert_true(parse_args(["rt", "--targets", "c"]) is Err(_))
@@ -85,7 +85,7 @@ test "parse_case_json_strict rejects malformed, legacy, and invalid schemas" {
     [],
     false,
     ["engine"],
-    ["off"],
+    ["ssa"],
     [],
     { status: "ok", value: "i32:0x00000000", host_calls: 0, },
   ).stringify()
@@ -102,7 +102,7 @@ test "parse_case_json_strict rejects malformed, legacy, and invalid schemas" {
     ["i64:0x0000000000000000"],
     false,
     ["engine", "wasm5"],
-    ["off", "recover"],
+    ["ssa"],
     ["js", "native"],
     { status: "ok", value: "i32:0x00000040", host_calls: 0, },
   ).stringify()

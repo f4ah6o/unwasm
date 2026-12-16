@@ -92,7 +92,7 @@ expect_fail "zero_targets" "must not be empty" \
   "$RT_BIN" --replay "$WORK/zero_targets.json" --out "$WORK/zero_targets_out"
 
 # 7. Standalone --oracle wasm5 (no engine)
-"$RT_BIN" --suite smoke --targets js --modes recover --oracle wasm5 --out "$WORK/wasm5_only"
+"$RT_BIN" --suite smoke --targets js --oracle wasm5 --out "$WORK/wasm5_only"
 node -e '
 const fs = require("fs");
 const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -104,11 +104,11 @@ console.log("PASS standalone wasm5: engine_calls=0 wasm5_calls=" + s.oracle_invo
 # 8. Unavailable wasm5 MUST fail (never fall back to engine)
 expect_fail "unavailable_wasm5_no_fallback" "wasm5 oracle binary not found" \
   env W2M_WASM5_ORACLE=/nonexistent/wasm5_oracle.exe \
-  "$RT_BIN" --suite smoke --targets js --modes recover --oracle wasm5 --out "$WORK/no_wasm5"
+  "$RT_BIN" --suite smoke --targets js --oracle wasm5 --out "$WORK/no_wasm5"
 
 # 9. Test-only conditional 1-bit fault shrinking + dual separate-process replay
 expect_fail "fault_injection_triggers_shrink" "SHRUNK expr_0" \
-  "$RT_BIN" --inject-fault-shrink --suite smoke --targets js --modes recover --oracle engine,wasm5 --out "$WORK/shrink_out"
+  "$RT_BIN" --inject-fault-shrink --suite smoke --targets js --oracle engine,wasm5 --out "$WORK/shrink_out"
 
 node -e '
 const fs = require("fs");

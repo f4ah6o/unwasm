@@ -4,9 +4,9 @@
 /// soundness.
 ///
 /// Builds minimal valid Wasm modules directly, verifies expected behavior on
-/// Node's WebAssembly engine, then transpiles each module in `off`, `prior`,
-/// and `recover` modes and executes the release-built Pure MoonBit output on
-/// `js`, `native`, and `wasm` targets.
+/// Node's WebAssembly engine, then transpiles each module with the SSA path and
+/// executes the release-built Pure MoonBit output on `js`, `native`, and `wasm`
+/// targets.
 
 ///|
 struct RegressionCase {
@@ -16,7 +16,6 @@ struct RegressionCase {
   expected : String // e.g. "ok:1,2", "ok:-6|host=1", "trap:divide_by_zero", "trap:out_of_bounds"
   has_host_ping : Bool // imports env.ping : () -> i32
   forbid_host_ping : Bool // if true, stdout must NOT contain "HOST:ping"
-  expected_rules : (Int32, Int32, Int32, Int32)? // exact R01, R02, R03, R05 counts in recover mode
 }
 
 ///|
@@ -124,7 +123,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:1,2",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 2. xor_select_trap: 5 ^ select(-1, -1, 1 / 0) -> divide_by_zero
     {
@@ -136,7 +134,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 3. shift_select_trap: 5 << select(0, 0, 1 / 0) -> divide_by_zero
     {
@@ -148,7 +145,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 4. select_oob_before_div0: unselected v2 is OOB load(65536), cond is 1 / 0
     //    -> MUST observe out_of_bounds (NOT divide_by_zero)
@@ -168,7 +164,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:out_of_bounds",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 5. select_div0_before_oob: v1 is 1 / 0, v2 is OOB load(65536), cond is 0
     //    -> MUST observe divide_by_zero (NOT out_of_bounds)
@@ -188,7 +183,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 6. select_same_const_host_cond: 5 ^ select(-1, -1, call $env.ping)
     //    -> result is -6 and $env.ping MUST be called exactly once
@@ -208,7 +202,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-6|host=1",
       has_host_ping: true,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // 7. trap_before_global_set_and_store:
     //    push (5), push (select -1 -1 (1 / 0)), then global.set 0 (99),
@@ -232,7 +225,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: true,
       forbid_host_ping: true,
-      expected_rules: None,
     },
     // 8. if_unselected_branch_trap:
     //    if (1) { 42 } else { 1 / 0 } + if (0) { 1 / 0 } else { 77 } -> 119
@@ -257,7 +249,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:119",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     {
       name: "snapshot_local",
@@ -269,7 +260,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     {
       name: "snapshot_load",
@@ -284,7 +274,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-9",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     {
       name: "br_if_fallthrough",
@@ -296,7 +285,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:5",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     {
       name: "loop_br_if",
@@ -311,7 +299,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: None,
     },
     // Check both operand orders at both widths, including the high i64 bits.
     {
@@ -325,7 +312,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((0, 0, 4, 0)),
     },
     // Pack clz(8)=60, ctz(8)=3 and popcnt(-1)=64 into separate bytes.
     {
@@ -338,7 +324,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4195132",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((3, 0, 0, 0)),
     },
     // Each comparison contributes a distinct bit. Only 2^32-1 may fire R05.
     {
@@ -354,7 +339,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:7",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((0, 1, 0, 1)),
     },
     // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
@@ -372,7 +356,6 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:13",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((0, 1, 1, 0)),
     },
   ]
 }
@@ -483,40 +466,14 @@ fn classify_runtime_output(
 }
 
 ///|
-fn transpile_mode(
+fn transpile_ssa(
   wasm_bytes : Bytes,
   out_dir : String,
-  mode : String,
 ) -> Result[(String, @w2m.TranspileStats), String] {
   try {
     let m = @w2m.decode(wasm_bytes)
-    let cfg : @w2m.TranspileConfig = match mode {
-      "off" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: false,
-          enable_recover: false,
-        }
-      "prior" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: true,
-          enable_recover: false,
-        }
-      "recover" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: true,
-          enable_recover: true,
-        }
-      _ => return Err("unknown mode: \{mode}")
-    }
-    // Phase 13: 既定 API が strict SSA になったため、Legacy 比較モードは明示する。
-    let out = @w2m.transpile_with_ssa(m, cfg, {
-      mode: @w2m.SsaMode::Legacy,
-      strict: false,
-      simplify: [],
-    })
+    let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default("reg/gen")
+    let out = @w2m.transpile(m, cfg)
     let mut chunk_src = ""
     for f in out.files {
       let full_path = @common.path_join(out_dir, f.path)
@@ -531,7 +488,7 @@ fn transpile_mode(
     }
     Ok((chunk_src, out.stats))
   } catch {
-    e => Err("transpile error: \{e}")
+    e => Err("\{e}")
   }
 }
 
@@ -593,7 +550,7 @@ fn main {
   }
 
   let cases = build_regression_cases()
-  let modes = ["off", "prior", "recover"]
+  let modes = ["ssa"]
   let targets = ["js", "native", "wasm"]
   let moon_bin = @common.path_join(@sys.moon_home(), "bin/moon")
   let moonrun_bin = @common.path_join(@sys.moon_home(), "bin/moonrun")
@@ -625,8 +582,7 @@ fn main {
     for mode in modes {
       let gen_dir = @common.path_join(case_dir, "gen_" + mode)
       let _ = @sys.mkdir_p(gen_dir)
-      let (chunk_src, stats) = match
-        transpile_mode(c.wasm_bytes, gen_dir, mode) {
+      let (chunk_src, _stats) = match transpile_ssa(c.wasm_bytes, gen_dir) {
         Ok(pair) => pair
         Err(err) => {
           for target in targets {
@@ -637,20 +593,6 @@ fn main {
             )
           }
           continue
-        }
-      }
-      if mode == "recover" && c.expected_rules is Some(expected) {
-        let actual = (
-          stats.opt_recover_r01_applied,
-          stats.opt_recover_r02_applied,
-          stats.opt_recover_r03_applied,
-          stats.opt_recover_r05_applied,
-        )
-        if actual != expected {
-          println(
-            "RULE FIRE FAILURE for \{c.name}: R01/R02/R03/R05 expected \{expected.0}/\{expected.1}/\{expected.2}/\{expected.3}, got \{actual.0}/\{actual.1}/\{actual.2}/\{actual.3}",
-          )
-          fail_cells += 1
         }
       }
       if dump_dir.length() > 0 {

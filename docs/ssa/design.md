@@ -516,25 +516,21 @@ func params=[i32, i32] results=[i32] locals=[]
 
 ## 9. モード・フォールバック・統計
 
-### 9.1 公開 API（Phase 13 で既定を strict SSA へ変更）
+### 9.1 公開 API（Phase 14 で Legacy 経路を撤去）
 
-既存の `TranspileConfig` / `transpile` の意味と構築箇所を壊さないため、SSA 設定は**別の設定型と関数**で加算する。
+Phase 13 で strict SSA を既定化し、Phase 14 で Legacy 経路・旧文字列 IR・
+fallback 切替を撤去した。現在の公開 API は strict SSA のみである。
 
 ```moonbit
-pub(all) enum SsaMode { Legacy; SsaOff; SsaOn }
-
 pub(all) struct SsaOptions {
-  mode : SsaMode     // 既定: SsaOn（Phase 13）
-  strict : Bool      // 既定: true（Phase 13）
-  simplify : Array[String] // 既定: 全 15 規則（Phase 13）
+  simplify : Array[String] // 既定: 全 15 規則。空 = 全パス OFF
 }
 
 pub fn SsaOptions::default() -> SsaOptions
 
-// 既存 API も strict SSA + 全 15 規則の既定（= transpile_with_ssa(m, cfg, SsaOptions::default())）
 pub fn transpile(m : WasmModule, cfg : TranspileConfig) -> TranspileOutput raise TranspileError
+// = transpile_with_ssa(m, cfg, SsaOptions::default())
 
-// 新 API（加算）
 pub fn transpile_with_ssa(
   m : WasmModule,
   cfg : TranspileConfig,
@@ -542,46 +538,44 @@ pub fn transpile_with_ssa(
 ) -> TranspileOutput raise TranspileError
 ```
 
-- **Phase 13 既定**: `SsaOptions::default()` は `mode = SsaOn`・`strict = true`・
-  `simplify = 全 15 規則（r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr）`。
-  `transpile` と CLI の既定は strict SSA で、不適格関数・Verifier 失敗・lower 失敗は
-  フォールバックせず `TranspileError`（CLI は非ゼロ終了）にする。旧来の Legacy 挙動は
-  `SsaOptions` に `mode = Legacy` / `strict = false` / `simplify = []` を明示するか、
-  CLI で `--ssa=legacy` を指定した場合だけ得られる（Phase 14 で Legacy 自体を撤去予定）。
-  明示 `--ssa=off` / `--ssa=on` は SSA 経路を選び、未指定なら strict=true・simplify=全 15 規則。
-  `--ssa-simplify=none` は SSA 経路のまま全パス OFF にする。
-- `SsaOff` / `SsaOn` は現行 `enable_recover`（R01〜R05）とは直交する。
-- `TranspileOutput` へ `ssa_dump : String` を加算（SSI で生成した関数のみ、関数索引昇順。無効時は空文字列）。
-- `TranspileStats` へ `ssa_functions : Int32`、`ssa_fallback_functions : Int32`、`ssa_fallback_reasons : Array[(String, Int32)]`、`ssa_op_counts : Array[(String, Int32)]` を加算。配列は MoonBit の `String::compare`（短い順→文字コード順、いわゆる shortlex）によるキー昇順で、Map の反復順に依存しない。
-- CLI: `--ssa <legacy|off|on>` または `--ssa=<legacy|off|on>`（Phase 13 の既定は `on` = strict SSA）、`--ssa-strict`（既定で有効。互換のため受理）、`--ssa-simplify <none|all|...>`（既定 all = 全 15 規則）、`--dump-ssa <path>`。既定・明示 strict での不適格関数・Verifier 失敗・lower 失敗は非ゼロ終了。
-- **フラグ併用**: `--no-opt` / `--no-recover` / `--recover` は Legacy 経路専用であり、
-  SSA 経路（既定・`--ssa=off|on`）と同時に指定した場合は明示エラー（非ゼロ終了）とする。
- 利用するには `--ssa=legacy` を明示する。
-- **Legacy の CLI 互換**: `--ssa=legacy` を明示した場合だけ従来の CLI 挙動を維持する
-  （不明オプションや変換エラーはエラー表示して exit 0、`--recover`+`--no-opt` も exit 0）。
-  既定・明示 SSA・`--ssa-strict` では不明オプションやエラーを非ゼロ終了にする。
-  成功時のサマリ行には `ssa_funcs` / `ssa_fallbacks` を加算する（既存フィールドは不変）。
-- **簡約設定（Phase 5）**: `SsaOptions.simplify : Array[String]`（空 = OFF）と CLI `--ssa-simplify <none|all|r01,r02,...>`。
-  Phase 13 で SSA 経路の既定は全 15 規則（`none` で全 OFF）。Legacy 明示時の併用・未知規則は明示エラー。規則名は Phase 9/10/11 で
-  拡張され、現行は 15 規則（`r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr`、§12.31）。`TranspileStats` に `ssa_simplify_applied` /
-  `ssa_simplify_rejected : Array[(String, Int32)]` を加算（shortlex 順・決定論的）。
-- **公開 API への影響**: `transpile`・`decode`・`TranspileConfig` のフィールド構成は不変。
-  ただし Phase 13 以降、`TranspileConfig.enable_opt` / `enable_recover` は Legacy 専用で、
-  SSA 経路（既定）で false を指定すると明示エラーになる（`enable_dce` は共有の到達関数 DCE で有効）。
-  `TranspileOutput` と
-  `TranspileStats` にフィールドを加算する（読み取り互換。`pub(all)` 構造体リテラルを外部で構築している
-  利用者にはソース非互換）。加算は `.mbti` 差分で確認し、PR 本文に記録する。
+- **撤去したもの**: `SsaMode`（`Legacy`/`SsaOff`/`SsaOn`）、`SsaOptions.mode` / `strict`、
+  `TranspileConfig.enable_opt` / `enable_recover`、Legacy emitter（`emitter_func.mbt`）、
+  旧文字列 IR（`eval_ir.mbt`）、旧 recovery/loop-store/DCE/opt_range（`recover_expr.mbt` /
+  `loop_store.mbt` / `dce.mbt` / `opt_range.mbt`）、`Inline(String)` 等の任意コード文字列ノード、
+  CLI の `--ssa` / `--ssa-strict` / `--no-opt` / `--no-recover` / `--recover`。
+  共有部分（モジュール計画・到達関数 DCE・runtime/boot/chunk 外枠）は `module_plan.mbt` と
+  `emitter_pkg.mbt` に残す。
+- **既定**: `SsaOptions::default()` は `simplify = 全 15 規則（r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr）`。
+  `transpile` と CLI の既定は strict SSA + 全 15 規則で、不適格関数・Verifier 失敗・
+  lower 失敗・不正 Wasm はフォールバックせず `TranspileError`（CLI は非ゼロ終了）にする。
+- **CLI**: `--ssa-simplify <none|all|r01,r02,...>`（既定 all）、`--no-dce`（共有の到達関数 DCE）、
+  `--override` / `--drop-overridden`、`--dump-ssa <path>`、データ配置・出力先オプションのみ。
+  旧切替フラグは不明オプションとして非ゼロ終了する。
+- **TranspileConfig**: `mod_name` / `chunk_size` / `external_data_threshold` / `enable_dce` /
+  `override_funcs` / `drop_overridden_bodies`。
+- **TranspileStats**: `num_imports` / `num_defined_funcs` / `num_dropped_funcs` /
+  `num_overridden_funcs` / `num_chunks` / `num_canonical_sigs` / `total_data_bytes` /
+  `direct_intra_chunk_calls` / `indirect_cross_chunk_calls` / `ssa_functions` /
+  `ssa_op_counts` / `ssa_simplify_applied` / `ssa_simplify_rejected`。旧 `opt_*` /
+  `ssa_fallback_*` は撤去した。
+- **互換性**: Phase 14 はユーザー承認済みの破壊的変更である（`SsaMode` 等の削除）。
+  生成 MoonBit の関数シグネチャ・呼び出し規約・runtime API は維持する。
+- **簡約設定（Phase 5〜13）**: `SsaOptions.simplify` は 15 規則の部分集合。
+  未知規則名は明示エラー、重複は無視、実行順は固定（§10）。`TranspileStats.ssa_simplify_applied` /
+  `ssa_simplify_rejected` は shortlex 順・決定論的。CLI の `ssa_simplify=[...]` は 15 固定順。
 
-### 9.2 関数適格性とフォールバック
+### 9.2 関数適格性とエラー診断
 
-- 関数適格性は §5.9 の `ssa_eligibility_reason`（シグネチャ型 `i32`/`i64` のみ・結果個数 ≤1・可変 local なし・
-  命令ホワイトリストは Phase ごとに拡張される（Phase 4 時点: 構造制御 + local/select/drop + i32/i64 全算術・比較・変換 + i64.const）で判定し、
-  `strict=false` の `SsaOff`/`SsaOn` では「明示的に不適格な関数だけ」Legacy 出力へ切り替える
-  （Phase 13 既定の `strict=true` では切り替えず `TranspileError`）。
-- 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由にフォールバックしない（実行不能コードは意味論に影響しない）。
-- フォールバック理由キーは `"<mnemonic>@<instr_index>"`（深さ優先の命令位置）。`ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
-- strict: 未対応命令・Verifier 失敗・lower 失敗で `TranspileError`。フォールバック禁止。全関数が新経路で生成されたことを統計で断言できる。
-- 混在モードでも「内部エラー・検証失敗・途中出力」は隠さない（フォールバックは明示的な未対応命令のみが理由）。
+- 関数適格性は §5.9 の `ssa_eligibility_reason`（シグネチャ型 `i32`/`i64`/`f32`/`f64`/`v128`・
+  結果個数・可変 local の状態運搬・命令ホワイトリスト）で判定する。
+- 不適格関数は常に `strict SSA: function #<fidx> is not eligible: <reason>` で拒否する
+  （`global.set` to immutable global は `invalid wasm: ...`、alignment 違反は
+  `invalid wasm: alignment ...` を優先）。フォールバックは存在しない。
+- 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由に
+  不適格にしない。
+- Verifier 失敗・lower 失敗・未対応命令・不正 Wasm は `TranspileError`（CLI は非ゼロ終了）。
+  部分出力や途中結果は返さない。
+- `ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
 
 ## 10. 最適化パス規約
 
@@ -1574,6 +1568,34 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `moon test --target all`、`tools/ssa_e2e` 306 cases / 2,868 cells / self-check 1,326、
   `moon prove` 48 goals。S8 未達の数値と理由は
   `docs/ssa/perf.md` §9・`docs/simd/s8.md` §7 を維持する。
+
+### 12.34 Phase 14（旧経路撤去）
+
+- **前提**: Phase 13 の main マージ（PR #68）後に別 PR で実施。S8 は引き続き未達の記録
+  （`docs/simd/s8.md` §7）であり、合格扱いにはしない。
+- **撤去**:
+  - 旧文字列出力経路: `emitter_func.mbt`、`eval_ir.mbt`、`recover_expr.mbt`、`loop_store.mbt`、
+    `dce.mbt`、`opt_range.mbt` と対応テスト（`eval_ir_wbtest.mbt`、`loop_store_wbtest.mbt`）。
+    `Inline(String)` / `EvalStmt` / `Raw(String)` / 生成文字列の字句再解釈・240 文字判定は 0 件。
+  - 共有部分の移設: `build_module_plan` / `ModulePlan` / 到達関数 DCE / `collect_modified_locals`
+    を新規 `module_plan.mbt` に分離し、`emitter_pkg.mbt` の外枠生成（runtime/boot/chunk/meta）は維持。
+  - API/CLI 切替: `SsaMode`、`SsaOptions.mode` / `strict`、`TranspileConfig.enable_opt` /
+    `enable_recover`、CLI `--ssa` / `--ssa-strict` / `--no-opt` / `--no-recover` / `--recover`、
+    `TranspileStats.opt_*` / `ssa_fallback_*` を撤去（ユーザー承認済みの破壊的変更）。
+  - ツール同期: `tools/spec_runner` は strict SSA（簡約 OFF）固定、`tools/eval_order_regression` は
+    SSA 単一モード、`tools/roundtrip` は `--modes` を撤去して SSA 固定、`tools/ssa_e2e` は
+    fallback ケース・期待値フィールドを撤去。旧経路依存テストは削除し、意味検証は
+    `ssa_wbtest` / `tools/ssa_e2e`（305 cases、元 Wasm オラクル）/ `tools/roundtrip`
+    （1,380 cells、engine オラクル）/ spec_runner に置換・委譲した。
+- **検証**: `moon check --deny-warn`、`moon test --target all`（wasm/wasm-gc/js 1,200、
+  native 1,245）、`moon prove` 48 goals、`tools/ssa_e2e --self-check`
+  （cases=305 / cells=2861 / self_check 1323）、`tools/roundtrip` smoke 1,380/1,380、
+  `tools/eval_order_regression` 48/48、CLI exit-code matrix、および
+  `docs/ssa/audit/legacy_paths_audit.sh`（旧ファイル・旧シンボル・旧切替 0 件）を確認。
+  静的監査スクリプトは Phase 14 以降の再導入防止 CI として実行する。
+- **残件**: S8 未達（K1〜K4 の SIMD 性能、native core4 branch、bulk の変換/ビルド）は
+  本 Phase の対象外で未解消。旧経路を参照する履歴文書（`docs/ssa/legacy-paths.md` の旧定量節、
+  `docs/simd/s6.md` の旧手順等）は履歴として残るが、現行手順は最新節を参照する。
 
 ## 13. 未決事項
 

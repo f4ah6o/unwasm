@@ -151,3 +151,15 @@ rules and no legacy fallback. Explicit `--ssa=legacy` (and explicit
 S8 remains **未達** in the records (`docs/simd/s8.md` §7, `docs/ssa/perf.md` §9);
 Phase 13 was started under the user's explicit decision 「未達でも良い」 and does
 not relabel S8 as passing. See `docs/ssa/design.md` §12.33.
+
+Phase 14 removes the old string-emitter path entirely: `emitter_func.mbt`,
+`eval_ir.mbt`, `recover_expr.mbt`, `loop_store.mbt`, `dce.mbt`, and `opt_range.mbt`
+are deleted, along with `Inline(String)` / `EvalStmt` / `SsaMode`, the `mode` and
+`strict` fields of `SsaOptions`, `TranspileConfig.enable_opt` / `enable_recover`,
+and the legacy CLI switches (`--ssa`, `--ssa-strict`, `--no-opt`,
+`--no-recover`, `--recover`). `transpile` and the CLI are strict SSA only, with the
+default `simplify` set to all 15 rules; the shared module-planning code lives in
+`module_plan.mbt`. `docs/ssa/audit/legacy_paths_audit.sh` is run in CI as a
+reintroduction guard. The S8 record remains **未達** (see `docs/simd/s8.md` §7).
+Tests: wasm/wasm-gc/js 1,200; native 1,245; e2e 305 cases / 2,861 cells /
+self-check 1,323; `moon prove` 48 goals. See `docs/ssa/design.md` §12.34.

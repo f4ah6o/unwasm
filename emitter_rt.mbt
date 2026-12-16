@@ -4,8 +4,6 @@ pub(all) struct TranspileConfig {
   chunk_size : Int32
   external_data_threshold : Int32 // bytes; if total data > threshold, emit data.bin
   enable_dce : Bool
-  enable_opt : Bool
-  enable_recover : Bool
   override_funcs : Array[String]
   drop_overridden_bodies : Bool
 }
@@ -17,42 +15,26 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     chunk_size: 250,
     external_data_threshold: 65536,
     enable_dce: true,
-    enable_opt: true,
-    enable_recover: true,
     override_funcs: [],
     drop_overridden_bodies: false,
   }
 }
 
 ///|
-/// 生成経路の選択。既存の復元モード (`enable_recover`) とは直交する。
-pub(all) enum SsaMode {
-  Legacy
-  SsaOff
-  SsaOn
-}
-
-///|
-/// 新経路 (Structured SSA) の内部設定。
+/// Structured SSA 経路の設定。
 pub(all) struct SsaOptions {
-  mode : SsaMode
-  strict : Bool
   /// 独立 SSA 簡約パス・解析の有効規則（`"r01"`..`"r05"`, `"constprop"`,
   /// `"cse"`, `"dce"`, `"range"`, `"load-fwd"`, `"store-elim"`, `"licm"`,
   /// `"addr"`, `"bce"`, `"expr"`）。
-  /// Phase 13 の既定は `SsaOptions::default()` が strict SSA + 全 15 規則。
-  /// 空配列は「全パス OFF」（明示指定時）。`mode` が Legacy のときは空でなければならない
-  /// （`transpile_with_ssa` が明示エラーにする）。並び順に意味は持たせず、
-  /// 重複は無視する（実行順は固定）。
+  /// 既定は全 15 規則。空配列は「全パス OFF」（明示指定時）。
+  /// 並び順に意味は持たせず、重複は無視する（実行順は固定）。
   simplify : Array[String]
 }
 
 ///|
-/// Phase 13: 既定は strict SSA（`SsaOn` / `strict = true`）＋全 15 簡約規則。
-/// 旧経路（Legacy）・SSA 非 strict・簡約 OFF を使う場合は `transpile_with_ssa` に
-/// 明示的な `SsaOptions` を渡す（Legacy は Phase 14 で撤去予定）。
+/// 既定は strict SSA ＋全 15 簡約規則（Phase 13 で既定化、Phase 14 で Legacy 撤去）。
 pub fn SsaOptions::default() -> SsaOptions {
-  { mode: SsaOn, strict: true, simplify: ssa_simplify_all_rules(), }
+  { simplify: ssa_simplify_all_rules(), }
 }
 
 ///|
@@ -79,27 +61,10 @@ pub(all) struct TranspileStats {
   num_chunks : Int32
   num_canonical_sigs : Int32
   total_data_bytes : Int32
-  opt_mem_addr_elided : Int32
-  opt_mem_bce_elided : Int32
-  opt_mem_dom_bce_elided : Int32
-  opt_div_trap_elided : Int32
-  opt_atomic_align_elided : Int32
-  opt_b2i_elided : Int32
-  opt_stack_flushes_elided : Int32
-  opt_recover_r01_applied : Int32
-  opt_recover_r02_applied : Int32
-  opt_recover_r03_applied : Int32
-  opt_recover_r04_applied : Int32
-  opt_recover_r05_applied : Int32
-  opt_recover_if_expr_applied : Int32
-  opt_recover_candidates : Int32
-  opt_recover_rejected : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
   ssa_functions : Int32
-  ssa_fallback_functions : Int32
   /// (理由キー, 件数) をキー昇順で保持する。理由キーは "<mnemonic>@<instr_index>"。
-  ssa_fallback_reasons : Array[(String, Int32)]
   /// (wasm mnemonic, 件数) をキー昇順で保持する。SSI 経路で構築した命令のみ数える。
   ssa_op_counts : Array[(String, Int32)]
   /// (規則キー, 適用回数) を `String::compare`（shortlex）昇順で保持する。
