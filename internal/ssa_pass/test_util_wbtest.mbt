@@ -182,6 +182,7 @@ fn t_only(rule : String) -> PassConfig {
     "licm" => cfg = { ..cfg, enable_licm: true, }
     "addr" => cfg = { ..cfg, enable_addr: true, }
     "bce" => cfg = { ..cfg, enable_bce: true, }
+    "expr" => cfg = { ..cfg, enable_expr: true, }
     _ => abort("unknown rule \{rule}")
   }
   cfg

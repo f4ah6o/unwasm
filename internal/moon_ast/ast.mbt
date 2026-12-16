@@ -1174,26 +1174,34 @@ fn v128_lit_str(lo : Int64, hi : Int64) -> String {
 ///|
 /// 二項演算の優先順位（大きいほど強く結合）。
 ///
-/// MoonBit の算術・ビット演算・比較の優先順位（強い順）:
-/// 乗除剰余 > 加減 > シフト > `&` > `^` > `|` > 比較。
-/// 比較（`Ne`）は最弱で、`Cmp` ノードと同じ 0 を使う。
+/// MoonBit の算術・ビット演算・比較の優先順位（強い順、C 系と同じ）:
+/// 乗除剰余 > 加減 > シフト > 比較 > `&` > `^` > `|`。
+/// 比較（`Ne`）は `Cmp` ノードと同じ `PREC_CMP` を使う。
 /// 演算子を追加するときはこの表だけを更新する。
 ///
+/// 注意: ビット演算（`&` `^` `|`）は比較より**弱い**。`a & b != 0` は
+/// MoonBit では `a & (b != 0)` と解釈される（ambiguous_precedence 警告も出る）。
+/// 旧表はビット演算を比較より強く扱っていたため、Phase 11 の式復元が
+/// `Bin(Ne, Bin(And, ...), 0)` を括弧なしで描画し、生成コードが型エラーに
+/// なっていた（`if v_2 & 1 != 0`）。比較をビット演算より強い位置に置くことで、
+/// 比較のオペランドのビット演算には括弧が付き、ビット演算のオペランドの
+/// 比較には（MoonBit の実際の結合に一致するので）括弧が付かない。
+///
 /// なお MoonBit は異なる演算子族の混在（例 `a * b & c`）に
-/// ambiguous_precedence 警告を出す。lower は 1 演算 = 1 文で、生成式に
-/// 異種二項演算の混在は現れない。Printer のテスト・将来の式畳み込みで
-/// 混在式を作る場合は、ここで保守的に括弧を付ける。
+/// ambiguous_precedence 警告を出す。lower の 1 演算 = 1 文の経路では
+/// 混在式は現れないが、式復元は純粋式を畳むため混在し得る。Printer は
+/// ここで優先順位に従って最小限の括弧を付ける。
 fn bin_prec(op : MBinOp) -> Int32 {
   match op {
     // float の加減乗除は bin_body_str が Legacy と同じ外側括弧を常に付ける
     // ため、この優先順位は実際には使われない（網羅性のため保持）。
-    Mul | Div | Rem | F32Mul | F32Div | F64Mul | F64Div => 6
-    Add | Sub | F32Add | F32Sub | F64Add | F64Sub => 5
-    Shl | ShrS | ShrU32 | ShrU64 => 4
+    Mul | Div | Rem | F32Mul | F32Div | F64Mul | F64Div => 7
+    Add | Sub | F32Add | F32Sub | F64Add | F64Sub => 6
+    Shl | ShrS | ShrU32 | ShrU64 => 5
+    Ne => 4
     And => 3
     Xor => 2
     Or => 1
-    Ne => 0
     // v128 のビット演算・shuffle/swizzle と float の min・max・copysign は
     // bin_body_str で呼び出し形として描画する（この表は通らない）。
     V128Xor
@@ -1246,13 +1254,13 @@ fn bin_prec(op : MBinOp) -> Int32 {
 }
 
 ///|
-/// 比較（`Cmp` ノード）と `Ne` の優先順位。二項演算の最弱段。
-const PREC_CMP : Int32 = 0
+/// 比較（`Cmp` ノード）と `Ne` の優先順位。シフトより弱く、ビット演算より強い。
+const PREC_CMP : Int32 = 4
 
 ///|
 /// メソッド呼び出しのレシーバ・関数呼び出しの引数など、原子式を要求する位置の
 /// 優先順位。これ以上の優先順位を持つ式は括弧を付けない。
-const PREC_ATOM : Int32 = 7
+const PREC_ATOM : Int32 = 8
 
 ///|
 fn bin_str(op : MBinOp) -> String {
@@ -2772,10 +2780,11 @@ fn mem_store_method_unchecked(kind : MMemStoreKind) -> String {
 /// store の値式の描画。i64 の sub-width store（`i64.store8/16/32`）は
 /// Legacy と同じく `.to_int()` で下位 32bit へ truncate する。
 fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
-  let s = expr_str(value, 0, false)
+  // 式展開された値（Bin/If/Lit 等）を `.to_int()` に直結すると
+  // 優先順位・型エラーを起こすため、メソッドレシーバとして括弧付きで描画する。
   match kind {
-    I64_8 | I64_16 | I64_32 => s + ".to_int()"
-    _ => s
+    I64_8 | I64_16 | I64_32 => recv_str(value) + ".to_int()"
+    _ => expr_str(value, 0, false)
   }
 }
 

@@ -867,6 +867,9 @@ fn FuncEmitter::push_val_recover(
   pending_check~ : (Int32, Int32, Int32)? = None,
 ) -> Unit {
   // Only total expressions may be deferred beyond their instruction.
+  // NOTE (Phase 11): SSA の式復元 (`expr`) は文字列長ではなく使用回数・コスト・
+  // 深さ・Region・支配で判断する (design §12.31)。この Legacy の 240 文字判定は
+  // Phase 14 で Legacy 経路を撤去するまで残置する (legacy-paths.md §7)。
   if !may_trap && expr.length() <= 240 {
     self.push_ref(vt, Some(Inline(expr)), {
       fact,
@@ -927,6 +930,9 @@ fn FuncEmitter::push_val_bool(
   let expr = "@rt.b2i(" + cmp_expr + ")"
   let fact = FI32(I32Fact::from_u_range(0UL, 1UL))
   // Only total expressions may be deferred beyond their instruction.
+  // NOTE (Phase 11): SSA の式復元 (`expr`) は文字列長ではなく使用回数・コスト・
+  // 深さ・Region・支配で判断する (design §12.31)。この Legacy の 240 文字判定は
+  // Phase 14 で Legacy 経路を撤去するまで残置する (legacy-paths.md §7)。
   if !may_trap && expr.length() <= 240 {
     self.push_ref(I32, Some(Inline(expr)), {
       fact,
@@ -3749,6 +3755,8 @@ fn FuncEmitter::recover_not(
   self.opt_stats.recover_candidates += 1
   self.opt_stats.recover_r03_applied += 1
   // Keep the existing inline size bound even for long chains of complements.
+  // NOTE (Phase 11): SSA 側は文字列長を使わない。Legacy の 240 は Phase 14 撤去まで残置
+  // (design §12.31 / legacy-paths.md §7)。
   let node : PureExpr = if arg.length() + 9 > 240 {
     Reference(self.bind_value(source.ty, "(\{arg}).lnot()"))
   } else {

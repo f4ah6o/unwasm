@@ -41,6 +41,7 @@ test "phase10: config defaults, fixed 14 keys and independent switches" {
   assert_false(d.enable_load_fwd)
   assert_false(d.enable_store_elim)
   assert_false(d.enable_licm)
+  assert_false(d.enable_expr)
   assert_false(d.has_memory)
   assert_eq(d.mem_min_pages, 0)
   let all = PassConfig::all()
@@ -49,15 +50,17 @@ test "phase10: config defaults, fixed 14 keys and independent switches" {
   assert_true(all.enable_load_fwd)
   assert_true(all.enable_store_elim)
   assert_true(all.enable_licm)
+  assert_true(all.enable_expr)
   // 全規則 OFF は恒等。
   let f = t_simple_add()
   let r = simplify(f, PassConfig::default())
   assert_eq(t_dump(r.func), t_dump(f))
   assert_eq(t_applied_total(r), 0)
   assert_eq(t_rejected_total(r), 0)
+  // Phase 11: 15 キー化（expr を末尾に追加。全規則 OFF は恒等のまま）。
   assert_eq(
     t_applied_keys(r),
-    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce",
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
   // 新パスは既存 r01..r05 の結果を変えない（独立 ON/OFF）。
   for rule in ["addr", "bce", "load-fwd", "store-elim", "licm"] {

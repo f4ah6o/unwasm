@@ -37,7 +37,7 @@
 | A-03 | `eval_ir.mbt:188` `PureExpr::Inline(String)` | 型付き `PureExpr` の唯一の抜け道（`Complement`/`Count64`/`Reference` 等は型付き） | 最高 |
 | A-07/A-08 | `eval_ir.mbt:36–88` `render_region` / `eval_ir.mbt:209–235` `expr_text` | 最終描画器が式組み立てを兼ね、`"(\{arg}).lnot()"` のように再帰的に文字列を埋め込む | 高 |
 | A-14 | `emitter_func.mbt:763` `line(String)` | 58 箇所の文テキスト生成 | 高 |
-| A-15 | `emitter_func.mbt:858` `push_val_recover(expr : String)` | 240 文字以下なら `Inline`、超えると実体化。**文字数が IR 構築判断** | 高 |
+| A-15 | `emitter_func.mbt:858` `push_val_recover(expr : String)` | 240 文字以下なら `Inline`、超えると実体化。**文字数が IR 構築判断**。Phase 11 で SSA 側は文字数判定を廃止（§7）。この Legacy 実装は Phase 14 撤去まで残置 | 高 |
 | A-17 | `emitter_func.mbt:921` `push_val_bool(cmp_expr : String)` | 同じ式を `@rt.b2i(<cmp>)` と `Some("(" + cmp + ")")` の 2 テキストで保持 | 高 |
 | A-23/A-24 | `emitter_func.mbt:1131` `emit_branch` / `:1190` `emit_return_stmt` | 分岐・return の文字列生成 | 中 |
 | A-25〜A-31 | `emitter_func.mbt:1218–1523` | アドレス式・load/store・atomic・呼び出し式・多値束縛の文字列生成 | 中 |
@@ -45,7 +45,7 @@
 | A-33 | `emitter_func.mbt:1544–3334` `emit_instr` | 1,791 行（関数定義を含む区間）・265 variant の最大経路。closure family へ委譲 100 variant、直書き 165 variant（監査スクリプト §8） | 最高 |
 | A-34 | `emitter_func.mbt:1083` `try_emit_pure_if_branch` | 値を返す `if` 式を文字列連結で生成 | 中 |
 | A-35 | `emitter_func.mbt:3556` `is_trivially_pure_atom(expr : String)` | **生成済みコード文字列を字句走査して純粋性を判定**（`select_operand` から）。テキスト再解釈による意味判断 | 最高 |
-| A-36 | `emitter_func.mbt:3637` `recover_not` | `arg.length()+9 > 240` で分岐し `"(\{arg}).lnot()"` | 中 |
+| A-36 | `emitter_func.mbt:3637` `recover_not` | `arg.length()+9 > 240` で分岐し `"(\{arg}).lnot()"`。Phase 11 で SSA 側は文字数判定を廃止（§7）。この Legacy 実装は Phase 14 撤去まで残置 | 中 |
 | A-38 | `emitter_pkg.mbt:10` `eval_const_expr_mbt` | グローバル初期値式の文字列生成 | 低 |
 
 残り（A-04〜A-06、A-09〜A-13、A-16、A-18〜A-22、A-26 以降の詳細、A-37、A-39）は Phase 0 のローカル詳細記録に全件記載済み（本 PR には含めない）。
@@ -91,6 +91,32 @@ bash docs/ssa/audit/legacy_paths_audit.sh
 このスクリプトは旧経路の現状固定用であり、Phase 14 で旧経路を撤去した後は
 「A 経路が 0 件であること」の再導入防止検査に転用する。
 
+## 7. Phase 11 時点の 240 文字判定の扱い（A-15 / A-36 / A-39）
+
+Phase 11 「式復元の改善」では、**SSA 経路の式復元判断から文字列長 240 のヒューリスティックを
+完全に排除した**。SSA の `expr` は `internal/ssa_pass/expr_plan.mbt` で、使用回数（lower の
+実体化回数の重み込み）・定義/使用 Region・支配関係・式コスト（ノード数）・深さ・関数全体の
+予算からインライン化を決める（design §12.31）。判断に式の描画文字数は一切使わないため、
+240 文字を超える純粋な単一使用式（例: v128 定数 3 個と xor 2 個）もコスト上限内なら展開される
+（`internal/moon_backend/phase11_wbtest.mbt` と e2e S-EXPR-simd で固定）。
+
+Legacy 経路（`emitter_func.mbt` の `push_val_recover` / `push_val_bool` / `recover_not`）の
+`expr.length() <= 240` は **Phase 11 では変更せず残置**する。理由:
+
+- Legacy は式を `String` として保持する旧合成器であり、Phase 14 で撤去予定の移行専用経路
+  である（本稿 §1 / design §2）。ここで 240 を「AST ノード数・深さ」へ置換するには、生成済み
+  文字列を字句解析してノード数を推定する必要があり、A-35「生成済みコード文字列の字句走査で
+  純粋性を判定」と同じ再解釈を増やすことになる。A 経路の撤去方針と逆方向の変更なので行わない。
+- Legacy の挙動・ゴールデン・既存の `wasm2moon_test` の文字列契約を Phase 11 で変えない。
+  240 は文字列式の初期安全策であり、SSA 経路の意味保存・最適化判断には流入しない。
+- 撤去手順: Phase 14 で `eval_ir.mbt` / `recover_expr.mbt` / `loop_store.mbt` / `dce.mbt` と
+  ともに Legacy 経路を削除する際、`push_val_recover` / `push_val_bool` / `recover_not` と
+  この 240 判定も削除する。残存中はこの節と A-15 / A-36 / A-39 の備考を更新する。
+- 再導入防止: SSA の `internal/ssa_pass` / `internal/moon_backend` に文字列長で式復元を
+  判断する分岐を追加しない（`expr.length()` 型の判断を grep で 0 件にする検査は Phase 14 の
+  再導入防止 CI に含める）。`docs/ssa/audit/legacy_paths_audit.sh` の「文字列長に依存する分岐
+  3」は Legacy 側の件数のみを数える（SSA 側は 0）。
+
 ## 付録 A. A 経路 全 39 件（演算の文字列化＝移行対象）
 
 再実行: `bash docs/ssa/audit/legacy_paths_audit.sh`（§2 の定量と §8 の arm 分類を含む）。
@@ -135,7 +161,7 @@ bash docs/ssa/audit/legacy_paths_audit.sh
 | A-36 | `emitter_func.mbt:3637–3652` | `recover_not(source, arg: String, fact)` | 長い場合 `"(\{arg}).lnot()"` を `bind_value`（L3647）、`arg.length()+9 > 240` 判定（L3646） | `I32Xor`/`I64Xor` arm | **A** |
 | A-37 | `emitter_func.mbt:3443–3554` | `emit_defined_function` の**本体描画部**（`render_region(out, fe.region)` L3545、`abort("unreachable")` L3547） | 関数本文 | `transpile`（`emitter_pkg.mbt:1453`） | **A**（宣言部は B） |
 | A-38 | `emitter_pkg.mbt:10–22` | `eval_const_expr_mbt(expr, vt) -> String` | グローバル初期値式：`<n>`, `<n>L`, `Float::reinterpret_from_int(<bits>)`, `(<bits>L).reinterpret_as_double()`, `-1`, `rt.g_N` | `emit_boot_files:805` | **A（小規模）** |
-| A-39 | `emitter_func.mbt:867` / `:929` / `:3646` | `expr.length() <= 240` による inline/実体化の切替 | （隠れ経路） | 描画後の文字数で IR 構築を変える。Phase 11 L86「240文字上限は初期安全策のみ」と整合させるには、AST のノード数/深さ/コストへ置換が必要。**文字列長を契約に残すと `Inline(String)` 復活の口実になる** | **A** |
+| A-39 | `emitter_func.mbt:867` / `:929` / `:3646` | `expr.length() <= 240` による inline/実体化の切替 | （隠れ経路） | 描画後の文字数で IR 構築を変える。Phase 11 で **SSA 経路（`expr`）は文字数判定を使わず**、使用回数・Region・支配・ノード数・深さ・予算で判断する（design §12.31）。Legacy 文字列経路の 240 は Phase 14 で撤去するまで残置（§7）。**文字列長を契約に残すと `Inline(String)` 復活の口実になる** | **A** |
 
 ## 付録 B. B 経路 全 23 件（存置可）
 

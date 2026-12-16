@@ -25,9 +25,10 @@ test "r01 applies: wrap(popcnt(zext32(x))) -> i32.popcnt(x)" {
   assert_false(text.contains("i32.wrap_i64"))
   assert_false(text.contains("i64.extend_i32_u"))
   assert_eq(t_error_codes(result.func), "")
+  // Phase 11: 15 キー化（expr を末尾に追加。規則の実行結果は不変）。
   assert_eq(
     t_applied_keys(result),
-    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce",
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
   assert_eq(result.rejected.length(), 0)
 }

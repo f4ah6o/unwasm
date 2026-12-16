@@ -8,6 +8,8 @@ import {
 // Values
 pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
 
+pub fn plan_expr(@ssa.Func, Bool, Map[Int32, Bool]) -> ExprPlan
+
 pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
 
 pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
@@ -21,12 +23,20 @@ pub(all) suberror SimplifyError {
 pub impl Show for SimplifyError
 
 // Types and methods
+pub(all) struct ExprPlan {
+  inlines : Map[Int32, Bool]
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn ExprPlan::inlines(Self, @ssa.ValueId) -> Bool
+
 pub(all) struct LicmPlan {
   hoists : Map[Int32, Array[Int32]]
   applied : Int32
   rejected : Array[(String, Int32)]
 }
 pub fn LicmPlan::hoist_positions(Self, Int32) -> Array[Int32]
+pub fn LicmPlan::hoisted_positions(Self) -> Map[Int32, Bool]
 
 pub(all) struct MemOpPlan {
   elide_addr : Bool
@@ -63,6 +73,7 @@ pub(all) struct PassConfig {
   enable_load_fwd : Bool
   enable_store_elim : Bool
   enable_licm : Bool
+  enable_expr : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }

@@ -88,9 +88,23 @@ fn e2e_simplify_total(list : Array[(String, Int32)]) -> Int32 {
 }
 
 ///|
-/// OFF（規則なし）の統計: SSA 経路で 1 関数、適用・不適用とも 0。
-fn e2e_simplify_off_stats_ok(stats : @w2m.TranspileStats) -> Bool {
-  stats.ssa_functions == 1 &&
+/// モジュール内の関数数（SSA 統計の期待値）。簡約ケースは通常 1 関数だが、
+/// Phase 11 の多値 call / call-once ケースのように補助関数を含むモジュール
+/// （2 関数）もあるため、バイト列から決定的に数える。
+fn e2e_simplify_expected_funcs(bytes : Bytes) -> Int32 {
+  @w2m.decode(bytes).codes.length() catch {
+    _ => -1
+  }
+}
+
+///|
+/// OFF（規則なし）の統計: SSA 経路で全関数、適用・不適用とも 0。
+fn e2e_simplify_off_stats_ok(
+  stats : @w2m.TranspileStats,
+  funcs : Int32,
+) -> Bool {
+  stats.ssa_functions == funcs &&
+  funcs > 0 &&
   stats.ssa_fallback_functions == 0 &&
   e2e_simplify_total(stats.ssa_simplify_applied) == 0 &&
   e2e_simplify_total(stats.ssa_simplify_rejected) == 0
@@ -111,8 +125,11 @@ fn e2e_simplify_applied_match(
 fn e2e_simplify_on_stats_ok(
   stats : @w2m.TranspileStats,
   c : SimplifyCase,
+  funcs : Int32,
 ) -> Bool {
-  if stats.ssa_functions != 1 || stats.ssa_fallback_functions != 0 {
+  if stats.ssa_functions != funcs ||
+    funcs <= 0 ||
+    stats.ssa_fallback_functions != 0 {
     return false
   }
   let mut ok = true
@@ -296,8 +313,9 @@ fn e2e_run_simplify_case(
     }
   }
   o.off_stats = Some(off_out.stats)
+  let expected_funcs = e2e_simplify_expected_funcs(c.bytes)
   o.check(
-    e2e_simplify_off_stats_ok(off_out.stats),
+    e2e_simplify_off_stats_ok(off_out.stats, expected_funcs),
     "off-ssa-stats functions=\{off_out.stats.ssa_functions} " +
     "fallbacks=\{off_out.stats.ssa_fallback_functions} " +
     e2e_simplify_stats_format(off_out.stats),
@@ -325,7 +343,7 @@ fn e2e_run_simplify_case(
     expected_applied_text.write_string(rule + "=" + expected.to_string())
   }
   o.check(
-    e2e_simplify_on_stats_ok(on_out.stats, c),
+    e2e_simplify_on_stats_ok(on_out.stats, c, expected_funcs),
     "on-ssa-stats rules=[\{@common.join_strings(c.rules, ",")}] " +
     "expected_applied=[\{expected_applied_text.to_string()}] " +
     e2e_simplify_stats_format(on_out.stats),
@@ -423,7 +441,10 @@ fn e2e_self_check_simplify(
               ..stats,
               ssa_simplify_applied: [("r01", 1)],
             }
-            if !e2e_simplify_off_stats_ok(tampered) {
+            if !e2e_simplify_off_stats_ok(
+                tampered,
+                e2e_simplify_expected_funcs(c.bytes),
+              ) {
               detected += 1
             }
           }
@@ -2484,5 +2505,373 @@ fn e2e_simplify_cases() -> Array[SimplifyCase] {
         },
       ],
     },
+
+    // =================================================================
+    // Phase 11: 式復元 (expr)。単一使用の純粋・非 trap 式を lower が使用箇所へ
+    // 展開する。ON（expr 明示）・OFF（規則なし）・engine オラクルの 3 者比較と
+    // ssa_simplify_applied で、重複評価・消失・早過ぎる評価・trap 順序を検出する。
+    // =================================================================
+    // S-EXPR-pos: x * 5 + 7。定数 2 個と mul/add がすべて単一使用の純粋式なので
+    // 4 値が展開され、生成コードから let が消える。
+    {
+      id: "S-EXPR-pos",
+      fixture: "S11",
+      title: "expr inlines a single-use pure chain (x*5+7)",
+      bytes: e2e_module([0x7F], [0x7F], [0], [
+        0x20, 0x00, // local.get 0
+         0x41, 0x05, // i32.const 5
+         0x6C, // i32.mul
+         0x41, 0x07, // i32.const 7
+         0x6A, // i32.add
+      ]),
+      rules: ["expr"],
+      expected_applied: [("expr", 4)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000007",
+        },
+        {
+          args: ["i32:0x00000005"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000020",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000002",
+        },
+      ],
+    },
+    // S-EXPR-mem: store(addr, val+1) → load(addr)。純粋な const 1 と add は
+    // store の値へ展開されるが、store/load の順序は変わらない。
+    {
+      id: "S-EXPR-mem",
+      fixture: "S11",
+      title: "expr inlines pure store value but keeps store-before-load order",
+      bytes: e2e_module_mem(
+        [0x7F, 0x7F],
+        [0x7F],
+        [0],
+        [
+          0x20, 0x00, // local.get 0 (addr)
+           0x20, 0x01, // local.get 1 (val)
+           0x41, 0x01, // i32.const 1
+           0x6A, // i32.add
+           0x36, 0x02, 0x00, // i32.store align=2 offset=0
+           0x20, 0x00, // local.get 0
+           0x28, 0x02, 0x00, // i32.load align=2 offset=0
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["expr"],
+      expected_applied: [("expr", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x00000005"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000006",
+        },
+        {
+          args: ["i32:0x00000004", "i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000000",
+        },
+        {
+          args: ["i32:0x00000008", "i32:0x0000007b"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000007c",
+        },
+      ],
+    },
+    // S-EXPR-load-multi: load の結果を local.tee で保存し、別アドレスへ store した
+    // 後に 2 回使う。load を式展開して後続の使用箇所で再読込すると store 後の値が
+    // 混ざる（副作用の重複/移動の検出）。正しい結果は 2 * 元の値。
+    {
+      id: "S-EXPR-load-multi",
+      fixture: "S11",
+      title: "expr does not duplicate or move a load used around a store",
+      bytes: e2e_s11_load_multi_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 2)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000000a",
+        },
+        {
+          args: ["i32:0x00000004"],
+          expected_status: "ok",
+          expected_value: "i32:0x00000020",
+        },
+      ],
+    },
+    // S-EXPR-i64-store8: i64.add の結果を単一使用の store 値として i64.store8 へ
+    // 展開する。`.to_int()` のレシーバが括弧で包まれた有効な MoonBit 式になること
+    // （括弧なしだと `p_1 + p_2.to_int()` になり型エラー）をビルドで固定する。
+    {
+      id: "S-EXPR-i64-store8",
+      fixture: "S11",
+      title: "expr inlines i64.add into i64.store8 value with parenthesized to_int",
+      bytes: e2e_module_mem(
+        [0x7F, 0x7E, 0x7E],
+        [0x7E],
+        [0],
+        [
+          0x20, 0x00, // local.get 0 (addr)
+           0x20, 0x01, // local.get 1
+           0x20, 0x02, // local.get 2
+           0x7C, // i64.add
+           0x3C, 0x00, 0x00, // i64.store8 align=0 offset=0
+           0x42, 0x00, // i64.const 0
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["expr"],
+      expected_applied: [("expr", 2)],
+      variants: [
+        {
+          args: [
+            "i32:0x00000000", "i64:0x0000000000000005", "i64:0x0000000000000003",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: [
+            "i32:0x00000001", "i64:0xffffffffffffffff", "i64:0x0000000000000002",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
+    // S-EXPR-trap-order: load を if の前に実行し、その結果を then 枝でのみ使う。
+    // cond=0 でも OOB load は trap しなければならない（load を枝へ遅らせると
+    // trap が消える）。単一 trap variant。
+    {
+      id: "S-EXPR-trap-order",
+      fixture: "S11",
+      title: "expr does not delay a trapping load into an untaken branch",
+      bytes: e2e_s11_trap_order_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000", "i32:0x7fffffff"],
+          expected_status: "trap",
+          expected_value: "trap:out_of_bounds",
+        },
+      ],
+    },
+    // S-EXPR-multi-call: 多値結果 (x, x) を返す call の 2 結果を add で消費する。
+    // call は効果 op なので展開せず、戻り値の add だけが展開される。
+    {
+      id: "S-EXPR-multi-call",
+      fixture: "S11",
+      title: "expr leaves a multi-value call intact and inlines only the result add",
+      bytes: e2e_s11_multi_call_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 1)],
+      variants: [
+        {
+          args: ["i32:0x00000005"],
+          expected_status: "ok",
+          expected_value: "i32:0x0000000a",
+        },
+        {
+          args: ["i32:0xffffffff"],
+          expected_status: "ok",
+          expected_value: "i32:0xfffffffe",
+        },
+      ],
+    },
+    // S-EXPR-call-once: グローバルを +1 して返す関数を 1 回呼び、結果を 2 回使う。
+    // call を式展開すると呼び出しが 2 回になり結果が変わる（副作用の重複検出）。
+    {
+      id: "S-EXPR-call-once",
+      fixture: "S11",
+      title: "expr never duplicates a side-effecting call used twice",
+      bytes: e2e_s11_call_once_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 3)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x00000002", },
+      ],
+    },
+    // S-EXPR-simd: v128.const 3 個 + v128.xor 2 個 + i32x4.extract_lane。
+    // すべて単一使用の純粋整数 SIMD 式。6 値が展開され、描画式は 240 文字を
+    // 超えるが文字数ではなくコストで判断される（native ビルドも通す）。
+    {
+      id: "S-EXPR-simd",
+      fixture: "S11",
+      title: "expr inlines a pure integer SIMD expression over 240 rendered chars",
+      bytes: e2e_s11_simd_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 6)],
+      variants: [
+        { args: [], expected_status: "ok", expected_value: "i32:0x55555555", },
+      ],
+    },
+    // S-EXPR-atomic: shared memory の i32.atomic.load は単一使用でも展開しない
+    // （sync/trap/メモリ効果）。ON/OFF/engine の結果一致と expr=0 を固定する。
+    {
+      id: "S-EXPR-atomic",
+      fixture: "S11",
+      title: "expr leaves an atomic load uninlined (expr=0)",
+      bytes: e2e_s11_atomic_bytes(),
+      rules: ["expr"],
+      expected_applied: [("expr", 0)],
+      variants: [
+        {
+          args: ["i32:0x00000000"],
+          expected_status: "ok",
+          expected_value: "i32:0x11223344",
+        },
+        {
+          args: ["i32:0x00000004"],
+          expected_status: "ok",
+          expected_value: "i32:0x55667788",
+        },
+      ],
+    },
   ]
+}
+
+///|
+/// S11: load の結果を local.tee で保存し、store の後に 2 回使う関数。
+fn e2e_s11_load_multi_bytes() -> Bytes {
+  e2e_module_mem(
+    [0x7F],
+    [0x7F],
+    [1, 1, 0x7F],
+    [
+      0x20, 0x00, // local.get 0 (addr)
+       0x28, 0x02, 0x00, // i32.load align=2 offset=0
+       0x22, 0x01, // local.tee 1 (save loaded value)
+       0x20, 0x00, // local.get 0
+       0x41, 0x01, // i32.const 1
+       0x36, 0x02, 0x00, // i32.store align=2 offset=0
+       0x20, 0x01, // local.get 1 (original loaded value)
+       0x6A, // i32.add
+    ],
+    1,
+    None,
+    [(0, [0x05, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00])],
+  )
+}
+
+///|
+/// S11: load を if の前に実行し、その結果を then 枝でのみ使う関数。
+fn e2e_s11_trap_order_bytes() -> Bytes {
+  e2e_module_mem(
+    [0x7F, 0x7F],
+    [0x7F],
+    [1, 1, 0x7F],
+    [
+      0x20, 0x01, // local.get 1 (addr)
+       0x28, 0x02, 0x00, // i32.load align=2 offset=0
+       0x21, 0x02, // local.set 2
+       0x20, 0x00, // local.get 0 (cond)
+       0x04, 0x7F, // if (result i32)
+       0x20, 0x02, // local.get 2
+       0x05, // else
+       0x20, 0x00, // local.get 0
+       0x0B, // end if
+    ],
+    1,
+    None,
+    [],
+  )
+}
+
+///|
+/// S11: callee(x) -> (x, x) の多値 call を caller(x) が add で消費する。
+fn e2e_s11_multi_call_bytes() -> Bytes {
+  let callee : Array[Int32] = [
+    0x20, 0x00, // local.get 0
+     0x20, 0x00, // local.get 0
+  ]
+  let caller : Array[Int32] = [
+    0x20, 0x00, // local.get 0
+     0x10, 0x00, // call 0 (two results)
+     0x6A, // i32.add
+  ]
+  e2e_module_calls(
+    [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], callee), ([0], caller)],
+    None,
+    None,
+    [],
+  )
+}
+
+///|
+/// S11: global を +1 して返す helper を 1 回呼び、結果を 2 回使う関数。
+fn e2e_s11_call_once_bytes() -> Bytes {
+  let helper : Array[Int32] = [
+    0x23, 0x00, // global.get 0
+     0x41, 0x01, // i32.const 1
+     0x6A, // i32.add
+     0x24, 0x00, // global.set 0
+     0x23, 0x00, // global.get 0
+  ]
+  let caller : Array[Int32] = [
+    0x10, 0x00, // call 0 (side effect: global += 1)
+     0x21, 0x00, // local.set 0（caller は引数なしなので local 0）
+     0x20, 0x00, // local.get 0
+     0x20, 0x00, // local.get 0
+     0x6A, // i32.add
+  ]
+  e2e_module_calls(
+    [([], [0x7F])],
+    [0, 0],
+    [("f", 1)],
+    [([0], helper), ([1, 1, 0x7F], caller)],
+    Some(e2e_globals([e2e_global_i32(0, true)])),
+    None,
+    [],
+  )
+}
+
+///|
+/// S11: v128.const A/B/C + xor + xor + i32x4.extract_lane 3。結果は
+/// 0x44444444 ^ 0x01010101 ^ 0x10101010 = 0x55555555。
+fn e2e_s11_simd_bytes() -> Bytes {
+  e2e_module([], [0x7F], [0], [
+    0xFD, 0x0C, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33,
+    0x33, 0x44, 0x44, 0x44, 0x44, // v128.const A
+     0xFD, 0x0C, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, // v128.const B
+     0xFD, 0x51, // v128.xor
+     0xFD, 0x0C, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+    0x10, 0x10, 0x10, 0x10, 0x10, // v128.const C
+     0xFD, 0x51, // v128.xor
+     0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
+  ])
+}
+
+///|
+/// S11: shared memory 上の i32.atomic.load。単一使用でも式展開しない。
+fn e2e_s11_atomic_bytes() -> Bytes {
+  e2e_module_mem_shared(
+    [0x7F],
+    [0x7F],
+    [0],
+    [
+      0x20, 0x00, // local.get 0 (addr)
+       0xFE, 0x10, 0x02, 0x00, // i32.atomic.load align=2 offset=0
+    ],
+    1,
+    1,
+    [(0, [0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55])],
+  )
 }

@@ -1,16 +1,16 @@
 ///|
-/// Phase 5/9/10 の独立 SSA 簡約パス・解析の公開 API
+/// Phase 5/9/10/11 の独立 SSA 簡約パス・解析の公開 API
 /// （R01-R05 + constprop / cse / dce / range + load-fwd / store-elim /
-/// licm / addr / bce）。
+/// licm / addr / bce + expr）。
 ///
 /// 位置づけ（`docs/ssa/design.md` §2/§10/§12.29）:
 ///   Builder → Verifier → **本パス（独立・ON/OFF 可）** → 再検証 → lower
 ///
 /// 決定論:
 /// - 規則は r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range →
-///   load-fwd → store-elim → licm → addr → bce の固定順で 1 回ずつ走査する
-///   （Phase 9 は r01..r05 の後、Phase 10 はさらにその後）。
-/// - `applied` は常に 14 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
+///   load-fwd → store-elim → licm → addr → bce → expr の固定順で 1 回ずつ走査する
+///   （Phase 9 は r01..r05 の後、Phase 10 はさらにその後、Phase 11 は最後）。
+/// - `applied` は常に 15 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
 ///   理由キーだけを `String::compare`（shortlex）昇順で返す。
 /// - Map の反復順・ハッシュ順に依存しない。
 ///
@@ -40,8 +40,9 @@
 /// `store-elim`（冗長ストア除去）/ `licm`（ループ不変式移動）を追加した。
 /// `addr` / `bce` / `licm` は lower 時の解析・コード生成フラグとして適用され、
 /// `simplify` では同じ規則名で計画・適用件数を観測できる（IR は不変）。
+/// Phase 11 の `expr`（式復元）も lower 時のコード生成計画で、IR は不変。
 /// 規則の実行順は `simplify` の固定順
-/// （r01→r05→constprop→cse→dce→range→load-fwd→store-elim→licm→addr→bce）。
+/// （r01→r05→constprop→cse→dce→range→load-fwd→store-elim→licm→addr→bce→expr）。
 ///
 /// `has_memory` / `mem_min_pages` は Phase 10 の BCE・冗長ストア除去が
 /// モジュールの初期メモリ下限を使うための入力。既定は「不明」（false / 0）で、
@@ -63,6 +64,7 @@ pub(all) struct PassConfig {
   enable_load_fwd : Bool
   enable_store_elim : Bool
   enable_licm : Bool
+  enable_expr : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }
@@ -84,6 +86,7 @@ pub fn PassConfig::default() -> PassConfig {
     enable_load_fwd: false,
     enable_store_elim: false,
     enable_licm: false,
+    enable_expr: false,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -110,6 +113,7 @@ pub fn PassConfig::all() -> PassConfig {
     enable_load_fwd: true,
     enable_store_elim: true,
     enable_licm: true,
+    enable_expr: true,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -118,8 +122,8 @@ pub fn PassConfig::all() -> PassConfig {
 ///|
 /// 1 関数分の簡約結果。
 /// - `func`: 簡約後 IR（規則 OFF なら入力と同一）。
-/// - `applied`: 規則別適用回数（常に 14 要素: r01..r05, constprop, cse, dce,
-///   range, load-fwd, store-elim, licm, addr, bce の固定順。0 件も含む）。
+/// - `applied`: 規則別適用回数（常に 15 要素: r01..r05, constprop, cse, dce,
+///   range, load-fwd, store-elim, licm, addr, bce, expr の固定順。0 件も含む）。
 /// - `rejected`: 不適用理由キー別件数（件数 > 0 のみ、キー昇順）。
 ///
 /// 件数は Int32。root は関数横断で加算して `TranspileStats` に記録する。
@@ -250,12 +254,25 @@ pub fn simplify(
     accumulate_rejected(rejected_totals, plan.rejected)
     check_verified("licm", current)
   }
+  // Phase 11: 式復元は lower 時のコード生成計画（IR は不変）。
+  // LICM が有効なら hoist 対象を式展開から除外し、LICM の効果を保つ。
+  if config.enable_expr {
+    let hoist_excluded = if config.enable_licm {
+      plan_licm(current, true).hoisted_positions()
+    } else {
+      Map([])
+    }
+    let plan = plan_expr(current, true, hoist_excluded)
+    accumulate(applied_totals, "expr", plan.applied)
+    accumulate_rejected(rejected_totals, plan.rejected)
+    check_verified("expr", current)
+  }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []
   for
     key in [
       "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-      "store-elim", "licm", "addr", "bce",
+      "store-elim", "licm", "addr", "bce", "expr",
     ] {
     let count = match applied_totals.get(key) {
       Some(n) => n

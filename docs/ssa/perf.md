@@ -75,7 +75,7 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
   `while true` の外へ出して反復回数分の評価を削る。
 - 適用件数は `TranspileStats.ssa_simplify_applied` の
   `addr` / `bce` / `load-fwd` / `store-elim` / `licm` で観測できる
-  （CLI サマリの `ssa_simplify=[...]` に 14 パスの固定順で出る）。
+  （CLI サマリの `ssa_simplify=[...]` に 15 パスの固定順で出る。Phase 11 で `expr` を追加）。
   生成コードの静的計数（`@rt.mem_addr` / `check_v128` / `check_bytes` /
   `*_unchecked` / `i32.add` の出現数）は lower の Phase 10 golden と
   e2e S10 の 3 者比較で固定している。
@@ -97,3 +97,43 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
   再評価（Legacy `sink_loop_stores` 相当、Q15）は Phase 10 では実装せず、
   call オーバーヘッド（S7）とループ store の順序契約を計測・設計してから
   Phase 11/12 で扱う。
+
+
+## 8. Phase 11 式復元（expr）と Phase 12 への引き継ぎ
+
+- Phase 11 の `expr` は lower 時の式復元計画で、単一使用の純粋・非 trap 式を `let` から
+  使用箇所の式へ畳む。SSA IR・dump・Verifier は変えず、既定 OFF。適用件数は
+  `TranspileStats.ssa_simplify_applied` の `expr`（CLI サマリの `ssa_simplify=[...]` の
+  15 番目）で観測できる。不適用理由は `expr:multi-use` / `cross-region` / `not-dominating` /
+  `cost` / `depth` / `budget` / `licm-hoisted` / `trap` / `float-nan` / `memory` / `atomic` /
+  `table` / `global` / `state` / `call`。構造 op / `BrIf` / `Drop` は候補収集の対象外で
+  記録されない（`expr:control` / `expr:unsupported` は防御的分類で現行経路では到達しない）。
+  `expr` の `applied` は計画した候補数であり、lower が実際に `let` を省くのは `needed`
+  な値のみ。dead な純粋連鎖（`add`→`mul`→`drop`）では `expr` が計画件数を報告しても
+  OFF/ON の生成コードが同一になり得る。
+- 静的効果（whitebox lower テスト、生成 `chunk_000/funcs.mbt` の `let v_` 数と式の出現数）:
+  - 単一使用の純粋連鎖 `(p0 * 5) + 7` は `let v_` 3→0（const + add + mul の 3 値展開）。
+  - 複数使用 `v2 = p0 + p1; v2 * v2` は 2→1 let、`p0 + p1` の出現は 1 回のまま
+    （複製なし）。
+  - ノード cost 上限の二分木加算（8 引数、7 加算）は 7→1 let（外側 1 個は cost 超過で
+    残し、内側 6 個を展開。深さ 4 以内で式は増えない）。
+  - 深さ上限の unary 4 段連鎖は 4→1 let（深さ 5 の外側だけ残す）。
+  - 240 文字超の v128 式（const 3 + xor 2 + extract）は 5→0 let（文字数ではなく
+    cost 6 / depth 4 で展開）。
+  - store/load を含む関数でも load/store は展開せず、store の値に使う純粋式だけを
+    展開して store→load の順序を保つ（e2e S-EXPR-mem/load-multi の OFF/ON/engine 一致）。
+  - e2e S11 の生成 `chunk_000/funcs.mbt` 静的計数（OFF→ON、`let v_` 数 / bytes）:
+    S-EXPR-pos 4→0 / 141→77、S-EXPR-mem 3→1 / 212→180、S-EXPR-load-multi 4→2 / 253→221、
+    S-EXPR-i64-store8 2→0 / 187→157（`(p_1 + p_2).to_int()`）、
+    S-EXPR-trap-order 4→4 / 341→341（ON=OFF）、S-EXPR-multi-call 1→0 / 219→203、
+    S-EXPR-call-once 6→3 / 296→248、S-EXPR-simd 6→0 / 432→336（描画式 240 文字超）、
+    S-EXPR-atomic 1→1 / 126→126（ON=OFF）。S11 9 ケースの `expr` 適用合計は 20。
+- Phase 12 では `--ssa=on --ssa-simplify=all`（`expr` を含む 15 規則）と OFF を同一マシン・
+  同一 release 条件で比較し、K1〜K4 の中央値・生成コードサイズ・
+  `let v_` 数・`@rt.mem_addr` / `check_*` の削減数と、式復元による一時変数削減の
+  実行時間への寄与（式の深さ上限 4、ノード上限 12、関数予算 128 の妥当性）を記録する。
+  重いタイミング計測はこの Phase 11 では行わず、静的指標と e2e の意味一致で確認する。
+- 残件・リスク: 式復元は単一使用のみを展開するため、複数使用の共通部分式の再利用や
+  ループ不変式の移動は CSE / LICM の責務のまま。`expr` + `licm` 同時有効時は LICM を
+  優先する。Legacy の 240 文字判定は Phase 14 の Legacy 撤去まで残る（design §12.31 /
+  legacy-paths.md §7）。

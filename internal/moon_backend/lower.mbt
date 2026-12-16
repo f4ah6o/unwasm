@@ -454,14 +454,21 @@ priv struct LowerCtx {
   memory_plan : @ssa_pass.MemoryPlan
   licm_plan : @ssa_pass.LicmPlan
   hoist_skip : Map[Int32, Bool]
+  // Phase 11: 式復元（expr）の計画と、インライン化する値の展開式。
+  // `inline_expr[v]` があれば use_expr は Var ではなくその式を返す。
+  expr_plan : @ssa_pass.ExprPlan
+  inline_expr : Map[Int32, @moon_ast.MExpr]
 }
 
 ///|
-/// Phase 10: lower 時のメモリ最適化オプション。既定は全 OFF（生成コード不変）。
+/// Phase 10/11: lower 時のメモリ・ループ・式復元の最適化オプション。
+/// 既定は全 OFF（生成コード不変）。
 pub(all) struct LowerMemOpts {
   enable_addr : Bool
   enable_bce : Bool
   enable_licm : Bool
+  // Phase 11: 式復元（単一使用の純粋・非 trap 式を使用箇所へ展開する）。
+  enable_expr : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }
@@ -472,17 +479,20 @@ pub fn LowerMemOpts::none() -> LowerMemOpts {
     enable_addr: false,
     enable_bce: false,
     enable_licm: false,
+    enable_expr: false,
     has_memory: false,
     mem_min_pages: 0,
   }
 }
 
 ///|
-/// Phase 10: lower が実際に適用した最適化の件数と不適用理由。
+/// Phase 10/11: lower が実際に適用した最適化の件数と不適用理由。
 pub(all) struct LowerStats {
   addr_applied : Int32
   bce_applied : Int32
   licm_applied : Int32
+  // Phase 11: 式復元で let を省いた値の計画件数（`expr_plan.applied`）。
+  expr_applied : Int32
   rejected : Array[(String, Int32)]
 }
 
@@ -647,6 +657,12 @@ fn make_ctx(
     enable_bce: opts.enable_bce,
   })
   let licm_plan = @ssa_pass.plan_licm(f, opts.enable_licm)
+  // Phase 11: 式復元は LICM の hoist 対象を除外して計画する（LICM 優先）。
+  let expr_plan = @ssa_pass.plan_expr(
+    f,
+    opts.enable_expr,
+    licm_plan.hoisted_positions(),
+  )
   {
     f,
     fname,
@@ -666,6 +682,8 @@ fn make_ctx(
     memory_plan,
     licm_plan,
     hoist_skip: Map([]),
+    expr_plan,
+    inline_expr: Map([]),
   }
 }
 

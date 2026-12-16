@@ -301,12 +301,12 @@ fn SsaBuildStats::record_simplify(
 ///|
 /// 簡約パス・解析の規則名（CLI・`SsaOptions.simplify`・統計キーで共通）。
 /// Phase 5 の R01-R05 に、Phase 9 の独立パス constprop / cse / dce / range、
-/// Phase 10 の load-fwd / store-elim / licm / addr / bce を加えた固定順。
-/// CLI の `all` と表示順の正とする。
+/// Phase 10 の load-fwd / store-elim / licm / addr / bce、Phase 11 の式復元
+/// expr を加えた固定順。CLI の `all` と表示順の正とする。
 fn ssa_simplify_all_rules() -> Array[String] {
   [
     "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-    "store-elim", "licm", "addr", "bce",
+    "store-elim", "licm", "addr", "bce", "expr",
   ]
 }
 
@@ -326,7 +326,8 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "store-elim"
     | "licm"
     | "addr"
-    | "bce" => true
+    | "bce"
+    | "expr" => true
     _ => false
   }
 }
@@ -342,7 +343,7 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     if !ssa_simplify_rule_known(rule) {
       raise TranspileError(
-        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce)",
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr)",
       )
     }
   }
@@ -3237,6 +3238,7 @@ fn ssa_pass_config(
       "licm" => cfg = { ..cfg, enable_licm: true, }
       "addr" => cfg = { ..cfg, enable_addr: true, }
       "bce" => cfg = { ..cfg, enable_bce: true, }
+      "expr" => cfg = { ..cfg, enable_expr: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }
@@ -3244,8 +3246,9 @@ fn ssa_pass_config(
 }
 
 ///|
-/// Phase 10: `simplify` の有効規則とモジュールのメモリ情報から lower の
-/// メモリ最適化オプションを作る。規則名は `simplify` と同じ（addr / bce / licm）。
+/// Phase 10/11: `simplify` の有効規則とモジュールのメモリ情報から lower の
+/// メモリ・式復元最適化オプションを作る。規則名は `simplify` と同じ
+/// （addr / bce / licm / expr）。
 fn ssa_lower_mem_opts(
   simplify : Array[String],
   plan : ModulePlan,
@@ -3253,11 +3256,13 @@ fn ssa_lower_mem_opts(
   let mut enable_addr = false
   let mut enable_bce = false
   let mut enable_licm = false
+  let mut enable_expr = false
   for rule in simplify {
     match rule {
       "addr" => enable_addr = true
       "bce" => enable_bce = true
       "licm" => enable_licm = true
+      "expr" => enable_expr = true
       _ => ()
     }
   }
@@ -3265,6 +3270,7 @@ fn ssa_lower_mem_opts(
     enable_addr,
     enable_bce,
     enable_licm,
+    enable_expr,
     has_memory: plan.has_memory,
     mem_min_pages: plan.mem_min,
   }

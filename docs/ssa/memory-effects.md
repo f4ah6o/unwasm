@@ -288,3 +288,30 @@
   S-STORE-ELIM-pos/trap/read、S-LICM-pos/trap と、各 whitebox テストで
   OOB trap・u32 wrap・符号/幅・別名 store・call/grow/atomic/fence barrier・
   部分 store・ゼロ回/即脱出ループ・trap 順序を固定する。
+
+## 14. Phase 11 式復元（expr）の効果契約
+
+- `expr` は lower 時の式復元計画（`internal/ssa_pass/expr_plan.mbt`）で、SSA IR・
+  dump・Verifier を変更しない。規則 OFF の生成コード・統計は完全一致。
+- 展開するのは「純粋・非 trap・副作用なし・状態/メモリ/global/table 読み取りなし・
+  NaN 自由度なし」の単一出力 op のみ。**メモリ読み書きは一切展開しない**:
+  `Load` / `LoadLane` / `Store` / `StoreLane` / `MemorySize` / `MemoryGrow` /
+  `MemoryInit` / `DataDrop` / `MemoryCopy` / `MemoryFill` は `expr:memory`、
+  atomic 全 67 命令（`AtomicFence` を含む）は `expr:atomic` で不適用。
+  global は `expr:global`、table は `expr:table`、local 状態・`LocalTee` は
+  `expr:state`、`call` / `call_indirect`（多値結果を含む）は `expr:call`、
+  構造 op / `BrIf` は出力を持たないか候補外（件数に数えない）。
+- したがって load/store の順序、trap 順序、memory.grow によるアドレス空間の変化、
+  call の副作用・ホスト再入、atomic の sync 順序は式復元で変わらない。load の結果を
+  複数箇所で使うコード（`local.tee` + `local.get` 等）でも、load を後続使用へ複製・
+  移動しない（e2e S-EXPR-load-multi）。OOB load を分岐前に実行するコードでは、
+  分岐が取られなくても trap が残る（e2e S-EXPR-trap-order）。
+- メモリアクセスのオペランド（アドレス・store 値）に単一使用の純粋整数式がある場合、
+  その式だけを使用箇所（load/store の addr / val 式）へ展開する。これは op 順・
+  評価順（addr → val）を変えず、純粋非 trap なので trap/副作用の順序に影響しない
+  （e2e S-EXPR-mem）。i64 sub-width store（`i64.store8/16/32`）では、展開した値を
+  `.to_int()` のレシーバとして括弧付きで描画する（e2e S-EXPR-i64-store8）。
+  addr / bce / licm の lower 計画とは独立で、相互作用は
+  LICM の hoist 対象を `expr` が展開しないこと（`expr:licm-hoisted`）のみ。
+- 未証明範囲: 純粋性分類と lower の対応、使用回数・Region・支配の健全性、評価順序
+  保存一般（design §12.31）。これらは whitebox テストと e2e S11 で固定する。

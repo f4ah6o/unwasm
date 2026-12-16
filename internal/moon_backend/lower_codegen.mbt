@@ -50,7 +50,11 @@ fn use_expr(
       "invalid SSA: value v_\{id.index} is used before its definition (\{what}) in \{ctx.fname}",
     )
   }
-  @moon_ast.Var(ctx.value_name(id))
+  // Phase 11: 式復元でインライン化した値は、名前参照ではなく定義時の式を返す。
+  match ctx.inline_expr.get(id.index) {
+    Some(expr) => expr
+    None => @moon_ast.Var(ctx.value_name(id))
+  }
 }
 
 ///|
@@ -68,6 +72,29 @@ fn emit_let(
   }
   ctx.defined[id.index] = true
   out_stmts.push(@moon_ast.Let(ctx.value_name(id), expr))
+}
+
+///|
+/// Phase 11: 値の定義。式復元の計画でインライン化対象かつ使用される値なら
+/// `let` を出さず、式を `inline_expr` に保持して使用箇所で展開する
+/// （`defined` は立てる: 以降の use_expr が式を返す）。それ以外は通常の let。
+fn define_value(
+  ctx : LowerCtx,
+  out_stmts : Array[@moon_ast.MStmt],
+  id : @ssa.ValueId,
+  expr : @moon_ast.MExpr,
+) -> Unit raise LowerError {
+  if ctx.needed[id.index] && ctx.expr_plan.inlines(id) {
+    if ctx.defined[id.index] {
+      raise LowerError(
+        "invalid SSA: value v_\{id.index} is defined more than once in \{ctx.fname}",
+      )
+    }
+    ctx.defined[id.index] = true
+    ctx.inline_expr[id.index] = expr
+  } else {
+    emit_let(ctx, out_stmts, id, expr)
+  }
 }
 
 ///|
@@ -815,7 +842,7 @@ fn lower_op(
         } else {
           @moon_ast.Lit(lower_const(lit))
         }
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -828,7 +855,7 @@ fn lower_op(
           use_expr(ctx, rhs, "bin rhs"),
         )
         if ctx.needed[out.index] {
-          emit_let(ctx, out_stmts, out, expr)
+          define_value(ctx, out_stmts, out, expr)
         } else {
           // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
           out_stmts.push(@moon_ast.Let("_", expr))
@@ -853,7 +880,7 @@ fn lower_op(
           raw
         }
         if ctx.needed[out.index] {
-          emit_let(ctx, out_stmts, out, expr)
+          define_value(ctx, out_stmts, out, expr)
         } else {
           // 効果（trap）だけを残す。未使用値の警告を出さないため `let _ =`。
           out_stmts.push(@moon_ast.Let("_", expr))
@@ -870,7 +897,7 @@ fn lower_op(
           use_expr(ctx, lhs, "cmp lhs"),
           use_expr(ctx, rhs, "cmp rhs"),
         )
-        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [cmp_expr]))
+        define_value(ctx, out_stmts, out, rt_call("@rt.b2i", [cmp_expr]))
       }
       true
     }
@@ -918,7 +945,7 @@ fn lower_op(
           use_expr(ctx, then_v, "select then value"),
           use_expr(ctx, else_v, "select else value"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
         true
       } else {
         true
@@ -954,7 +981,7 @@ fn lower_op(
           use_expr(ctx, input, "\{v128_extract_mnemonic(kind)} input"),
           lane,
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -968,7 +995,7 @@ fn lower_op(
           use_expr(ctx, scalar, "\{name} scalar"),
           lane,
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -979,7 +1006,7 @@ fn lower_op(
           lower_lane_kind(kind),
           use_expr(ctx, scalar, "\{v128_lane_kind_name(kind)}.splat scalar"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -990,7 +1017,7 @@ fn lower_op(
           lower_lane_kind(kind),
           use_expr(ctx, input, "\{v128_lane_kind_name(kind)}.bitmask input"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1002,7 +1029,7 @@ fn lower_op(
           lower_lane_kind(kind),
           use_expr(ctx, input, "\{v128_lane_kind_name(kind)}.all_true input"),
         )
-        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
+        define_value(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
       }
       true
     }
@@ -1011,7 +1038,7 @@ fn lower_op(
         let raw : @moon_ast.MExpr = @moon_ast.SimdAnyTrue(
           use_expr(ctx, input, "v128.any_true input"),
         )
-        emit_let(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
+        define_value(ctx, out_stmts, out, rt_call("@rt.b2i", [raw]))
       }
       true
     }
@@ -1025,7 +1052,7 @@ fn lower_op(
           use_expr(ctx, b, "v128.bitselect b"),
           use_expr(ctx, mask, "v128.bitselect mask"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1039,7 +1066,7 @@ fn lower_op(
           use_expr(ctx, a, "i8x16.shuffle a"),
           use_expr(ctx, b, "i8x16.shuffle b"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1060,7 +1087,7 @@ fn lower_op(
           use_expr(ctx, vec, "\{name} vector"),
           use_expr(ctx, shift, "\{name} shift"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1075,7 +1102,7 @@ fn lower_op(
           use_expr(ctx, a, "\{name} a"),
           use_expr(ctx, b, "\{name} b"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1091,7 +1118,7 @@ fn lower_op(
           use_expr(ctx, a, "\{name} a"),
           use_expr(ctx, b, "\{name} b"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1102,7 +1129,7 @@ fn lower_op(
           kind,
           use_expr(ctx, v, "\{name} input"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1114,7 +1141,7 @@ fn lower_op(
           use_expr(ctx, a, "\{name} a"),
           use_expr(ctx, b, "\{name} b"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1125,7 +1152,7 @@ fn lower_op(
           kind,
           use_expr(ctx, v, "\{name} input"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1135,7 +1162,7 @@ fn lower_op(
           use_expr(ctx, a, "i32x4.dot_i16x8_s a"),
           use_expr(ctx, b, "i32x4.dot_i16x8_s b"),
         )
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
       }
       true
     }
@@ -1562,14 +1589,14 @@ fn lower_op(
             @moon_ast.Lit(@moon_ast.MI32(0)),
           ),
         ])
-        emit_let(ctx, out_stmts, out, expr)
+        define_value(ctx, out_stmts, out, expr)
         true
       } else {
         true
       }
     @ssa.RefFunc(fidx, out) =>
       if ctx.needed[out.index] {
-        emit_let(ctx, out_stmts, out, @moon_ast.Lit(@moon_ast.MI32(fidx)))
+        define_value(ctx, out_stmts, out, @moon_ast.Lit(@moon_ast.MI32(fidx)))
         true
       } else {
         true
@@ -2155,11 +2182,13 @@ pub fn lower_func_with_opts(
   let rejected = lower_merge_rejected(
     ctx.memory_plan.rejected,
     ctx.licm_plan.rejected,
+    ctx.expr_plan.rejected,
   )
   let stats : LowerStats = {
     addr_applied: ctx.memory_plan.addr_applied,
     bce_applied: ctx.memory_plan.bce_applied,
     licm_applied: ctx.licm_plan.applied,
+    expr_applied: ctx.expr_plan.applied,
     rejected,
   }
   (mf, stats)
@@ -2169,21 +2198,16 @@ pub fn lower_func_with_opts(
 fn lower_merge_rejected(
   a : Array[(String, Int32)],
   b : Array[(String, Int32)],
+  c : Array[(String, Int32)],
 ) -> Array[(String, Int32)] {
   let m : Map[String, Int32] = Map([])
-  for pair in a {
-    if pair.1 > 0 {
-      match m.get(pair.0) {
-        Some(n) => m[pair.0] = n + pair.1
-        None => m[pair.0] = pair.1
-      }
-    }
-  }
-  for pair in b {
-    if pair.1 > 0 {
-      match m.get(pair.0) {
-        Some(n) => m[pair.0] = n + pair.1
-        None => m[pair.0] = pair.1
+  for pairs in [a, b, c] {
+    for pair in pairs {
+      if pair.1 > 0 {
+        match m.get(pair.0) {
+          Some(n) => m[pair.0] = n + pair.1
+          None => m[pair.0] = pair.1
+        }
       }
     }
   }
