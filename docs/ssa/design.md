@@ -892,8 +892,13 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   v128 シグネチャの定義関数への直接 call は非 strict でも Legacy フォールバック禁止。
 - Lower: `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。0 結果は式文、未使用 1 結果は `let _ = ...`、
   1 結果は let 束縛。引数は左から右の順。printer は callee が Var 以外のとき括弧で包む。
+  Phase 12 (P10-5, §12.32) 以降、同一 chunk の非 override 定義関数へは直接
+  `f_<func_idx>(rt, args...)` に lower する。cross-chunk / imported / override 対象だけが
+  上記の `rt.fn_sig_*` 経路のまま（override の差し替えと chunk 間の登録テーブルを維持）。
 - 検証: e2e E61（9 cases: 5 型、void 順序、global/mem、再帰、引数順、未使用結果、trap 伝播 2 種、v128 call）、
-  wbtest A98-A100。S6 SIMD spec 再実測（main + 本 PR、`--ssa on --target native`）:
+  wbtest A98-A100。Phase 12 で E61/E63 の静的期待値を直接 `f_N(rt, ...)` 形へ更新し、
+  cross-chunk が `fn_sig` 経路に残ることを A98-A100 の直後で固定した。
+  S6 SIMD spec 再実測（main + 本 PR、`--ssa on --target native`）:
   307 module blocks 中 Transpile/Compile **306/307**、assert_return **24,261/24,281**、trap **54/54**、
   overall **24,315/24,335**。残り 20 assert は `call_indirect` の 1 module（次 PR）。
 
@@ -1373,6 +1378,9 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   `loop_store` 再評価（Legacy `sink_loop_stores` 相当、Q15）も SSA の
   ループ状態写像・store 順序契約への影響が大きく、Phase 10 の安全側
   最適化からは切り離して Phase 12 以降の検討項目として残す。
+  **Phase 12 で両方実装した（§12.32）。** P10-5 は SSA lower の既定（同一 chunk・非 override
+  定義関数）、P10-6 は `store-elim` 規則の lower 側適用（`enable_store_sink`）として実装し、
+  Phase 10 の IR パス・14 キー・既定 OFF の契約は変えていない。
 - **テスト**: `internal/ssa_pass/phase10_wbtest.mbt`（config / 14 キー /
   load-fwd・store-elim・licm の適用・不適用・反例・定数アドレス等価・
   Verifier・決定性）、`internal/moon_backend/phase10_wbtest.mbt`（addr /
@@ -1472,6 +1480,52 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   load-multi / trap-order / multi-call / call-once / simd / atomic、OFF/ON/engine 3 者比較 + self-check）。
   既存の 9 / 14 キー期待値は 15 キー化と `expr` の計画件数（IR 不変の計画が 1 件増える箇所）のみ
   最小更新し、理由コメントを付ける。既存テストの削除・skip・ratchet 緩和はなし。
+
+### 12.32 Phase 12（P10-5 直接 call・P10-6 ループ store 末尾化・printer 優先順位）
+
+- **P10-5 直接 call**: `internal/moon_backend.LowerMemOpts` に
+  `direct_callees : Map[Int32, Bool]`（既定空）を追加し、空なら従来の
+  `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`、対象なら
+  `f_<func_idx>(rt, args...)` へ lower する（`lower_direct_call_expr`）。
+  `ssa_build.mbt` の `emit_ssa_function` が `ModulePlan.funcs` から
+  `fp.chunk_id == 現 chunk && fp.override_field is None` の関数だけを対象にする。
+  cross-chunk / imported / override 対象は `rt.fn_sig_*` 経路のまま。
+  `LowerStats.direct_calls` / `indirect_calls` と
+  `SsaBuildStats.direct_intra_chunk_calls` / `indirect_cross_chunk_calls` を追加し、
+  CLI サマリの `direct_calls` / `indirect_calls` は SSA 経路の件数も合算する。
+  生成形は Legacy の直接 call と同じ `f_N(rt, ...)` で、`rt` は第 1 引数。
+- **P10-6 ループ store 末尾化**: `internal/ssa_pass/loop_store.mbt` に
+  `LoopStoreSinkPlan` / `plan_loop_store_sink(f, enable, has_memory, mem_min_pages,
+  mem_shared)` を追加。IR は書き換えず、lower が対象 store をループ本体から省き
+  （`sink_skip`）、ループ終了後の出口で 1 回だけ `MemStore` を出す。
+  対象条件は (1) `Store` がループ領域直下に 1 個だけで、ループ内に他のメモリ op /
+  ネスト制御 / call / atomic 等が無い、(2) ループが `br_if`/`br` で自己ラベルへ戻る
+  通常のカウントダウン形で、他への脱出・`BrTable`・`Return` が無い、
+  (3) store 値がループの結果（`outs[k]`、状態結果を含む）として運搬されている、
+  (4) アドレスがループ外で定義された値か再実体化可能な定数、
+  (5) アドレス範囲が BCE で trap しないと証明できる、(6) shared メモリでない、
+  のすべて。store はループ内の全制御が終わった後に置くため、trap 順序・他メモリ op との
+  順序・ループ実行回数 0 の場合の非実行を保つ。`LowerMemOpts.enable_store_sink` /
+  `mem_shared`、`LowerStats.store_sink_applied` を追加し、`store-elim` 規則が
+  ON のときだけ有効化する（IR の store-elim パスと同じ独立 ON/OFF）。適用件数は
+  `ssa_simplify_applied["store-elim"]` に加算する。
+- **printer 優先順位**: `internal/moon_ast` の `bin_prec` を MoonBit の実際の結合に
+  合わせ、算術 > シフト > 比較 (`PREC_CMP = 4`) > `&` (3) > `^` (2) > `|` (1)、
+  原子式 `PREC_ATOM = 8` とした。旧表はビット演算を比較より強く扱っていたため、
+  Phase 11 `expr` が `if v_2 & 1 != 0` を括弧なしで描画し、生成コードが型エラーに
+  なっていた（`if (v_2 & 1) != 0` が正しい）。比較のオペランドのビット演算には
+  括弧が付き、ビット演算のオペランドの比較には括弧が付かない（MoonBit の結合と一致）。
+- **検証**: `internal/ssa_pass/phase12_wbtest.mbt` の `loop_store` 単体（ON/OFF・
+  shared/no-memory・trap 保存・複数 store・load 混在・store 前分岐・ネスト制御・
+  早期 exit 分岐・値不一致・非不変アドレス・no-backedge）、root `ssa_wbtest.mbt` の
+  Phase 12 節（P10-5 cross-chunk と override 対象が `fn_sig` に残ること、P10-6 の
+  store がループ後 1 回・OOB/shared ではループ内に残ること、A98-A100/A108 golden の
+  直接 call 更新、zero-trip は sink が Loop 直後の同じ外側制御位置に置かれることで非実行を保つ）、
+  `tools/ssa_e2e` の E61/E63 期待値・self-check 更新（直接 `f_N(rt, ...)` 形、
+  callee index/回数、void 式文、`let _ =`、引数順の改ざん検出を維持）、
+  `moon check --deny-warn`、`moon test --target wasm` 1,271 tests、`moon prove` 48 goals、
+  e2e 306 cases / 2,868 cells / self-check 1,326 を確認。性能結果は
+  `docs/ssa/perf.md` §9 と `docs/simd/s8.md` §7 に記録する。
 
 ## 13. 未決事項
 

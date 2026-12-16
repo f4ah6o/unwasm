@@ -15469,7 +15469,7 @@ fn ssa_test_a99_effects_bytes() -> Bytes {
 ///|
 /// A100 用: 直接 `call` を含む 2 関数（callee add1、caller f = add1(x)）。
 /// Legacy の intra-chunk 直接呼び出し `f_0(rt, l_0)` と SSA の
-/// `(rt.fn_sig_0[0])(rt, p_0)` の両方を固定する。
+/// 直接呼び出し `f_0(rt, l_0)` / `f_0(rt, p_0)` の両方を固定する。
 fn ssa_test_a100_legacy_call_bytes() -> Bytes {
   let add1 : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
   let f : Array[Int32] = [0x20, 0x00, 0x10, 0x00]
@@ -15588,20 +15588,20 @@ test "ssa: A98 direct calls carry i32/i64/f32/f64/v128 and match dump and genera
     "}\n" +
     "///|\n" +
     "pub fn f_5(rt : @rt.Runtime, p_0 : Int, p_1 : Int64, p_2 : Float, p_3 : Double) -> Int64 {\n" +
-    "  let v_4 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  let v_4 = f_0(rt, p_0)\n" +
     "  let v_5 = v_4.to_int64()\n" +
-    "  let v_6 = (rt.fn_sig_1[0])(rt, p_1)\n" +
+    "  let v_6 = f_1(rt, p_1)\n" +
     "  let v_7 = v_5 + v_6\n" +
-    "  let v_8 = (rt.fn_sig_2[0])(rt, p_2)\n" +
+    "  let v_8 = f_2(rt, p_2)\n" +
     "  let v_9 = v_8.reinterpret_as_int()\n" +
     "  let v_10 = v_9.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
     "  let v_11 = v_7 + v_10\n" +
-    "  let v_12 = (rt.fn_sig_3[0])(rt, p_3)\n" +
+    "  let v_12 = f_3(rt, p_3)\n" +
     "  let v_13 = v_12.reinterpret_as_int64()\n" +
     "  let v_14 = v_11 + v_13\n" +
     "  let v_15 = @simd.i32x4_const(0x00000001, 0x00000002, 0x00000003, 0x00000004)\n" +
     "  let v_16 = @simd.i32x4_const(0x00000005, 0x00000006, 0x00000007, 0x00000008)\n" +
-    "  let v_17 = (rt.fn_sig_4[0])(rt, v_15, v_16)\n" +
+    "  let v_17 = f_4(rt, v_15, v_16)\n" +
     "  let v_18 = @simd.i32x4_extract_lane(v_17, 0).reinterpret_as_int()\n" +
     "  let v_19 = v_18.reinterpret_as_uint().to_uint64().reinterpret_as_int64()\n" +
     "  let v_20 = v_14 + v_19\n" +
@@ -15679,10 +15679,10 @@ test "ssa: A98 zero-result and dropped-result calls keep statements and order" {
     "}\n" +
     "///|\n" +
     "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Unit {\n" +
-    "  (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  f_0(rt, p_0)\n" +
     "  let v_1 = 2\n" +
     "  let v_2 = p_0 * v_1\n" +
-    "  (rt.fn_sig_0[0])(rt, v_2)\n" +
+    "  f_0(rt, v_2)\n" +
     "  return\n" +
     "}\n" +
     "///|\n" +
@@ -15696,8 +15696,8 @@ test "ssa: A98 zero-result and dropped-result calls keep statements and order" {
     "}\n" +
     "///|\n" +
     "pub fn f_3(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  (rt.fn_sig_0[1])(rt, p_0)\n" +
-    "  let _ = (rt.fn_sig_1[0])(rt, p_0)\n" +
+    "  f_1(rt, p_0)\n" +
+    "  let _ = f_2(rt, p_0)\n" +
     "  let v_2 = rt.g_0\n" +
     "  return v_2\n" +
     "}\n",
@@ -15733,7 +15733,7 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
     "  } else {\n" +
     "    let v_4 = 1\n" +
     "    let v_5 = p_0 - v_4\n" +
-    "    let v_6 = (rt.fn_sig_0[0])(rt, v_5)\n" +
+    "    let v_6 = f_0(rt, v_5)\n" +
     "    let v_7 = p_0 * v_6\n" +
     "    rs_3_0 = v_7\n" +
     "  }\n" +
@@ -15750,7 +15750,7 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
     "  } else {\n" +
     "    let v_3 = 1\n" +
     "    let v_4 = p_0 - v_3\n" +
-    "    let v_5 = (rt.fn_sig_0[2])(rt, v_4)\n" +
+    "    let v_5 = f_2(rt, v_4)\n" +
     "    rs_2_0 = v_5\n" +
     "  }\n" +
     "  let v_6 = rs_2_0\n" +
@@ -15766,7 +15766,7 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
     "  } else {\n" +
     "    let v_3 = 1\n" +
     "    let v_4 = p_0 - v_3\n" +
-    "    let v_5 = (rt.fn_sig_0[1])(rt, v_4)\n" +
+    "    let v_5 = f_1(rt, v_4)\n" +
     "    rs_2_0 = v_5\n" +
     "  }\n" +
     "  let v_6 = rs_2_0\n" +
@@ -15774,12 +15774,12 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
     "}\n" +
     "///|\n" +
     "pub fn f_3(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n" +
-    "  let v_2 = (rt.fn_sig_0[0])(rt, p_0)\n" +
-    "  let v_3 = (rt.fn_sig_0[1])(rt, p_1)\n" +
+    "  let v_2 = f_0(rt, p_0)\n" +
+    "  let v_3 = f_1(rt, p_1)\n" +
     "  let v_4 = 10\n" +
     "  let v_5 = v_3 * v_4\n" +
     "  let v_6 = v_2 + v_5\n" +
-    "  let v_7 = (rt.fn_sig_0[2])(rt, p_1)\n" +
+    "  let v_7 = f_2(rt, p_1)\n" +
     "  let v_8 = 100\n" +
     "  let v_9 = v_7 * v_8\n" +
     "  let v_10 = v_6 + v_9\n" +
@@ -15791,7 +15791,7 @@ test "ssa: A98 recursive and mutually recursive direct calls use correct slots" 
 ///|
 /// A99: 直接呼び出しの引数評価順・副作用の順序。2 引数呼び出しの各引数が
 /// 先行する global.set/get の結果であり、dump でも生成コードでも左から右の
-/// 順に評価・受け渡しされる（`(rt.fn_sig_0[0])(rt, v_3, v_6)`）。
+/// 順に評価・受け渡しされる（`f_0(rt, v_3, v_6)`）。
 test "ssa: A99 call argument evaluation order and effect order" {
   let bytes = ssa_test_a99_arg_bytes()
   let out = ssa_test_ssa(bytes, true)
@@ -15872,7 +15872,7 @@ test "ssa: A99 call argument evaluation order and effect order" {
     "  let v_5 = p_0 + v_4\n" +
     "  rt.g_0 = v_5\n" +
     "  let v_6 = rt.g_0\n" +
-    "  let v_7 = (rt.fn_sig_0[0])(rt, v_3, v_6)\n" +
+    "  let v_7 = f_0(rt, v_3, v_6)\n" +
     "  let v_8 = 1000\n" +
     "  let v_9 = v_7 * v_8\n" +
     "  let v_10 = rt.g_0\n" +
@@ -15886,7 +15886,7 @@ test "ssa: A99 call argument evaluation order and effect order" {
 /// A99: 呼び出しは効果的（calls/may_trap 等）なので、結果を drop しても
 /// DCE で削除されず、定数返し callee でも fold されない。R01-R05 全規則を
 /// 有効にしても call/drop 行は書き換わらず（R04 は独立なシフトへ適用）、
-/// 生成コードは未使用結果を `let _ = (rt.fn_sig_...` で残す。
+/// 生成コードは未使用結果を `let _ = f_N(rt)` で残す。
 test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
   let bytes = ssa_test_a99_effects_bytes()
   let plain = ssa_test_ssa(bytes, true)
@@ -15902,8 +15902,8 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
     ),
   )
   assert_true(plain.ssa_dump.contains("  v5 = i32.shl v3, v4 : i32\n"))
-  assert_true(plain_funcs.contains("  let _ = (rt.fn_sig_0[0])(rt)\n"))
-  assert_true(plain_funcs.contains("  let _ = (rt.fn_sig_0[1])(rt)\n"))
+  assert_true(plain_funcs.contains("  let _ = f_0(rt)\n"))
+  assert_true(plain_funcs.contains("  let _ = f_1(rt)\n"))
   // 呼び出しは結果未使用でも副作用ごと残る（const42 の呼び出しも消えない）。
   assert_eq(
     plain_funcs,
@@ -15921,8 +15921,8 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
     "}\n" +
     "///|\n" +
     "pub fn f_2(rt : @rt.Runtime) -> Int {\n" +
-    "  let _ = (rt.fn_sig_0[0])(rt)\n" +
-    "  let _ = (rt.fn_sig_0[1])(rt)\n" +
+    "  let _ = f_0(rt)\n" +
+    "  let _ = f_1(rt)\n" +
     "  let v_2 = rt.g_0\n" +
     "  let v_3 = 5\n" +
     "  let v_4 = 0\n" +
@@ -15968,8 +15968,8 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
     "}\n" +
     "///|\n" +
     "pub fn f_2(rt : @rt.Runtime) -> Int {\n" +
-    "  let _ = (rt.fn_sig_0[0])(rt)\n" +
-    "  let _ = (rt.fn_sig_0[1])(rt)\n" +
+    "  let _ = f_0(rt)\n" +
+    "  let _ = f_1(rt)\n" +
     "  let v_2 = rt.g_0\n" +
     "  let v_3 = 5\n" +
     "  let v_6 = v_2 + v_3\n" +
@@ -16066,7 +16066,7 @@ test "ssa: A100 multi-value callee results are eligible in SSA" {
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
     assert_true(code.contains("-> (Int, Int)"))
-    assert_true(code.contains("let (v_1, v_2) = (rt.fn_sig_0[0])(rt, p_0)"))
+    assert_true(code.contains("let (v_1, v_2) = f_0(rt, p_0)"))
     assert_true(code.contains("let v_3 = v_1 + v_2"))
   }
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
@@ -16097,7 +16097,7 @@ test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("(rt.fn_sig_1[0])(rt)"))
+    assert_true(code.contains("f_1(rt)"))
     assert_true(code.contains("-1"))
   }
   let legacy = transpile(ssa_test_decode(refr), ssa_test_cfg())
@@ -16121,7 +16121,7 @@ test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
     assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
     let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
-    assert_true(code.contains("(rt.fn_sig_1[0])(rt, "))
+    assert_true(code.contains("f_1(rt, "))
     assert_true(code.contains("-1"))
   }
 }
@@ -16205,9 +16205,9 @@ test "ssa: A100 out-of-range call index is ineligible with call@index" {
 
 ///|
 /// A100: Legacy の直接呼び出しは不変（intra-chunk の直接 `f_0(rt, l_0)`）。
-/// SSA は同じ Wasm を `(rt.fn_sig_0[0])(rt, p_0)` へ lower する（strict /
-/// 非 strict / SsaOff が一致）。
-test "ssa: A100 legacy direct call output is unchanged and SSA uses fn_sig" {
+/// SSA も同じ Wasm を同一 chunk の非 override 定義関数なので直接呼び出し
+/// `f_0(rt, p_0)` へ lower する（strict / 非 strict / SsaOff が一致）。
+test "ssa: A100 legacy direct call output is unchanged and SSA also uses direct call" {
   let bytes = ssa_test_a100_legacy_call_bytes()
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
@@ -16244,7 +16244,7 @@ test "ssa: A100 legacy direct call output is unchanged and SSA uses fn_sig" {
     "}\n" +
     "///|\n" +
     "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-    "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+    "  let v_1 = f_0(rt, p_0)\n" +
     "  return v_1\n" +
     "}\n",
   )
@@ -18016,7 +18016,7 @@ test "ssa: A108 direct calls reload memory data immediately after each call" {
   )
   // 6 個の call のうち、v128 メモリ付き 5 関数の 5 call だけが直後に再読込を持つ。
   // f_call_only の call は直後に再読込を持たない（束縛なし）。
-  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt, ")
   assert_eq(calls, 6)
   assert_eq(followed, 5)
   assert_eq(
@@ -18035,19 +18035,19 @@ test "ssa: A108 direct calls reload memory data immediately after each call" {
   assert_true(code.contains("\n    _w2m_mem_data = rt.mem.data\n"))
   // call 結果使用（f_used）: call の結果を let v_N で受け、直後に再読込、その後
   // の v128.load より前に再読込がある。
-  let call_pos = code.find("(rt.fn_sig_0[0])(rt, p_0)").unwrap()
+  let call_pos = code.find("f_0(rt, p_0)").unwrap()
   let reload_pos = code.find("_w2m_mem_data = rt.mem.data").unwrap()
   assert_true(call_pos < reload_pos)
   // call 結果未使用（f_drop）: `let _ =` で呼び出しを残す。
-  assert_true(code.contains("let _ = (rt.fn_sig_0[0])(rt, p_0)"))
+  assert_true(code.contains("let _ = f_0(rt, p_0)"))
   // 0 結果 call（f_void）: 式文 call。
-  assert_true(code.contains("  (rt.fn_sig_1[0])(rt,"))
+  assert_true(code.contains("  f_1(rt,"))
   // call のみの関数（f_7）は v128 メモリ op 無しなので束縛も再読込も無い。
   assert_true(
     code.contains(
       "///|\n" +
       "pub fn f_7(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-      "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+      "  let v_1 = f_0(rt, p_0)\n" +
       "  return v_1\n" +
       "}\n",
     ),
@@ -18138,7 +18138,7 @@ test "ssa: A108 functions without v128 memory ops emit no data binding" {
     code.contains(
       "///|\n" +
       "pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
-      "  let v_1 = (rt.fn_sig_0[0])(rt, p_0)\n" +
+      "  let v_1 = f_0(rt, p_0)\n" +
       "  return v_1\n" +
       "}\n",
     ),
@@ -18151,7 +18151,7 @@ test "ssa: A108 functions without v128 memory ops emit no data binding" {
   )
   assert_true(code.contains("rt.mem.store_i32(@rt.mem_addr("))
   // call + スカラー load の関数でも call 後に再読込は出ない。
-  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt, ")
   assert_eq(calls, 2)
   assert_eq(followed, 0)
 }
@@ -18183,7 +18183,7 @@ test "ssa: A108 grow callee and caller reload memory data after call" {
     ssa_test_a108_exact_line_count(code, "_w2m_mem_data = rt.mem.data"),
     1,
   )
-  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt.fn_sig_")
+  let (calls, followed) = ssa_test_a108_call_reload_count(code, "(rt, ")
   assert_eq(calls, 1)
   assert_eq(followed, 1)
   assert_eq(
@@ -18194,7 +18194,7 @@ test "ssa: A108 grow callee and caller reload memory data after call" {
   )
   assert_true(!code.contains("@simd.v128_load(rt.mem.data"))
   // 再読込は call の後、v128.load より前。
-  let call_pos = code.find("(rt.fn_sig_").unwrap()
+  let call_pos = code.find("f_0(rt,").unwrap()
   let reload_pos = code.find("  _w2m_mem_data = rt.mem.data\n").unwrap()
   let load_pos = code.find("@simd.v128_load(_w2m_mem_data").unwrap()
   assert_true(call_pos < reload_pos)
@@ -19182,4 +19182,149 @@ test "ssa phase11: expr rule is validated, independent and requires the SSA path
   } catch {
     e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
+}
+
+///|
+/// Phase 12 (P10-5): 同一 chunk の非 override 定義関数は直接 `f_N(rt, ...)` だが、
+/// chunk 境界を越える呼び出しは従来どおり `(rt.fn_sig_<sig>[<slot>])(rt, ...)`
+/// 経由（登録テーブル・override の差し替えを維持する）。`chunk_size = 1` で
+/// 2 関数を別 chunk に分け、dump/統計/生成コードを検査する。
+test "ssa: P10-5 cross-chunk call stays on fn_sig while intra-chunk call is direct" {
+  let bytes = ssa_test_a100_legacy_call_bytes()
+  let out = transpile_with_ssa(
+    ssa_test_decode(bytes),
+    { ..ssa_test_cfg(), chunk_size: 1, },
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  assert_eq(out.stats.num_chunks, 2)
+  assert_eq(out.stats.direct_intra_chunk_calls, 0)
+  assert_eq(out.stats.indirect_cross_chunk_calls, 1)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt") +
+    ssa_test_find(out.files, "chunk_001/funcs.mbt")
+  assert_true(code.contains("let v_1 = (rt.fn_sig_0[0])(rt, p_0)"))
+  assert_true(!code.contains("f_0(rt, p_0)"))
+}
+
+///|
+/// Phase 12 (P10-5): 同一 chunk でも override 対象関数への call は fn_sig 経由の
+/// まま（`apply_overrides` の差し替えを維持）。override なしなら直接 call。
+test "ssa: P10-5 override target stays on fn_sig even intra-chunk" {
+  let helper : Array[Int32] = [0x20, 0x00, 0x41, 0x01, 0x6A]
+  let entry : Array[Int32] = [0x20, 0x00, 0x10, 0x00, 0x41, 0x0A, 0x6A]
+  let bytes = ssa_test_wasm_calls(
+    [([0x7F], [0x7F])],
+    [0, 0],
+    [("helper", 0), ("entry", 1)],
+    [([0], helper), ([0], entry)],
+    None,
+  )
+  let out = transpile_with_ssa(
+    ssa_test_decode(bytes),
+    { ..ssa_test_cfg(), override_funcs: ["helper"], },
+    { mode: SsaOn, strict: true, simplify: [], },
+  )
+  assert_eq(out.stats.num_overridden_funcs, 1)
+  assert_eq(out.stats.direct_intra_chunk_calls, 0)
+  assert_eq(out.stats.indirect_cross_chunk_calls, 1)
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(code.contains("(rt.fn_sig_0[0])(rt, p_0)"))
+  assert_false(code.contains("f_0(rt, p_0)"))
+}
+
+///|
+/// Phase 12 (P10-6): ループ内 store の末尾 1 回化。do-while カウントダウンで
+/// 不変アドレス 0 に store し同じアドレスを load する関数を、load-fwd で
+/// load を消したうえで store-elim の lower 計画が store をループ直後へ移す。
+/// store は 1 回だけで、ループ本体（`while true` 〜 `break`）には残らない。
+/// store-elim を外すと従来どおりループ内に残る（独立 ON/OFF）。
+test "ssa: P10-6 loop store is sunk to a single post-loop store" {
+  let workload : Array[Int32] = [
+    65, 0, 32, 1, 32, 0, 106, 54, 2, 0, 65, 0, 40, 2, 0,
+  ]
+  let body : Array[Int32] = [3, 64]
+  body.append(workload)
+  body.append([33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11])
+  body.append([65, 0, 40, 2, 0, 32, 1, 71, 4, 64, 0, 11])
+  body.append([32, 1])
+  let bytes = ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([1, 1, 0x7F], body)],
+    Some([1, 0x00, 1]),
+  )
+  let on = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: ["load-fwd", "store-elim", "bce", "addr"],
+  })
+  assert_eq(on.stats.ssa_functions, 1)
+  let code_on = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  // store は 1 回だけ、while ループを抜けた後（最後の break の後）にある。
+  assert_eq(ssa_test_a108_line_count(code_on, "rt.mem.store_i32"), 1)
+  let break_pos = code_on.find("break l0~").unwrap()
+  let store_pos = code_on.find("rt.mem.store_i32").unwrap()
+  assert_true(store_pos > break_pos)
+  assert_eq(ssa_test_op_count(on.stats.ssa_simplify_applied, "store-elim"), 1)
+  // store-elim 無効: store はループ本体に残る（末尾化しない）。
+  let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: ["load-fwd", "bce", "addr"],
+  })
+  let code_off = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let break_pos_off = code_off.find("break l0~").unwrap()
+  let store_pos_off = code_off.find("rt.mem.store_i32").unwrap()
+  assert_true(store_pos_off < break_pos_off)
+}
+
+///|
+/// Phase 12 (P10-6): 1 ページのメモリで OOB になり得る store（const 65534 +
+/// i32.store）は BCE 証明が立たず末尾化しない（trap 保存）。loop store は
+/// ループ内に残り、共有メモリでも末尾化しない。
+test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in the loop" {
+  let addr : Array[Int32] = [65, 0xFE, 0xFF, 0x03] // i32.const 65534
+  let body : Array[Int32] = [3, 64]
+  body.append(addr)
+  body.append([32, 1, 32, 0, 106, 54, 2, 0]) // store(65534, acc+n)
+  body.append([65, 0, 40, 2, 0]) // i32.load(0)
+  body.append([33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11])
+  body.append([32, 1])
+  let bytes = ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([1, 1, 0x7F], body)],
+    Some([1, 0x00, 1]),
+  )
+  let out = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: ["store-elim", "bce", "addr"],
+  })
+  let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  let break_pos = code.find("break l0~").unwrap()
+  let store_pos = code.find("rt.mem.store_i32").unwrap()
+  assert_true(store_pos < break_pos)
+  // shared メモリ（flags = 0x03、max 1）ではアドレスが BCE 証明できても末尾化しない。
+  let shared_payload : Array[Int32] = [1, 0x03, 1, 1]
+  let body2 : Array[Int32] = [3, 64, 65, 0, 32, 1, 32, 0, 106, 54, 2, 0]
+  body2.append([65, 0, 40, 2, 0])
+  body2.append([33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1])
+  let bytes2 = ssa_test_wasm_mem_funcs(
+    [([0x7F], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([1, 1, 0x7F], body2)],
+    Some(shared_payload),
+  )
+  let out2 = transpile_with_ssa(ssa_test_decode(bytes2), ssa_test_cfg(), {
+    mode: SsaOn,
+    strict: true,
+    simplify: ["store-elim", "bce", "addr"],
+  })
+  let code2 = ssa_test_find(out2.files, "chunk_000/funcs.mbt")
+  let break_pos2 = code2.find("break l0~").unwrap()
+  let store_pos2 = code2.find("rt.mem.store_i32").unwrap()
+  assert_true(store_pos2 < break_pos2)
 }

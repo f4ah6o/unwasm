@@ -458,6 +458,13 @@ priv struct LowerCtx {
   // `inline_expr[v]` があれば use_expr は Var ではなくその式を返す。
   expr_plan : @ssa_pass.ExprPlan
   inline_expr : Map[Int32, @moon_ast.MExpr]
+  // Phase 12 (P10-5): 直接 call 対象（func_idx -> true）と適用件数。
+  direct_callees : Map[Int32, Bool]
+  mut direct_calls : Int32
+  mut indirect_calls : Int32
+  // Phase 12 (P10-6): ループ内 store 末尾化の計画と、本体から省く store の pos。
+  loop_store_sink_plan : @ssa_pass.LoopStoreSinkPlan
+  sink_skip : Map[Int32, Bool]
 }
 
 ///|
@@ -469,6 +476,14 @@ pub(all) struct LowerMemOpts {
   enable_licm : Bool
   // Phase 11: 式復元（単一使用の純粋・非 trap 式を使用箇所へ展開する）。
   enable_expr : Bool
+  // Phase 12 (P10-5): 同一 chunk の非 override 定義関数への直接 `call` を
+  // `f_<func_idx>(rt, args...)` で lower する対象。キーは wasm 関数 index。
+  // 空（既定）なら従来どおり `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。
+  direct_callees : Map[Int32, Bool]
+  // Phase 12 (P10-6): ループ内 store の末尾 1 回化（store-elim 規則で有効化）。
+  enable_store_sink : Bool
+  // shared メモリでは他スレッドがループ内 store を観測し得るため末尾化しない。
+  mem_shared : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }
@@ -480,6 +495,9 @@ pub fn LowerMemOpts::none() -> LowerMemOpts {
     enable_bce: false,
     enable_licm: false,
     enable_expr: false,
+    direct_callees: Map([]),
+    enable_store_sink: false,
+    mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -493,6 +511,11 @@ pub(all) struct LowerStats {
   licm_applied : Int32
   // Phase 11: 式復元で let を省いた値の計画件数（`expr_plan.applied`）。
   expr_applied : Int32
+  // Phase 12 (P10-5): 直接 call 化 / fn_sig 経由 call の件数。
+  direct_calls : Int32
+  indirect_calls : Int32
+  // Phase 12 (P10-6): ループ内 store を末尾 1 回化した件数。
+  store_sink_applied : Int32
   rejected : Array[(String, Int32)]
 }
 
@@ -663,6 +686,18 @@ fn make_ctx(
     opts.enable_expr,
     licm_plan.hoisted_positions(),
   )
+  // Phase 12 (P10-6): ループ内 store の末尾 1 回化計画。IR は変更しない。
+  let loop_store_sink_plan = @ssa_pass.plan_loop_store_sink(
+    f,
+    opts.enable_store_sink,
+    opts.has_memory,
+    opts.mem_min_pages,
+    opts.mem_shared,
+  )
+  let sink_skip : Map[Int32, Bool] = Map([])
+  loop_store_sink_plan.entries.each(fn(_loop_pos, entry) {
+    sink_skip[entry.store_pos] = true
+  })
   {
     f,
     fname,
@@ -684,6 +719,11 @@ fn make_ctx(
     hoist_skip: Map([]),
     expr_plan,
     inline_expr: Map([]),
+    direct_callees: opts.direct_callees,
+    direct_calls: 0,
+    indirect_calls: 0,
+    loop_store_sink_plan,
+    sink_skip,
   }
 }
 
@@ -1199,6 +1239,22 @@ fn lower_call_expr(
     @moon_ast.Field(@moon_ast.Var("rt"), "fn_sig_" + sig_id.to_string()),
     @moon_ast.Lit(@moon_ast.MI32(slot)),
   )
+  let call_args : Array[@moon_ast.MExpr] = [@moon_ast.Var("rt")]
+  for arg in args {
+    call_args.push(arg)
+  }
+  @moon_ast.Call(callee, call_args)
+}
+
+///|
+/// Phase 12 (P10-5): 同一 chunk の非 override 定義関数への直接呼び出し。
+/// 生成形は Legacy `emit_call_expr` の直接 call と同じ `f_<func_idx>(rt, args...)`。
+/// `rt` を第 1 引数に付ける。呼び出し先は同じ chunk package に定義済み。
+fn lower_direct_call_expr(
+  func_idx : Int32,
+  args : Array[@moon_ast.MExpr],
+) -> @moon_ast.MExpr {
+  let callee : @moon_ast.MExpr = @moon_ast.Var("f_" + func_idx.to_string())
   let call_args : Array[@moon_ast.MExpr] = [@moon_ast.Var("rt")]
   for arg in args {
     call_args.push(arg)

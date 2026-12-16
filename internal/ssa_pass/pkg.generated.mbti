@@ -12,6 +12,8 @@ pub fn plan_expr(@ssa.Func, Bool, Map[Int32, Bool]) -> ExprPlan
 
 pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
 
+pub fn plan_loop_store_sink(@ssa.Func, Bool, Bool, Int32, Bool) -> LoopStoreSinkPlan
+
 pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
 
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
@@ -37,6 +39,23 @@ pub(all) struct LicmPlan {
 }
 pub fn LicmPlan::hoist_positions(Self, Int32) -> Array[Int32]
 pub fn LicmPlan::hoisted_positions(Self) -> Map[Int32, Bool]
+
+pub(all) struct LoopStoreSink {
+  store_pos : Int32
+  kind : @ssa.StoreKind
+  memarg : @ssa.MemArg
+  addr_outer : @ssa.ValueId?
+  addr_const : @ssa.ConstLit?
+  value_out : @ssa.ValueId
+}
+
+pub(all) struct LoopStoreSinkPlan {
+  entries : Map[Int32, LoopStoreSink]
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn LoopStoreSinkPlan::get(Self, Int32) -> LoopStoreSink?
+pub fn LoopStoreSinkPlan::rejected_count(Self, String) -> Int32
 
 pub(all) struct MemOpPlan {
   elide_addr : Bool

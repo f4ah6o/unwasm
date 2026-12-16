@@ -198,6 +198,9 @@
 priv struct SsaBuildStats {
   mut functions : Int32
   mut fallback_functions : Int32
+  // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
+  mut direct_intra_chunk_calls : Int32
+  mut indirect_cross_chunk_calls : Int32
   fallback_reasons : Map[String, Int32]
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
@@ -210,6 +213,8 @@ fn SsaBuildStats::new() -> SsaBuildStats {
   {
     functions: 0,
     fallback_functions: 0,
+    direct_intra_chunk_calls: 0,
+    indirect_cross_chunk_calls: 0,
     fallback_reasons: Map([]),
     op_counts: Map([]),
     simplify_applied: Map([]),
@@ -294,6 +299,22 @@ fn SsaBuildStats::record_simplify(
         Some(n) => self.simplify_rejected[key] = n + count
         None => self.simplify_rejected[key] = count
       }
+    }
+  }
+}
+
+///|
+/// Phase 12 (P10-6): lower 時の計画適用件数を規則別統計へ加算する
+/// （ループ内 store 末尾化は `store-elim` 規則の lower 側適用として数える）。
+fn SsaBuildStats::add_simplify_applied(
+  self : SsaBuildStats,
+  key : String,
+  count : Int32,
+) -> Unit {
+  if count > 0 {
+    match self.simplify_applied.get(key) {
+      Some(n) => self.simplify_applied[key] = n + count
+      None => self.simplify_applied[key] = count
     }
   }
 }
@@ -3257,12 +3278,14 @@ fn ssa_lower_mem_opts(
   let mut enable_bce = false
   let mut enable_licm = false
   let mut enable_expr = false
+  let mut enable_store_sink = false
   for rule in simplify {
     match rule {
       "addr" => enable_addr = true
       "bce" => enable_bce = true
       "licm" => enable_licm = true
       "expr" => enable_expr = true
+      "store-elim" => enable_store_sink = true
       _ => ()
     }
   }
@@ -3271,6 +3294,9 @@ fn ssa_lower_mem_opts(
     enable_bce,
     enable_licm,
     enable_expr,
+    direct_callees: Map([]),
+    enable_store_sink,
+    mem_shared: plan.mem_shared,
     has_memory: plan.has_memory,
     mem_min_pages: plan.mem_min,
   }
@@ -3283,6 +3309,7 @@ fn emit_ssa_function(
   def_idx : Int32,
   simplify : Array[String],
   stats : SsaBuildStats,
+  direct_callees : Map[Int32, Bool],
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
@@ -3299,7 +3326,11 @@ fn emit_ssa_function(
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")
   let mem_opts = ssa_lower_mem_opts(simplify, plan)
-  let (mf, _) = @moon_backend.lower_func_with_opts(
+  // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
+  // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
+  // 従来どおり rt.fn_sig 経由で、差し替え・登録テーブルを維持する。
+  let mem_opts = { ..mem_opts, direct_callees, }
+  let (mf, lstats) = @moon_backend.lower_func_with_opts(
     fp.mbt_name,
     doc,
     f,
@@ -3310,6 +3341,11 @@ fn emit_ssa_function(
         "internal error: SSA lower failed in func #\{fidx}: \{e}",
       )
   }
+  stats.direct_intra_chunk_calls = stats.direct_intra_chunk_calls +
+    lstats.direct_calls
+  stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
+    lstats.indirect_calls
+  stats.add_simplify_applied("store-elim", lstats.store_sink_applied)
   @moon_ast.print_func(mf)
 }
 
@@ -3322,6 +3358,7 @@ fn emit_function(
   opt_stats : OptStats,
   ssa : SsaOptions,
   stats : SsaBuildStats,
+  direct_callees : Map[Int32, Bool],
 ) -> String raise TranspileError {
   match ssa.mode {
     Legacy => emit_defined_function(m, plan, def_idx, opt_stats)
@@ -3362,7 +3399,14 @@ fn emit_function(
             emit_defined_function(m, plan, def_idx, opt_stats)
           }
         None =>
-          emit_ssa_function(m, plan, def_idx, ssa_simplify_rules(ssa), stats)
+          emit_ssa_function(
+            m,
+            plan,
+            def_idx,
+            ssa_simplify_rules(ssa),
+            stats,
+            direct_callees,
+          )
       }
     }
   }

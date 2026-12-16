@@ -48,6 +48,9 @@ fn p11_opts(expr : Bool) -> LowerMemOpts {
     enable_bce: false,
     enable_licm: false,
     enable_expr: expr,
+    direct_callees: Map([]),
+    enable_store_sink: false,
+    mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -60,6 +63,9 @@ fn p11_opts_licm(expr : Bool, licm : Bool) -> LowerMemOpts {
     enable_bce: false,
     enable_licm: licm,
     enable_expr: expr,
+    direct_callees: Map([]),
+    enable_store_sink: false,
+    mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
   }

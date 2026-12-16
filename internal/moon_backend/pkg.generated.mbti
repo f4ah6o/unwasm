@@ -23,6 +23,9 @@ pub(all) struct LowerMemOpts {
   enable_bce : Bool
   enable_licm : Bool
   enable_expr : Bool
+  direct_callees : Map[Int32, Bool]
+  enable_store_sink : Bool
+  mem_shared : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }
@@ -33,6 +36,9 @@ pub(all) struct LowerStats {
   bce_applied : Int32
   licm_applied : Int32
   expr_applied : Int32
+  direct_calls : Int32
+  indirect_calls : Int32
+  store_sink_applied : Int32
   rejected : Array[(String, Int32)]
 }
 

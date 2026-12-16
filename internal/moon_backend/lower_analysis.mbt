@@ -1913,8 +1913,21 @@ fn analyze_op(
     }
     @ssa.Block(entry_args, child, outs) =>
       analyze_structural(ctx, entry_args, child, outs, stack, false)
-    @ssa.Loop(entry_args, child, outs) =>
+    @ssa.Loop(entry_args, child, outs) => {
+      // Phase 12 (P10-6): 末尾化した store がループ後に使う値（最終反復の
+      // store 値）と、ループ外アドレスを実体化対象にする。
+      match ctx.loop_store_sink_plan.get(op.pos) {
+        Some(entry) => {
+          ctx.mark_needed(entry.value_out, "loop store sink value")
+          match entry.addr_outer {
+            Some(a) => ctx.mark_needed(a, "loop store sink address")
+            None => ()
+          }
+        }
+        None => ()
+      }
       analyze_structural(ctx, entry_args, child, outs, stack, true)
+    }
     @ssa.If(cond, entry_args, then_region, else_region, outs) => {
       ctx.mark_needed(cond, "if cond")
       let vrc = then_region.value_result_count
