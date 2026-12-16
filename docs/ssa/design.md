@@ -573,6 +573,12 @@ pub fn transpile_with_ssa(
 - 各パスは `Func -> Func` の純粋関数として `internal/ssa` 内の独立ファイルに置き、ON/OFF 可能・適用件数・不適用理由を記録する。
 - パスの前後で Verifier を実行する。意味保存が自明でないパスは、前提・負例・専用テスト・差分検証を揃え、必要なら形式検証へ依頼する。
 - 「意味保存の移行」と「新しい最適化」を同一 PR に混ぜない。新規の簡約規則は、原則として等価性補題の証明後に有効化する（既存規則の機械的移行は未証明範囲を記録）。
+- Phase 9 の独立パス（`constprop` / `cse` / `dce` / `range`）は `internal/ssa_pass` に置き、
+  既存 `PassConfig` を後方互換に拡張して個別 ON/OFF する（§12.29）。実行順は
+  r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
+  DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
+  （Verifier も通さない）で、dump・生成コード・`TranspileStats` の簡約配列が従来と完全一致する。
+  CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示する（OFF でも 9 キー）。
 
 ## 11. テスト・計測
 
