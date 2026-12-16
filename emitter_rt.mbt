@@ -6,6 +6,7 @@ pub(all) struct TranspileConfig {
   enable_dce : Bool
   override_funcs : Array[String]
   drop_overridden_bodies : Bool
+  fast_memory : Bool
 }
 
 ///|
@@ -17,6 +18,7 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     enable_dce: true,
     override_funcs: [],
     drop_overridden_bodies: false,
+    fast_memory: false,
   }
 }
 
