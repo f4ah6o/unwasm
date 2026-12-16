@@ -1129,7 +1129,6 @@ fn range_analyze_int_op(
       let f = range_ctx_fact(ctx, src)
       if !f.is_top() {
         ctx.facts[out.index] = f
-        ctx.applied = ctx.applied + 1
       }
     }
     @ssa.Bin(binop, lhs, rhs, _) =>

@@ -577,7 +577,8 @@ pub fn transpile_with_ssa(
   既存 `PassConfig` を後方互換に拡張して個別 ON/OFF する（§12.28）。実行順は
   r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
   DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
-  （Verifier も通さない）で、dump・生成コード・統計が従来と完全一致する。
+  （Verifier も通さない）で、dump・生成コード・`TranspileStats` の簡約配列が従来と完全一致する。
+  CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示する（OFF でも 9 キー）。
 
 ## 11. テスト・計測
 

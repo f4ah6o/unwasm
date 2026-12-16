@@ -123,7 +123,7 @@
 
 ## 11. Phase 9 最適化パス（constprop / cse / dce / range）の効果契約
 
-- 基準: worktree `feat/p9-opt`（base `838a8a6` = feat/p7-multi、Phase 8 atomic 統合前）。
+- 基準: `feat/p9-opt`（PR base `origin/main 2c706bd`、Phase 8 atomic 統合前）。
   Phase 8 の atomic op は本節の分類表に未反映であり、統合時に
   `op_effect` / `op_is_removable` / `op_output` / `op_inputs` / `cse_decision` へ追加して
   「trap・副作用を落とさない・CSE/constprop の対象にしない・range は ⊤」を固定すること。

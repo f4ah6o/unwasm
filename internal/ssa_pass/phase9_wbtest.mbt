@@ -1835,3 +1835,30 @@ test "phase9 range: facts API is usable for Phase 10 (known-zero / max checks)" 
   assert_true(dump.contains("v1 : i32 const=0xffff"))
   assert_true(dump.contains("v2 : i32 const=- umin=0 umax=65535"))
 }
+
+///|
+/// range の applied は「⊤ より精密な transfer 結果」を数え、`Const` 単体と
+/// 単なる `LocalTee` 別名は数えない（docs/ssa/design.md §12.28）。
+test "phase9 range: LocalTee alias propagates fact but is not counted as applied" {
+  let f = t_func_mut(
+    [],
+    [],
+    [@ssa.I32],
+    [0],
+    [(0, t_v(0))],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      t_op(-1, @ssa.Const(@ssa.I32(0), t_v(0))),
+      p9_c_i32(0, 5, 1),
+      t_op(1, @ssa.LocalTee(0, t_v(1), t_v(2))),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let r = simplify(f, t_only("range"))
+  assert_eq(t_applied(r, "range"), 0)
+  let a = analyze_ranges(f)
+  let fact = a.fact_or_top(f, t_v(2))
+  assert_eq(fact.constant, Some(5L))
+  assert_true(t_dump(r.func) == t_dump(f))
+}

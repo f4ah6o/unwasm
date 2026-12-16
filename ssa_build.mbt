@@ -333,7 +333,7 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     if !ssa_simplify_rule_known(rule) {
       raise TranspileError(
-        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05)",
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range)",
       )
     }
   }
