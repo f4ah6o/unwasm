@@ -1,0 +1,124 @@
+///|
+/// Phase 10 lemmas: value-level guards for addr / BCE / load-fwd / store-elim /
+/// LICM.
+///
+/// Mapping to the implementation:
+/// - `p10_addr_zero_offset_trap_inclusion`: a checked access with offset=0
+///   whose address exceeds the `mem_addr` limit (0x7FFFFFF0) is already out of
+///   bounds for every runtime memory (byte_len <= 0x7FFF0000), so omitting
+///   `mem_addr(addr, 0)` preserves the trap.
+/// - `p10_offset_no_wrap` / `p10_bce_non_trap`: the proven `umax + offset + width`
+///   bound implies no u32 wrap and an in-bounds effective address, justifying
+///   immediate offset folding and unchecked access (BCE).
+/// - `p10_bce_pages_bound`: the 1..32767 page range keeps every effective
+///   address under 0x7FFFFFF0.
+/// - `p10_mem_non_shrinking_load_safe`: after a successful same-width access,
+///   a non-shrinking memory keeps a later access in bounds (load-fwd).
+/// - `p10_store_elim_trap_free`: a non-trapping wider store covers the
+///   non-trapping narrower store at the same address (store-elim).
+///
+/// Not proved here: soundness of the whole dataflow (range facts across
+/// joins/loops), alias analysis beyond same SSA value/constant, exact byte-level
+/// memory contents, host re-entry behavior, or that emitted MoonBit code
+/// matches the models.
+
+///|
+lemma p10_addr_zero_offset_trap_inclusion(
+  addr : Int64,
+  width : Int64,
+  byte_len : Int64,
+) where {
+  proof_require: p10_in_u32(addr),
+  proof_require: 1L <= width,
+  proof_require: width <= 16L,
+  proof_require: 0L <= byte_len,
+  proof_require: byte_len <= p10_mem_cap_bytes(),
+  proof_require: p10_mem_addr_limit() < addr,
+  proof_ensure: byte_len < addr + width,
+} {
+}
+
+///|
+lemma p10_offset_no_wrap(
+  addr : Int64,
+  umax : Int64,
+  offset : Int64,
+) where {
+  proof_require: p10_in_u32(addr),
+  proof_require: p10_in_u32(umax),
+  proof_require: addr <= umax,
+  proof_require: 0L <= offset,
+  proof_require: umax + offset <= p10_mem_addr_limit(),
+  proof_ensure: p10_wrap32(addr + offset) == addr + offset,
+} {
+}
+
+///|
+lemma p10_bce_non_trap(
+  addr : Int64,
+  umax : Int64,
+  offset : Int64,
+  width : Int64,
+  pages : Int64,
+) where {
+  proof_require: p10_in_u32(addr),
+  proof_require: p10_in_u32(umax),
+  proof_require: addr <= umax,
+  proof_require: 0L <= offset,
+  proof_require: 1L <= width,
+  proof_require: 1L <= pages,
+  proof_require: pages <= 32767L,
+  proof_require: umax + offset + width <= pages * 65536L,
+  proof_ensure: p10_effective_in_bounds(addr, offset, width, pages),
+} {
+}
+
+///|
+lemma p10_bce_pages_bound(pages : Int64) where {
+  proof_require: 1L <= pages,
+  proof_require: pages <= 32767L,
+  proof_ensure: pages * 65536L <= p10_mem_addr_limit(),
+} {
+}
+
+///|
+lemma p10_mem_non_shrinking_load_safe(
+  addr : Int64,
+  width : Int64,
+  pages_before : Int64,
+  pages_after : Int64,
+) where {
+  proof_require: 0L <= addr,
+  proof_require: 1L <= width,
+  proof_require: width <= 16L,
+  proof_require: addr + width <= pages_before * 65536L,
+  proof_require: pages_before <= pages_after,
+  proof_ensure: p10_load_stays_in_bounds(
+    addr,
+    width,
+    pages_before,
+    pages_after,
+  ),
+} {
+}
+
+///|
+lemma p10_store_elim_trap_free(
+  addr_a : Int64,
+  width_a : Int64,
+  addr_b : Int64,
+  width_b : Int64,
+  pages : Int64,
+) where {
+  proof_require: 0L <= addr_a,
+  proof_require: 1L <= width_a,
+  proof_require: width_a <= 16L,
+  proof_require: 1L <= width_b,
+  proof_require: width_b <= 16L,
+  proof_require: 1L <= pages,
+  proof_require: pages <= 32767L,
+  proof_require: addr_b + width_b <= pages * 65536L,
+  proof_require: p10_store_overwritten(addr_a, width_a, addr_b, width_b),
+  proof_ensure: p10_store_elim_safe(addr_a, width_a, addr_b, width_b, pages),
+} {
+}

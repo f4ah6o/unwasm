@@ -8,6 +8,10 @@ import {
 // Values
 pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
 
+pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
+
+pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
+
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
 
 // Errors
@@ -17,6 +21,33 @@ pub(all) suberror SimplifyError {
 pub impl Show for SimplifyError
 
 // Types and methods
+pub(all) struct LicmPlan {
+  hoists : Map[Int32, Array[Int32]]
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn LicmPlan::hoist_positions(Self, Int32) -> Array[Int32]
+
+pub(all) struct MemOpPlan {
+  elide_addr : Bool
+  unchecked : Bool
+}
+
+pub(all) struct MemPlanInfo {
+  has_memory : Bool
+  mem_min_pages : Int32
+  enable_addr : Bool
+  enable_bce : Bool
+}
+
+pub(all) struct MemoryPlan {
+  decisions : Map[Int32, MemOpPlan]
+  addr_applied : Int32
+  bce_applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn MemoryPlan::get(Self, Int32) -> MemOpPlan
+
 pub(all) struct PassConfig {
   enable_r01 : Bool
   enable_r02 : Bool
@@ -27,6 +58,13 @@ pub(all) struct PassConfig {
   enable_cse : Bool
   enable_dce : Bool
   enable_range : Bool
+  enable_addr : Bool
+  enable_bce : Bool
+  enable_load_fwd : Bool
+  enable_store_elim : Bool
+  enable_licm : Bool
+  has_memory : Bool
+  mem_min_pages : Int32
 }
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self

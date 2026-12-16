@@ -1,0 +1,94 @@
+///|
+/// Phase 10 value-level models for the memory and loop optimizations
+/// (`internal/ssa_pass/{memopt,load_fwd,store_elim,licm}.mbt`).
+///
+/// These are mathematical restatements of the bounds/trap conditions used by
+/// the Phase 10 passes. The bridge between a model and executable code
+/// (MoonBit Int32/Int64 arithmetic, runtime `Memory` fields, emitted code) is
+/// an explicit assumption, as in the Phase 5/9 lemmas; see `README.mbt.md`.
+///
+/// Reference: Wasm core spec 2.0 effective address / bounds checks, and the
+/// runtime's 32767-page (0x7FFF0000 bytes) memory cap plus `mem_addr`'s
+/// 0x7FFFFFF0 limit.
+
+///|
+/// Unsigned i32 bit pattern: `0 <= u < 2^32`.
+predicate p10_in_u32(u : Int64) {
+  0L <= u && u < 4294967296L
+}
+
+///|
+/// `i32` wrap: the unsigned low 32 bits of a mathematical integer.
+fn p10_wrap32(x : Int64) -> Int64 {
+  if x % 4294967296L < 0L {
+    x % 4294967296L + 4294967296L
+  } else {
+    x % 4294967296L
+  }
+}
+
+///|
+/// Runtime memory cap: 32767 pages of 65536 bytes = 0x7FFF0000.
+fn p10_mem_cap_bytes() -> Int64 {
+  2147418112L
+}
+
+///|
+/// `mem_addr` effective-address limit (0x7FFFFFF0): an address above this
+/// traps in `mem_addr`.
+fn p10_mem_addr_limit() -> Int64 {
+  2147483632L
+}
+
+///|
+/// Effective address fits under the `mem_addr` limit and the memory cap.
+predicate p10_effective_in_bounds(
+  addr : Int64,
+  offset : Int64,
+  width : Int64,
+  pages : Int64,
+) {
+  addr + offset + width <= pages * 65536L &&
+  addr + offset <= p10_mem_addr_limit()
+}
+
+///|
+/// A non-shrinking memory keeps an in-bounds access in bounds.
+predicate p10_load_stays_in_bounds(
+  addr : Int64,
+  width : Int64,
+  pages_before : Int64,
+  pages_after : Int64,
+) {
+  addr + width <= pages_before * 65536L &&
+  pages_before <= pages_after &&
+  addr + width <= pages_after * 65536L
+}
+
+///|
+/// Same-address wider-store overwrite model (`store-elim`).
+predicate p10_store_overwritten(
+  addr_a : Int64,
+  width_a : Int64,
+  addr_b : Int64,
+  width_b : Int64,
+) {
+  addr_a == addr_b && width_a <= width_b
+}
+
+///|
+/// If the wider store B at the same address fits in memory (pages <= 32767),
+/// the narrower store A it overwrites would also have been in bounds and under
+/// the `mem_addr` limit. Removing a non-trapping A therefore cannot hide a trap.
+predicate p10_store_elim_safe(
+  addr_a : Int64,
+  width_a : Int64,
+  addr_b : Int64,
+  width_b : Int64,
+  pages : Int64,
+) {
+  addr_a == addr_b &&
+  width_a <= width_b &&
+  addr_a + width_a <= pages * 65536L &&
+  addr_a <= p10_mem_addr_limit()
+}

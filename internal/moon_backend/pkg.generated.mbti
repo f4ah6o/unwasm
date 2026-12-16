@@ -9,6 +9,8 @@ import {
 // Values
 pub fn lower_func(String, Array[String], @ssa.Func) -> @moon_ast.MFunc raise LowerError
 
+pub fn lower_func_with_opts(String, Array[String], @ssa.Func, LowerMemOpts) -> (@moon_ast.MFunc, LowerStats) raise LowerError
+
 // Errors
 pub(all) suberror LowerError {
   LowerError(String)
@@ -16,6 +18,21 @@ pub(all) suberror LowerError {
 pub impl Show for LowerError
 
 // Types and methods
+pub(all) struct LowerMemOpts {
+  enable_addr : Bool
+  enable_bce : Bool
+  enable_licm : Bool
+  has_memory : Bool
+  mem_min_pages : Int32
+}
+pub fn LowerMemOpts::none() -> Self
+
+pub(all) struct LowerStats {
+  addr_applied : Int32
+  bce_applied : Int32
+  licm_applied : Int32
+  rejected : Array[(String, Int32)]
+}
 
 // Type aliases
 

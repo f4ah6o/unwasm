@@ -177,6 +177,11 @@ fn t_only(rule : String) -> PassConfig {
     "cse" => cfg = { ..cfg, enable_cse: true, }
     "dce" => cfg = { ..cfg, enable_dce: true, }
     "range" => cfg = { ..cfg, enable_range: true, }
+    "load-fwd" => cfg = { ..cfg, enable_load_fwd: true, }
+    "store-elim" => cfg = { ..cfg, enable_store_elim: true, }
+    "licm" => cfg = { ..cfg, enable_licm: true, }
+    "addr" => cfg = { ..cfg, enable_addr: true, }
+    "bce" => cfg = { ..cfg, enable_bce: true, }
     _ => abort("unknown rule \{rule}")
   }
   cfg

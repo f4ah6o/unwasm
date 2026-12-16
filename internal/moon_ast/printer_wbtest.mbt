@@ -1280,7 +1280,7 @@ test "printer: float function golden" {
 /// Phase 7-memory-1: メモリアクセスの即値テスト補助。`align` は log2 指数、
 /// `offset` は u32 ビット保持。
 fn memarg(align : Int32, offset : Int32) -> MMemArg {
-  { align, offset, }
+  { align, offset, addr_mode: AddrMemAddr, check_mode: AccessChecked, }
 }
 
 ///|
@@ -3513,5 +3513,102 @@ test "printer: call_indirect trap statements golden" {
   assert_eq(
     print_func(f),
     "// wasm func #0: indirect\n///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  if p_0.reinterpret_as_uint() >= rt.tables[0].length().reinterpret_as_uint() {\n    abort(\"wasm trap: out of bounds table access\")\n  } else {\n  }\n  let _ci_fidx = rt.table_get(0, p_0)\n  if _ci_fidx < 0 {\n    abort(\"wasm trap: uninitialized table element\")\n  } else {\n  }\n  let _ci_p = rt.func_packed[_ci_fidx]\n  if (_ci_p >> 20) != 2 {\n    abort(\"wasm trap: indirect call type mismatch\")\n  } else {\n  }\n  return (rt.fn_sig_2[_ci_p & 1048575])(rt, p_0)\n}\n",
+  )
+}
+
+///|
+fn memarg_unchecked_zero() -> MMemArg {
+  { align: 0, offset: 0, addr_mode: AddrMemAddr, check_mode: AccessUnchecked, }
+}
+
+///|
+/// Phase 10: メモリアクセスの addr_mode / check_mode 別描画（addr 省略・
+/// 定数オフセット即値化・unchecked・check_v128/check_bytes 省略）。
+test "printer: phase10 memory access modes render direct/unchecked forms" {
+  let addr : MExpr = Var("v_0")
+  let value : MExpr = Var("v_1")
+  let direct_checked : MMemArg = {
+    align: 2,
+    offset: 0,
+    addr_mode: AddrDirect,
+    check_mode: AccessChecked,
+  }
+  let direct_checked_off : MMemArg = {
+    align: 2,
+    offset: 4,
+    addr_mode: AddrDirect,
+    check_mode: AccessChecked,
+  }
+  let direct_unchecked_off : MMemArg = {
+    align: 2,
+    offset: 4,
+    addr_mode: AddrDirect,
+    check_mode: AccessUnchecked,
+  }
+  let memaddr_unchecked : MMemArg = {
+    align: 2,
+    offset: 0,
+    addr_mode: AddrMemAddr,
+    check_mode: AccessUnchecked,
+  }
+  assert_eq(
+    render_expr(MemLoad(I32, direct_checked, addr)),
+    "  rt.mem.load_i32(v_0)",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32, direct_checked_off, addr)),
+    "  rt.mem.load_i32(v_0 + 4)",
+  )
+  assert_eq(
+    render_expr(MemLoad(I64, direct_unchecked_off, addr)),
+    "  rt.mem.load_i64_unchecked(v_0 + 4)",
+  )
+  assert_eq(
+    render_expr(MemLoad(I32S8, memarg_unchecked_zero(), addr)),
+    "  rt.mem.load_i8_s_unchecked(@rt.mem_addr(v_0, 0))",
+  )
+  assert_eq(
+    render_expr(MemStore(I32, direct_checked, addr, value)),
+    "  rt.mem.store_i32(v_0, v_1)",
+  )
+  assert_eq(
+    render_expr(MemStore(I64_32, direct_unchecked_off, addr, value)),
+    "  rt.mem.store_i32_unchecked(v_0 + 4, v_1.to_int())",
+  )
+  // v128: check_v128 は checked のみ。unchecked は実効アドレスを直接渡す。
+  assert_eq(
+    render_expr(MemLoad(V128, direct_checked, addr)),
+    "  @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(v_0))",
+  )
+  assert_eq(
+    render_expr(MemLoad(V128, direct_unchecked_off, addr)),
+    "  @simd.v128_load(_w2m_mem_data, v_0 + 4)",
+  )
+  assert_eq(
+    render_expr(MemStore(V128, direct_unchecked_off, addr, value)),
+    "  @simd.v128_store(_w2m_mem_data, v_0 + 4, v_1)",
+  )
+  // SIMD 拡張/splat load: check_bytes は checked のみ。
+  assert_eq(
+    render_expr(MemLoad(V128Load8Splat, direct_unchecked_off, addr)),
+    "  @simd.v128_load8_splat(_w2m_mem_data, v_0 + 4)",
+  )
+  // lane load: checked は check_bytes、unchecked は直接。
+  assert_eq(
+    render_expr(MemLoadLane(Lane8, memarg(0, 0), 0, addr, value)),
+    "  @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(@rt.mem_addr(v_0, 0), 1), v_1, 0)",
+  )
+  assert_eq(
+    render_expr(MemLoadLane(Lane8, direct_checked, 0, addr, value)),
+    "  @simd.v128_load8_lane(_w2m_mem_data, rt.mem.check_bytes(v_0, 1), v_1, 0)",
+  )
+  assert_eq(
+    render_expr(MemLoadLane(Lane8, direct_unchecked_off, 0, addr, value)),
+    "  @simd.v128_load8_lane(_w2m_mem_data, v_0 + 4, v_1, 0)",
+  )
+  // memaddr_unchecked は mem_addr を残したまま unchecked メソッドを使う。
+  assert_eq(
+    render_expr(MemLoad(F32, memaddr_unchecked, addr)),
+    "  rt.mem.load_f32_unchecked(@rt.mem_addr(v_0, 0))",
   )
 }

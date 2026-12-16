@@ -69,7 +69,7 @@ test "phase9: default config has 9 keys and every new pass is independently OFF"
   assert_eq(t_rejected_total(result), 0)
   assert_eq(
     t_applied_keys(result),
-    "r01,r02,r03,r04,r05,constprop,cse,dce,range",
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce",
   )
 }
 

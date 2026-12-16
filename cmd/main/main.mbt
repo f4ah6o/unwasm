@@ -100,7 +100,7 @@ fn print_usage() -> Unit {
     "  --ssa-strict              Fail instead of falling back to legacy for unsupported funcs",
   )
   println(
-    "  --ssa-simplify <spec>     SSA passes: none (default), all, or r01,r02,... / constprop,cse,dce,range",
+    "  --ssa-simplify <spec>     SSA passes: none (default), all, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce",
   )
   println("                            (requires --ssa=off or --ssa=on)")
   println(
@@ -127,9 +127,13 @@ fn set_ssa_mode(value : String, holder : Array[@w2m.SsaMode]) -> Unit {
 
 ///|
 /// 簡約パス・解析の規則名。root 側の契約（`ssa_simplify_all_rules`）と同期する。
-/// Phase 5 の R01-R05 + Phase 9 の constprop / cse / dce / range の固定順。
+/// Phase 5 の R01-R05 + Phase 9 の constprop / cse / dce / range + Phase 10 の
+/// load-fwd / store-elim / licm / addr / bce の固定順。
 fn ssa_simplify_rule_names() -> Array[String] {
-  ["r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range"]
+  [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce",
+  ]
 }
 
 ///|
@@ -143,7 +147,12 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "constprop"
     | "cse"
     | "dce"
-    | "range" => true
+    | "range"
+    | "load-fwd"
+    | "store-elim"
+    | "licm"
+    | "addr"
+    | "bce" => true
     _ => false
   }
 }
@@ -167,14 +176,14 @@ fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
   push_csv(items, value)
   if items.length() == 0 {
     println(
-      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range",
+      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce",
     )
     @env.exit(1)
   }
   for item in items {
     if !ssa_simplify_rule_known(item) {
       println(
-        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, all, or none)",
+        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, all, or none)",
       )
       @env.exit(1)
     }
@@ -191,7 +200,7 @@ fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
 }
 
 ///|
-/// パス別適用回数を `r01=0,r02=0,...,constprop=0,cse=0,dce=0,range=0` の固定順で整形する。
+/// パス別適用回数を r01..bce の固定順（0 含む）で整形する。
 /// 統計に現れない規則（適用 0）も 0 として表示し、CLI の観測を決定論にする。
 fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
   let parts : Array[String] = []

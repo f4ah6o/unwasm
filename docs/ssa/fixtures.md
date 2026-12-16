@@ -16,7 +16,7 @@
 - 設計 §6.4 の Verifier 負例、§11 の unit/golden/差分/e2e、§12 の Phase 1 合格条件を、そのまま実行できる粒度の fixture へ分解した。
 - 既存テストの期待値・skip・ratchet は一切変更しない（§1.8）。fixture はすべて**新規ファイル**へ追加する。
 - ID は本目録内で一意。実装時はそのままテスト名に使う（例: `test "A03 i32.add"`）。
-- v28 総数 **249**（A93 / B21 / C24 / P5 / D8 / E63 / S35）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）、S7b = 2（A108 / E63）、Phase 9 = 8（S09: S-CONSTPROP-* / S-CSE-* / S-DCE-* / S-RANGE-*）。決定は §9。Phase 8 の A8（root 4 tests）と E67 7 cases は §12.28 と e2e README を参照（本表の総数には含めない）。
+- v29 総数 **265**（A93 / B21 / C24 / P5 / D8 / E63 / S51）。Phase 1 = 68、Phase 2a = 19、Phase 3 = 23、Phase 4 = 28、Phase 5 = 27、S1 1、S2 2、Phase 6 = 6、Phase 7-memory-1 = 6、S3a = 3、S3b = 4、S4-pre = 3、S4a = 4、S4b = 4、S4c = 4、S4d = 4、S4e = 4、S4f = 4、S5a = 4、S5b = 4、Phase 7-global = 4（A95-A97 / E59）、S6b = 1（E60）、Phase 7-call = 4（A98-A100 / E61）、Phase 7-indirect = 4（A101-A103 / E62）、Phase 7-validation = 4（A104-A107）、S7b = 2（A108 / E63）、Phase 9 = 8（S09: S-CONSTPROP-* / S-CSE-* / S-DCE-* / S-RANGE-*）、Phase 10 = 16（S10: S-ADDR-* / S-BCE-* / S-LOAD-FWD-* / S-STORE-ELIM-* / S-LICM-*）。決定は §9。Phase 8 の A8（root 4 tests）と E67 7 cases は §12.28 と e2e README を参照（本表の総数には含めない）。
 
 ## 1. 記法と共通前提
 
@@ -131,8 +131,8 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | P 構造正常系（Verifier） | 5 | P01-P05 |
 | D golden / dump 決定性 | 8 | D01-D08 |
 | E e2e（実行） | 63 | E01-E63（E10 は 3 variant、E41-E49 は SIMD/float/memory、E50 は S4 前確認、E51-S4a、E52-S4b、E53-S4c、E54-S4d、E55-S4e、E56-S4f、E57-S5a、E58-S5b、E59-Phase7 global、E60-S6b、E61-Phase7 call、E62-Phase7 indirect、E63-S7b） |
-| S 簡約 e2e（ON/OFF/engine） | 35 | S-R01..R05 + S-ALL（Phase 5）+ S09 Phase 9（S-CONSTPROP-pos/trap・S-CSE-pos/neg・S-DCE-pos/trap・S-RANGE-pos/neg） |
-| **合計** | **249** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / Phase 9 8 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4 / S4e 4 / S4f 4 / S5a 4 / S5b 4 / Phase 7-global 4 / S6b 1 / Phase 7-call 4 / Phase 7-indirect 4 / Phase 7-validation 4 / S7b 2（§8） |
+| S 簡約 e2e（ON/OFF/engine） | 51 | S-R01..R05 + S-ALL（Phase 5）+ S09 Phase 9（8）+ S10 Phase 10（16: S-ADDR-pos/oob/const-off/wrap・S-BCE-pos/oob/zero・S-LOAD-FWD-pos/trap/width/alias・S-STORE-ELIM-pos/trap/read・S-LICM-pos/trap） |
+| **合計** | **265** | Phase 1 68 / Phase 2a 19 / Phase 3 23 / Phase 4 28 / Phase 5 27 / Phase 9 8 / Phase 10 16 / S1 1 / S2 2 / Phase 6 6 / Phase 7-memory-1 6 / S3a 3 / S3b 4 / S4-pre 3 / S4a 4 / S4b 4 / S4c 4 / S4d 4 / S4e 4 / S4f 4 / S5a 4 / S5b 4 / Phase 7-global 4 / S6b 1 / Phase 7-call 4 / Phase 7-indirect 4 / Phase 7-validation 4 / S7b 2（§8） |
 
 - B のうち B06〜B12 は「エラーでなくモード判定（フォールバック/strict/適格性）」であり、期待結果は失敗ではなく
   統計・生成物・例外で検査する。B05 は (a) 成功（余剰スタック破棄）と (b) underflow の 2 変種。
@@ -531,6 +531,34 @@ func params=[] results=[i32] locals=[]
   `cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642`、`self_check=1226/1226`、
   `ssa_e2e simplify: cases=35`。
 
+### 7.2.2 Phase 10 メモリ・ループ最適化（S10、ON/OFF/engine 3 者比較）
+
+`tools/ssa_e2e/simplify_cases.mbt` の `S-*` に追加した Phase 10 の 16 ケース
+（fixture `S10`）。メモリ系は 1 page（または 0 page）+ active data segment を使い、
+各ケースは規則を明示した ON・規則なし OFF・engine オラクルの 3 者を比較する。
+
+| ID | 適用パス | 内容 | 期待 applied | variants |
+|---|---|---|---|---|
+| S-ADDR-pos | `addr` | offset=0 の checked i32.load で `mem_addr` 省略（addr 0/4/8） | 1 | 3（in-bounds） |
+| S-ADDR-oob | `addr` | 省略後も checked の OOB trap を保持（addr=0x7ffffff1） | 1 | 1（trap:out_of_bounds） |
+| S-ADDR-const-off | `addr` | const 0 + offset 4 を `v + 4` へ即値化 | 1 | 1 |
+| S-ADDR-wrap | `addr` | 不明 addr + offset 4 は u32 wrap/trap を保存し即値化しない | 0 | 1（0xfffffffc で trap） |
+| S-BCE-pos | `bce` | const 0 への 4B load は min 1 page で BCE 証明（checked 省略） | 1 | 1 |
+| S-BCE-oob | `bce`,`addr` | const 65534 + 4B は BCE せず OOB trap を保持（addr のみ 1） | addr=1,bce=0 | 1（trap:out_of_bounds） |
+| S-BCE-zero | `bce` | 0 page メモリは下限 0 で BCE しない | 0 | 1（trap） |
+| S-LOAD-FWD-pos | `load-fwd` | store i32 42 → 同アドレス load i32 を値へ転送 | 1 | 3（0/4/65532） |
+| S-LOAD-FWD-trap | `load-fwd` | load 転送後も store の OOB trap を保持 | 1 | 1（65534 で trap） |
+| S-LOAD-FWD-width | `load-fwd` | i32.store → i32.load8_u は幅/拡張違いで転送しない | 0 | 3（部分幅の値） |
+| S-LOAD-FWD-alias | `load-fwd` | addr+2 への重なり store を跨いで転送しない | 0 | 2（0x77883344 / 0x0c0d0304） |
+| S-STORE-ELIM-pos | `store-elim` | const 0 への同幅 2 連続 store の先行を除去 | 1 | 1（2） |
+| S-STORE-ELIM-trap | `store-elim` | OOB になり得る 2 連続 store は除去しない | 0 | 1（trap） |
+| S-STORE-ELIM-read | `store-elim` | 間に load がある store は観測され得るので除去しない | 0 | 1（42） |
+| S-LICM-pos | `licm` | loop 内の不変 `n+n` を while 外へ hoist（n=0 の zero-trip 含む） | 1 | 4（n=0/1/2/5 → 0/2/8/50 = 2n^2） |
+| S-LICM-trap | `licm` | trap し得る `x / d` は guard を越えて hoist しない | 0 | 2（cond=1,d=0 で trap しない） |
+
+- Phase 10 の実測値は Phase 10 worktree の `tools/ssa_e2e` 実行結果を
+  `tools/ssa_e2e/README.md` §実測に記録する（本節は fixture 定義）。
+
 ### 7.3 e2e 方式の決定（design §15-7）
 
 | 案 | 内容 | 判定 |
@@ -557,9 +585,10 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 | Phase 4 に置く | 28 | A11,A12,A27-A40 / B19-B21 / E32-E40 |
 | Phase 5 に置く | 27 | S-R01-* / S-R02-* / S-R03-* / S-R04-* / S-R05-* / S-ALL（ON/OFF/engine 3 者比較） |
 | Phase 9 に置く | 8 | S-CONSTPROP-pos/trap / S-CSE-pos/neg / S-DCE-pos/trap / S-RANGE-pos/neg（独立パスの ON/OFF/engine 3 者比較、fixture S09） |
+| Phase 10 に置く | 16 | S-ADDR-pos/oob/const-off/wrap / S-BCE-pos/oob/zero / S-LOAD-FWD-pos/trap/width/alias / S-STORE-ELIM-pos/trap/read / S-LICM-pos/trap（メモリ・ループ最適化の ON/OFF/engine 3 者比較、fixture S10） |
 | Phase 2 以降へ送る | 3 | A11,A12（i64.const は Phase 4）、B03（Builder の block/br 構築は Phase 3） |
 
-- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 + 2 + 8 = **249**（A93 / B21 / C24 / P5 / D8 / E63 / S35）。
+- 合計: 68 + 19 + 23 + 28 + 27 + 1 + 2 + 6 + 6 + 3 + 4 + 3 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4 + 4 + 2 + 8 + 16 = **265**（A93 / B21 / C24 / P5 / D8 / E63 / S51）。
 - Phase 2a の追加: mutable local（A13/A14/B09）、select（A15）、drop（A16）、除算（A17/A18）、
   適格性（B13）、構造命令のゲーティング（B14/B15）、e2e（E11-E16）。
 - Phase 2a/3 の Verifier 負例は `internal/ssa/verify_wbtest.mbt` の C19-C57 + `verify_structured_wbtest.mbt` の C43-C57（構造系）に置く。

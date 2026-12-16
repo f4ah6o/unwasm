@@ -46,6 +46,9 @@ priv struct RuleCtx {
   defs : Map[Int32, @ssa.Op]
   subst : Map[Int32, @ssa.ValueId]
   rewrites : Map[Int32, @ssa.Op]
+  // Phase 10: 出力を持たない op（冗長ストア等）を pos 指定で削除する写像。
+  // 既存規則はこの写像を使わないため、未設定なら従来と完全に同一の再構築。
+  removed : Map[Int32, Bool]
   seeds : Array[Int32]
   mut applied : Int32
   rejected : Map[String, Int32]
@@ -356,6 +359,7 @@ fn RuleCtx::new(f : @ssa.Func) -> RuleCtx {
     defs,
     subst: Map([]),
     rewrites: Map([]),
+    removed: Map([]),
     seeds: [],
     applied: 0,
     rejected: Map([]),
@@ -557,6 +561,17 @@ fn RuleCtx::rebuild_region(self : RuleCtx, region : @ssa.Region) -> @ssa.Region 
       // 合成ゼロ初期化 Const。local_inits と 1:1 対応するため内容も位置も変えない。
       ops.push(op)
       continue
+    }
+    match self.removed.get(op.pos) {
+      Some(true) => {
+        // Phase 10: 出力を持たない削除対象（冗長ストア等）。入力は DCE の
+        // 候補にするが、このパスでは削除しない。
+        for v in op_inputs(op.kind) {
+          self.seeds.push(v.index)
+        }
+        continue
+      }
+      _ => ()
     }
     let effective = self.effective_op(op)
     let mut keep = true

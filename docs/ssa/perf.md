@@ -62,3 +62,38 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
 4. base 比で 5% 超の再現性ある差があれば、原因候補（生成コード・Runtime 初期化・ビルド構成）を
    切り分けて報告し、マージ/既定化を保留する。
 5. 測定に使った SHA・入力・結果 JSON・ログを保存する（削除しない）。
+
+## 7. Phase 10 最適化と Phase 12 への引き継ぎ
+
+- Phase 10 の `addr` は offset=0 の `@rt.mem_addr(addr, 0)`（checked アクセス、
+  および BCE 証明済み offset）を `addr` に、offset>0 を `addr + offset` の
+  即値式に置き換える。`bce` は range fact と初期メモリ下限で trap しないと
+  証明できたアクセスのみ checked wrapper / `check_v128` / `check_bytes` を
+  外し、`*_unchecked` や `@simd.*` への直接アドレス渡しにする。
+  `load-fwd` / `store-elim` は SSA の load/store 命令数と生成コードの
+  `rt.mem.*` 呼び出しを減らし、`licm` はループ内の不変整数/SIMD 式を
+  `while true` の外へ出して反復回数分の評価を削る。
+- 適用件数は `TranspileStats.ssa_simplify_applied` の
+  `addr` / `bce` / `load-fwd` / `store-elim` / `licm` で観測できる
+  （CLI サマリの `ssa_simplify=[...]` に 14 パスの固定順で出る）。
+  生成コードの静的計数（`@rt.mem_addr` / `check_v128` / `check_bytes` /
+  `*_unchecked` / `i32.add` の出現数）は lower の Phase 10 golden と
+  e2e S10 の 3 者比較で固定している。
+- K1〜K4（S7 ベンチ）の実測値はこの Phase 10 では計測していない
+  （性能目標「元 Wasm 比 1.05」の正式判定は Phase 12）。Phase 12 では
+  `--ssa=on --ssa-simplify=all`（または `addr,bce,load-fwd,store-elim,licm`）
+  と OFF を同一マシン・同一 release 条件で比較し、K1〜K4 の中央値・
+  生成コードサイズ・命令数（`@rt.mem_addr` / `check_*` の削減数）を記録する。
+  Phase 10 の最適化は OFF 既定のままなので、既定性能は変わらない。
+- Phase 10 時点の静的計数（e2e S10 の生成 `chunk_000/funcs.mbt`、OFF→ON）:
+  S-ADDR-pos `@rt.mem_addr` 1→0・119→102 bytes、S-ADDR-const-off 1→0・122→109 bytes、
+  S-BCE-pos `load_i32`→`load_i32_unchecked`（境界検査 1→0）、
+  S-LOAD-FWD-pos `rt.mem.load_i32` 1→0・`@rt.mem_addr` 2→1・180→130 bytes、
+  S-STORE-ELIM-pos `rt.mem.store_i32` 2→1・`@rt.mem_addr` 3→2・270→196 bytes、
+  S-LICM-pos `p_0 + p_0` を `while true` の外へ hoist。適用件数の合計は e2e
+  `applied=[addr=4, bce=1, load-fwd=2, store-elim=1, licm=1]`（S10 16 ケース中）。
+- 残件: P10-5 直接 call 化（同一 chunk・非 override 定義関数の
+  `(rt.fn_sig_*[...])(rt, ...)` から直接呼び出しへ）と P10-6 `loop_store`
+  再評価（Legacy `sink_loop_stores` 相当、Q15）は Phase 10 では実装せず、
+  call オーバーヘッド（S7）とループ store の順序契約を計測・設計してから
+  Phase 11/12 で扱う。

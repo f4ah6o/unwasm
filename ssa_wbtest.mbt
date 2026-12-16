@@ -18863,3 +18863,222 @@ test "ssa: A8 atomic alignment must equal natural alignment" {
   let msg_ns = ssa_test_ssa_error(ineligible_bad_align, false)
   assert_eq(msg_ns, msg)
 }
+
+// ---------------------------------------------------------------------------
+// Phase 10: メモリ・ループ最適化（addr / bce / load-fwd / store-elim / licm）
+// の root 配線。ON/OFF の dump・生成コード・統計・設定検証・決定性を固定する。
+// 実行意味論の 3 者比較は tools/ssa_e2e の S10 が担う。
+// ---------------------------------------------------------------------------
+
+///|
+/// f(i32 addr) -> i32: `load_i32(addr, offset=0, align=2)`（1 page + data）。
+fn ssa_test_p10_load_addr_wasm() -> Bytes {
+  ssa_test_wasm_mem([0x7F], [0x7F], [0], [0x20, 0x00, 0x28, 0x02, 0x00], 1, [
+    0x44, 0x33, 0x22, 0x11,
+  ])
+}
+
+///|
+/// f() -> i32: `i32.const 0; i32.load offset=0`（1 page + data）。
+fn ssa_test_p10_load_const_wasm() -> Bytes {
+  ssa_test_wasm_mem([], [0x7F], [0], [0x41, 0x00, 0x28, 0x02, 0x00], 1, [
+    0x44, 0x33, 0x22, 0x11,
+  ])
+}
+
+///|
+test "ssa phase10: addr ON elides mem_addr in code while IR/dump is unchanged" {
+  let bytes = ssa_test_p10_load_addr_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  assert_eq(on.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_simplify_applied, [("addr", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  // addr は解析・計画のみで IR を変えないため dump は OFF と同一。
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code.contains("@rt.mem_addr(p_0, 0)"))
+  assert_true(on_code.contains("rt.mem.load_i32(p_0)"))
+  assert_false(on_code.contains("@rt.mem_addr(p_0, 0)"))
+  // 決定論。
+  let again = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+  assert_eq(on.ssa_dump, again.ssa_dump)
+  assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
+}
+
+///|
+test "ssa phase10: bce ON removes only the check (unchecked) and records rejections" {
+  let bytes = ssa_test_p10_load_const_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["bce"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [("bce", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code.contains("rt.mem.load_i32(@rt.mem_addr("))
+  assert_true(on_code.contains("rt.mem.load_i32_unchecked(@rt.mem_addr("))
+  // OOB になり得る const 65534 は BCE しない（checked のまま、rejected に記録）。
+  let oob = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0xFE, 0xFF, 0x03, 0x28, 0x02, 0x00],
+    1,
+    [],
+  )
+  let oob_off = ssa_test_ssa_rules(oob, [], SsaOn)
+  let oob_on = ssa_test_ssa_rules(oob, ["bce"], SsaOn)
+  assert_eq(oob_on.stats.ssa_simplify_applied, [])
+  assert_eq(oob_on.stats.ssa_simplify_rejected, [("bce:not-provable", 1)])
+  assert_eq(oob_on.ssa_dump, oob_off.ssa_dump)
+  assert_true(ssa_test_files_equal(oob_on.files, oob_off.files))
+  assert_true(
+    ssa_test_find(oob_on.files, "chunk_000/funcs.mbt").contains(
+      "rt.mem.load_i32(@rt.mem_addr(",
+    ),
+  )
+}
+
+///|
+test "ssa phase10: load-fwd rewrites dump/code and preserves the store trap" {
+  let bytes = ssa_test_wasm_mem(
+    [0x7F],
+    [0x7F],
+    [0],
+    [
+      0x20, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00, // store 42 at addr
+       0x20, 0x00, 0x28, 0x02, 0x00, // load i32 at addr
+    ],
+    1,
+    [],
+  )
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["load-fwd"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [("load-fwd", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  assert_true(off.ssa_dump.contains("i32.load"))
+  assert_false(on.ssa_dump.contains("i32.load"))
+  assert_true(on.ssa_dump.contains("i32.store"))
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code.contains("rt.mem.load_i32"))
+  assert_false(on_code.contains("rt.mem.load_i32"))
+  assert_true(on_code.contains("rt.mem.store_i32"))
+  let again = ssa_test_ssa_rules(bytes, ["load-fwd"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+  assert_eq(on.ssa_dump, again.ssa_dump)
+}
+
+///|
+test "ssa phase10: store-elim removes overwritten safe store only with memory lower bound" {
+  let bytes = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00, // store 1 at 0
+       0x41, 0x00, 0x41, 0x02, 0x36, 0x02, 0x00, // store 2 at 0
+       0x41, 0x00, 0x28, 0x02, 0x00, // load i32 at 0
+    ],
+    1,
+    [],
+  )
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["store-elim"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [("store-elim", 1)])
+  // 残った 2 番目の store は後続 load に観測されるため保持（observed）。
+  assert_eq(on.stats.ssa_simplify_rejected, [("store-elim:observed", 1)])
+  assert_eq(ssa_test_a108_line_count(off.ssa_dump, "i32.store"), 2)
+  assert_eq(ssa_test_a108_line_count(on.ssa_dump, "i32.store"), 1)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_eq(ssa_test_a108_line_count(off_code, "rt.mem.store_i32("), 2)
+  assert_eq(ssa_test_a108_line_count(on_code, "rt.mem.store_i32("), 1)
+  // 0 page メモリでは min 下限がないため BCE できず削除しない。
+  let zero = ssa_test_wasm_mem(
+    [],
+    [0x7F],
+    [0],
+    [
+      0x41, 0x00, 0x41, 0x01, 0x36, 0x02, 0x00, 0x41, 0x00, 0x41, 0x02, 0x36, 0x02,
+      0x00, 0x41, 0x00, 0x28, 0x02, 0x00,
+    ],
+    0,
+    [],
+  )
+  let zoff = ssa_test_ssa_rules(zero, [], SsaOn)
+  let zon = ssa_test_ssa_rules(zero, ["store-elim"], SsaOn)
+  assert_eq(zon.stats.ssa_simplify_applied, [])
+  assert_eq(zon.stats.ssa_simplify_rejected, [("store-elim:trap-preserved", 2)])
+  assert_eq(zon.ssa_dump, zoff.ssa_dump)
+  assert_true(ssa_test_files_equal(zon.files, zoff.files))
+}
+
+///|
+test "ssa phase10: licm hoists invariant pure op in generated code; IR/dump unchanged" {
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0x01, 0x02, 0x7F], [
+    0x20, 0x00, 0x21, 0x01, // local1 = n
+     0x02, 0x40, // block
+     0x03, 0x40, // loop
+     0x20, 0x01, 0x45, 0x0D, 0x01, // local1 == 0 -> exit block
+     0x20, 0x02, 0x20, 0x00, 0x20, 0x00, 0x6A, 0x6A, 0x21, 0x02, // acc += n+n
+     0x20, 0x01, 0x41, 0x01, 0x6B, 0x21, 0x01, // local1 -= 1
+     0x0C, 0x00, // continue
+     0x0B, 0x0B, // end loop / end block
+     0x20, 0x02,
+  ])
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["licm"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [("licm", 1)])
+  // LICM は IR を変えない（dump 同一、生成コードだけが変わる）。
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code != on_code)
+  let off_while = off_code.find("while true").unwrap()
+  let off_add = off_code.find("p_0 + p_0").unwrap()
+  assert_true(off_add > off_while)
+  let on_while = on_code.find("while true").unwrap()
+  let on_add = on_code.find("p_0 + p_0").unwrap()
+  assert_true(on_add < on_while)
+  let again = ssa_test_ssa_rules(bytes, ["licm"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+  assert_eq(on.ssa_dump, again.ssa_dump)
+}
+
+///|
+test "ssa phase10: new rule names are validated, independent and require the SSA path" {
+  let bytes = ssa_test_p10_load_addr_wasm()
+  for rule in ["addr", "bce", "load-fwd", "store-elim", "licm"] {
+    let r = ssa_test_ssa_rules(bytes, [rule], SsaOn)
+    assert_eq(r.stats.ssa_functions, 1)
+    assert_eq(r.stats.ssa_fallback_functions, 0)
+  }
+  // SsaOff でも同じ規則を受け付ける。
+  let off = ssa_test_ssa_rules(bytes, ["addr"], SsaOff)
+  let on = ssa_test_ssa_rules(bytes, ["addr"], SsaOn)
+  assert_eq(off.stats.ssa_simplify_applied, [("addr", 1)])
+  assert_eq(on.stats.ssa_simplify_applied, [("addr", 1)])
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  // 未知の規則名は明示エラー。
+  try {
+    let _ = ssa_test_ssa_rules(bytes, ["load-fwd2"], SsaOn)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
+  }
+  // Legacy_mode との併用は明示エラー。
+  try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: Legacy,
+      strict: false,
+      simplify: ["addr"],
+    })
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
+  }
+}
