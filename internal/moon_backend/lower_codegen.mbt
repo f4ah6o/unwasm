@@ -2238,7 +2238,7 @@ pub fn lower_func_with_opts(
     store_sink_applied: ctx.loop_store_sink_plan.applied,
     rejected,
   }
-  (mf, stats)
+  (optimize_simd_mfunc(mf, opts), stats)
 }
 
 ///|
