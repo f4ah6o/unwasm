@@ -47,11 +47,11 @@ Then run the binary from any directory with zero sidecar files:
 
 ## Measured Benchmarks (`unkernel` `v0.3.0-261211-8c60aa6`, `unkernel-up.wasm`)
 
-| Metric | Baseline (`-Os --strip`) | Optimized (`--fast-memory` + JIT drop + degree-norm cluster + `--hot-chunks -O2`) | Delta |
+| Metric | Baseline (`-Os --strip`) | Optimized (`--fast-memory` + JIT drop + degree-norm cluster + `--hot-chunks -O2` + JS minifier v2) | Delta |
 | :--- | ---: | ---: | ---: |
 | Transpiled chunks / live funcs | 64 chunks / 15,849 | 59 chunks / 14,683 (1,166 JIT funcs dropped) | -5 chunks / -7.4% funcs |
 | Native single-binary total (incl. 3.21 MB `data.bin` + `initrd.bin`) | 20.65 MB | **17.52 MB** (code+runtime: **14.31 MB**) | **-3.13 MB (-15.2%)** |
 | Native `.text` / `.eh_frame` | 15.25 MB / 1.44 MB | **13.41 MB** / **16 KB** | -12.1% / -98.9% |
 | Native Linux 7.3.8+ boot to BusyBox (`base ~ #`, 5-run median) | 315.2 ms | **250.9 ms** | **-20.4% (1.26x faster)** |
-| JS split ESM total `.mjs` / `.tar.gz` | 75.52 MB / 16.90 MB | **67.58 MB** / **14.25 MB** | **-10.5% / -15.7%** |
-| Node.js `import` time / RSS | 1,629.2 ms / 207.2 MB | **1,220.6 ms** / **116.0 MB** | **-25.1% / -44.0%** |
+| JS split ESM total `.mjs` / `.tar.gz` | 75.52 MB / 16.90 MB | **34.60 MB** / **11.75 MB** | **-54.2% / -30.5%** |
+| Node.js `import` time / RSS / HeapUsed | 1,629.2 ms / 207.2 MB / 106.5 MB | **994.7 ms** / **94.8 MB** / **45.3 MB** | **-38.9% / -54.2% / -57.5%** |
