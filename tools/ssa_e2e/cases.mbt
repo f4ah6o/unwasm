@@ -6004,6 +6004,66 @@ fn e2e_e65_table_grow_fail_bytes() -> Bytes {
 }
 
 ///|
+/// E66: 多値結果の直接 call。func0(i32)->(i32,i32) は (x+1, x*2)、
+/// func1 f()->i32 は func0(10) の和 = 11+20 = 31。
+fn e2e_e66_multi_call_direct_bytes() -> Bytes {
+  let callee : Array[Int32] = [
+    0x20, 0x00, 0x41, 0x01, 0x6A, // x+1
+     0x20, 0x00, 0x41, 0x02, 0x6C, // x*2
+  ]
+  let caller : Array[Int32] = [
+    0x41, 0x0A, 0x10, 0x00, 0x6A, // 10; call 0; add
+  ]
+  e2e_module_calls(
+    [([0x7F], [0x7F, 0x7F]), ([], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], callee), ([0], caller)],
+    None,
+    None,
+    [],
+  )
+}
+
+///|
+/// E66: 多値結果の call_indirect。func0()->(i32,i32) は (3,4)、
+/// func1 f()->i32 は call_indirect type0 の和 = 7。
+fn e2e_e66_multi_call_indirect_bytes() -> Bytes {
+  let callee : Array[Int32] = [0x41, 0x03, 0x41, 0x04]
+  let caller : Array[Int32] = [
+    0x41, 0x00, 0x11, 0x00, 0x00, 0x6A, // 0; call_indirect type0 table0; add
+  ]
+  e2e_module_indirect(
+    [([], [0x7F, 0x7F]), ([], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], callee), ([0], caller)],
+    Some(e2e_tables_funcref([1])),
+    None,
+    Some(e2e_elem_segments([e2e_elem_active_entry(0, 0, [0])])),
+    None,
+    [],
+  )
+}
+
+///|
+/// E66: 多値 call の片方だけ使用。func0()->(i32,i32) は (5,6)、
+/// func0 の結果を drop して先頭 5 を返す（コード生成は `let (v_1, _)`）。
+fn e2e_e66_multi_partial_drop_bytes() -> Bytes {
+  let callee : Array[Int32] = [0x41, 0x05, 0x41, 0x06]
+  let caller : Array[Int32] = [0x10, 0x00, 0x1A] // call 0; drop
+  e2e_module_calls(
+    [([], [0x7F, 0x7F]), ([], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], callee), ([0], caller)],
+    None,
+    None,
+    [],
+  )
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -10834,6 +10894,51 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xffffffff",
       expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E66-multi-call-direct: 多値結果の直接 call（タプル束縛）。
+    {
+      id: "E66-multi-call-direct",
+      fixture: "E66",
+      title: "strict direct call with multi-value results and tuple let",
+      bytes: e2e_e66_multi_call_direct_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x0000001f",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E66-multi-call-indirect: 多値結果の call_indirect。
+    {
+      id: "E66-multi-call-indirect",
+      fixture: "E66",
+      title: "strict call_indirect with multi-value results",
+      bytes: e2e_e66_multi_call_indirect_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000007",
+      expected_ssa_functions: 2,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E66-multi-partial-drop: 多値結果の片方だけ使用（`_` パターン）。
+    {
+      id: "E66-multi-partial-drop",
+      fixture: "E66",
+      title: "strict multi-value call with unused result uses wildcard pattern",
+      bytes: e2e_e66_multi_partial_drop_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000005",
+      expected_ssa_functions: 2,
       expected_fallback: 0,
       expected_reason: None,
       expected_error: None,

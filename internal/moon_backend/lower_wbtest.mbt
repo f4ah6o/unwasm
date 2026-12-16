@@ -331,8 +331,8 @@ test "lower: mutable parameter is initialized from the function argument" {
 
 ///|
 test "lower: multi-value function results become a tuple return" {
-  // Phase 3 の AST/printer は多値関数結果をタプルで表現できる（root の適格性は
-  // codegen の戻り型パーサ制約のため当面 multi-value-result でフォールバック）。
+  // AST/printer は多値関数結果をタプルで表現できる。Phase 7-multi で root 適格性と
+  // codegen の戻り型パーサ（括弧付きタプル）も対応した。
   let f = test_func(
     [],
     [@ssa.I32, @ssa.I64],
@@ -8341,23 +8341,56 @@ test "lower: call type and index errors" {
   assert_true(
     lower_error(results_arity).contains("call: 1 result(s), expected 0"),
   )
-  // 多値結果（2 個）は lower 対象外。
+  // 多値結果（2 個）はタプル分解 let で束縛する（使用結果は名前、未使用は _）。
   let multi_results = test_func(
     [],
-    [],
-    [@ssa.I32, @ssa.I32],
+    [@ssa.I32, @ssa.I64],
+    [@ssa.I32, @ssa.I64],
     [
       test_op(
         0,
-        @ssa.Call(1, 0, 0, [], [@ssa.I32, @ssa.I32], [], [test_v(0), test_v(1)]),
+        @ssa.Call(1, 0, 0, [], [@ssa.I32, @ssa.I64], [], [test_v(0), test_v(1)]),
+      ),
+    ],
+    @ssa.Return([test_v(0), test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(multi_results),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> (Int, Int64) {\n  let (v_0, v_1) = (rt.fn_sig_0[0])(rt)\n  return (v_0, v_1)\n}\n",
+  )
+  // 片方の結果だけ使う場合は未使用側を `_` にする。
+  let multi_partial = test_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [], [@ssa.I32, @ssa.I64], [], [test_v(0), test_v(1)]),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(multi_partial),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Int64 {\n  let (_, v_1) = (rt.fn_sig_0[0])(rt)\n  return v_1\n}\n",
+  )
+  // 全結果未使用でも副作用・trap を残すため `let _ =` を出す。
+  let multi_unused = test_func(
+    [],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.Call(1, 0, 0, [], [@ssa.I32, @ssa.I64], [], [test_v(0), test_v(1)]),
       ),
     ],
     @ssa.Return([]),
   )
-  assert_true(
-    lower_error(multi_results).contains(
-      "call: multi-value results (2) are not lowerable",
-    ),
+  assert_eq(
+    lower_printed(multi_unused),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  let _ = (rt.fn_sig_0[0])(rt)\n  return\n}\n",
   )
   // 参照型の引数・結果も Int（funcref の sentinel/index 表現）で lower する。
   let ref_param = test_func(
@@ -8704,26 +8737,49 @@ test "lower phase7-indirect: call_indirect type and index errors" {
       "call_indirect: 1 result(s), expected 0",
     ),
   )
-  // 多値結果（2 個）は lower 対象外。
+  // 多値結果（2 個）はタプル分解 let で束縛する。
   let multi_results = test_func(
-    [],
-    [],
+    [@ssa.I32],
     [@ssa.I32, @ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
     [
       test_op(
         0,
         @ssa.CallIndirect(0, 0, 0, [], [@ssa.I32, @ssa.I32], test_v(0), [], [
-          test_v(0),
           test_v(1),
+          test_v(2),
+        ]),
+      ),
+    ],
+    @ssa.Return([test_v(1), test_v(2)]),
+  )
+  let multi_code = lower_printed(multi_results)
+  assert_true(
+    multi_code.contains("pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> (Int, Int)"),
+  )
+  assert_true(
+    multi_code.contains("let (v_1, v_2) = (rt.fn_sig_0[_ci_p & 1048575])(rt)"),
+  )
+  assert_true(multi_code.contains("return (v_1, v_2)"))
+  // 全結果未使用でも trap 検査と call_indirect を残す。
+  let multi_unused = test_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.CallIndirect(0, 0, 0, [], [@ssa.I32, @ssa.I32], test_v(0), [], [
+          test_v(1),
+          test_v(2),
         ]),
       ),
     ],
     @ssa.Return([]),
   )
+  let multi_unused_code = lower_printed(multi_unused)
   assert_true(
-    lower_error(multi_results).contains(
-      "call_indirect: multi-value results (2) are not lowerable (in f_0)",
-    ),
+    multi_unused_code.contains("let _ = (rt.fn_sig_0[_ci_p & 1048575])(rt)"),
   )
   // 参照型の引数・結果も Int で lower する。
   let ref_param = test_func(

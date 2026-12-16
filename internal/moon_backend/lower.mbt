@@ -60,9 +60,10 @@
 ///   "fn_sig_<sig_id>"), Lit(MI32(slot))), ...)` で組み立て、Printer が callee を
 ///   括弧で包んで Legacy `emit_call_expr` / boot の関数登録テーブルと同じ表記に
 ///   する。`rt` は関数第 1 引数。
-/// - 結果は 0 個または 1 個（多値結果は対象外で LowerError）。1 結果は使用時に
-///   `let v_N = ...`、未使用時も呼び出しを消さないため `let _ = ...`。0 結果は
-///   式文 `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`。
+/// - 結果は 0 個以上。1 結果は使用時に `let v_N = ...`、未使用時も呼び出しを
+///   消さないため `let _ = ...`。0 結果は式文
+///   `(rt.fn_sig_<sig_id>[<slot>])(rt, ...)`。多値結果はタプル分解 let で束縛し、
+///   使用結果は名前・未使用結果は `_` にする。
 /// - 引数は IR の `args` 順（Wasm 引数順、左から右）のまま渡し、評価順を
 ///   入れ替えない（SSA では各引数は先行 op の値で、lower は 1 op = 1 文を保つ）。
 /// - 型検証: args 数と型が `param_types` に、results 数と型が `result_types` に
@@ -94,7 +95,7 @@
 ///   local slot（`l_N`）、構造 slot（`rs_` / `lp_`）と衝突せず、連続する
 ///   call_indirect では MoonBit の let シャドウイングで問題ない。
 /// - 型検証: index は I32 の値、args 数・型は param_types、results 数・型は
-///   result_types に一致し、results は 0/1 個。param_types / result_types は
+///   result_types に一致し、results は 0 個以上（多値対応）。param_types / result_types は
 ///   i32/i64/f32/f64/v128 のみ lower 可能。`table_idx` / `type_idx` / `sig_id`
 ///   は非負（表の総数は Func 単体では分からないため上限は root / Verifier の
 ///   責務）。不正は LowerError。
@@ -2041,7 +2042,7 @@ fn validate_global_op(
 /// - `func_idx` / `sig_id` / `slot` は非負（関数表・Runtime のシグネチャ表の
 ///   総数は Func 単体では持たないため、上限は root / Verifier 側の責務）。
 /// - args 数 == param_types 数、results 数 == result_types 数。
-/// - results は 0 個または 1 個（多値結果は lower 対象外）。
+/// - results は 0 個以上（多値結果はタプル分解 let で lower）。
 /// - param_types / result_types は lower 可能な型（i32/i64/f32/f64/v128）。
 ///   ref 型の引数・結果は lower しない。
 /// - 各 arg / result の ValueId が範囲内で、その値型が宣言型に一致する。
@@ -2078,11 +2079,6 @@ fn validate_call_op(
       "call: \{results.length()} result(s), expected \{result_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
     )
   }
-  if results.length() > 1 {
-    raise LowerError(
-      "call: multi-value results (\{results.length()}) are not lowerable (in \{ctx.fname})",
-    )
-  }
   for i, ty in param_types {
     check_value_id(args[i], ctx.n_values, "call argument in \{ctx.fname}")
     check_value_type(ctx.fname, ctx.f, args[i], ty, "call argument \{i}")
@@ -2102,7 +2098,7 @@ fn validate_call_op(
 ///   責務）。
 /// - `index` は範囲内の値で型が I32。
 /// - args 数 == param_types 数、results 数 == result_types 数、results は
-///   0 個または 1 個（多値結果は lower 対象外）。
+///   0 個以上（多値結果はタプル分解 let で lower）。
 /// - param_types / result_types は lower 可能な型（i32/i64/f32/f64/v128）。
 ///   ref 型の引数・結果は lower しない。
 /// - 各 arg / result の ValueId が範囲内で、その値型が宣言型に一致すること。
@@ -2142,11 +2138,6 @@ fn validate_call_indirect_op(
   if results.length() != result_types.length() {
     raise LowerError(
       "call_indirect: \{results.length()} result(s), expected \{result_types.length()} (\{func_shape(ctx.fname, ctx.f)})",
-    )
-  }
-  if results.length() > 1 {
-    raise LowerError(
-      "call_indirect: multi-value results (\{results.length()}) are not lowerable (in \{ctx.fname})",
     )
   }
   for i, ty in param_types {

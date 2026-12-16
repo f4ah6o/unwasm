@@ -71,6 +71,52 @@ fn emit_let(
 }
 
 ///|
+/// 多値結果（2 個以上）の呼び出し結果をタプル分解 let で束縛する。
+/// 使用される結果だけを名前で受け、未使用は `_` にする。どれも未使用なら
+/// 副作用・trap を残すため `let _ = expr` を出す。
+fn emit_multi_result_let(
+  ctx : LowerCtx,
+  out_stmts : Array[@moon_ast.MStmt],
+  results : Array[@ssa.ValueId],
+  expr : @moon_ast.MExpr,
+  what : String,
+) -> Unit raise LowerError {
+  let mut any_needed = false
+  for id in results {
+    check_value_id(id, ctx.n_values, what + " result")
+    if ctx.defined[id.index] {
+      raise LowerError(
+        "invalid SSA: value v_\{id.index} is defined more than once in \{ctx.fname}",
+      )
+    }
+    if ctx.needed[id.index] {
+      any_needed = true
+    }
+  }
+  for id in results {
+    ctx.defined[id.index] = true
+  }
+  if !any_needed {
+    out_stmts.push(@moon_ast.Let("_", expr))
+    return
+  }
+  let sb = StringBuilder()
+  sb.write_char('(')
+  for i, id in results {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    if ctx.needed[id.index] {
+      sb.write_string(ctx.value_name(id))
+    } else {
+      sb.write_char('_')
+    }
+  }
+  sb.write_char(')')
+  out_stmts.push(@moon_ast.Let(sb.to_string(), expr))
+}
+
+///|
 fn emit_abort(out_stmts : Array[@moon_ast.MStmt]) -> Unit {
   out_stmts.push(
     @moon_ast.Expr(
@@ -1484,10 +1530,7 @@ fn lower_op(
             out_stmts.push(@moon_ast.Let("_", expr))
           }
         }
-        n =>
-          raise LowerError(
-            "call: multi-value results (\{n}) are not lowerable (in \{ctx.fname})",
-          )
+        _ => emit_multi_result_let(ctx, out_stmts, results, expr, "call")
       }
       true
     }
@@ -1576,10 +1619,8 @@ fn lower_op(
             out_stmts.push(@moon_ast.Let("_", expr))
           }
         }
-        n =>
-          raise LowerError(
-            "call_indirect: multi-value results (\{n}) are not lowerable (in \{ctx.fname})",
-          )
+        _ =>
+          emit_multi_result_let(ctx, out_stmts, results, expr, "call_indirect")
       }
       true
     }
@@ -1774,8 +1815,8 @@ fn lower_body_region(
 /// # 対応範囲（Phase 1-4 / Phase 6 / SIMD S2-S4b）
 /// - 対応型: `i32` / `i64` / `f32` / `f64` / `v128`（関数 params/results、
 ///   mutable local、領域 params/results、分岐引数、`Cmp` の結果）。`f32` は
-///   `Float`、`f64` は `Double`、`v128` は MoonBit builtin の `V128` へ lower
-///   する。それ以外（ref）は LowerError。
+///   `Float`、`f64` は `Double`、`v128` は MoonBit builtin の `V128`、参照型は
+///   Legacy と同じ `Int`（null=-1）へ lower する。
 /// - 対応命令: `const`（i32/i64/f32/f64。float はビット保持）/ 全 i32/i64
 ///   二項算術（add/sub/mul/div/rem/and/or/xor/shl/shr/rot）/ 単項（clz/ctz/
 ///   popcnt/eqz/wrap/extend 系）/ 全 i32/i64 比較 / Phase 6 の float 全 64
@@ -1783,7 +1824,7 @@ fn lower_body_region(
 ///   Phase 7-memory-1 の基本 load/store 23 命令（memory 0。checked wrapper、
 ///   全種 may_trap のため未使用でも文を残す）/
 ///   Phase 7-call の定義関数への直接 `call`（`(rt.fn_sig_<sig_id>[<slot>])`、
-///   0/1 結果。未使用でも呼び出しを残す）/
+///   多値結果はタプル分解 let。未使用でも呼び出しを残す）/
 ///   `local.get/set/tee` / `select` / `drop` /
 ///   `block` / `loop` / `if` / `br` / `br_if` / `br_table` /
 ///   `return` / `yield` / `unreachable` /
@@ -1792,7 +1833,7 @@ fn lower_body_region(
 ///   SIMD S4a の論理・bitselect・shuffle/swizzle 7 命令 / SIMD S4b の
 ///   i8x16 整数演算 17 命令（abs/neg/popcnt・shift 3・二項 11）。
 ///   Phase 7-indirect の `call_indirect`（`rt.table_get` → 未初期化・型不一致の
-///   trap → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`、0/1 結果。
+///   trap → `(rt.fn_sig_<sig_id>[_ci_p & 0xFFFFF])(rt, args...)`、多値結果対応。
 ///   OOB は明示 bounds check で `wasm trap: out of bounds table access`。
 ///   未使用でも呼び出しを残す）。
 /// - 多値: 関数結果 >1 はタプル戻り、領域結果 >1 は結果 slot。関数内の

@@ -20,14 +20,21 @@ test "parse_chunk_funcs and rewrite_register_mbt" {
     #|pub fn f_42(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> Int {
     #|  p_0
     #|}
+    #|
+    #|///|
+    #|pub fn f_7(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> (Int, Int64) {
+    #|  (p_0, p_1)
+    #|}
   let funcs = @common.parse_chunk_funcs(src)
-  assert_eq(funcs.length(), 2)
+  assert_eq(funcs.length(), 3)
   assert_eq(funcs[0].name, "f_0")
   assert_eq(funcs[0].params, "rt : @rt.Runtime")
   assert_eq(funcs[0].ret_type, "Unit")
   assert_eq(funcs[1].name, "f_42")
   assert_eq(funcs[1].params, "rt : @rt.Runtime, p_0 : Int, p_1 : Int64")
   assert_eq(funcs[1].ret_type, "Int")
+  assert_eq(funcs[2].name, "f_7")
+  assert_eq(funcs[2].ret_type, "(Int, Int64)")
 
   let map : Map[String, @common.ChunkFunc] = Map([])
   for f in funcs {

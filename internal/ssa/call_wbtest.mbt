@@ -222,10 +222,10 @@ test "phase7 call builder: nested calls and calls inside block/if regions" {
 }
 
 ///|
-/// Builder の型・stack: 参照型パラメータ/結果も SSA で扱える。多結果、
+/// Builder の型・stack: 参照型パラメータ/結果と多値結果も SSA で扱える。
 /// 引数型不一致、スタック不足、右端引数の型不一致（右から pop されることの
 /// 確認）は引き続き拒否する。
-test "phase7 call builder accepts refs and rejects multi-results and bad stacks" {
+test "phase7 call builder accepts refs and multi-results and rejects bad stacks" {
   let ref_param = Builder::new([FuncRef], [], [])
   ref_param.local_get(0)
   ref_param.call(0, 0, 0, [FuncRef], [])
@@ -235,10 +235,10 @@ test "phase7 call builder accepts refs and rejects multi-results and bad stacks"
   ref_result.call(0, 0, 0, [], [ExternRef])
   ref_result.fallthrough()
   expect_verify_ok(ref_result.finish(), "phase7-call-externref-result")
-  let multi = Builder::new([], [], [])
-  expect_build_error(TypeMismatch, "phase7-call-multi-result", fn() raise BuildError {
-    multi.call(0, 0, 0, [], [I32, I64])
-  })
+  let multi = Builder::new([], [I32, I64], [])
+  multi.call(0, 0, 0, [], [I32, I64])
+  multi.fallthrough()
+  expect_verify_ok(multi.finish(), "phase7-call-multi-result")
   // 引数型不一致: params=[I32] に I64 値。
   let mismatch = Builder::new([I64], [], [])
   mismatch.local_get(0)
@@ -383,7 +383,7 @@ test "phase7 verify rejects call type and arity violations" {
       "call 0: result count 1 != result_types length 0",
     ),
   )
-  // 多値結果（2 個）は E_SSA_UNSUPPORTED_SHAPE（0/1 結果のみ対応）。
+  // 多値結果（2 個）も型整合なら通る。
   let multi = t_func(
     [],
     [],
@@ -394,12 +394,7 @@ test "phase7 verify rejects call type and arity violations" {
       Unreachable,
     ),
   )
-  expect_verify_first_code(multi, UnsupportedShape, "phase7-verify-call-multi")
-  assert_true(
-    verify(multi)[0].message.contains(
-      "call 0: multi-value results are not supported (got 2 result types; 0 or 1 only)",
-    ),
-  )
+  expect_verify_ok(multi, "phase7-verify-call-multi")
   // 参照型パラメータも型整合なら通る。
   let ref_param = t_func(
     [FuncRef],
@@ -537,9 +532,9 @@ test "phase7 verify rejects reversed call effect order" {
 }
 
 ///|
-/// dump: 多結果（Verifier が拒否する不正 IR）でも決定的に描画でき、
-/// 1 結果形式・0 結果形式と区別されること。
-test "phase7 call dump: multi-result defensive format" {
+/// dump: 多結果でも決定的に描画でき、1 結果形式・0 結果形式と区別されること。
+/// Phase 7-multi で多結果の Verifier も通る。
+test "phase7 call dump: multi-result format and verifies" {
   let f = t_func(
     [I32],
     [],
@@ -554,6 +549,5 @@ test "phase7 call dump: multi-result defensive format" {
     dump(f),
     "func params=[i32] results=[] locals=[]\n  v0: param : i32\n  v1, v2 = call 5 : (i32) -> (i32, i64)\n  unreachable\n",
   )
-  // 同じ不正 IR は Verifier が UnsupportedShape で拒否する。
-  expect_verify_first_code(f, UnsupportedShape, "phase7-call-dump-multi")
+  expect_verify_ok(f, "phase7-call-dump-multi")
 }

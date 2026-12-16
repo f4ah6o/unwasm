@@ -159,31 +159,28 @@
 /// （`v128.const`）と `@simd` import を生成物へ含める。IR は
 /// `OpKind::GlobalGet(gidx, ty, out)` / `GlobalSet(gidx, ty, val)` で、root は
 /// `b.global_get(gidx, ty)` / `b.global_set(gidx, ty)` へ型付きで写す。
-/// imported global を参照する命令は不適格理由 `global-import`、参照型 global は
-/// `global-type:<name>` で Legacy へ回し、immutable への `global.set`（不正
-/// Wasm）は `global-immutable-set:<gidx>` として strict/非 strict を問わず
-/// 明示エラーにする。v128 global を get/set する関数は非 strict でも Legacy へ
-/// フォールバックせず、Legacy モードではモジュール入口で `--ssa=on` を要求する。
+/// Phase 7-ref/table で imported global・参照型 global も SSA 適格になった。
+/// immutable への `global.set`（不正 Wasm）は `global-immutable-set:<gidx>` と
+/// して strict/非 strict を問わず明示エラーにする。v128 global を get/set する
+/// 関数は Legacy モードではモジュール入口で `--ssa=on` を要求する。
 ///
 /// Phase 7-call は同一モジュール内の定義関数への直接 `call $f` を SSA 適格に
 /// する。呼び出し先は `ModulePlan.funcs[callee]` の `sig_id` / `slot_in_sig` を
 /// 用い、IR は `OpKind::Call(func_idx, sig_id, slot, param_types, result_types,
 /// args, results)`、root は `b.call(fidx, sig_id, slot, params, results)` へ写す。
-/// 呼び出し先の引数・戻り値は i32/i64/f32/f64/v128、結果は 0/1 個のみ適格。
-/// imported 関数呼び出しは不適格理由 `call-import`、未対応型は
-/// `call-param-type:<name>` / `call-result-type:<name>`、多値結果は
-/// `multi-value-result`、範囲外 index は `call@<instr_index>`。
+/// Phase 7-ref/table で参照型の引数・戻り値と imported 関数呼び出しも SSA 適格、
+/// Phase 7-multi で多値結果も SSA 適格になった。範囲外 index は
+/// `call@<instr_index>`。
 /// 直接 call された関数のシグネチャが v128 を使う場合、非 strict の Legacy
 /// フォールバックは従来どおり禁止する（Legacy の Int slot 写像で v128 を運ばない）。
 ///
 /// Phase 7-indirect は funcref table 経由の `call_indirect (type $t)` を SSA
 /// 適格にする。table は定義済み funcref table（imported table は不適格理由
 /// `call_indirect-table-import`）、`typeidx` は `m.types` の範囲で、
-/// `ModulePlan.type_to_sig` が指す canonical signature の型が
-/// i32/i64/f32/f64/v128 かつ結果 0/1 個のときだけ適格。範囲外の table/type や
-/// canonical sig 欠落は `call_indirect@<instr_index>`、未対応型は
-/// `call_indirect-param-type:<name>` / `call_indirect-result-type:<name>`、
-/// 多値結果は `multi-value-result` にする。root は canonical sig の
+/// `ModulePlan.type_to_sig` が指す canonical signature が存在すれば適格。
+/// 範囲外の table/type や canonical sig 欠落は `call_indirect@<instr_index>`。
+/// 参照型シグネチャ・imported table は Phase 7-ref/table で、多値結果は
+/// Phase 7-multi で適格になった。root は canonical sig の
 /// `sig_id` と型列を `b.call_indirect(tableidx, typeidx, sig_id, params, results)`
 /// へ渡す。v128 シグネチャの間接呼び出しは SSA で生成し、呼び出し側が別理由で
 /// 不適格になった場合の非 strict フォールバックは明示エラーにする（Legacy の
@@ -1465,9 +1462,8 @@ fn ssa_func_type_stypes(
 /// - 範囲外 index（不正 Wasm）・DCE 済み関数: `call@<instr_index>`
 /// - imported 関数: `call-import`（Legacy へフォールバック。SIMD 文脈では
 ///   `emit_function` が非 strict でも明示エラーにする）
-/// - 呼び出し先シグネチャの未対応型: `call-param-type:<name>` /
-///   `call-result-type:<name>`（参照型。Legacy へフォールバック）
-/// - 呼び出し先の多値結果: `multi-value-result`（Legacy へフォールバック）
+/// - 範囲外・DCE 済み以外の理由はない（参照型・imported 関数・多値結果は
+///   Phase 7 で適格）。
 fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
   if fidx < 0 || fidx >= plan.funcs.length() {
     return Some("call@" + idx.to_string())
@@ -1477,10 +1473,6 @@ fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
   // （DCE 済み・-2）は他の不正 Wasm と同じく `call@<idx>` にする。
   if fp.slot_in_sig < 0 {
     return Some("call@" + idx.to_string())
-  }
-  let ft = plan.canonical_sigs[fp.sig_id]
-  if ft.results.length() > 1 {
-    return Some("multi-value-result")
   }
   None
 }
@@ -1534,9 +1526,8 @@ fn ssa_call_indirect_sig(
 ///   `call_indirect@<instr_index>`
 /// - imported table: `call_indirect-table-import`（Legacy へフォールバック）
 /// - funcref 以外の table: `call_indirect-table-type:<name>`（Legacy へフォールバック）
-/// - シグネチャの未対応型: `call_indirect-param-type:<name>` /
-///   `call_indirect-result-type:<name>`（参照型。Legacy へフォールバック）
-/// - 多値結果: `multi-value-result`（Legacy へフォールバック）
+/// - 不正な table/type 以外の理由はない（参照型・imported table・多値結果は
+///   Phase 7 で適格）。
 fn ssa_call_indirect_reason(
   m : WasmModule,
   plan : ModulePlan,
@@ -1554,12 +1545,7 @@ fn ssa_call_indirect_reason(
   }
   match ssa_call_indirect_sig(m, plan, typeidx) {
     None => invalid
-    Some((_, ft)) => {
-      if ft.results.length() > 1 {
-        return Some("multi-value-result")
-      }
-      None
-    }
+    Some(_) => None
   }
 }
 
@@ -1612,11 +1598,9 @@ fn ssa_table_access_reason(
 /// - load/store: `multi-memory` / `memory64` / `memory-absent`
 /// - global.get/set: `global-import` / `global-type:<name>` /
 ///   `global-immutable-set:<gidx>` / `<mnemonic>@<instr_index>`
-/// - call: `call-import` / `call-param-type:<name>` / `call-result-type:<name>` /
-///   `multi-value-result` / `call@<instr_index>`
+/// - call: `call@<instr_index>`
 /// - call_indirect: `call_indirect@<instr_index>` / `call_indirect-table-import` /
-///   `call_indirect-table-type:<name>` / `call_indirect-param-type:<name>` /
-///   `call_indirect-result-type:<name>` / `multi-value-result`
+///   `call_indirect-table-type:<name>`
 /// - その他: `<wasm mnemonic>@<instr_index>`
 fn ssa_instr_reason(
   m : WasmModule,
@@ -2343,14 +2327,12 @@ fn SsaScan::scan_if(
 ///|
 /// Phase 4 の関数適格性を判定し、不適格なら理由キーを返す（設計 §9.2）。
 ///
-/// 検査順は (a) シグネチャ型、(b) 結果個数、(c) local 宣言型、
-/// (d) 命令ホワイトリストと構造命令のブロック型。
+/// 検査順は (a) シグネチャ型、(b) local 宣言型、
+/// (c) 命令ホワイトリストと構造命令のブロック型。
 /// Phase 4 では i32/i64 の全算術と `i64.const` をホワイトリストへ加え、
 /// Phase 2a の `mutable-local` 拒否・Phase 2a/3 の命令ゲートは撤廃した。
-/// S2 では v128 を引数・戻り値・宣言 local に使える（lower/Verifier は
-/// internal 側の S2 実装が担う）。多値結果（2 個以上）の拒否は維持する。
-/// 理由キーは `"type:<name>"` / `"multi-value-result"` /
-/// `"<mnemonic>@<instr_index>"` / `"multi-memory"` / `"memory64"` /
+/// S2 では v128、Phase 7 では参照型・多値結果も引数・戻り値・宣言 local に使える。
+/// 理由キーは `"<mnemonic>@<instr_index>"` / `"multi-memory"` / `"memory64"` /
 /// `"memory-absent"`。load/store は memory 0 の 32-bit のみ適格で、
 /// multi-memory・memory64・memory 無しは命令 index を付けない理由キーにする。
 /// `<instr_index>` は AST の深さ優先通し位置（block/loop/if 自身を 1 個と数える）。
@@ -2360,9 +2342,6 @@ fn ssa_eligibility_reason(
   ft : FuncType,
   fb : FuncBody,
 ) -> String? {
-  if ft.results.length() > 1 {
-    return Some("multi-value-result")
-  }
   let num_locals = ft.params.length() + fb.locals.length()
   let scan = SsaScan::new()
   let _ = scan.scan_instrs(m, plan, fb.body, num_locals)

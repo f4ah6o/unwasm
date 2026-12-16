@@ -956,26 +956,19 @@ test "ssa: B10 funcref signature is eligible in SSA" {
 }
 
 ///|
-/// B11: 多値結果（適格性 (b) 結果個数 ≤ 1）。
-/// f(x) = (x, x) の 2 値。非 strict は `multi-value-result` でフォールバック、
-/// strict は TranspileError。Wasm として有効なので Legacy は tuple で生成できる。
-test "ssa: B11 multi-value result falls back" {
+/// B11: Phase 7-multi で多値結果（2 値以上）も SSA 適格になった。
+/// f(x) = (x, x) をタプル戻り型で生成する。
+test "ssa: B11 multi-value result is eligible in SSA" {
   let bytes = ssa_test_wasm([0x7F], [0x7F, 0x7F], [0], [0x20, 0, 0x20, 0])
-  let out = ssa_test_ssa(bytes, false)
-  assert_eq(out.stats.ssa_functions, 0)
-  assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("multi-value-result", 1)])
-  let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(out.files, legacy.files))
-  try {
-    let _ = ssa_test_ssa(bytes, true)
-    assert_true(false)
-  } catch {
-    e => {
-      let msg = "\{e}"
-      assert_true(msg.contains("strict SSA"))
-      assert_true(msg.contains("multi-value-result"))
-    }
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_true(out.ssa_dump.contains("results=[i32, i32]"))
+    assert_eq(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> (Int, Int) {\n  return (p_0, p_0)\n}\n",
+    )
   }
 }
 
@@ -16053,10 +16046,9 @@ test "ssa: A100 imported call is SSA-eligible and legacy is unchanged" {
 }
 
 ///|
-/// A100: 多値結果の callee への直接呼び出しは `multi-value-result` で不適格。
-/// callee 自身の多値シグネチャも同じ理由で不適格になるため 2 関数とも
-/// フォールバックし、出力は Legacy と一致する（tuple 呼び出しは Legacy 不変）。
-test "ssa: A100 multi-value callee results are ineligible with multi-value-result" {
+/// A100: Phase 7-multi で多値結果の callee への直接呼び出しも SSA 適格になった。
+/// callee はタプルを返し、caller はタプル分解 let で受け取って加算する。
+test "ssa: A100 multi-value callee results are eligible in SSA" {
   let bytes = ssa_test_wasm_calls(
     [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
     [0, 1],
@@ -16064,22 +16056,23 @@ test "ssa: A100 multi-value callee results are ineligible with multi-value-resul
     [([0], [0x20, 0x00, 0x20, 0x00]), ([0], [0x20, 0x00, 0x10, 0x00, 0x6A])],
     None,
   )
-  let fb = ssa_test_ssa(bytes, false)
-  assert_eq(fb.stats.ssa_functions, 0)
-  assert_eq(fb.stats.ssa_fallback_functions, 2)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("multi-value-result", 2)])
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("-> (Int, Int)"))
+    assert_true(code.contains("let (v_1, v_2) = (rt.fn_sig_0[0])(rt, p_0)"))
+    assert_true(code.contains("let v_3 = v_1 + v_2"))
+  }
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(ssa_test_files_equal(fb.files, legacy.files))
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
       "let (_r_0, _r_1) = f_0(rt, l_0)",
     ),
   )
-  let msg = ssa_test_ssa_error(bytes, true)
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("function #0"))
-  assert_true(msg.contains("multi-value-result"))
 }
 
 ///|
@@ -16552,7 +16545,7 @@ fn ssa_test_a103_multi_result_bytes() -> Bytes {
     None,
     [0],
     [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x07])],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x6A])],
     Some(ssa_test_ci_tables([1])),
     None,
     Some(ssa_test_ci_elem0([0])),
@@ -17379,22 +17372,26 @@ test "ssa: A103 out-of-range table and type indices are ineligible with call_ind
 }
 
 ///|
-/// A103: 多値結果・funcref 以外（externref）の table は引き続き SSA 不適格
-/// （`multi-value-result` / `call_indirect-table-type:<name>`）。一方、Phase 7-ref
-/// で参照型シグネチャと imported table（funcref）は SSA 適格になった。
-test "ssa: A103 multi-value and non-funcref table stay ineligible; refs and imported table are eligible" {
-  // 多値結果（2 個）。
+/// A103: Phase 7-multi で多値結果の call_indirect も SSA 適格になった。
+/// funcref 以外（externref）の table は引き続き `call_indirect-table-type:<name>` で
+/// 不適格。参照型シグネチャと imported table（funcref）も SSA 適格。
+test "ssa: A103 multi-value and refs are eligible; non-funcref table stays ineligible" {
+  // 多値結果（2 個）の call_indirect。
   let multi = ssa_test_a103_multi_result_bytes()
-  let msg_m = ssa_test_ssa_error(multi, true)
-  assert_true(msg_m.contains("strict SSA"))
-  assert_true(msg_m.contains("function #0"))
-  assert_true(msg_m.contains("multi-value-result"))
-  let fb_m = ssa_test_ssa(multi, false)
-  assert_eq(fb_m.stats.ssa_functions, 0)
-  assert_eq(fb_m.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_m.stats.ssa_fallback_reasons, [("multi-value-result", 1)])
-  let legacy_m = transpile(ssa_test_decode(multi), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(fb_m.files, legacy_m.files))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(multi, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(
+      out.ssa_dump.contains("call_indirect 0 type=1 : () -> (i32, i32)"),
+    )
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(
+      code.contains("let (v_1, v_2) = (rt.fn_sig_1[_ci_p & 1048575])(rt)"),
+    )
+    assert_true(code.contains("let v_3 = v_1 + v_2"))
+  }
   // 参照型パラメータ（funcref）は SSA 適格。
   let ref_param = ssa_test_a103_ref_param_bytes()
   for strict in [true, false] {

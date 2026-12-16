@@ -225,18 +225,19 @@ A 系は Root の `ssa_build`（Wasm AST `Instr` → Builder）を通す。`inte
 | A94 | S5b decode 負例・Legacy 22 mnemonic・DCE・R01-R05 非対象 | 特殊 | 特殊 | 未割当 gap/relaxed SIMD 256、22 明示エラー | A94 | 10 |
 | A95 | Phase 7-global scalar global get/set golden | 特殊 | 特殊 | i32/i64/f32/f64、不変・可変、順序、strict SSA | A95 | 11 |
 | A96 | Phase 7-global v128 global golden | 特殊 | 特殊 | v128.const 初期化、get/set、SIMD 演算、export、DCE | A96 | 11 |
-| A97 | Phase 7-global 不適格・拒否 | 特殊 | 特殊 | imported global `global-import`、immutable set 拒否、Legacy エラー | A97 | 11 |
-| A98 | Phase 7-call 直接 call golden（5 型・0/1 結果・再帰） | 特殊 | 特殊 | `(rt.fn_sig_K[S])(rt, args...)`、dump、strict/非 strict/SsaOff | A98 | 12 |
+| A97 | Phase 7-global 不適格・拒否（imported/ref 型は Phase 7-ref で適格） | 特殊 | 特殊 | imported global・ref global は SSA 適格、immutable set 拒否、Legacy エラー | A97 | 11 |
+| A98 | Phase 7-call 直接 call golden（5 型・多値結果・再帰） | 特殊 | 特殊 | `(rt.fn_sig_K[S])(rt, args...)`、dump、strict/非 strict/SsaOff | A98 | 12 |
 | A99 | Phase 7-call 効果・順序・DCE 非削除 | 特殊 | 特殊 | 引数評価順、未使用結果保持、R01-R05 非書換え | A99 | 12 |
-| A100 | Phase 7-call 不適格・拒否 | 特殊 | 特殊 | table.get/call-import/多値/ref 型、v128 no-fallback、Legacy 不変（call_indirect は A101-A103 で適格化） | A100 | 12 |
-| A101 | Phase 7-indirect call_indirect golden | 特殊 | 特殊 | 5 型・0/1 結果・v128、dump/生成 golden、table+elem 宣言 | A101 | 14 |
+| A100 | Phase 7-call 不適格・拒否（imported/ref/多値は後続 Phase で適格） | 特殊 | 特殊 | imported call・ref 型・多値結果は SSA 適格、v128 no-fallback、Legacy 不変 | A100 | 12 |
+| A101 | Phase 7-indirect call_indirect golden | 特殊 | 特殊 | 5 型・多値結果対応・v128、dump/生成 golden、table+elem 宣言 | A101 | 14 |
 | A102 | Phase 7-indirect 効果・順序・DCE 非削除 | 特殊 | 特殊 | index/args 順序、未使用結果保持、R01-R05 非書換え | A102 | 14 |
-| A103 | Phase 7-indirect 不適格・拒否 | 特殊 | 特殊 | 範囲外 table/type、table 無し/import/型、多値、ref 型、Legacy 不変 | A103 | 14 |
+| A103 | Phase 7-indirect 不適格・拒否 | 特殊 | 特殊 | 範囲外 table/type・table 無し・非 funcref table は不適格、ref/imported table/多値は適格 | A103 | 14 |
 | A104 | Phase 7-validation 未使用関数の DCE 前検証 | 特殊 | 特殊 | 未使用・未 export 関数の型不正/スタック不足を拒否、有効な未使用関数は DCE | A104 | 15 |
 | A105 | Phase 7-validation 関数末 extra stack | 特殊 | 特殊 | 関数末の余分スタック拒否、return 余剰は許容 | A105 | 15 |
 | A106 | Phase 7-validation alignment | 特殊 | 特殊 | 全 45 memory kind の natural/超過 alignment、入れ子・到達不能 | A106 | 15 |
 | A107 | Phase 7-validation unknown local | 特殊 | 特殊 | 非 strict/SsaOff の unknown local 拒否、strict の既存契約 | A107 | 15 |
-| A108 | S7b `rt.mem.data` ローカル束縛 | 特殊 | 特殊 | v128 メモリの immutable 束縛、call/call_indirect 後の再読込、非含有関数不変 | A108 | 15 |
+| A108 | S7b `rt.mem.data` ローカル束縛 | 特殊 | 特殊 | v128 メモリの immutable 束縛、call/call_indirect/memory.grow 後の再読込、非含有関数不変 | A108 | 15 |
+| A109 | Phase 7-bulk memory.size/grow・bulk memory | 特殊 | 特殊 | 6 命令の dump/codegen、memory 0 固定、grow 再読込、範囲外 data.drop | A109 | 15 |
 
 A10 の特殊形:
 
@@ -274,13 +275,13 @@ B-2（エラーではなくモード判定。すべて `TranspileConfig` の新�
 | B08 | 未対応命令の報告は最初の 1 個のみ | params —→i32, body `[0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x41, 0x02, 0x6f, 0x0b]`（rem_s のみ） | `SsaOptions{ mode: SsaOn }` | `ssa_fallback_reasons` は最初の 1 個（`f32.const@<idx>`）のみ。理由マップの件数 1 | 4 |
 | B09 | 可変 local を含む関数（Phase 2a で SSA 適格） | params i32→i32、local 1 個 i32、body `[0x01, 0x01, 0x7f, 0x20, 0x00, 0x21, 0x01, 0x20, 0x01, 0x0b]` | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`, fallback 0。dump に `init l1 -> ...`/`local.set`/`local.get`、生成コードに `let mut l_1`。strict も成功 | 2a |
 | B10 | f32 identity（型で不適格） | f32→f32 | `[0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError。Phase 1 の型は i32/i64 のみ | 1 |
-| B11 | 多値結果（不適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | 非 strict: 理由 `multi-value-result`。strict: TranspileError | 1 |
+| B11 | 多値結果（Phase 7-multi で適格） | i32→(i32,i32) | `[0x00, 0x20, 0x00, 0x20, 0x00, 0x0b]` | strict/非 strict とも SSA で `-> (Int, Int)` と `return (p_0, p_0)` を生成 | 1→7-multi |
 | B12 | v128 identity（S2 以降は SSA 適格） | v128→v128 | `[0x00, 0x20, 0x00, 0x0b]` | strict SSA: 成功（v128 signature）。Legacy: 明示 TranspileError（`SIMD requires --ssa=on: ...`）。Phase 1 時点は `type:v128` fallback だった | 1→S2 |
 | B13 | 可変 local の適格性（型） | 宣言 local f32 を含む関数 | `SsaOptions{ mode: SsaOn }` | 非 strict: 理由 `type:f32` でフォールバック。strict: TranspileError（lower の対応型は i32/i64 のみ） | 2a |
 | B14 | 構造命令 `block` は Phase 3 で SSA 適格 | block を含む関数 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、fallback 0。block の構造 dump/生成コードが出力される | 3 |
 | B15 | 同上 strict も成功 | 同上 | `SsaOptions{ mode: SsaOn, strict: true }` | 成功（TranspileError にならない） | 3 |
 | B16 | 構造命令 + 未対応命令の混在 | block 内に `f32.const` | `SsaOptions{ mode: SsaOn }` | 理由 `f32.const@<dfs index>` で関数単位フォールバック | 4 |
-| B17 | 多値関数結果はゲート継続 | 結果 2 値の関数 | `SsaOptions{ mode: SsaOn }` | 理由 `multi-value-result` でフォールバック（lower はタプル対応済みだが codegen 再パース未対応。Phase 7 で解放検討） | 4 |
+| B17 | 多値関数結果は Phase 7-multi で解放 | 結果 2 値の関数 | `SsaOptions{ mode: SsaOn }` | SSA 適格。`parse_chunk_funcs` が括弧付きタプル戻り型を再パースできる | 4→7-multi |
 | B18 | 到達不能な float 命令は理由にしない | `return` 後の `f32.const` | `SsaOptions{ mode: SsaOn }` | 走査打ち切りにより SSA 適格（Phase 4 の適格性規則） | 4 |
 | B19 | i64.const の適格化（Phase 4） | —→i64 | `SsaOptions{ mode: SsaOn }` | `ssa_functions=1`、dump/生成 `5L` 等 | 4 |
 | B20 | float 命令のフォールバック継続 | body に `f32.const` | `SsaOptions{ mode: SsaOn }` | 理由 `f32.const@<idx>` で Legacy フォールバック | 4 |
@@ -548,11 +549,12 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 2. 可変 local は **Phase 1 はフォールバック**（理由 `mutable-local`）。状態スレッディングと lower は Phase 2（§15-2）。
 3. strict/TranspileError の CLI は **非ゼロ終了**（§15-3）。実装は `@env.exit(1)`。
 4. `ssa_eligibility_reason` は到達不能コード（無条件終端後）を走査しない。`unreachable` は Phase 1 ホワイトリスト（§15-4）。
-5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `type:<name>`/`multi-value-result`/`mutable-local`、
-   および Phase 7 で追加した `global-import` / `global-type:<name>` / `global-immutable-set:<gidx>` /
-   `call-import` / `call-param-type:<name>` / `call-result-type:<name>`（Phase 7-call で A47 の `call@0` 期待を
-   `call-import` に更新）、`call_indirect@<idx>` / `call_indirect-table-import` / `call_indirect-table-type:<name>` /
-   `call-indirect-param-type:<name>` / `call_indirect-result-type:<name>`。
+5. フォールバック理由キーは `"<mnemonic>@<instr_index>"` と `multi-memory` / `memory64` /
+   `memory-absent` / `global-immutable-set:<gidx>` / `table-type:<name>` /
+   `call_indirect@<idx>` / `call_indirect-table-type:<name>` 等。Phase 7-call/ref/table/bulk/multi で
+   解消した `global-import` / `call-import` / `call-param-type:<name>` / `call-result-type:<name>` /
+   `call_indirect-table-import` / `call_indirect-param-type:<name>` / `call_indirect-result-type:<name>` /
+   `multi-value-result` は現在の理由キーではない。
    mnemonic は全 265 命令の表（root `instr_mnemonic.mbt`）に従う（§15-5、§15-16）。
 6. dump v1 を design §7.4 の形式で凍結（§15-6、§15-18）。SSI 生成関数のみ・関数索引昇順。
 7. e2e は `tools/ssa_e2e` 局所実装。roundtrip は変更しない（§15-7）。
