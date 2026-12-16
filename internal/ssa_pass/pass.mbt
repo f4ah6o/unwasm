@@ -94,6 +94,9 @@ pub fn PassConfig::default() -> PassConfig {
 
 ///|
 /// 全規則 ON（テスト・`--ssa-simplify=all` 相当）。実運用の既定には使わない。
+/// `has_memory=false` / `mem_min_pages=0` のため、BCE / store-elim のメモリ依存
+/// 証明はこの config 単体では効かない。CLI の `all` と同等にするには
+/// `ModulePlan` のメモリ情報（`has_memory` / `mem_min_pages`）を設定すること。
 pub fn PassConfig::all() -> PassConfig {
   {
     enable_r01: true,

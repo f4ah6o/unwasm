@@ -228,8 +228,9 @@
   `load-fwd`（ロード転送）/ `store-elim`（冗長ストア除去）/ `licm`
   （ループ不変式移動）。`load-fwd` / `store-elim` は SSA IR を書き換え、
   `addr` / `bce` / `licm` は lower 時の計画・コード生成フラグ（`simplify`
-  では計画・適用件数のみを記録し IR は不変）。OFF の dump・生成コード・統計は
-  Phase 9 と完全一致。
+  では計画・適用件数のみを記録し IR は不変）。OFF の dump・生成コード・
+  `TranspileStats` の非ゼロ配列は Phase 9 と一致する（`applied` は 14 キー固定順で
+  新規則 0 件、CLI サマリも 14 キー）。
 - **メモリ下限の利用**: ランタイムのメモリは `Memory::new(min_pages, max_pages)`
   で初期化され、`memory.grow` はページ数を増やすだけで縮小しない（失敗時は -1）。
   したがってモジュールの初期 min ページ数（1..32767 pages、1 page = 65536B）は
