@@ -1515,10 +1515,12 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   Phase 11 `expr` が `if v_2 & 1 != 0` を括弧なしで描画し、生成コードが型エラーに
   なっていた（`if (v_2 & 1) != 0` が正しい）。比較のオペランドのビット演算には
   括弧が付き、ビット演算のオペランドの比較には括弧が付かない（MoonBit の結合と一致）。
-- **検証**: `internal/ssa_pass` の `loop_store` 単体（ON/OFF・trap 保存・shared・
-  複数 store・ネスト・0 回）、root `ssa_wbtest.mbt` の Phase 12 節
-  （P10-5 cross-chunk が `fn_sig` に残ること、P10-6 の store がループ後 1 回・
-  OOB/share ではループ内に残ること、A98-A100/A108 golden の直接 call 更新）、
+- **検証**: `internal/ssa_pass/phase12_wbtest.mbt` の `loop_store` 単体（ON/OFF・
+  shared/no-memory・trap 保存・複数 store・load 混在・store 前分岐・ネスト制御・
+  早期 exit 分岐・値不一致・非不変アドレス・no-backedge）、root `ssa_wbtest.mbt` の
+  Phase 12 節（P10-5 cross-chunk と override 対象が `fn_sig` に残ること、P10-6 の
+  store がループ後 1 回・OOB/shared ではループ内に残ること、A98-A100/A108 golden の
+  直接 call 更新、zero-trip は sink が Loop 直前の同じ制御位置に置かれることで非実行を保つ）、
   `tools/ssa_e2e` の E61/E63 期待値・self-check 更新（直接 `f_N(rt, ...)` 形、
   callee index/回数、void 式文、`let _ =`、引数順の改ざん検出を維持）、
   `moon check --deny-warn`、`moon test --target wasm` 1,271 tests、`moon prove` 48 goals、

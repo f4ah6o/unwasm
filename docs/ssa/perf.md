@@ -141,7 +141,8 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
 ## 9. Phase 12 性能評価（S8 6 指標 × 4 ターゲット、受理 run・2026-12-16）
 
 - **比較対象**: original = 入力の raw Wasm を Node v26.15.0 / V8 14.6 で実行（全ターゲット共通）。
-  base = S8 開始 SHA `a8f45fe5e11a8e3cdcabf3931d52a7725d7b7220`（Phase 10 main）。
+  base = Phase 10 main `a8f45fe5e11a8e3cdcabf3931d52a7725d7b7220`（S8 基準 SHA は `489249d`。
+  Phase 12 評価では直前 main の Phase 10 main を base とした）。
   current = `3ee4bc59fd9615529f96458b4734632eff64e18f`（PR #65 p11 マージ `b52fdd5` を含む
   Phase 12 ブランチ HEAD。P10-5/P10-6 は `6eda5dd`。docs のみの最終 commit が後続するが
   build 関連ソースは同一）。p11 の修正（`3a33579` の printer 優先順位・
@@ -162,7 +163,9 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
   Legacy が SIMD を拒否するため `--ssa=on --ssa-strict --ssa-simplify=all`（Phase 10 の
   14 規則）を明示。base SSA-all の生成物は base の SSA 経路（14 規則）である。
 - **受理データ**: `.local/s8/final/results/`（`core4-steady`, `kernels-steady`, `startup`,
-  `transpile`, `build-size`, `control-core4`, `control-kernels`, `profile`, `summary-data.txt`）。
+  `transpile`, `build-size`, `control-core4`, `control-kernels`, `profile`, `transpile-p1fix`）。
+  `summary-data.txt` は 15:15 時点のスナップショット（startup 再取得前）なので、正は各
+  `results/*/summary.tsv` / `aggregate.json` とする。
   生データ JSON/TSV と環境 JSON は同ディレクトリに保存。control run は base=current（同一
   ソース・同一引数、1 セット）で別途実施（`work/s8-state-control-3ee4bc5.json`）。
   マージ前 `6eda5dd` の受理データは `results/superseded-6eda5dd/` に残す。
@@ -175,7 +178,7 @@ original は Node）：
 
 | target | arith (cur/orig) | branch | call | memory | 判定（cur/orig ≤ 1.05） |
 |---|---:|---:|---:|---:|---|
-| wasm | 0.997 | 0.896 | 0.998 | 0.998 | 全 PASS（current/base 0.997〜1.009） |
+| wasm | 1.000 | 0.896 | 0.998 | 0.998 | 全 PASS（current/base 0.997〜1.009） |
 | wasm-gc | 1.001 | 0.851 | 0.999 | 1.000 | 全 PASS |
 | js | 1.001 | 0.787 | 0.999 | 1.042 | 全 PASS |
 | native | 0.746 | **1.726** | 0.750 | 0.999 | branch のみ FAIL（base も 1.725） |
@@ -248,11 +251,12 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
 | moonc_bulkprobe | 4 targets（init runner） | **948,106→1,726,346** | 10 | 7 | 未測定（`_build` 除外、生成 `.mbt` のみ） |
 | moonc_realprobe | 同 | 44,924→48,588 | 6 | 3 | 未測定 |
 
-- core4/kernel は `.mbt` ±1.4%、生成 wasm/wasm-gc は core4 で +0.02〜+2.4%、kernel で
-  ±1.3%、js は -1.7〜-2.2%、native 実行ファイルは同一（Runtime サイズ支配）。
+- core4/kernel は `.mbt` −1.37〜+0.52%、生成物は −2.19〜+2.73%（core4 の wasm/wasm-gc は
+  −0.30〜+2.73%、kernel の wasm/wasm-gc は −1.27〜+0.02%、js は −2.19〜+0.44%）、
+  native 実行ファイルは同一（Runtime サイズ支配）。
 - bulk は current SSA-all で `.mbt` が base Legacy の 1.82 倍（+82%）。base SSA-all の
   `.mbt`/成果物は未測定なので、SSA 化そのものと expr/Phase 12 の寄与は分離できていない
-  （制約として明記）。生成 `.wasm` の original `.wasm` 比は core4 で約 49〜60 倍、kernel で
+  （制約として明記）。生成 `.wasm` の original `.wasm` 比は core4 で約 50〜61 倍、kernel で
   約 16 倍（生成 wasm は Runtime を含むため元 Wasm のバイト数とは意味が異なる）。
 
 ### 9.4 指標 4: 変換時間・ピーク RSS（`cmd/main`、warm-up 2 + 計測 10、`/usr/bin/time -v`）
@@ -260,28 +264,35 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
 - `--help` 床: base-default 2.46 ms / base-ssa-all 4.15 ms / current-ssa-all 1.99 ms
   （RSS 2.5〜2.7 MiB）。core4・kernel・simd_splat・realprobe は wall 2.5〜4.3 ms で
   プロセス床支配のため優劣を判定しない。
-- bulk（`moonc_bulkprobe`）: base-default（Legacy）wall 20.62 ms / RSS 8.2 MiB、
-  base-ssa-all wall 196.50 ms / RSS 20.1 MiB、current-ssa-all wall 247.84 ms / RSS 20.0 MiB。
-  current/base-ssa-all は 1.261（+26.1%）、current/base-default は 12.0 倍（モード差）。
-  CPU 時間は base-ssa 0.180 s → current 0.235 s。
+- bulk（`moonc_bulkprobe`）: 受理 run 時点（修正前）は base-default（Legacy）wall 20.62 ms /
+  RSS 8.2 MiB、base-ssa-all wall 196.50 ms / RSS 20.1 MiB、current-ssa-all wall 247.84 ms /
+  RSS 20.0 MiB（current/base-ssa-all 1.261、+26.1%）。P10-5 の direct_callees 構築が
+  関数ごとの O(F²) だったため chunk 単位に修正し（`3e421f0`）、同一 harness で再測定
+  （`results/transpile-p1fix/`、warm-up 2 + 10 rep、loadavg 2.18〜2.98）:
+  base-default wall 22.55 ms / RSS 8.24 MiB、base-ssa-all wall 199.99 ms / RSS 20.02 MiB、
+  current-ssa-all wall 230.56 ms / RSS 19.99 MiB。current/base-ssa-all は 1.153（+15.3%）、
+  current/base-default は 10.2 倍（モード差）、CPU 時間は base-ssa 0.190 s → current 0.220 s。
 - 小入力の RSS は base 3.1〜3.5 MiB → current 3.3〜3.6 MiB（生成ソースの一時データ増）。
   bulk の RSS は base-default 8.2 MiB → SSA 20 MiB（SSA 経路の IR/統計保持）。
-- **所見**: bulk の変換時間は base SSA-all 比 +26%（base default 比では 12 倍）で 5% 超。
-  Phase 12 の P10-5/P10-6 は変換時間に寄与しない（current の +26% は主に Phase 11 の
-  expr 計画と 15 規則化、SSA 経路自体のコスト）。5% 超の退行として記録し、既定化前に
-  調査が必要（P10-5 の直接 call 化・P10-6 の計画は小入力で床支配）。
+- **所見**: bulk の変換時間は P1 修正後も base SSA-all 比 +15.3%（base default 比では約
+  10 倍、モード差）で 5% 超。修正前の +51.3 ms のうち約 23 ms は P10-5 の O(F²) map 構築が
+  占めていた（修正で約 17 ms 短縮）。残る +30.6 ms は P10-6 の loop_store 計画、Phase 11 の
+  expr 計画、15 規則化、SSA 経路自体のコストを含むが、個別寄与は未分離。5% 超の退行として
+  記録し、既定化前に調査が必要（P10-5 の直接 call 化・P10-6 の計画は小入力で床支配）。
 
 ### 9.5 指標 5: 生成ビルド時間（`_build` 削除 3 rep、`moon build --target <t> --release`）
 
 - core4/kernel/simd_splat/realprobe: current/base は 0.89〜1.12（native の core4/kernel は
-  1.5〜1.7 s で ±10% のプロセス・コンパイル揺らぎ、wasm/wasm-gc/js は 83〜102 ms で
-  ±1〜5%）。有意な退行なし。
+  1.5〜1.7 s で ±10% のプロセス・コンパイル揺らぎ、wasm/wasm-gc/js は 83〜102 ms）。
+  **core_call/wasm は 91.27→102.24 ms（+12.0%、3 rep すべて遅い）** で 5% 超監視対象。
+  他の core4/kernel は有意な退行なし。
 - bulk: base→current は wasm 453.1→628.7 ms（1.388）、wasm-gc 444.9→625.5 ms（1.406）、
   js 444.1→624.0 ms（1.405）、native 1,980.6→2,142.9 ms（1.082）。RSS は wasm/wasm-gc/js
   58.9〜59.4→65.9〜67.3 MiB、native 59.0→65.9 MiB。生成 `.mbt` の +82% がビルド時間・
   RSS に反映している。base SSA-all のビルドは未測定のため、SSA 化と Phase 11/12 の
   寄与は分離できていない。
-- **所見**: core4/kernel は退行なし、bulk は 5% 超の退行（+39〜41%、native +8%）。
+- **所見**: core4/kernel は core_call/wasm の +12.0% を除き退行なし、bulk は 5% 超の退行
+  （+39〜41%、native +8%）。
   既定化前に SSA 経路の生成コード量（一時変数・式展開）とビルド時間の調査が必要。
 
 ### 9.6 指標 6: ピークメモリ（単一プロセス最大 RSS、`/usr/bin/time -v`）

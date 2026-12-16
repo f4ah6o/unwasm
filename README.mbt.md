@@ -134,22 +134,11 @@ imported and override targets stay on `rt.fn_sig_*`) whose unproved scope is the
 chunk/override eligibility invariant. `P10-6` (`plan_loop_store_sink`) is a lower-time
 plan (SSA IR is unchanged) whose unproved scope is the loop shape, single-store,
 value/address/result relation, non-trapping BCE precondition, loop-exit placement and
-shared-memory exclusion. These are covered by whitebox tests (ON/OFF, OOB trap
-preservation, shared memory, zero-trip/multiple stores, cross-chunk fallback),
-`tools/ssa_e2e` E61/E63 static expectations and self-check, and the generated-core4 /
-K1-K4 value verification; see `docs/ssa/design.md` §12.32, `docs/ssa/perf.md` §9 and
-`docs/simd/s8.md` §7.
-
-Phase 12 (`P10-5` direct intra-chunk calls and `P10-6` loop store sinking, plus the
-printer precedence fix) adds **no new `moon prove` lemmas**: the proof package was
-not extended, so the CI ratchet remains **48 proved goals**. `P10-5` is a lowering
-change (`f_<idx>(rt, ...)` for same-chunk non-override defined functions; cross-chunk,
-imported and override targets stay on `rt.fn_sig_*`) whose unproved scope is the
-chunk/override eligibility invariant. `P10-6` (`plan_loop_store_sink`) is a lower-time
-plan (SSA IR is unchanged) whose unproved scope is the loop shape, single-store,
-value/address/result relation, non-trapping BCE precondition, loop-exit placement and
-shared-memory exclusion. These are covered by whitebox tests (ON/OFF, OOB trap
-preservation, shared memory, zero-trip/multiple stores, cross-chunk fallback),
+shared-memory exclusion. These are covered by `internal/ssa_pass/phase12_wbtest.mbt`
+(ON/OFF, shared/no-memory, multiple stores, mixed load, control-before-store,
+nested-control, exit-branch, value mismatch, non-invariant address, trap-preserved,
+no-backedge), root `ssa_wbtest.mbt` Phase 12 tests (OOB/shared stays in loop,
+cross-chunk fallback, override target stays on fn_sig, P10-6 positive/OFF),
 `tools/ssa_e2e` E61/E63 static expectations and self-check, and the generated-core4 /
 K1-K4 value verification; see `docs/ssa/design.md` §12.32, `docs/ssa/perf.md` §9 and
 `docs/simd/s8.md` §7.
