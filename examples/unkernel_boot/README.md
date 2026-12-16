@@ -53,5 +53,5 @@ Then run the binary from any directory with zero sidecar files:
 | Native single-binary total (incl. 3.21 MB `data.bin` + `initrd.bin`) | 20.65 MB | **17.52 MB** (code+runtime: **14.31 MB**) | **-3.13 MB (-15.2%)** |
 | Native `.text` / `.eh_frame` | 15.25 MB / 1.44 MB | **13.41 MB** / **16 KB** | -12.1% / -98.9% |
 | Native Linux 7.3.8+ boot to BusyBox (`base ~ #`, 5-run median) | 315.2 ms | **250.9 ms** | **-20.4% (1.26x faster)** |
-| JS split ESM total `.mjs` / `.tar.gz` | 75.52 MB / 16.90 MB | **67.58 MB** / **14.25 MB** | **-10.5% / -15.7%** |
-| Node.js `import` time / RSS | 1,629.2 ms / 207.2 MB | **1,220.6 ms** / **116.0 MB** | **-25.1% / -44.0%** |
+| JS split ESM total `.mjs` / `.tar.gz` | 75.52 MB / 16.90 MB | **32.39 MB** / **11.18 MB** | **-57.1% / -33.8%** |
+| Node.js `import` time / RSS / HeapUsed | 1,629.2 ms / 207.2 MB / 106.5 MB | **963.7 ms** / **90.4 MB** / **43.1 MB** | **-40.8% / -56.4% / -59.5%** |

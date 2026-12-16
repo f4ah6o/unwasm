@@ -308,3 +308,66 @@ test "cli parser hot-chunks and hot-opt" {
     Err(e) => fail(e)
   }
 }
+
+///|
+test "minify_js_chunk renames per-function locals, collapses bool-if, aliases builtins, and merges lets" {
+  let js =
+    #|function _M0foo(rt, p_0, p_1) {
+    #|  const v_10 = BigInt.asUintN(64, p_0);
+    #|  const v_11 = BigInt.asUintN(64, p_1);
+    #|  const v_12 = BigInt.asUintN(64, v_10 + v_11);
+    #|  const v_13 = Number(BigInt.asIntN(32, v_10)) | 0;
+    #|  const v_14 = Number(BigInt.asIntN(32, v_11)) | 0;
+    #|  const v_15 = Number(BigInt.asIntN(32, v_12)) | 0;
+    #|  let l_0 = undefined;
+    #|  _L$1: {
+    #|    const _p$2 = v_13 < v_14;
+    #|    const v_16 = _p$2 ? 1 : 0;
+    #|    if (v_16 !== 0) {
+    #|      l_0 = undefined;
+    #|      break _L$1;
+    #|    }
+    #|    if (v_15 !== 4) {
+    #|    } else {
+    #|      l_0 = undefined;
+    #|      break _L$1;
+    #|    }
+    #|  }
+    #|  return l_0;
+    #|}
+    #|export { _M0foo as foo };
+  let min = @common.minify_js_chunk(js)
+  // Builtin helpers hoisted for >=3 uses
+  assert_true(min.contains("const $0=x=>BigInt.asUintN(64,x);"))
+  assert_true(min.contains("const $1=x=>Number(BigInt.asIntN(32,x))|0;"))
+  assert_true(min.contains("let $3;"))
+  // Per-function locals shortened and consecutive decls merged
+  assert_false(min.contains("p_0"))
+  assert_false(min.contains("v_10"))
+  assert_false(min.contains("_p$2"))
+  assert_false(min.contains("_L$1"))
+  // Bool-if chain and empty-then else collapsed
+  assert_false(min.contains("?1:0"))
+  assert_false(min.contains("{}else{"))
+  assert_true(min.contains("===4){"))
+  // Export alias and rt preserved
+  assert_true(min.contains("as foo"))
+  assert_true(min.contains("(rt,"))
+}
+
+///|
+test "minify_js_chunk preserves live bool-if temporary when referenced later" {
+  let js =
+    #|function _M0bar(rt, p_0) {
+    #|  const _p$1 = p_0 > 0;
+    #|  const v_0 = _p$1 ? 1 : 0;
+    #|  if (v_0 !== 0) {
+    #|    return v_0;
+    #|  }
+    #|  return 0;
+    #|}
+    #|export { _M0bar as bar };
+  let min = @common.minify_js_chunk(js)
+  // v_0 is returned inside the if-body, so ?1:0 must NOT be collapsed
+  assert_true(min.contains("?1:0"))
+}
