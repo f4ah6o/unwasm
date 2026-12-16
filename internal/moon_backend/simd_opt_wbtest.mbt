@@ -102,6 +102,7 @@ test "simd_opt: enable_expr unwraps @rt.b2i in select condition" {
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
+    fast_memory: false,
   }
   let on = p10_lower(sf, expr_opts)
   assert_true(on.contains("if p_0 < p_1 { p_0 } else { p_1 }"))

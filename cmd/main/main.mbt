@@ -80,10 +80,13 @@ fn print_usage() -> Unit {
     "  --chunk-size <n>          Functions per chunk package (default: 250)",
   )
   println(
-    "  --override <name[,name]>  Allow overriding Wasm func by name/export",
+    "  --override <name[,name]>  Allow overriding Wasm func by name/export (supports * wildcards)",
   )
   println(
     "  --drop-overridden         Drop generated bodies of overridden funcs",
+  )
+  println(
+    "  --fast-memory             Elide bounds checks & mem_addr for trusted workloads",
   )
   println("  --inline-data             Inline all data segments (no data.bin)")
   println(
@@ -214,6 +217,7 @@ fn main {
   let mut dump_ssa_path : String? = None
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
+  let mut fast_memory = false
 
   let mut i = 1
   while i < args.length() {
@@ -230,6 +234,8 @@ fn main {
       }
     } else if a == "--drop-overridden" {
       drop_overridden_bodies = true
+    } else if a == "--fast-memory" {
+      fast_memory = true
     } else if a == "--inline-data" {
       external_data_threshold = 2147483647
     } else if a == "--data-threshold" {
@@ -350,6 +356,7 @@ fn main {
       enable_dce,
       override_funcs,
       drop_overridden_bodies,
+      fast_memory,
     }
     let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
     let out = @w2m.transpile_with_ssa(m, cfg, ssa_opts)

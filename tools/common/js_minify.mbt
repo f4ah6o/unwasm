@@ -152,18 +152,263 @@ fn needs_space_between(prev : Int32, next : Int32) -> Bool {
 }
 
 ///|
+fn is_assign_op_at(s : String, pos : Int32) -> Bool {
+  let n = s.length()
+  if pos >= n {
+    return false
+  }
+  let c = s.code_unit_at(pos).to_int()
+  // `=` but not `==` or `=>`
+  if c == 61 {
+    if pos + 1 < n {
+      let c2 = s.code_unit_at(pos + 1).to_int()
+      if c2 == 61 || c2 == 62 {
+        return false
+      }
+    }
+    return true
+  }
+  // `++` or `--`
+  if (c == 43 || c == 45) &&
+    pos + 1 < n &&
+    s.code_unit_at(pos + 1).to_int() == c {
+    return true
+  }
+  // compound assignments `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`
+  if (
+      c == 43 ||
+      c == 45 ||
+      c == 42 ||
+      c == 47 ||
+      c == 37 ||
+      c == 38 ||
+      c == 124 ||
+      c == 94
+    ) &&
+    pos + 1 < n &&
+    s.code_unit_at(pos + 1).to_int() == 61 {
+    return true
+  }
+  false
+}
+
+///|
+/// Scans top-level hoisted MoonBit BigInt constants (`var _M0... = 42n;` /
+/// `const _M0... = -1n;`), verifies they are never reassigned, and returns:
+/// - `alias_map`: duplicate ident -> canonical ident
+/// - `skip_ranges`: sorted `(start, end)` byte ranges of duplicate declarations to drop
+fn collect_bigint_const_dedup(
+  src : String,
+) -> (Map[String, String], Array[(Int32, Int32)]) {
+  let n = src.length()
+  let candidates : Array[(Int32, Int32, String, String)] = []
+  let decl_eq_pos : Map[String, Int32] = Map([])
+  let mutated : Map[String, Bool] = Map([])
+  let mut i = 0
+  let mut depth = 0
+  let mut prev_non_ws = 0
+  while i < n {
+    let c = src.code_unit_at(i).to_int()
+    // String / template literals
+    if c == 34 || c == 39 || c == 96 {
+      let quote = c
+      i += 1
+      while i < n {
+        let ch = src.code_unit_at(i).to_int()
+        if ch == 92 {
+          i += 2
+          continue
+        }
+        i += 1
+        if ch == quote {
+          break
+        }
+      }
+      prev_non_ws = quote
+      continue
+    }
+    // Line comment //
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 47 {
+      i += 2
+      while i < n && src.code_unit_at(i).to_int() != 10 {
+        i += 1
+      }
+      continue
+    }
+    // Block comment /* ... */
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 42 {
+      i += 2
+      while i + 1 < n {
+        if src.code_unit_at(i).to_int() == 42 &&
+          src.code_unit_at(i + 1).to_int() == 47 {
+          i += 2
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if c == 123 {
+      depth += 1
+      prev_non_ws = c
+      i += 1
+      continue
+    }
+    if c == 125 {
+      if depth > 0 {
+        depth -= 1
+      }
+      prev_non_ws = c
+      i += 1
+      continue
+    }
+    if is_js_ident_start(c) {
+      let start = i
+      i += 1
+      while i < n && is_js_ident_part(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      let len = i - start
+      // Top-level `var _M0... = <bigint>n;` or `const _M0... = <bigint>n;`
+      if depth == 0 &&
+        (prev_non_ws == 0 || prev_non_ws == 59 || prev_non_ws == 125) &&
+        (
+          (
+            len == 3 &&
+            src.code_unit_at(start).to_int() == 118 &&
+            src.code_unit_at(start + 1).to_int() == 97 &&
+            src.code_unit_at(start + 2).to_int() == 114
+          ) ||
+          (
+            len == 5 &&
+            src.code_unit_at(start).to_int() == 99 &&
+            src.code_unit_at(start + 1).to_int() == 111 &&
+            src.code_unit_at(start + 2).to_int() == 110 &&
+            src.code_unit_at(start + 3).to_int() == 115 &&
+            src.code_unit_at(start + 4).to_int() == 116
+          )
+        ) {
+        let mut p = i
+        while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
+          p += 1
+        }
+        if p + 3 < n &&
+          src.code_unit_at(p).to_int() == 95 &&
+          src.code_unit_at(p + 1).to_int() == 77 &&
+          src.code_unit_at(p + 2).to_int() == 48 {
+          let id_start = p
+          p += 3
+          while p < n && is_js_ident_part(src.code_unit_at(p).to_int()) {
+            p += 1
+          }
+          let id_end = p
+          while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
+            p += 1
+          }
+          if p < n && src.code_unit_at(p).to_int() == 61 {
+            let eq_pos = p
+            p += 1
+            while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
+              p += 1
+            }
+            let lit_start = p
+            if p < n && src.code_unit_at(p).to_int() == 45 {
+              p += 1
+            }
+            let digits_start = p
+            while p < n && is_ascii_digit_code(src.code_unit_at(p).to_int()) {
+              p += 1
+            }
+            if p > digits_start && p < n && src.code_unit_at(p).to_int() == 110 {
+              p += 1
+              let lit_end = p
+              while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
+                p += 1
+              }
+              if p < n && src.code_unit_at(p).to_int() == 59 {
+                let decl_end = p + 1
+                let ident = slice_str(src, id_start, id_end)
+                let lit = slice_str(src, lit_start, lit_end)
+                if decl_eq_pos.contains(ident) {
+                  mutated[ident] = true
+                } else {
+                  decl_eq_pos[ident] = eq_pos
+                  candidates.push((start, decl_end, ident, lit))
+                }
+                i = decl_end
+                prev_non_ws = 59
+                continue
+              }
+            }
+          }
+        }
+      }
+      // Track any mutation of a `_M0...` identifier
+      if prev_non_ws != 46 &&
+        len >= 4 &&
+        src.code_unit_at(start).to_int() == 95 &&
+        src.code_unit_at(start + 1).to_int() == 77 &&
+        src.code_unit_at(start + 2).to_int() == 48 {
+        let mut p = i
+        while p < n && is_ascii_space_code(src.code_unit_at(p).to_int()) {
+          p += 1
+        }
+        if is_assign_op_at(src, p) {
+          let ident = slice_str(src, start, i)
+          mutated[ident] = true
+        }
+      }
+      prev_non_ws = src.code_unit_at(i - 1).to_int()
+      continue
+    }
+    if !is_ascii_space_code(c) && c != 10 {
+      prev_non_ws = c
+    }
+    i += 1
+  }
+
+  let lit_to_canon : Map[String, String] = Map([])
+  let alias_map : Map[String, String] = Map([])
+  let skip_ranges : Array[(Int32, Int32)] = []
+  for item in candidates {
+    let (decl_start, decl_end, ident, lit) = item
+    if mutated.contains(ident) {
+      continue
+    }
+    match lit_to_canon.get(lit) {
+      Some(canon) => {
+        alias_map[ident] = canon
+        skip_ranges.push((decl_start, decl_end))
+      }
+      None => lit_to_canon[lit] = ident
+    }
+  }
+  (alias_map, skip_ranges)
+}
+
+///|
 /// Fast, semantics-preserving Pure MoonBit JS minifier for MoonBit split ESM chunks.
+/// - Deduplicates top-level hoisted BigInt constants (`var _M0... = <lit>n;`).
 /// - Strips comments, leading/trailing indentation, empty lines, and redundant spaces.
 /// - Shortens compiler-generated `_M0*`, `_labelled_block_result*`, and `v_*`/`l_*`/`rs_*`
 ///   identifiers by frequency descending to `$a`, `$b`, ... while preserving exports,
 ///   string literals, property accesses, and JS keywords/globals.
 pub fn minify_js_chunk(src : String) -> String {
   let n = src.length()
+  // Pass 0: Deduplicate top-level hoisted BigInt constants
+  let (alias_map, skip_ranges) = collect_bigint_const_dedup(src)
+  let num_skips = skip_ranges.length()
   // Pass 1: Count frequencies of renameable identifiers
   let freq : Map[String, Int32] = Map([])
   let mut i = 0
+  let mut skip_idx = 0
   let mut prev_non_ws = 0
   while i < n {
+    if skip_idx < num_skips && i == skip_ranges[skip_idx].0 {
+      i = skip_ranges[skip_idx].1
+      skip_idx += 1
+      continue
+    }
     let c = src.code_unit_at(i).to_int()
     // String / template literals
     if c == 34 || c == 39 || c == 96 {
@@ -214,8 +459,9 @@ pub fn minify_js_chunk(src : String) -> String {
       // Quick prefix check before allocating substring
       let c0 = src.code_unit_at(start).to_int()
       if c0 == 95 || c0 == 118 || c0 == 108 || c0 == 114 {
-        let ident = slice_str(src, start, i)
-        if is_renameable_ident(ident, prev_non_ws, next_nw) {
+        let raw_ident = slice_str(src, start, i)
+        if is_renameable_ident(raw_ident, prev_non_ws, next_nw) {
+          let ident = alias_map.get(raw_ident).unwrap_or(raw_ident)
           match freq.get(ident) {
             Some(cnt) => freq[ident] = cnt + 1
             None => freq[ident] = 1
@@ -253,11 +499,17 @@ pub fn minify_js_chunk(src : String) -> String {
   // Pass 2: Emit compact JS
   let out = StringBuilder(capacity=n / 2 + 64)
   i = 0
+  skip_idx = 0
   prev_non_ws = 0
   let mut last_emitted = 0
   let mut pending_space = false
   let mut line_has_content = false
   while i < n {
+    if skip_idx < num_skips && i == skip_ranges[skip_idx].0 {
+      i = skip_ranges[skip_idx].1
+      skip_idx += 1
+      continue
+    }
     let c = src.code_unit_at(i).to_int()
     // Newline
     if c == 10 {
@@ -343,14 +595,15 @@ pub fn minify_js_chunk(src : String) -> String {
       let next_nw = peek_next_non_ws(src, i)
       let c0 = src.code_unit_at(start).to_int()
       let tok = if c0 == 95 || c0 == 118 || c0 == 108 || c0 == 114 {
-        let ident = slice_str(src, start, i)
-        if is_renameable_ident(ident, prev_non_ws, next_nw) {
+        let raw_ident = slice_str(src, start, i)
+        if is_renameable_ident(raw_ident, prev_non_ws, next_nw) {
+          let ident = alias_map.get(raw_ident).unwrap_or(raw_ident)
           match rename_map.get(ident) {
             Some(short_name) => short_name
             None => ident
           }
         } else {
-          ident
+          raw_ident
         }
       } else {
         slice_str(src, start, i)

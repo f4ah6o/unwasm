@@ -1618,14 +1618,17 @@ fn ssa_func_type_stypes(
 ///   `emit_function` が非 strict でも明示エラーにする）
 /// - 範囲外・DCE 済み以外の理由はない（参照型・imported 関数・多値結果は
 ///   Phase 7 で適格）。
-fn ssa_call_reason(plan : ModulePlan, fidx : Int32, idx : Int32) -> String? {
+fn ssa_call_reason(
+  plan : ModulePlan,
+  fidx : Int32,
+  idx : Int32,
+  allow_dropped : Bool,
+) -> String? {
   if fidx < 0 || fidx >= plan.funcs.length() {
     return Some("call@" + idx.to_string())
   }
   let fp = plan.funcs[fidx]
-  // DCE 後は到達関数から呼ばれる定義関数も到達済み。念のため slot 未割当
-  // （DCE 済み・-2）は他の不正 Wasm と同じく `call@<idx>` にする。
-  if fp.slot_in_sig < 0 {
+  if !allow_dropped && fp.slot_in_sig < 0 {
     return Some("call@" + idx.to_string())
   }
   None
@@ -1762,9 +1765,10 @@ fn ssa_instr_reason(
   instr : Instr,
   num_locals : Int32,
   idx : Int32,
+  allow_dropped : Bool,
 ) -> String? {
   match SsaLeaf::of(instr) {
-    Some(Call(fidx)) => ssa_call_reason(plan, fidx, idx)
+    Some(Call(fidx)) => ssa_call_reason(plan, fidx, idx, allow_dropped)
     Some(CallIndirect(typeidx, tableidx)) =>
       ssa_call_indirect_reason(m, plan, typeidx, tableidx, idx)
     Some(Load(_, _))
@@ -2034,11 +2038,12 @@ priv struct SsaScan {
   mut reason : String?
   kinds : Array[SsaScanKind]
   exits : Array[Bool]
+  allow_dropped : Bool
 }
 
 ///|
-fn SsaScan::new() -> SsaScan {
-  { next_idx: 0, reason: None, kinds: [], exits: [], }
+fn SsaScan::new(allow_dropped : Bool) -> SsaScan {
+  { next_idx: 0, reason: None, kinds: [], exits: [], allow_dropped, }
 }
 
 ///|
@@ -2134,7 +2139,8 @@ fn SsaScan::scan_instrs(
       Unreachable => reachable = false
       Return => reachable = false
       _ =>
-        match ssa_instr_reason(m, plan, instr, num_locals, idx) {
+        match
+          ssa_instr_reason(m, plan, instr, num_locals, idx, self.allow_dropped) {
           Some(key) => self.set_reason(key)
           None => ()
         }
@@ -2233,9 +2239,10 @@ fn ssa_eligibility_reason(
   plan : ModulePlan,
   ft : FuncType,
   fb : FuncBody,
+  allow_dropped : Bool,
 ) -> String? {
   let num_locals = ft.params.length() + fb.locals.length()
-  let scan = SsaScan::new()
+  let scan = SsaScan::new(allow_dropped)
   let _ = scan.scan_instrs(m, plan, fb.body, num_locals)
   scan.reason
 }
@@ -2978,6 +2985,7 @@ fn ssa_pass_config(
 fn ssa_lower_mem_opts(
   simplify : Array[String],
   plan : ModulePlan,
+  fast_memory : Bool,
 ) -> @moon_backend.LowerMemOpts {
   let mut enable_addr = false
   let mut enable_bce = false
@@ -3004,6 +3012,7 @@ fn ssa_lower_mem_opts(
     mem_shared: plan.mem_shared,
     has_memory: plan.has_memory,
     mem_min_pages: plan.mem_min,
+    fast_memory,
   }
 }
 
@@ -3015,6 +3024,7 @@ fn emit_ssa_function(
   simplify : Array[String],
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
+  fast_memory : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
@@ -3030,7 +3040,7 @@ fn emit_ssa_function(
   stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
   stats.dump.write_string(@ssa.dump(f))
   stats.dump.write_string("\n")
-  let mem_opts = ssa_lower_mem_opts(simplify, plan)
+  let mem_opts = ssa_lower_mem_opts(simplify, plan, fast_memory)
   // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
   // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
   // 従来どおり rt.fn_sig 経由で、差し替え・登録テーブルを維持する。
@@ -3063,11 +3073,12 @@ fn emit_function(
   ssa : SsaOptions,
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
+  fast_memory : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
   let fb = m.codes[def_idx]
-  match ssa_eligibility_reason(m, plan, ft, fb) {
+  match ssa_eligibility_reason(m, plan, ft, fb, false) {
     Some(reason) =>
       if reason.has_prefix("global-immutable-set:") {
         raise TranspileError(
@@ -3087,6 +3098,7 @@ fn emit_function(
         ssa_simplify_rules(ssa),
         stats,
         direct_callees,
+        fast_memory,
       )
   }
 }

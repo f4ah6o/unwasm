@@ -122,6 +122,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     enable_dce: true,
     override_funcs: [],
     drop_overridden_bodies: false,
+    fast_memory: false,
   }
   let out = @wasm2moon.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
@@ -251,6 +252,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     enable_dce: true,
     override_funcs: [],
     drop_overridden_bodies: false,
+    fast_memory: false,
   }
   let out_ext = @wasm2moon.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
@@ -263,6 +265,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     enable_dce: true,
     override_funcs: [],
     drop_overridden_bodies: false,
+    fast_memory: false,
   }
   let out_inl = @wasm2moon.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
@@ -702,4 +705,92 @@ test "table.get preserves imported and defined externref results" {
       .contains("rt.table_get(0,"),
     )
   }
+}
+
+///|
+test "fast_memory elides bounds checks and mem_addr for non-negative offsets" {
+  // type 0: (i32) -> (i32)
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 3, 0x6D, 0x65, 0x6D, 0x00, 0] // "mem"
+  // local.get 0; i32.load align=2 offset=8; local.get 0; i32.const 7; i32.store align=2 offset=4; (returns load)
+  let f0 = [
+    0, 0x20, 0, 0x28, 2, 8, // i32.load offset=8
+     0x20, 0, 0x41, 7, 0x36, 2, 4, // i32.store offset=4
+     0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+
+  // Default (fast_memory: false) keeps checked load/store
+  let out_safe = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/safe_mem"),
+  )
+  let safe_funcs = find_file(out_safe.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(safe_funcs.contains("rt.mem.load_i32("))
+  assert_true(safe_funcs.contains("rt.mem.store_i32("))
+
+  // Opt-in fast_memory: true emits unchecked load/store and direct address arithmetic
+  let cfg_fast : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/fast_mem"),
+    fast_memory: true,
+  }
+  let out_fast = @wasm2moon.transpile(m, cfg_fast)
+  let fast_funcs = find_file(out_fast.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(fast_funcs.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
+  assert_true(fast_funcs.contains("rt.mem.store_i32_unchecked(p_0 + 4, 7)"))
+  assert_false(fast_funcs.contains("@rt.mem_addr"))
+}
+
+///|
+test "override_funcs supports wildcard globs and drops matched bodies" {
+  // 3 funcs: f0 ("entry") calls f1 ("jit_emit") and f2 ("jit_opt")
+  let type_sec = [1, 0x60, 0, 0]
+  let func_sec = [3, 0, 0, 0]
+  let export_sec = [
+    3, 5, 0x65, 0x6E, 0x74, 0x72, 0x79, 0x00, 0, // "entry"
+     8, 0x6A, 0x69, 0x74, 0x5F, 0x65, 0x6D, 0x69, 0x74, 0x00, 1, // "jit_emit"
+     7, 0x6A, 0x69, 0x74, 0x5F, 0x6F, 0x70, 0x74, 0x00, 2, // "jit_opt"
+  ]
+  let f0 = [0, 0x10, 1, 0x10, 2, 0x0B]
+  let f1 = [0, 0x0B]
+  let f2 = [0, 0x0B]
+  let code_sec : Array[Int32] = [3]
+  for body in [f0, f1, f2] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let cfg : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/ov_glob"),
+    override_funcs: ["jit_*"],
+    drop_overridden_bodies: true,
+  }
+  let out = @wasm2moon.transpile(m, cfg)
+  assert_eq(out.stats.num_overridden_funcs, 2)
+  assert_eq(out.stats.num_defined_funcs, 1)
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("pub fn f_0("))
+  assert_false(funcs.contains("pub fn f_1("))
+  assert_false(funcs.contains("pub fn f_2("))
 }

@@ -467,6 +467,7 @@ priv struct LowerCtx {
   // Phase 12 (P10-6): ループ内 store 末尾化の計画と、本体から省く store の pos。
   loop_store_sink_plan : @ssa_pass.LoopStoreSinkPlan
   sink_skip : Map[Int32, Bool]
+  fast_memory : Bool
 }
 
 ///|
@@ -488,6 +489,9 @@ pub(all) struct LowerMemOpts {
   mem_shared : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  // Opt-in unchecked memory mode for trusted workloads: skips bounds checks
+  // and lowers non-negative offsets to direct address addition.
+  fast_memory : Bool
 }
 
 ///|
@@ -502,6 +506,7 @@ pub fn LowerMemOpts::none() -> LowerMemOpts {
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
+    fast_memory: false,
   }
 }
 
@@ -726,6 +731,7 @@ fn make_ctx(
     indirect_calls: 0,
     loop_store_sink_plan,
     sink_skip,
+    fast_memory: opts.fast_memory,
   }
 }
 
@@ -1207,16 +1213,17 @@ fn lower_store_kind(kind : @ssa.StoreKind) -> @moon_ast.MMemStoreKind {
 fn lower_memarg_plan(
   memarg : @ssa.MemArg,
   plan : @ssa_pass.MemOpPlan,
+  fast_memory : Bool,
 ) -> @moon_ast.MMemArg {
   {
     align: memarg.align,
     offset: memarg.offset,
-    addr_mode: if plan.elide_addr {
+    addr_mode: if plan.elide_addr || (fast_memory && memarg.offset >= 0) {
       @moon_ast.AddrDirect
     } else {
       @moon_ast.AddrMemAddr
     },
-    check_mode: if plan.unchecked {
+    check_mode: if plan.unchecked || fast_memory {
       @moon_ast.AccessUnchecked
     } else {
       @moon_ast.AccessChecked

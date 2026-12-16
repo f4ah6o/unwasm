@@ -659,6 +659,7 @@ fn lower_loop(
               lower_memarg_plan(
                 entry.memarg,
                 ctx.memory_plan.get(entry.store_pos),
+                ctx.fast_memory,
               ),
               addr_expr,
               val_expr,
@@ -1346,7 +1347,7 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoad(
         lower_load_kind(kind),
-        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
+        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos), ctx.fast_memory),
         use_expr(ctx, addr, "\{name} address"),
       )
       if ctx.needed[out.index] {
@@ -1366,7 +1367,11 @@ fn lower_op(
         @moon_ast.Expr(
           @moon_ast.MemStore(
             lower_store_kind(kind),
-            lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
+            lower_memarg_plan(
+              memarg,
+              ctx.memory_plan.get(op.pos),
+              ctx.fast_memory,
+            ),
             use_expr(ctx, addr, "\{name} address"),
             use_expr(ctx, val, "\{name} value"),
           ),
@@ -1382,7 +1387,7 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoadLane(
         lower_load_lane_kind(kind),
-        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
+        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos), ctx.fast_memory),
         lane,
         use_expr(ctx, addr, "\{name} address"),
         use_expr(ctx, vec, "\{name} vector"),
@@ -1404,7 +1409,11 @@ fn lower_op(
         @moon_ast.Expr(
           @moon_ast.MemStoreLane(
             lower_store_lane_kind(kind),
-            lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos)),
+            lower_memarg_plan(
+              memarg,
+              ctx.memory_plan.get(op.pos),
+              ctx.fast_memory,
+            ),
             lane,
             use_expr(ctx, addr, "\{name} address"),
             use_expr(ctx, vec, "\{name} value"),

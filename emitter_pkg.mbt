@@ -1962,7 +1962,15 @@ pub fn transpile_with_ssa(
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(
-        emit_function(m, plan, def_i, ssa, ssa_stats, direct_callees),
+        emit_function(
+          m,
+          plan,
+          def_i,
+          ssa,
+          ssa_stats,
+          direct_callees,
+          cfg.fast_memory,
+        ),
       )
     }
     if plan.funcs.length() >= 64 {

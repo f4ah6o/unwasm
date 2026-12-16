@@ -28,7 +28,7 @@ fn ssa_validate_module(
     ssa_validate_alignment(fb.body, fidx)
     let fp = plan.funcs[fidx]
     let ft = plan.canonical_sigs[fp.sig_id]
-    match ssa_eligibility_reason(m, plan, ft, fb) {
+    match ssa_eligibility_reason(m, plan, ft, fb, fp.chunk_id < 0) {
       // (2) SSA 適格: Builder で検証構築する。Builder は終端命令以降を走査しない
       // ため、到達不能コード側の unknown local も static スキャンで検査する。
       None => {

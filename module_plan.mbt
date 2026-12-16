@@ -161,8 +161,24 @@ fn build_module_plan(
   let num_defined = m.func_type_indices.length()
 
   let override_set : Map[String, Bool] = Map([])
+  let override_globs : Array[String] = []
   for name in cfg.override_funcs {
-    override_set[name] = true
+    if name.contains("*") {
+      override_globs.push(name)
+    } else {
+      override_set[name] = true
+    }
+  }
+  fn matches_override_name(name : String) -> Bool {
+    if override_set.contains(name) {
+      return true
+    }
+    for pat in override_globs {
+      if match_override_glob(name, pat) {
+        return true
+      }
+    }
+    false
   }
   let export_func_names : Map[Int32, Array[String]] = Map([])
   for exp in m.exports {
@@ -177,19 +193,19 @@ fn build_module_plan(
   }
   let matched_overrides : Map[Int32, String] = Map([])
   let skip_body_fidxs : Map[Int32, Bool] = Map([])
-  if override_set.length() > 0 {
+  if override_set.length() > 0 || override_globs.length() > 0 {
     for i = 0; i < num_defined; i = i + 1 {
       let fidx = num_imported_funcs + i
       let mut hit : String? = None
       match m.func_names.get(fidx) {
-        Some(n) => if override_set.contains(n) { hit = Some(n) }
+        Some(n) => if matches_override_name(n) { hit = Some(n) }
         None => ()
       }
       if hit is None {
         match export_func_names.get(fidx) {
           Some(names) =>
             for n in names {
-              if override_set.contains(n) {
+              if matches_override_name(n) {
                 hit = Some(n)
                 break
               }
@@ -622,7 +638,20 @@ fn pack_chunks_by_locality(
     }
   }
 
-  // 3. Deterministic greedy SCC + affinity chunk packing
+  // 3. Deterministic greedy SCC + degree-normalized affinity chunk packing
+  // Normalizing candidate affinity by sqrt(total_deg[c]) prevents global utility
+  // hubs (e.g. allocators, printk) from pulling unrelated subsystems together.
+  let inv_sqrt_deg = FixedArray::make(n, 1.0)
+  for u = 0; u < n; u = u + 1 {
+    let mut deg = 0
+    for pair in aff[u] {
+      deg = sat_add_i32(deg, pair.1)
+    }
+    if deg > 0 {
+      inv_sqrt_deg[u] = 1.0 / deg.to_double().sqrt()
+    }
+  }
+
   let assigned = FixedArray::make(n, false)
   let score = FixedArray::make(n, 0)
   let in_cands = FixedArray::make(n, false)
@@ -677,10 +706,10 @@ fn pack_chunks_by_locality(
 
     while cur.length() < chunk_size {
       let mut best = -1
-      let mut best_score = -1
+      let mut best_score = -1.0
       for c in cands {
         if !assigned[c] {
-          let sc = score[c]
+          let sc = score[c].to_double() * inv_sqrt_deg[c]
           if sc > best_score || (sc == best_score && (best == -1 || c < best)) {
             best = c
             best_score = sc
@@ -731,4 +760,37 @@ fn pack_chunks_by_locality(
     cur_chunk_id += 1
   }
   ordered_defs
+}
+
+///|
+/// Simple `*` glob matcher for `--override` patterns (supports prefix*, *suffix,
+/// *mid*, and multi-wildcard patterns).
+fn match_override_glob(name : String, pattern : String) -> Bool {
+  let n_len = name.length()
+  let p_len = pattern.length()
+  let mut ni = 0
+  let mut pi = 0
+  let mut star_pi = -1
+  let mut star_ni = 0
+  while ni < n_len {
+    if pi < p_len && pattern.code_unit_at(pi) == 42 {
+      // '*'
+      star_pi = pi
+      star_ni = ni
+      pi += 1
+    } else if pi < p_len && pattern.code_unit_at(pi) == name.code_unit_at(ni) {
+      ni += 1
+      pi += 1
+    } else if star_pi != -1 {
+      pi = star_pi + 1
+      star_ni += 1
+      ni = star_ni
+    } else {
+      return false
+    }
+  }
+  while pi < p_len && pattern.code_unit_at(pi) == 42 {
+    pi += 1
+  }
+  pi == p_len
 }

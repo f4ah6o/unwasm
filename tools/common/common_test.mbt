@@ -261,3 +261,50 @@ test "cli parsers opt strip and no-minify" {
     Err(e) => fail(e)
   }
 }
+
+///|
+test "minify_js_chunk deduplicates hoisted BigInt constants" {
+  let js =
+    #|var _M0const_zero_a = 0n;
+    #|var _M0const_zero_b = 0n;
+    #|var _M0const_eight_a = 8n;
+    #|const _M0const_eight_b = 8n;
+    #|var _M0mut_zero = 0n;
+    #|function f() {
+    #|  _M0mut_zero = 1n;
+    #|  return _M0const_zero_a + _M0const_zero_b + _M0const_eight_a + _M0const_eight_b + _M0mut_zero;
+    #|}
+    #|export { f };
+  let min = @common.minify_js_chunk(js)
+  // Duplicate immutable 0n and 8n declarations are dropped; mutated _M0mut_zero is kept
+  // Only two `=0n;` (canonical + mutated) and one `=8n;` remain
+  let mut count_0n = 0
+  let mut count_8n = 0
+  for part in @common.split_lines(min.replace_all(old=";", new="\n")) {
+    if part.contains("=0n") {
+      count_0n += 1
+    }
+    if part.contains("=8n") {
+      count_8n += 1
+    }
+  }
+  assert_eq(count_0n, 2)
+  assert_eq(count_8n, 1)
+}
+
+///|
+test "cli parser hot-chunks and hot-opt" {
+  match
+    @common.parse_native_build_args([
+      "/tmp/proj", "./out", "--opt", "-Os", "--hot-chunks", "chunk_000,chunk_004",
+      "--hot-opt", "-O3", "--strip",
+    ]) {
+    Ok(v) => {
+      assert_eq(v.opt_level, Some("-Os"))
+      assert_eq(v.hot_chunks, ["chunk_000", "chunk_004"])
+      assert_eq(v.hot_opt, Some("-O3"))
+      assert_eq(v.strip, true)
+    }
+    Err(e) => fail(e)
+  }
+}
