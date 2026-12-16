@@ -14,6 +14,7 @@
 - decoder: 全 265 variant に対応する opcode 生成が存在。SIMD (0xFD) は decoder が `unsupported opcode` で拒否（**未対応**）
 - Phase 別: Phase 1=7, Phase 2=5, Phase 3=5, Phase 4=65, Phase 6=72, Phase 7=44, Phase 8=67（Unreachable は design §15-4 で Phase 1）
 - Phase 8 atomic 67 件は strict SSA で全件対応済み（§13）。SIMD 236 件は `docs/simd/inventory.tsv` で別集計する（合算しない）。
+- 注記: Phase 8 で更新した atomic 67 行の SSA テスト・注記列は [inventory.tsv](inventory.tsv) と本ファイル §13 を正とする（§2 の Phase 0 表は Legacy 時点の記録）。
 
 ## 1. 検算（要約。生ログは commands.txt）
 
@@ -753,4 +754,3 @@ P0/P1 は移行の合格条件に影響し得るため Phase を明示し、P2/P
 - effects 列は Legacy 棚卸しの語彙（`sync;mem-r;trap` 等）。SSA の Effect では対応するフラグ（`sync=true` 等）を立て、`orders_ops=true`・DCE 不可とする（`docs/ssa/memory-effects.md` §11）。
 - shared flag: threads 仕様は atomic の検証条件に shared を要求せず、shared/unshared の両方で有効。wait のみ unshared で実行時 trap する仕様だが、既存 Legacy runtime は単一スレッド近似で shared を検査しないため、SSA も Legacy と同じ挙動を維持する（Q3/Q17 の既知制約。e2e は shared で wait/notify を、unshared で wait 以外の atomic を検証する）。
 - 検算: `awk -F'\t' 'NR>1 && $3=="atomic" {n++} END {print n}' docs/ssa/inventory.tsv` は 67。各 atomic 行の `notes` と `tests` に Phase 8 SSA 実装・テストの根拠を付記した（行数・variant 集合・順序は Phase 0 の 265 行から不変）。
-

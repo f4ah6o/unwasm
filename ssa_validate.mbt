@@ -5,7 +5,8 @@
 /// 対象は次の 3 つ:
 /// (1) alignment 検査: 全関数の全 Load/Store/LoadLane/StoreLane で
 ///     `MemArg.align` が自然 alignment（アクセス幅 1/2/4/8/16 バイト →
-///     指数 0/1/2/3/4）以下であること。SSA 適格性に関係なく全関数を走査する。
+///     指数 0/1/2/3/4）以下であること、および atomic 67 命令で自然
+///     alignment に一致すること。SSA 適格性に関係なく全関数を走査する。
 /// (2) SSA 適格な関数: Builder で検証構築し、型不一致・スタック不足・構造不正・
 ///     関数末の余分スタックを BuildError として検出する（`build_ssa_func` と同じ
 ///     構築経路だが、簡約・統計・emission は行わない）。
@@ -189,7 +190,7 @@ fn ssa_check_atomic_memarg_align(
 }
 
 ///|
-/// 命令列（block/loop/if を再帰）の全 load/store/lane 命令の alignment を検査する。
+/// 命令列（block/loop/if を再帰）の全 load/store/lane/atomic 命令の alignment を検査する。
 /// 到達不能コード・入れ子ブロックもすべて走査する。
 fn ssa_validate_alignment(
   instrs : Array[Instr],

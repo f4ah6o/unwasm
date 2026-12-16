@@ -306,8 +306,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1166/1166 tampered cases detected
-ssa_e2e: cases=266 fixtures=72 passed=266 failed=0 cells=2442/2442
+self_check: 1194/1194 tampered cases detected
+ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -437,7 +437,12 @@ ssa_e2e: cases=266 fixtures=72 passed=266 failed=0 cells=2442/2442
   `let _ = ...` の生成コードを 4 target のビルドと engine オラクルで検証した。
   E48/E49 の代表生成パッケージ（load/store/partial-store/extend/lane-load/lane-store/
   partial-lane-store）も 4 target の `moon check --deny-warn` と実行一致を再確認済み。
-- 内訳: E01-E63（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + SIMD S7b、計 221 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- Phase 8 追加後: `cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498`、
+  `self_check=1194/1194`。E67 系 7 ケース（atomic load/store、RMW/xchg 42、cmpxchg 7、
+  wait/notify/fence、unaligned trap、OOB trap、unshared）を追加した。E67 は shared/unshared
+  memory を持つモジュールを Node engine オラクルと比較し、unaligned を `trap:unaligned_atomic`
+  に正規化する。
+- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。

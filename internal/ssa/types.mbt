@@ -400,7 +400,8 @@ pub fn StoreLaneKind::mnemonic(self : StoreLaneKind) -> String {
 ///|
 /// Phase 8: atomic 命令のアクセス形状（幅・値型・自然アラインメント）。
 ///
-/// 7 種の形状が 67 命令すべてを覆う:
+/// 7 種の形状が load/store/RMW/cmpxchg の 63 命令を覆う（wait32/wait64、
+/// notify、fence の 4 命令は別種別）:
 /// - `AtomicI32` / `AtomicI64`: フルワード（4B / 8B）。
 /// - `AtomicI32_8U` / `AtomicI32_16U`: i32 結果の sub-width（1B / 2B）。
 /// - `AtomicI64_8U` / `AtomicI64_16U` / `AtomicI64_32U`: i64 結果の
