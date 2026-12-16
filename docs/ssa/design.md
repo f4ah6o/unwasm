@@ -573,12 +573,6 @@ pub fn transpile_with_ssa(
 - 各パスは `Func -> Func` の純粋関数として `internal/ssa` 内の独立ファイルに置き、ON/OFF 可能・適用件数・不適用理由を記録する。
 - パスの前後で Verifier を実行する。意味保存が自明でないパスは、前提・負例・専用テスト・差分検証を揃え、必要なら形式検証へ依頼する。
 - 「意味保存の移行」と「新しい最適化」を同一 PR に混ぜない。新規の簡約規則は、原則として等価性補題の証明後に有効化する（既存規則の機械的移行は未証明範囲を記録）。
-- Phase 9 の独立パス（`constprop` / `cse` / `dce` / `range`）は `internal/ssa_pass` に置き、
-  既存 `PassConfig` を後方互換に拡張して個別 ON/OFF する（§12.28）。実行順は
-  r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の固定順。
-  DCE はパス前後に Verifier を通し、それ以外の有効パスもパス後に通す。全パス OFF は恒等
-  （Verifier も通さない）で、dump・生成コード・`TranspileStats` の簡約配列が従来と完全一致する。
-  CLI サマリの `ssa_simplify=[...]` は 9 パスを固定順・0 埋めで表示する（OFF でも 9 キー）。
 
 ## 11. テスト・計測
 
@@ -1035,7 +1029,9 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     範囲外は `table.init@idx` / `elem.drop@idx` / `ref.func@idx` などで不適格。
 - テスト: internal/ssa の ref 型許可に伴う builder/verifier 負例を型不一致・多値・stack 負例へ
   更新し、参照型の正例を追加。root wbtest は B10/B13/A47/A97/A100/A103 を新仕様へ更新し、
-  未対応命令の代表を Phase 8 の `atomic.fence` へ差し替えた。e2e E65（8 cases:
+  未対応命令の代表を Phase 8 の `atomic.fence` へ差し替えた（Phase 8 で
+  `atomic.fence` が SSA 適格になったため、現在は memory64 / multi-memory /
+  memory-absent ゲートへ差し替え済み。§12.28）。e2e E65（8 cases:
   ref.null/ref.is_null、table get/set/size/grow/fill/copy+call_indirect、
   table.init/elem.drop、elem.drop 後 trap、table.get/set/fill OOB trap、table.grow 失敗 -1）。
   core spec（table_get/set/fill/init/copy/grow/size、ref_func/ref_is_null/ref_null、table）は
@@ -1068,7 +1064,111 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   テストを追加。core spec の多値結果を含む `call` / `func` / `block` / `br` / `if` / `loop` /
   `select` を strict SSA で再実行して確認する。
 
-### 12.28 Phase 9（DCE / CSE / 定数伝播 / 範囲解析の独立 ON/OFF と証明）
+### 12.28 Phase 8（atomic 67 命令の strict SSA 対応）
+
+- 対象: threads proposal の atomic 67 命令（0xFE）。内訳は atomic load 7・atomic store 7・
+  atomic RMW/xchg 42（add/sub/and/or/xor/xchg × 7 形状）・atomic cmpxchg 7・
+  `memory.atomic.wait32` / `wait64` 2・`memory.atomic.notify` 1・`atomic.fence` 1。
+  SIMD 236 命令（`docs/simd/inventory.tsv`）とは別集計で棚卸しする
+  （`docs/ssa/inventory.md` §13 / `docs/ssa/inventory.tsv` の atomic 行）。
+- IR（`internal/ssa/types.mbt`）:
+  - `AtomicShape`（`AtomicI32` / `AtomicI64` / `AtomicI32_8U` / `AtomicI32_16U` /
+    `AtomicI64_8U` / `AtomicI64_16U` / `AtomicI64_32U`）。`width()` は 1/2/4/8、
+    `result_type()` は i32/i64、`align_exp()` は自然アラインメント指数（log2 width）。
+  - `AtomicRmwOp`（`RmwAdd` / `RmwSub` / `RmwAnd` / `RmwOr` / `RmwXor` / `RmwXchg`）、
+    `AtomicWaitKind`（`Wait32` / `Wait64`）。
+  - `OpKind` に 7 variant:
+    `AtomicLoad(shape, memarg, addr, out)` / `AtomicStore(shape, memarg, addr, val)` /
+    `AtomicRmw(op, shape, memarg, addr, val, out)` /
+    `AtomicCmpxchg(shape, memarg, addr, expected, replacement, out)` /
+    `AtomicWait(kind, memarg, addr, expected, timeout, out)` /
+    `AtomicNotify(memarg, addr, count, out)` / `AtomicFence`。
+    shape/op/kind の mnemonic・Runtime メソッド名・i64 sub-width の変換規則は
+    `internal/ssa` のメソッドに一元化し、Legacy `emitter_func.mbt` と 1:1 にする。
+- 効果（`docs/ssa/memory-effects.md` §11）:
+  - 全 atomic は `sync=true`・`orders_ops=true`・DCE 不可。atomic load は
+    `may_trap + reads_memory`、store は `may_trap + writes_memory`、RMW/cmpxchg は
+    `may_trap + reads_memory + writes_memory`、wait/notify は
+    `may_trap + reads_memory + host_reentry`、fence は `sync` のみ（trap/メモリ操作なし）。
+- Builder/Verifier/dump:
+  - Builder API: `atomic_load` / `atomic_store` / `atomic_rmw` / `atomic_cmpxchg` /
+    `atomic_wait` / `atomic_notify` / `atomic_fence`。Wasm のスタック順（store は
+    addr→val、cmpxchg は addr→expected→replacement、wait は addr→expected→timeout、
+    notify は addr→count）で pop し、load/RMW/cmpxchg/wait/notify は結果を push、
+    fence はスタック効果なし。
+  - memarg align は atomic だけ **自然アラインメントへの一致** を要求する
+    （`2^align = access width`。threads 仕様。非 atomic の `align <= natural` とは異なる）。
+    Builder・Verifier・Lower・モジュール検証層の 4 層で検査する。
+  - Verifier: address=i32、値/出力型は shape の結果型（sub-width も元の i32/i64）、
+    wait の expected は wait32=i32 / wait64=i64・timeout=i64・out=i32、notify は
+    addr/count/out=i32、fence は入出力なし。出力定義は load/rmw/cmpxchg/wait/notify の 1 個。
+  - dump 形式（schema v1 の行追加）:
+    - load: `vN = i32.atomic.load offset=0 align=2 addr=vM : i32`
+    - store: `store i32.atomic.store value=vN addr=vM offset=0 align=2`
+    - rmw: `vN = i32.atomic.rmw.add offset=0 align=2 addr=vM, vV : i32`
+    - cmpxchg: `vN = i32.atomic.rmw.cmpxchg offset=0 align=2 addr=vM, expected=vE, replacement=vR : i32`
+    - wait: `vN = memory.atomic.wait32 offset=0 align=2 addr=vM, expected=vE, timeout=vT : i32`
+    - notify: `vN = memory.atomic.notify offset=0 align=2 addr=vM, count=vC : i32`
+    - fence: `atomic.fence`
+- 簡約パス（`internal/ssa_pass/engine.mbt`）: `op_output`（load/rmw/cmpxchg/wait/notify は
+  単一出力、store/fence は出力なし）、`op_inputs`（addr / val / expected / replacement /
+  timeout / count）、`op_is_removable = false`（全 7 variant）、`rebuild_kind`（入力値の
+  置換のみ。shape/memarg/op は不変）。R01-R05 は atomic を書き換え・削除・並べ替えしない。
+- Root（`ssa_build.mbt` / `ssa_validate.mbt`）:
+  - `SsaLeaf` に `AtomicLoad` / `AtomicStore` / `AtomicRmw` / `AtomicCmpxchg` /
+    `AtomicWait` / `AtomicNotify` / `AtomicFence` を追加し、`SsaLeaf::of` が `Instr` の
+    67 variant を IR へ 1:1 で写す。統計は `ssa_op_counts` の wasm mnemonic ごとに
+    個別集計され、SIMD mnemonic（`v128.*` / `i32x4.*` / `i8x16.*` 等）とは別名前空間。
+  - 適格性: atomic 命令は memory 0（32-bit）を要求し、`multi-memory` / `memory64` /
+    `memory-absent` の既存ゲートを共有する。`atomic.fence` はメモリを必要とせず、
+    memory セクション無しでも適格。threads 仕様は atomic の検証条件に shared を
+    要求しない（shared/unshared どちらも valid）。wait は unshared で実行時 trap する
+    仕様だが、既存 Legacy runtime は単一スレッド近似で shared を検査しない（Q3/Q17）ため、
+    SSA も同じ Runtime メソッドを呼んで Legacy と挙動を一致させる。
+  - alignment: `ssa_validate_alignment` が DCE 前に全関数（不適格関数・到達不能コードを
+    含む）を走査し、atomic の align が自然アラインメントに一致しない場合
+    `invalid wasm: atomic alignment must equal natural alignment: <mnemonic>
+    align=<shown> (natural <n>) (function #N)` で strict / 非 strict とも明示エラーにする
+    （過大・過小とも不正 Wasm）。
+- Lower（`internal/moon_backend`）:
+  - validate/analyze/lower が全 7 variant を処理。全入力を無条件に needed にし、
+    未使用結果でも `let _ =` で呼び出し・trap・順序を保持する（fence は式文）。
+  - 生成形は Legacy `emitter_func.mbt` と 1:1: `rt.mem.atomic_load_*` /
+    `atomic_store_*` / `atomic_rmw_*` / `atomic_rmw_cmpxchg_*` / `atomic_wait32/64` /
+    `atomic_notify` / `atomic_fence`。addr は既存 load/store と同じく
+    `@rt.mem_addr(addr, offset)` を常に経由する。i64 sub-width store は `.to_int()`、
+    i64 の 8/16 ビット RMW/cmpxchg は入力を `.to_int()`・結果を `.to_int64()` にする
+    （i64.rmw32/cmpxchg_u は Int64 入出力のため変換なし）。スカラー atomic のみの関数は
+    `_w2m_mem_data` 束縛を出さない。
+  - 実行時契約（既存 Legacy runtime の single-thread 意味論）: 自然アラインメント違反は
+    `wasm trap: unaligned atomic`、OOB は `wasm trap: out of bounds memory access`。
+    wait は整列検査後にメモリ値を比較し不一致 1 / 一致（timeout/未通知）2 を返し、
+    ブロックしない。notify は整列検査のみで 0 を返す。fence は no-op。
+    wait の unshared 実行時 trap は既存 runtime に未実装（§13 / Q3・Q17）。
+- テスト:
+  - `internal/ssa/atomic_wbtest.mbt`: 67 命令の mnemonic 集合・shape メタデータ・
+    全 7 形状の load/store・42 RMW・7 cmpxchg・wait/notify/fence、効果フラグ、Builder の
+    align 負例、Verifier の型/align/効果順序負例、dump 形式 golden。
+  - `internal/ssa_pass/atomic_wbtest.mbt`: `op_output`/`op_inputs`/`op_is_removable`/
+    `rebuild_kind`、未使用 atomic load の DCE 保持、全 family の非書換え・非削除・
+    非並べ替え、R02 置換の入力伝播。
+  - `internal/moon_backend/lower_wbtest.mbt`: 全 67 命令の生成 golden、offset の
+    mem_addr 経由、未使用結果の `let _ =`、型/align 負例。
+  - root `ssa_wbtest.mbt`: 全 67 命令が shared / unshared の両方で strict SSA 適格
+    （fallback 0）、`ssa_op_counts` で atomic 67 件が個別集計され SIMD と混ざらないこと、
+    `rt.mem.atomic_*` が 67 回生成されること、MEM_SHARED の反映、fence の memory 不要、
+    memory-absent / multi-memory / memory64 ゲート、atomic alignment の strict / 非 strict
+    明示エラー。`atomic.fence` を未対応代表にしていた A41 / A63 / A68 / A100 / A103 は
+    memory64 / multi-memory / memory-absent ゲートへ差し替えた。
+  - e2e（`tools/ssa_e2e`）: E67 系 7 cases。E67-atomic-load-store（shared memory、
+    load/store 14）、E67-atomic-rmw（RMW/xchg 42）、E67-atomic-cmpxchg（cmpxchg 7、
+    masking/truncate）、E67-atomic-wait-notify-fence、E67-atomic-trap-unaligned
+    （`trap:unaligned_atomic`）、E67-atomic-trap-oob、E67-atomic-unshared（wait を除く）。
+    Node engine オラクルは shared memory を扱え、unshared atomic も受理する。trap 語彙は
+    Node の unaligned メッセージと runtime の `wasm trap: unaligned atomic` を
+    `trap:unaligned_atomic` に正規化する。
+
+### 12.29 Phase 9（DCE / CSE / 定数伝播 / 範囲解析の独立 ON/OFF と証明）
 
 - **設定・API**: `internal/ssa_pass.PassConfig` に `enable_constprop` / `enable_cse` /
   `enable_dce` / `enable_range` を加算（既定は全 false）。`simplify(f, config) -> SimplifyResult`
@@ -1142,8 +1242,10 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   独立パス + 前提の健全性証明 + 反例テストを伴う。現時点の範囲解析は整数演算と
   mask/シフト/extend が中心で、load 結果・call 結果・ループ運搬値は ⊤、`If`/`Block` 結果も ⊤。
   既知ビットの一般的な transfer は `RangeAnalysis` 内部で実装済みだが機械証明は
-  low-bits 上界のみ。atomic（Phase 8）は統合時に `op_effect` / `op_is_removable` /
-  `cse_decision` / `range` の分類へ追加し、trap・副作用を落とさないことをテストで固定する。
+  low-bits 上界のみ。Phase 8 atomic は統合済みで、`op_effect` / `op_is_removable` /
+  `cse_decision` / `constprop` / `dce_keep_reason` / `range` の分類へ明示的に追加し、
+  `phase9 integration: atomic ops are kept and classified by each pass` で
+  trap・副作用を落とさず CSE/constprop/range の対象にしないことを固定する。
 
 ## 13. 未決事項
 

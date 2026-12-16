@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b + Phase 9 独立パスの e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1/8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b + Phase 9 独立パスの e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -448,6 +448,12 @@ ssa_e2e: cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586
 - Phase 9 時点（S09 の 8 ケース追加後）: `cases=274 fixtures=73 passed=274 failed=0 cells=2586/2586`、`self_check=1198/1198`、`ssa_e2e simplify: cases=35`。
   簡約 35 ケースの規則別適用回数は `cse=2, dce=7, r01=3, r02=4, r03=7, r04=13, r05=6, range=2, constprop=1`（Phase 5 の R 規則 + Phase 9 の独立パス）、不適用理由は 13 種。
 - 内訳: E01-E66（Phase 1-7-memory-1 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global + Phase 7-call + Phase 7-indirect + S7b + bulk/ref/table/multi、計 239 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases = 35）。
+- Phase 8 追加後: `cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498`、
+  `self_check=1194/1194`。E67 系 7 ケース（atomic load/store、RMW/xchg 42、cmpxchg 7、
+  wait/notify/fence、unaligned trap、OOB trap、unshared）を追加した。E67 は shared/unshared
+  memory を持つモジュールを Node engine オラクルと比較し、unaligned を `trap:unaligned_atomic`
+  に正規化する。
+- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -833,6 +839,43 @@ export 関数の戻り値多値に未対応のため、export する `f` は i32
 
 export 関数自身が多値結果を返すケースは core spec（`call` / `func` 等）と root wbtest B11 で
 検証する。
+
+## Phase 8（E67: atomic 67 命令）
+
+E67 は threads proposal の atomic 67 命令を strict SSA で実行検証する。67 命令は
+SIMD 236 命令とは別集計で、次の 7 ケースに分けて Node engine オラクルと比較する。
+すべて strict SSA（fallback 0）で生成し、生成コードが `rt.mem.atomic_*` を直接呼ぶこと
+（Legacy フォールバックなし）を静的検査する。
+
+- `E67-atomic-load-store`: shared memory（flags=0x03、min=1、max=4、export "memory"）で
+  atomic load 7・store 7 を実行。data 64B、addr=i*8 + memarg offset=8。i64 sub-width store の
+  `.to_int()` 切り詰めと、store 後の load を i64 チェックサムへ累積する。
+- `E67-atomic-rmw`: shared memory 上で RMW/xchg 42 命令（6 演算 × 7 形状）を実行し、
+  各命令の旧値と直後の load（新値）を累積する。i64 8/16 ビットの `.to_int()` /
+  `.to_int64()` 変換を確認する。
+- `E67-atomic-cmpxchg`: shared memory 上で cmpxchg 7 命令を一致→置換・不一致→不変の
+  2 回ずつ実行する。sub-width の expected マスク（上位ビット付き）と replacement 切り詰めを
+  含み、戻り値と最終 load を累積する。
+- `E67-atomic-wait-notify-fence`: shared memory 上で wait32/wait64 の not-equal（1）と
+  equal+timeout（2）、notify（0）、fence を実行し、合計 6 を返す。wait は既存 Legacy
+  runtime と同じくブロックせず 1/2 を返す（timeout は 1000ns、Node も 2 を返す）。
+- `E67-atomic-trap-unaligned`: memarg align=2 は妥当だが実効アドレス addr=2 が 4 の倍数で
+  ない i32.atomic.load を実行し、runtime の `wasm trap: unaligned atomic` と Node の
+  `operation does not support unaligned accesses` を `trap:unaligned_atomic` として比較する。
+  trap 分類は oracle.mbt の `classifyTrap` と runner の `oracle_classify_runner` の両方に
+  追加した。
+- `E67-atomic-trap-oob`: shared memory 1 ページの範囲外 addr=65536 で i32.atomic.load を
+  実行し、`trap:out_of_bounds` を比較する。
+- `E67-atomic-unshared`: unshared memory 上で atomic load/store/rmw/cmpxchg/notify/fence を
+  実行し、Node engine と結果を比較する（threads 仕様は shared を検証条件にしない）。
+  wait は unshared で Node が trap する一方、既存 Legacy runtime は trap しない
+  既知差異（Q3/Q17）があるため、このケースには含めない。
+
+shared memory の生成コードは `rt/runtime.mbt` の `pub const MEM_SHARED : Bool = true`
+（unshared は false）を持つ。E67 の静的検査（`e2e_e67_generated_ok`）は以下を固定する:
+`rt.mem.atomic_*` 呼び出し、`_w2m_mem_data` 束縛を出さないこと、i64 sub-width の
+`.to_int()` / `.to_int64()`、wait/notify/fence の呼び出し、trap 系の
+`wasm trap: unaligned atomic` ガード。
 
 ## 既知の制約
 

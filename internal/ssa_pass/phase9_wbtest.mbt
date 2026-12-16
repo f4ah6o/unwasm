@@ -1838,7 +1838,7 @@ test "phase9 range: facts API is usable for Phase 10 (known-zero / max checks)" 
 
 ///|
 /// range の applied は「⊤ より精密な transfer 結果」を数え、`Const` 単体と
-/// 単なる `LocalTee` 別名は数えない（docs/ssa/design.md §12.28）。
+/// 単なる `LocalTee` 別名は数えない（docs/ssa/design.md §12.29）。
 test "phase9 range: LocalTee alias propagates fact but is not counted as applied" {
   let f = t_func_mut(
     [],

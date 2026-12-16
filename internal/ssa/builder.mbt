@@ -1506,6 +1506,167 @@ pub fn Builder::store_lane(
 }
 
 ///|
+/// Phase 8: atomic 命令の memarg align 検査。threads 仕様は atomic 命令の
+/// memarg align が自然アラインメントの指数に **一致** することを要求する
+/// （非 atomic の `align <= natural` とは異なる。decode/Root 検証でも
+/// 同じ条件を検査する）。ここでは手組み IR の取り違えを Builder で止める。
+fn check_atomic_memarg(
+  what : String,
+  expected_align : Int32,
+  memarg : MemArg,
+) -> Unit raise BuildError {
+  if memarg.align != expected_align {
+    raise build_err(
+      TypeMismatch,
+      "\{what} alignment \{memarg.align} must equal natural alignment \{expected_align}",
+    )
+  }
+}
+
+///|
+/// Phase 8: atomic load（`i32.atomic.load` 等 7 命令）。addr（i32）を pop し、
+/// `AtomicLoad(shape, memarg, addr, out)` を発行して shape の結果型を push する。
+/// 効果は may_trap + reads_memory + sync（順序固定・DCE 不可）。
+pub fn Builder::atomic_load(
+  self : Builder,
+  shape : AtomicShape,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let name = shape.load_mnemonic()
+  check_atomic_memarg(name, shape.align_exp(), memarg)
+  let pos = self.advance()
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(shape.result_type())
+  self.push_op(pos, AtomicLoad(shape, memarg, addr, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 8: atomic store（`i32.atomic.store` 等 7 命令）。Wasm のスタック順
+/// `[addr(i32), val(shape.result_type())]` なので val を先に pop し、addr を
+/// pop して `AtomicStore(shape, memarg, addr, val)` を発行する（出力なし）。
+/// 効果は may_trap + writes_memory + sync（順序固定・DCE 不可）。
+pub fn Builder::atomic_store(
+  self : Builder,
+  shape : AtomicShape,
+  memarg : MemArg,
+) -> Unit raise BuildError {
+  self.check_open()
+  let name = shape.store_mnemonic()
+  check_atomic_memarg(name, shape.align_exp(), memarg)
+  let pos = self.advance()
+  let val = self.pop_typed(shape.result_type())
+  let addr = self.pop_typed(I32)
+  self.push_op(pos, AtomicStore(shape, memarg, addr, val))
+}
+
+///|
+/// Phase 8: atomic RMW（add/sub/and/or/xor/xchg × 7 形状 = 42 命令）。Wasm の
+/// スタック順 `[addr(i32), val(shape.result_type())]` なので val を先に pop し、
+/// addr を pop して `AtomicRmw(op, shape, memarg, addr, val, out)` を発行し、
+/// 旧値を push する。効果は may_trap + reads_memory + writes_memory + sync。
+pub fn Builder::atomic_rmw(
+  self : Builder,
+  op : AtomicRmwOp,
+  shape : AtomicShape,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let name = shape.rmw_mnemonic(op)
+  check_atomic_memarg(name, shape.align_exp(), memarg)
+  let pos = self.advance()
+  let val = self.pop_typed(shape.result_type())
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(shape.result_type())
+  self.push_op(pos, AtomicRmw(op, shape, memarg, addr, val, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 8: atomic cmpxchg（7 命令）。Wasm のスタック順
+/// `[addr(i32), expected, replacement]` なので replacement、expected、addr の順に
+/// pop して `AtomicCmpxchg(shape, memarg, addr, expected, replacement, out)` を
+/// 発行し、旧値を push する。expected/replacement/結果は shape の値型。
+/// 効果は may_trap + reads_memory + writes_memory + sync。
+pub fn Builder::atomic_cmpxchg(
+  self : Builder,
+  shape : AtomicShape,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  let name = shape.cmpxchg_mnemonic()
+  check_atomic_memarg(name, shape.align_exp(), memarg)
+  let pos = self.advance()
+  let replacement = self.pop_typed(shape.result_type())
+  let expected = self.pop_typed(shape.result_type())
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(shape.result_type())
+  self.push_op(
+    pos,
+    AtomicCmpxchg(shape, memarg, addr, expected, replacement, out),
+  )
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 8: `memory.atomic.wait32` / `wait64`。Wasm のスタック順
+/// `[addr(i32), expected(kind.expected_type()), timeout(i64)]` なので timeout、
+/// expected、addr の順に pop して `AtomicWait(kind, memarg, addr, expected,
+/// timeout, out)` を発行し、i32（1=not-equal / 2=timed-out）を push する。
+/// 効果は may_trap + reads_memory + host_reentry + sync。
+pub fn Builder::atomic_wait(
+  self : Builder,
+  kind : AtomicWaitKind,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_atomic_memarg(kind.mnemonic(), kind.align_exp(), memarg)
+  let pos = self.advance()
+  let timeout = self.pop_typed(I64)
+  let expected = self.pop_typed(kind.expected_type())
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(I32)
+  self.push_op(pos, AtomicWait(kind, memarg, addr, expected, timeout, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 8: `memory.atomic.notify`。Wasm のスタック順 `[addr(i32), count(i32)]`
+/// なので count、addr の順に pop して `AtomicNotify(memarg, addr, count, out)`
+/// を発行し、i32（wake した waiter 数）を push する。memarg align は 4B の
+/// 自然アラインメント指数 2 に一致すること。効果は may_trap + reads_memory +
+/// host_reentry + sync。
+pub fn Builder::atomic_notify(
+  self : Builder,
+  memarg : MemArg,
+) -> ValueId raise BuildError {
+  self.check_open()
+  check_atomic_memarg("memory.atomic.notify", 2, memarg)
+  let pos = self.advance()
+  let count = self.pop_typed(I32)
+  let addr = self.pop_typed(I32)
+  let out = self.fresh(I32)
+  self.push_op(pos, AtomicNotify(memarg, addr, count, out))
+  self.stack.push(out)
+  out
+}
+
+///|
+/// Phase 8: `atomic.fence`。オペランドを消費せず結果も push しない
+/// （スタック効果なし）。効果は sync のみで、memory 無しのモジュールでも
+/// 適格。順序固定・DCE 不可のため lower は常に `rt.mem.atomic_fence()` を残す。
+pub fn Builder::atomic_fence(self : Builder) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  self.push_op(pos, AtomicFence)
+}
+
+///|
 /// Phase 7-bulk: memory 0 固定の検査（IR 契約上 memidx は 0 のみ）。
 fn check_memory0(what : String, mem_idx : Int32) -> Unit raise BuildError {
   if mem_idx != 0 {

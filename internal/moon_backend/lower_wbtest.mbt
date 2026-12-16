@@ -9174,3 +9174,676 @@ test "lower: memory.grow inside if reloads memory data in place" {
   let reload_pos = code.find("    _w2m_mem_data = rt.mem.data\n").unwrap()
   assert_true(grow_pos < reload_pos)
 }
+
+// ---------------------------------------------------------------------------
+// Phase 8: atomic 67 命令の lower（strict SSA）
+// ---------------------------------------------------------------------------
+
+///|
+/// atomic shape の lower テスト用 memarg（自然アラインメント + offset）。
+fn a8_lower_memarg(shape : @ssa.AtomicShape, offset : Int32) -> @ssa.MemArg {
+  { align: shape.align_exp(), offset, }
+}
+
+///|
+fn a8_lower_ty(ty : @ssa.SType) -> String {
+  if ty == @ssa.I32 {
+    "Int"
+  } else {
+    "Int64"
+  }
+}
+
+///|
+/// 全 7 形状の atomic load: 生成形は Legacy と同じ
+/// `rt.mem.atomic_load_*(@rt.mem_addr(addr, offset))`。スカラー load なので
+/// `_w2m_mem_data` 束縛は付けない。
+test "lower phase8 atomic: all 7 loads golden" {
+  for
+    shape in [
+      @ssa.AtomicI32,
+      @ssa.AtomicI64,
+      @ssa.AtomicI32_8U,
+      @ssa.AtomicI32_16U,
+      @ssa.AtomicI64_8U,
+      @ssa.AtomicI64_16U,
+      @ssa.AtomicI64_32U,
+    ] {
+    let ty = shape.result_type()
+    let f = test_func(
+      [@ssa.I32],
+      [ty],
+      [@ssa.I32, ty],
+      [
+        test_op(
+          0,
+          @ssa.AtomicLoad(
+            shape,
+            a8_lower_memarg(shape, 4),
+            test_v(0),
+            test_v(1),
+          ),
+        ),
+      ],
+      @ssa.Return([test_v(1)]),
+    )
+    assert_eq(
+      lower_printed(f),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> " +
+      a8_lower_ty(ty) +
+      " {\n  let v_1 = rt.mem." +
+      shape.load_method() +
+      "(@rt.mem_addr(p_0, 4))\n  return v_1\n}\n",
+    )
+    // atomic-only 関数に v128 メモリ用の data 束縛を出さない。
+    assert_true(!lower_printed(f).contains("_w2m_mem_data"))
+  }
+}
+
+///|
+/// 全 7 形状の atomic store: i64 sub-width store は `.to_int()`、それ以外は
+/// そのまま渡す（Legacy `emit_atomic_store_opt` と同じ）。
+test "lower phase8 atomic: all 7 stores golden" {
+  for
+    shape in [
+      @ssa.AtomicI32,
+      @ssa.AtomicI64,
+      @ssa.AtomicI32_8U,
+      @ssa.AtomicI32_16U,
+      @ssa.AtomicI64_8U,
+      @ssa.AtomicI64_16U,
+      @ssa.AtomicI64_32U,
+    ] {
+    let ty = shape.result_type()
+    let f = test_func(
+      [@ssa.I32, ty],
+      [],
+      [@ssa.I32, ty],
+      [
+        test_op(
+          0,
+          @ssa.AtomicStore(
+            shape,
+            a8_lower_memarg(shape, 8),
+            test_v(0),
+            test_v(1),
+          ),
+        ),
+      ],
+      @ssa.Return([]),
+    )
+    let val = if shape.store_needs_to_int() { "p_1.to_int()" } else { "p_1" }
+    assert_eq(
+      lower_printed(f),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : " +
+      a8_lower_ty(ty) +
+      ") -> Unit {\n  rt.mem." +
+      shape.store_method() +
+      "(@rt.mem_addr(p_0, 8), " +
+      val +
+      ")\n  return\n}\n",
+    )
+  }
+}
+
+///|
+/// 全 42 RMW（6 演算 × 7 形状）: i64 の 8/16 ビットのみ val を `.to_int()`、
+/// 結果を `.to_int64()` する（i64.rmw32 は Int64 入出力のため変換なし）。
+test "lower phase8 atomic: all 42 RMW golden" {
+  let mut count = 0
+  for
+    op in [
+      @ssa.RmwAdd,
+      @ssa.RmwSub,
+      @ssa.RmwAnd,
+      @ssa.RmwOr,
+      @ssa.RmwXor,
+      @ssa.RmwXchg,
+    ] {
+    for
+      shape in [
+        @ssa.AtomicI32,
+        @ssa.AtomicI64,
+        @ssa.AtomicI32_8U,
+        @ssa.AtomicI32_16U,
+        @ssa.AtomicI64_8U,
+        @ssa.AtomicI64_16U,
+        @ssa.AtomicI64_32U,
+      ] {
+      count += 1
+      let ty = shape.result_type()
+      let f = test_func(
+        [@ssa.I32, ty],
+        [ty],
+        [@ssa.I32, ty, ty],
+        [
+          test_op(
+            0,
+            @ssa.AtomicRmw(
+              op,
+              shape,
+              a8_lower_memarg(shape, 6),
+              test_v(0),
+              test_v(1),
+              test_v(2),
+            ),
+          ),
+        ],
+        @ssa.Return([test_v(2)]),
+      )
+      let val = if shape.is_i64_subword() { "p_1.to_int()" } else { "p_1" }
+      let call = "rt.mem." +
+        shape.rmw_method(op) +
+        "(@rt.mem_addr(p_0, 6), " +
+        val +
+        ")"
+      let expr = if shape.is_i64_subword() {
+        call + ".to_int64()"
+      } else {
+        call
+      }
+      assert_eq(
+        lower_printed(f),
+        "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : " +
+        a8_lower_ty(ty) +
+        ") -> " +
+        a8_lower_ty(ty) +
+        " {\n  let v_2 = " +
+        expr +
+        "\n  return v_2\n}\n",
+      )
+    }
+  }
+  assert_eq(count, 42)
+}
+
+///|
+/// 全 7 cmpxchg: i64 の 8/16 ビットは expected/replacement を `.to_int()`、
+/// 結果を `.to_int64()`。i32/i64 フルワードと i64.rmw32 は変換なし。
+test "lower phase8 atomic: all 7 cmpxchg golden" {
+  for
+    shape in [
+      @ssa.AtomicI32,
+      @ssa.AtomicI64,
+      @ssa.AtomicI32_8U,
+      @ssa.AtomicI32_16U,
+      @ssa.AtomicI64_8U,
+      @ssa.AtomicI64_16U,
+      @ssa.AtomicI64_32U,
+    ] {
+    let ty = shape.result_type()
+    let f = test_func(
+      [@ssa.I32, ty, ty],
+      [ty],
+      [@ssa.I32, ty, ty, ty],
+      [
+        test_op(
+          0,
+          @ssa.AtomicCmpxchg(
+            shape,
+            a8_lower_memarg(shape, 10),
+            test_v(0),
+            test_v(1),
+            test_v(2),
+            test_v(3),
+          ),
+        ),
+      ],
+      @ssa.Return([test_v(3)]),
+    )
+    let exp = if shape.is_i64_subword() { "p_1.to_int()" } else { "p_1" }
+    let rep = if shape.is_i64_subword() { "p_2.to_int()" } else { "p_2" }
+    let call = "rt.mem." +
+      shape.cmpxchg_method() +
+      "(@rt.mem_addr(p_0, 10), " +
+      exp +
+      ", " +
+      rep +
+      ")"
+    let expr = if shape.is_i64_subword() { call + ".to_int64()" } else { call }
+    assert_eq(
+      lower_printed(f),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : " +
+      a8_lower_ty(ty) +
+      ", p_2 : " +
+      a8_lower_ty(ty) +
+      ") -> " +
+      a8_lower_ty(ty) +
+      " {\n  let v_3 = " +
+      expr +
+      "\n  return v_3\n}\n",
+    )
+  }
+}
+
+///|
+/// wait32 / wait64 / notify / fence の golden。fence はスタック効果なしで
+/// 常に `rt.mem.atomic_fence()` を文として出す。
+test "lower phase8 atomic: wait/notify/fence golden" {
+  for kind in [@ssa.Wait32, @ssa.Wait64] {
+    let exp_ty = kind.expected_type()
+    let f = test_func(
+      [@ssa.I32, exp_ty, @ssa.I64],
+      [@ssa.I32],
+      [@ssa.I32, exp_ty, @ssa.I64, @ssa.I32],
+      [
+        test_op(
+          0,
+          @ssa.AtomicWait(
+            kind,
+            { align: kind.align_exp(), offset: 0, },
+            test_v(0),
+            test_v(1),
+            test_v(2),
+            test_v(3),
+          ),
+        ),
+      ],
+      @ssa.Return([test_v(3)]),
+    )
+    assert_eq(
+      lower_printed(f),
+      "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : " +
+      a8_lower_ty(exp_ty) +
+      ", p_2 : Int64) -> Int {\n  let v_3 = rt.mem." +
+      kind.runtime_method() +
+      "(@rt.mem_addr(p_0, 0), p_1, p_2)\n  return v_3\n}\n",
+    )
+  }
+  let notify = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicNotify(
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_eq(
+    lower_printed(notify),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int, p_1 : Int) -> Int {\n  let v_2 = rt.mem.atomic_notify(@rt.mem_addr(p_0, 0), p_1)\n  return v_2\n}\n",
+  )
+  let fence = test_func(
+    [],
+    [],
+    [],
+    [test_op(0, @ssa.AtomicFence)],
+    @ssa.Return([]),
+  )
+  assert_eq(
+    lower_printed(fence),
+    "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  rt.mem.atomic_fence()\n  return\n}\n",
+  )
+}
+
+///|
+/// memarg offset は既存 load/store と同じく u32 ビット保持の Int32 を
+/// 符号付き十進で `@rt.mem_addr(addr, offset)` に渡す（-1 は 0xFFFFFFFF）。
+test "lower phase8 atomic: memarg offset uses mem_addr like existing load/store" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicLoad(
+          @ssa.AtomicI32,
+          { align: 2, offset: -1, },
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_eq(
+    lower_printed(f),
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n  let v_1 = rt.mem.atomic_load_i32(@rt.mem_addr(p_0, -1))\n  return v_1\n}\n",
+  )
+}
+
+///|
+/// 未使用の atomic load/rmw/cmpxchg/wait/notify は `let _ =` で残し、
+/// fence は式文で残す（DCE 不可・sync 効果保持）。順序も ops 配列順のまま。
+test "lower phase8 atomic: unused results are kept for effects and order" {
+  let f = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I64,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+    ],
+    [
+      test_op(0, @ssa.Const(@ssa.I32(5), test_v(1))),
+      test_op(
+        1,
+        @ssa.AtomicLoad(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(2),
+        ),
+      ),
+      test_op(
+        2,
+        @ssa.AtomicRmw(
+          @ssa.RmwAdd,
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(3),
+        ),
+      ),
+      test_op(
+        3,
+        @ssa.AtomicCmpxchg(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(1),
+          test_v(4),
+        ),
+      ),
+      test_op(4, @ssa.Const(@ssa.I64(100L), test_v(5))),
+      test_op(
+        5,
+        @ssa.AtomicWait(
+          @ssa.Wait32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(5),
+          test_v(6),
+        ),
+      ),
+      test_op(
+        6,
+        @ssa.AtomicNotify(
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(7),
+        ),
+      ),
+      test_op(7, @ssa.AtomicFence),
+      test_op(8, @ssa.Const(@ssa.I32(7), test_v(8))),
+    ],
+    @ssa.Return([test_v(8)]),
+  )
+  let code = lower_printed(f)
+  assert_eq(
+    code,
+    "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {\n" +
+    "  let v_1 = 5\n" +
+    "  let _ = rt.mem.atomic_load_i32(@rt.mem_addr(p_0, 0))\n" +
+    "  let _ = rt.mem.atomic_rmw_add_i32(@rt.mem_addr(p_0, 0), v_1)\n" +
+    "  let _ = rt.mem.atomic_rmw_cmpxchg_i32(@rt.mem_addr(p_0, 0), v_1, v_1)\n" +
+    "  let v_5 = 100L\n" +
+    "  let _ = rt.mem.atomic_wait32(@rt.mem_addr(p_0, 0), v_1, v_5)\n" +
+    "  let _ = rt.mem.atomic_notify(@rt.mem_addr(p_0, 0), v_1)\n" +
+    "  rt.mem.atomic_fence()\n" +
+    "  let v_8 = 7\n" +
+    "  return v_8\n}\n",
+  )
+  assert_true(!code.contains("_w2m_mem_data"))
+}
+
+///|
+/// 型・align の不正な atomic IR は LowerError（黙って別命令へ落とさない）。
+test "lower phase8 atomic: rejects type and alignment errors" {
+  // address が i64。
+  let bad_addr = test_func(
+    [@ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicLoad(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_addr).contains(
+      "i32.atomic.load address v_0 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // 出力型が i64。
+  let bad_out = test_func(
+    [@ssa.I32],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.AtomicLoad(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bad_out).contains(
+      "i32.atomic.load output v_2 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // store の値型が i64。
+  let bad_store = test_func(
+    [@ssa.I32, @ssa.I64],
+    [],
+    [@ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.AtomicStore(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([]),
+  )
+  assert_true(
+    lower_error(bad_store).contains(
+      "i32.atomic.store value v_1 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // rmw の値型が i32（i64 shape）。
+  let bad_rmw = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I64],
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [
+      test_op(
+        0,
+        @ssa.AtomicRmw(
+          @ssa.RmwSub,
+          @ssa.AtomicI64,
+          { align: 3, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bad_rmw).contains(
+      "i64.atomic.rmw.sub value v_1 has type i32, expected i64 (in f_0)",
+    ),
+  )
+  // cmpxchg の replacement 型。
+  let bad_cmpxchg = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I64, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicCmpxchg(
+          @ssa.AtomicI32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+          test_v(3),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_true(
+    lower_error(bad_cmpxchg).contains(
+      "i32.atomic.rmw.cmpxchg replacement v_2 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // wait64 の expected 型（i32 を渡す）。
+  let bad_wait = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I64, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicWait(
+          @ssa.Wait64,
+          { align: 3, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+          test_v(3),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_true(
+    lower_error(bad_wait).contains(
+      "memory.atomic.wait64 expected v_1 has type i32, expected i64 (in f_0)",
+    ),
+  )
+  // wait の timeout 型（i32）。
+  let bad_timeout = test_func(
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicWait(
+          @ssa.Wait32,
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+          test_v(3),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(3)]),
+  )
+  assert_true(
+    lower_error(bad_timeout).contains(
+      "memory.atomic.wait32 timeout v_2 has type i32, expected i64 (in f_0)",
+    ),
+  )
+  // notify の count 型。
+  let bad_notify = test_func(
+    [@ssa.I32, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I64, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicNotify(
+          { align: 2, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bad_notify).contains(
+      "memory.atomic.notify count v_1 has type i64, expected i32 (in f_0)",
+    ),
+  )
+  // align 不一致（load / notify / wait）。
+  let bad_align = test_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicLoad(
+          @ssa.AtomicI32,
+          { align: 1, offset: 0, },
+          test_v(0),
+          test_v(1),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(1)]),
+  )
+  assert_true(
+    lower_error(bad_align).contains(
+      "i32.atomic.load alignment 1 must equal natural alignment 2 (in f_0)",
+    ),
+  )
+  let bad_notify_align = test_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      test_op(
+        0,
+        @ssa.AtomicNotify(
+          { align: 3, offset: 0, },
+          test_v(0),
+          test_v(1),
+          test_v(2),
+        ),
+      ),
+    ],
+    @ssa.Return([test_v(2)]),
+  )
+  assert_true(
+    lower_error(bad_notify_align).contains(
+      "memory.atomic.notify alignment 3 must equal natural alignment 2 (in f_0)",
+    ),
+  )
+}

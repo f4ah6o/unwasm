@@ -1,7 +1,7 @@
 ///|
 /// Phase 9: 定数伝播・定数折り畳みパス（独立 ON/OFF）。
 ///
-/// 契約（`docs/ssa/design.md` §10、§12.28）:
+/// 契約（`docs/ssa/design.md` §10、§12.29）:
 /// - 対象は **i32/i64 の純粋整数演算**（`int_fold.mbt` の折り畳み）と `select` だけ。
 ///   - `Bin`（add/sub/mul/and/or/xor/shl/shr_s/shr_u/rotl/rotr/div/rem）:
 ///     両オペランドが定数なら、trap しない限り `Const` に差し替える。
@@ -181,6 +181,14 @@ fn constprop_op(ctx : RuleCtx, op : @ssa.Op) -> Unit {
           }
       }
     }
+    // Phase 8 atomic: constprop の対象外（trap/sync を保存し折り畳まない）。
+    @ssa.AtomicLoad(_, _, _, _)
+    | @ssa.AtomicStore(_, _, _, _)
+    | @ssa.AtomicRmw(_, _, _, _, _, _)
+    | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
+    | @ssa.AtomicWait(_, _, _, _, _, _)
+    | @ssa.AtomicNotify(_, _, _, _)
+    | @ssa.AtomicFence => ctx.reject_with("constprop", "unsupported-op")
     _ => ()
   }
 }

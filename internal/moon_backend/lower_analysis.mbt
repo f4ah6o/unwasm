@@ -446,6 +446,23 @@ fn validate_region(
 }
 
 ///|
+/// Phase 8: atomic 命令の memarg align 検査（threads 仕様は自然アラインメント
+/// への一致を要求する）。Lower は Func 単体で検証できるよう memarg を op に
+/// 保持しているため、Root 検証を経ない手組み IR もここで止める。
+fn check_lower_atomic_align(
+  fname : String,
+  what : String,
+  expected_align : Int32,
+  memarg : @ssa.MemArg,
+) -> Unit raise LowerError {
+  if memarg.align != expected_align {
+    raise LowerError(
+      "\{what} alignment \{memarg.align} must equal natural alignment \{expected_align} (in \{fname})",
+    )
+  }
+}
+
+///|
 fn validate_op(
   ctx : LowerCtx,
   op : @ssa.Op,
@@ -929,6 +946,94 @@ fn validate_op(
         )
       }
     }
+    // Phase 8: atomic 命令。addr は i32、値は shape の結果型（sub-width でも
+    // 元の i32/i64）、memarg align は自然アラインメントに一致、wait の
+    // expected は wait32=i32 / wait64=i64、timeout は i64、notify は i32。
+    @ssa.AtomicLoad(shape, memarg, addr, out) => {
+      let name = shape.load_mnemonic()
+      check_lower_atomic_align(ctx.fname, name, shape.align_exp(), memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let out_ty = shape.result_type()
+      check_value_type(ctx.fname, ctx.f, out, out_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", out_ty)
+    }
+    @ssa.AtomicStore(shape, memarg, addr, val) => {
+      let name = shape.store_mnemonic()
+      check_lower_atomic_align(ctx.fname, name, shape.align_exp(), memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "\{name} value in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let val_ty = shape.result_type()
+      check_value_type(ctx.fname, ctx.f, val, val_ty, "\{name} value")
+      let _ = lower_type(ctx.fname, "\{name} value", val_ty)
+    }
+    @ssa.AtomicRmw(op, shape, memarg, addr, val, out) => {
+      let name = shape.rmw_mnemonic(op)
+      check_lower_atomic_align(ctx.fname, name, shape.align_exp(), memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(val, ctx.n_values, "\{name} value in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let val_ty = shape.result_type()
+      check_value_type(ctx.fname, ctx.f, val, val_ty, "\{name} value")
+      check_value_type(ctx.fname, ctx.f, out, val_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", val_ty)
+    }
+    @ssa.AtomicCmpxchg(shape, memarg, addr, expected, replacement, out) => {
+      let name = shape.cmpxchg_mnemonic()
+      check_lower_atomic_align(ctx.fname, name, shape.align_exp(), memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(expected, ctx.n_values, "\{name} expected in \{ctx.fname}")
+      check_value_id(
+        replacement,
+        ctx.n_values,
+        "\{name} replacement in \{ctx.fname}",
+      )
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      let val_ty = shape.result_type()
+      check_value_type(ctx.fname, ctx.f, expected, val_ty, "\{name} expected")
+      check_value_type(
+        ctx.fname,
+        ctx.f,
+        replacement,
+        val_ty,
+        "\{name} replacement",
+      )
+      check_value_type(ctx.fname, ctx.f, out, val_ty, "\{name} output")
+      let _ = lower_type(ctx.fname, "\{name} output", val_ty)
+    }
+    @ssa.AtomicWait(kind, memarg, addr, expected, timeout, out) => {
+      let name = kind.mnemonic()
+      check_lower_atomic_align(ctx.fname, name, kind.align_exp(), memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(expected, ctx.n_values, "\{name} expected in \{ctx.fname}")
+      check_value_id(timeout, ctx.n_values, "\{name} timeout in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      check_value_type(
+        ctx.fname,
+        ctx.f,
+        expected,
+        kind.expected_type(),
+        "\{name} expected",
+      )
+      check_value_type(ctx.fname, ctx.f, timeout, I64, "\{name} timeout")
+      check_value_type(ctx.fname, ctx.f, out, I32, "\{name} output")
+    }
+    @ssa.AtomicNotify(memarg, addr, count, out) => {
+      let name = "memory.atomic.notify"
+      check_lower_atomic_align(ctx.fname, name, 2, memarg)
+      check_value_id(addr, ctx.n_values, "\{name} address in \{ctx.fname}")
+      check_value_id(count, ctx.n_values, "\{name} count in \{ctx.fname}")
+      check_value_id(out, ctx.n_values, "\{name} output in \{ctx.fname}")
+      check_value_type(ctx.fname, ctx.f, addr, I32, "\{name} address")
+      check_value_type(ctx.fname, ctx.f, count, I32, "\{name} count")
+      check_value_type(ctx.fname, ctx.f, out, I32, "\{name} output")
+    }
+    @ssa.AtomicFence => ()
     // Phase 7-bulk: memory.size/grow と bulk memory。memidx は 0 固定を検査し、
     // dataidx は負値のみ検査する（モジュール総数は Func 単体では分からない）。
     // スタック引数と出力は i32 に限る。
@@ -1698,6 +1803,34 @@ fn analyze_op(
       ctx.mark_needed(addr, "store lane address")
       ctx.mark_needed(vec, "store lane value")
     }
+    // Phase 8: atomic 命令は sync・trap・メモリ読み書きの効果を持ち、結果が
+    // 未使用でも文を出して順序と副作用を保持する。全入力を無条件に実体化する
+    // （addr → val / expected → replacement / expected → timeout の順）。
+    @ssa.AtomicLoad(_, _, addr, _) =>
+      ctx.mark_needed(addr, "atomic load address")
+    @ssa.AtomicStore(_, _, addr, val) => {
+      ctx.mark_needed(addr, "atomic store address")
+      ctx.mark_needed(val, "atomic store value")
+    }
+    @ssa.AtomicRmw(_, _, _, addr, val, _) => {
+      ctx.mark_needed(addr, "atomic rmw address")
+      ctx.mark_needed(val, "atomic rmw value")
+    }
+    @ssa.AtomicCmpxchg(_, _, addr, expected, replacement, _) => {
+      ctx.mark_needed(addr, "atomic cmpxchg address")
+      ctx.mark_needed(expected, "atomic cmpxchg expected")
+      ctx.mark_needed(replacement, "atomic cmpxchg replacement")
+    }
+    @ssa.AtomicWait(_, _, addr, expected, timeout, _) => {
+      ctx.mark_needed(addr, "atomic wait address")
+      ctx.mark_needed(expected, "atomic wait expected")
+      ctx.mark_needed(timeout, "atomic wait timeout")
+    }
+    @ssa.AtomicNotify(_, addr, count, _) => {
+      ctx.mark_needed(addr, "atomic notify address")
+      ctx.mark_needed(count, "atomic notify count")
+    }
+    @ssa.AtomicFence => ()
     // Phase 7-bulk: memory.size は純粋読み取り（未使用なら落とす）。
     // memory.grow と bulk 系は副作用・trap を持つため常に文を出し、入力を
     // 無条件に実体化する。memory.grow は失敗しても trap しない。

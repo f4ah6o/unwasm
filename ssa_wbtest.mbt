@@ -2831,13 +2831,14 @@ test "ssa: A41 legacy mode rejects a SIMD module with an explicit error" {
 }
 
 ///|
-/// A41: SIMD 関数が他の理由（ここでは Phase 8 の atomic 命令 `atomic.fence`）で
-/// 不適格な場合、非 strict でも Legacy へフォールバックせず TranspileError に
-/// する（plan §0-2）。未対応命令の代表は Phase ごとに適格化に合わせて更新する
-/// （非 SIMD 関数の `atomic.fence` は A63 で Legacy フォールバックすることを
+/// A41: SIMD 関数が他の理由（ここでは memory64 ゲート）で不適格な場合、非 strict
+/// でも Legacy へフォールバックせず TranspileError にする（plan §0-2）。
+/// Phase 8 で `atomic.fence` が SSA 適格になったため、未対応代表を
+/// `atomic.fence` から memory64 ゲート（`i32.load` を含む memory64 モジュール）へ
+/// 差し替えた（非 SIMD 関数の memory64 は A63 で Legacy フォールバックすることを
 /// 固定する）。
 test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD function" {
-  let bytes = ssa_test_wasm_mem(
+  let bytes = ssa_test_wasm_mem_payload(
     [],
     [0x7F],
     [0],
@@ -2847,10 +2848,11 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
       0x44, 0x44, 0x44, 0xFD, 0x0C, // v128.const B
        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
       0x01, 0x01, 0x01, 0xFD, 0x51, // v128.xor
-       0xFE, 0x03, 0x00, // atomic.fence（Phase 8 未対応）
+       0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（memory64 ゲート）
+       0x1A, // drop
        0xFD, 0x1B, 0x03, // i32x4.extract_lane 3
     ],
-    1,
+    [1, 0x04, 1], // memory64（flags=0x04、min=1）
     [],
   )
   let msg = try {
@@ -2861,7 +2863,7 @@ test "ssa: A41 non-strict SSA refuses legacy fallback for an ineligible SIMD fun
   }
   assert_true(msg.contains("SIMD"))
   assert_true(msg.contains("not eligible"))
-  assert_true(msg.contains("atomic.fence@3"))
+  assert_true(msg.contains("memory64"))
 }
 
 ///|
@@ -5222,27 +5224,27 @@ test "ssa: A63 memory.size is eligible in SSA" {
 }
 
 ///|
-/// A63: load を含む memory 関数でも、他に未対応命令（ここでは Phase 8 の
-/// `atomic.fence`）があれば関数全体が従来どおり Legacy へフォールバックする
-/// （memory 関数だからと方針を変えない）。
+/// A63: load を含む memory 関数でも、他に不適格ゲート（ここでは multi-memory:
+/// 2 個の memory 宣言）があれば関数全体が従来どおり Legacy へフォールバックする
+/// （memory 関数だからと方針を変えない）。Phase 8 で `atomic.fence` が SSA
+/// 適格になったため、未対応代表を multi-memory ゲートへ差し替えた。
 test "ssa: A63 memory function with another unsupported op falls back" {
-  let bytes = ssa_test_wasm_mem(
+  let bytes = ssa_test_wasm_mem_payload(
     [],
     [0x7F],
     [0],
     [
       0x41, 0x00, 0x28, 0x02, 0x00, // i32.load(0)
        0x1A, // drop
-       0xFE, 0x03, 0x00, // atomic.fence（Phase 8 未対応）
        0x41, 0x00, // return 0
     ],
-    1,
+    [2, 0x00, 1, 0x00, 1], // 2 memories（multi-memory ゲート）
     [],
   )
   let out = ssa_test_ssa(bytes, false)
   assert_eq(out.stats.ssa_functions, 0)
   assert_eq(out.stats.ssa_fallback_functions, 1)
-  assert_eq(out.stats.ssa_fallback_reasons, [("atomic.fence@3", 1)])
+  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
   // 生成物は Legacy 経路（メモリアクセスを含む）で、空ではない。
   assert_true(
     ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("load_i32"),
@@ -6041,28 +6043,29 @@ test "ssa: A68 S3b with imported memory 0 is eligible and uses check_bytes" {
 }
 
 ///|
-/// A68: S3b 命令を含む関数が別理由（`atomic.fence`）で不適格な場合、非 strict でも
-/// Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。
-test "ssa: A68 S3b function with atomic.fence refuses legacy fallback" {
-  let bytes = ssa_test_wasm_mem(
+/// A68: S3b 命令を含む関数が別理由（multi-memory ゲート）で不適格な場合、非 strict
+/// でも Legacy へフォールバックせず明示エラーにする（S1/S2 の方針）。Phase 8 で
+/// `atomic.fence` が SSA 適格になったため、未対応代表を multi-memory ゲートへ
+/// 差し替えた。
+test "ssa: A68 S3b function with multi-memory gate refuses legacy fallback" {
+  let bytes = ssa_test_wasm_mem_payload(
     [],
     [0x7F],
     [0],
     [
       0x41, 0x00, 0xFD, 0x01, 0x03, 0x00, 0xFD, 0x1B, 0x00, // load8x8_s; extract 0
-       0xFE, 0x03, 0x00, // atomic.fence
     ],
-    1,
+    [2, 0x00, 1, 0x00, 1], // 2 memories（multi-memory ゲート）
     [],
   )
   let strict_msg = ssa_test_a68_ssa_error(bytes, true)
   assert_true(strict_msg.contains("strict SSA"))
-  assert_true(strict_msg.contains("atomic.fence@"))
+  assert_true(strict_msg.contains("multi-memory"))
   let fallback_msg = ssa_test_a68_ssa_error(bytes, false)
   assert_true(
     fallback_msg.contains("SSA cannot fall back to legacy for SIMD function"),
   )
-  assert_true(fallback_msg.contains("atomic.fence@"))
+  assert_true(fallback_msg.contains("multi-memory"))
 }
 
 ///|
@@ -16125,9 +16128,11 @@ test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
 
 ///|
 /// A100: 直接呼び出し先が v128 を型に使う場合、呼び出し側が別理由
-/// （atomic.fence@2）で不適格なら非 strict でも Legacy フォールバックせず
+/// （memory-absent ゲート）で不適格なら非 strict でも Legacy フォールバックせず
 /// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。対照として
 /// callee がスカラー型なら同じ caller は非 strict でフォールバックする。
+/// Phase 8 で `atomic.fence` が SSA 適格になったため、未対応代表を
+/// memory セクション無しの `i32.load`（memory-absent ゲート）へ差し替えた。
 test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallback" {
   let vconst : Array[Int32] = [0xFD, 0x0C]
   for lane in [1, 2, 3, 4] {
@@ -16137,24 +16142,41 @@ test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallba
     [([], [0x7B]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
-    [([0], [0x10, 0x01, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00]), ([0], vconst)],
+    [
+      (
+        [0],
+        [
+          0x10, 0x01, 0x1A, // call 1; drop
+           0x41, 0x00, 0x28, 0x02, 0x00, 0x1A, // i32.const 0; i32.load; drop
+           0x41, 0x00,
+        ],
+      ),
+      ([0], vconst),
+    ],
     None,
   )
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("atomic.fence@2"))
+  assert_true(msg_ns.contains("memory-absent"))
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("atomic.fence@2"))
+  assert_true(msg_s.contains("memory-absent"))
   let scalar = ssa_test_wasm_calls(
     [([], [0x7F]), ([], [0x7F])],
     [1, 0],
     [("f", 0)],
     [
-      ([0], [0x10, 0x01, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00]),
+      (
+        [0],
+        [
+          0x10, 0x01, 0x1A, // call 1; drop
+           0x41, 0x00, 0x28, 0x02, 0x00, 0x1A, // i32.const 0; i32.load; drop
+           0x41, 0x00,
+        ],
+      ),
       ([0], [0x41, 0x07]),
     ],
     None,
@@ -16162,7 +16184,7 @@ test "ssa: A100 direct v128 call in an ineligible function forbids legacy fallba
   let ctrl = ssa_test_ssa(scalar, false)
   assert_eq(ctrl.stats.ssa_functions, 1)
   assert_eq(ctrl.stats.ssa_fallback_functions, 1)
-  assert_eq(ctrl.stats.ssa_fallback_reasons, [("atomic.fence@2", 1)])
+  assert_eq(ctrl.stats.ssa_fallback_reasons, [("memory-absent", 1)])
 }
 
 ///|
@@ -16623,7 +16645,16 @@ fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
   for _i = 0; _i < 16; _i = _i + 1 {
     body.push(0x00)
   }
-  body.append([0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0xFE, 0x03, 0x00, 0x41, 0x00])
+  // Phase 8: `atomic.fence` は SSA 適格になったため、未対応代表を
+  // memory-absent ゲート（i32.load; drop）へ差し替える。
+  body.append([
+    0x41, 0x00, // i32.const 0
+     0x11, 0x00, 0x00, // call_indirect (type 0, table 0)
+     0x1A, // drop
+     0x41, 0x00, 0x28, 0x02, 0x00, // i32.const 0; i32.load（memory-absent）
+     0x1A, // drop
+     0x41, 0x00,
+  ])
   ssa_test_wasm_indirect(
     [([0x7B], [0x7B]), ([], [0x7F])],
     None,
@@ -17442,20 +17473,22 @@ test "ssa: A103 multi-value and refs are eligible; non-funcref table stays ineli
 }
 
 ///|
-/// A103: v128 シグネチャの call_indirect を含む関数が別理由（atomic.fence@4）で
-/// 不適格になった場合、非 strict でも Legacy へフォールバックせず明示エラーに
-/// する（Legacy の Int slot 写像で v128 を運ばない）。strict も同理由で拒否。
-test "ssa: A103 v128 call_indirect with atomic.fence refuses legacy fallback" {
+/// A103: v128 シグネチャの call_indirect を含む関数が別理由（memory-absent
+/// ゲート）で不適格になった場合、非 strict でも Legacy へフォールバックせず
+/// 明示エラーにする（Legacy の Int slot 写像で v128 を運ばない）。strict も
+/// 同理由で拒否。Phase 8 で `atomic.fence` が SSA 適格になったため、未対応
+/// 代表を memory セクション無しの `i32.load`（memory-absent ゲート）へ差し替えた。
+test "ssa: A103 v128 call_indirect with memory-absent gate refuses legacy fallback" {
   let bytes = ssa_test_a103_v128_fallback_bytes()
   let msg_s = ssa_test_ssa_error(bytes, true)
   assert_true(msg_s.contains("strict SSA"))
   assert_true(msg_s.contains("function #0"))
-  assert_true(msg_s.contains("atomic.fence@4"))
+  assert_true(msg_s.contains("memory-absent"))
   let msg_ns = ssa_test_ssa_error(bytes, false)
   assert_true(
     msg_ns.contains("SSA cannot fall back to legacy for SIMD function #0"),
   )
-  assert_true(msg_ns.contains("atomic.fence@4"))
+  assert_true(msg_ns.contains("memory-absent"))
 }
 
 ///|
@@ -18509,4 +18542,324 @@ test "ssa phase9: new rule names are validated and require the SSA path" {
   } catch {
     e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
   }
+}
+
+// Phase 8: atomic 67 命令（strict SSA）
+// ---------------------------------------------------------------------------
+
+///|
+/// Phase 8: 67 命令すべてを 1 関数へ並べる wasm body（型・align は仕様どおり）。
+/// 各命令の結果は drop し、最後に i32.const 0 を返す。
+fn ssa_test_a8_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  let aligns : Array[Int32] = [2, 3, 0, 1, 0, 1, 2]
+  let is_i64 : Array[Bool] = [false, true, false, false, true, true, true]
+  let rmw_bases : Array[Int32] = [0x1E, 0x25, 0x2C, 0x33, 0x3A, 0x41]
+  for i = 0; i < 7; i = i + 1 {
+    let align = aligns[i]
+    // load: 0xFE 0x10..0x16
+    b.append([0x41, 0x00, 0xFE, 0x10 + i, align, 0x00, 0x1A])
+    // store: 0xFE 0x17..0x1D
+    b.append([0x41, 0x00])
+    if is_i64[i] {
+      b.append([0x42, 0x05])
+    } else {
+      b.append([0x41, 0x05])
+    }
+    b.append([0xFE, 0x17 + i, align, 0x00])
+    // RMW add/sub/and/or/xor/xchg: base + i
+    for base in rmw_bases {
+      b.append([0x41, 0x00])
+      if is_i64[i] {
+        b.append([0x42, 0x05])
+      } else {
+        b.append([0x41, 0x05])
+      }
+      b.append([0xFE, base + i, align, 0x00, 0x1A])
+    }
+    // cmpxchg: 0xFE 0x48..0x4E
+    b.append([0x41, 0x00])
+    if is_i64[i] {
+      b.append([0x42, 0x05, 0x42, 0x09])
+    } else {
+      b.append([0x41, 0x05, 0x41, 0x09])
+    }
+    b.append([0xFE, 0x48 + i, align, 0x00, 0x1A])
+  }
+  // notify / wait32 / wait64 / fence
+  b.append([0x41, 0x00, 0x41, 0x00, 0xFE, 0x00, 2, 0x00, 0x1A])
+  b.append([0x41, 0x00, 0x41, 0x00, 0x42, 0x00, 0xFE, 0x01, 2, 0x00, 0x1A])
+  b.append([0x41, 0x00, 0x42, 0x00, 0x42, 0x00, 0xFE, 0x02, 3, 0x00, 0x1A])
+  b.append([0xFE, 0x03, 0x00])
+  b.append([0x41, 0x00])
+  b
+}
+
+///|
+/// Phase 8: 67 命令の wasm mnemonic（独立表）。
+fn ssa_test_a8_mnemonics() -> Array[String] {
+  let out : Array[String] = [
+    "i32.atomic.load", "i64.atomic.load", "i32.atomic.load8_u", "i32.atomic.load16_u",
+    "i64.atomic.load8_u", "i64.atomic.load16_u", "i64.atomic.load32_u", "i32.atomic.store",
+    "i64.atomic.store", "i32.atomic.store8", "i32.atomic.store16", "i64.atomic.store8",
+    "i64.atomic.store16", "i64.atomic.store32",
+  ]
+  for op_name in ["add", "sub", "and", "or", "xor", "xchg"] {
+    out.push("i32.atomic.rmw." + op_name)
+    out.push("i64.atomic.rmw." + op_name)
+    out.push("i32.atomic.rmw8." + op_name + "_u")
+    out.push("i32.atomic.rmw16." + op_name + "_u")
+    out.push("i64.atomic.rmw8." + op_name + "_u")
+    out.push("i64.atomic.rmw16." + op_name + "_u")
+    out.push("i64.atomic.rmw32." + op_name + "_u")
+  }
+  out.push("i32.atomic.rmw.cmpxchg")
+  out.push("i64.atomic.rmw.cmpxchg")
+  out.push("i32.atomic.rmw8.cmpxchg_u")
+  out.push("i32.atomic.rmw16.cmpxchg_u")
+  out.push("i64.atomic.rmw8.cmpxchg_u")
+  out.push("i64.atomic.rmw16.cmpxchg_u")
+  out.push("i64.atomic.rmw32.cmpxchg_u")
+  out.push("memory.atomic.wait32")
+  out.push("memory.atomic.wait64")
+  out.push("memory.atomic.notify")
+  out.push("atomic.fence")
+  out
+}
+
+///|
+fn ssa_test_a8_count(haystack : String, needle : String) -> Int32 {
+  let mut count = 0
+  let mut rest = haystack
+  while true {
+    match rest.find(needle) {
+      Some(pos) => {
+        count += 1
+        rest = rest.unsafe_substring(
+          start=pos + needle.length(),
+          end=rest.length(),
+        )
+      }
+      None => break
+    }
+  }
+  count
+}
+
+///|
+/// Phase 8: atomic 67 命令すべてが shared memory でも unshared memory でも
+/// strict SSA で適格（fallback 0）。stats は wasm mnemonic ごとに別集計され、
+/// SIMD と混ざらない。生成コードは 67 個の `rt.mem.atomic_*` 呼び出しを持ち、
+/// dump に全 mnemonic が現れる。shared flag は MEM_SHARED に反映される。
+test "ssa: A8 all 67 atomic commands are strict SSA eligible and counted separately from SIMD" {
+  let mnemonics = ssa_test_a8_mnemonics()
+  assert_eq(mnemonics.length(), 67)
+  let body = ssa_test_a8_body()
+  // shared memory（flags=0x03, min=1, max=4: shared は max 必須）
+  let shared_bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    body,
+    [1, 0x03, 1, 4],
+    [],
+  )
+  let out = ssa_test_ssa(shared_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [])
+  for m in mnemonics {
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, m), 1)
+    assert_true(out.ssa_dump.contains(m))
+  }
+  // 集計は「67 個の atomic mnemonic」を個別に持ち、SIMD 名を含まない。
+  let mut atomic_ops = 0
+  for pair in out.stats.ssa_op_counts {
+    let (name, count) = pair
+    if name.has_prefix("i32.atomic.") ||
+      name.has_prefix("i64.atomic.") ||
+      name.has_prefix("memory.atomic.") ||
+      name == "atomic.fence" {
+      atomic_ops += count
+    }
+    assert_true(
+      !name.has_prefix("v128.") &&
+      !name.has_prefix("i32x4.") &&
+      !name.has_prefix("f32x4."),
+    )
+  }
+  assert_eq(atomic_ops, 67)
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_eq(ssa_test_a8_count(funcs, "rt.mem.atomic_"), 67)
+  assert_true(funcs.contains("rt.mem.atomic_load_i32(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_store_i64(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_store_8(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_rmw_add_i32(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_rmw8_xchg_u(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_rmw32_cmpxchg_u(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_wait32(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_wait64(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_notify(@rt.mem_addr("))
+  assert_true(funcs.contains("rt.mem.atomic_fence()"))
+  let rt = ssa_test_find(out.files, "rt/runtime.mbt")
+  assert_true(rt.contains("pub const MEM_SHARED : Bool = true"))
+  // unshared memory でも atomic 命令は有効（threads 仕様は shared を検証条件に
+  // しない）。SSA は同じ経路で適格になり、MEM_SHARED=false を反映する。
+  let unshared_bytes = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    body,
+    [1, 0x00, 1],
+    [],
+  )
+  let off = ssa_test_ssa(unshared_bytes, true)
+  assert_eq(off.stats.ssa_functions, 1)
+  assert_eq(off.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(off.stats.ssa_op_counts, "i32.atomic.load"), 1)
+  let rt_off = ssa_test_find(off.files, "rt/runtime.mbt")
+  assert_true(rt_off.contains("pub const MEM_SHARED : Bool = false"))
+}
+
+///|
+/// Phase 8: `atomic.fence` は memory を必要としない（memory セクション無しの
+/// モジュールでも strict SSA 適格）。一方、メモリを触る atomic 命令は
+/// memory-absent で不適格。
+test "ssa: A8 atomic.fence is eligible without memory; atomic memory ops require memory" {
+  let fence_bytes = ssa_test_wasm([], [0x7F], [0], [
+    0xFE, 0x03, 0x00, 0x41, 0x00,
+  ])
+  let out = ssa_test_ssa(fence_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "atomic.fence"), 1)
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  assert_true(funcs.contains("rt.mem.atomic_fence()"))
+  let load_bytes = ssa_test_wasm([], [0x7F], [0], [
+    0x41, 0x00, 0xFE, 0x10, 2, 0, 0x1A, 0x41, 0x00,
+  ])
+  let strict_msg = ssa_test_ssa_error(load_bytes, true)
+  assert_true(strict_msg.contains("strict SSA"))
+  assert_true(strict_msg.contains("memory-absent"))
+  let out_fb = ssa_test_ssa(load_bytes, false)
+  assert_eq(out_fb.stats.ssa_functions, 0)
+  assert_eq(out_fb.stats.ssa_fallback_functions, 1)
+  assert_eq(out_fb.stats.ssa_fallback_reasons, [("memory-absent", 1)])
+  // load/store/rmw/cmpxchg/wait/notify の全 family が memory-absent で不適格。
+  let family_bodies : Array[Array[Int32]] = [
+    [0x41, 0x00, 0x41, 0x05, 0xFE, 0x17, 2, 0, 0x41, 0x00], // i32.atomic.store
+    [0x41, 0x00, 0x41, 0x05, 0xFE, 0x1E, 2, 0, 0x1A, 0x41, 0x00], // rmw.add
+    [0x41, 0x00, 0x41, 0x05, 0x41, 0x06, 0xFE, 0x48, 2, 0, 0x1A, 0x41, 0x00], // cmpxchg
+    [0x41, 0x00, 0x41, 0x00, 0x42, 0x00, 0xFE, 0x01, 2, 0, 0x1A, 0x41, 0x00], // wait32
+    [0x41, 0x00, 0x42, 0x00, 0x42, 0x00, 0xFE, 0x02, 3, 0, 0x1A, 0x41, 0x00], // wait64
+    [0x41, 0x00, 0x41, 0x01, 0xFE, 0x00, 2, 0, 0x1A, 0x41, 0x00], // notify
+  ]
+  for body in family_bodies {
+    let bytes = ssa_test_wasm([], [0x7F], [0], body)
+    let msg = ssa_test_ssa_error(bytes, true)
+    assert_true(msg.contains("memory-absent"))
+    let fb = ssa_test_ssa(bytes, false)
+    assert_eq(fb.stats.ssa_fallback_reasons, [("memory-absent", 1)])
+  }
+}
+
+///|
+/// Phase 8: atomic 命令の memory gate（multi-memory / memory64）。load/store/
+/// rmw/cmpxchg/wait/notify は memory 0・32-bit のみ適格。
+test "ssa: A8 atomic memory gate rejects multi-memory and memory64" {
+  let load = [0x41, 0x00, 0xFE, 0x10, 2, 0, 0x1A, 0x41, 0x00]
+  let multi = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    load,
+    [2, 0x00, 1, 0x00, 1],
+    [],
+  )
+  let msg = ssa_test_ssa_error(multi, true)
+  assert_true(msg.contains("multi-memory"))
+  let out = ssa_test_ssa(multi, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [("multi-memory", 1)])
+  let mem64 = ssa_test_wasm_mem_payload([], [0x7F], [0], load, [1, 0x04, 1], [])
+  let msg = ssa_test_ssa_error(mem64, true)
+  assert_true(msg.contains("memory64"))
+  let out = ssa_test_ssa(mem64, false)
+  assert_eq(out.stats.ssa_functions, 0)
+  assert_eq(out.stats.ssa_fallback_reasons, [("memory64", 1)])
+}
+
+///|
+/// Phase 8: atomic 命令の memarg alignment は自然アラインメントに一致する
+/// 必要がある（threads 仕様。過大・過小とも不正 Wasm）。モジュール検証層が
+/// strict / 非 strict の両方で明示エラーにする。
+test "ssa: A8 atomic alignment must equal natural alignment" {
+  let cases : Array[(Array[Int32], String, Int32)] = [
+    ([0x41, 0x00, 0xFE, 0x10, 1, 0, 0x1A, 0x41, 0x00], "i32.atomic.load", 2),
+    ([0x41, 0x00, 0xFE, 0x10, 3, 0, 0x1A, 0x41, 0x00], "i32.atomic.load", 2),
+    (
+      [0x41, 0x00, 0x42, 0x05, 0xFE, 0x18, 2, 0, 0x41, 0x00],
+      "i64.atomic.store",
+      3,
+    ),
+    (
+      [0x41, 0x00, 0x41, 0x05, 0xFE, 0x21, 0, 0, 0x1A, 0x41, 0x00],
+      "i32.atomic.rmw16.add_u",
+      1,
+    ),
+    (
+      [0x41, 0x00, 0x42, 0x05, 0xFE, 0x47, 1, 0, 0x1A, 0x41, 0x00],
+      "i64.atomic.rmw32.xchg_u",
+      2,
+    ),
+    (
+      [0x41, 0x00, 0x41, 0x01, 0x41, 0x02, 0xFE, 0x48, 3, 0, 0x1A, 0x41, 0x00],
+      "i32.atomic.rmw.cmpxchg",
+      2,
+    ),
+    (
+      [0x41, 0x00, 0x42, 0x00, 0x42, 0x00, 0xFE, 0x02, 2, 0, 0x1A, 0x41, 0x00],
+      "memory.atomic.wait64",
+      3,
+    ),
+    (
+      [0x41, 0x00, 0x41, 0x00, 0xFE, 0x00, 3, 0, 0x1A, 0x41, 0x00],
+      "memory.atomic.notify",
+      2,
+    ),
+  ]
+  for entry in cases {
+    let (body, mnemonic, natural) = entry
+    // memarg の align 即値は body の該当バイトに埋め込む（各ケース 1 命令）。
+    let bytes = ssa_test_wasm_mem([], [0x7F], [0], body, 1, [])
+    let msg = ssa_test_ssa_error(bytes, true)
+    assert_true(
+      msg.contains(
+        "invalid wasm: atomic alignment must equal natural alignment:",
+      ),
+    )
+    assert_true(msg.contains(mnemonic))
+    assert_true(msg.contains("(natural \{natural}) (function #0)"))
+    // 非 strict でも alignment は不正 Wasm として同じ明示エラー。
+    let msg_ns = ssa_test_ssa_error(bytes, false)
+    assert_eq(msg_ns, msg)
+  }
+  // 不適格な関数（multi-memory ゲート）でも alignment 検査が先に明示エラーに
+  // する（DCE 前の全関数検証）。
+  let ineligible_bad_align = ssa_test_wasm_mem_payload(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x00, 0xFE, 0x10, 1, 0, 0x1A, 0x41, 0x00],
+    [2, 0x00, 1, 0x00, 1],
+    [],
+  )
+  let msg = ssa_test_ssa_error(ineligible_bad_align, true)
+  assert_true(
+    msg.contains(
+      "invalid wasm: atomic alignment must equal natural alignment: i32.atomic.load align=1 (natural 2) (function #0)",
+    ),
+  )
+  let msg_ns = ssa_test_ssa_error(ineligible_bad_align, false)
+  assert_eq(msg_ns, msg)
 }

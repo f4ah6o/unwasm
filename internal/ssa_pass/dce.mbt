@@ -1,7 +1,7 @@
 ///|
 /// Phase 9: 独立 DCE（未使用値除去）パス。
 ///
-/// 契約（`docs/ssa/design.md` §10、§12.28）:
+/// 契約（`docs/ssa/design.md` §10、§12.29）:
 /// - 関数全体（block/loop/if の子領域を含む）の使用回数を数え、使用回数 0 の
 ///   **movable**（`op_is_removable` = 純粋・非 trap・副作用なし）な定義だけを削除する。
 ///   削除で新たに使用回数 0 になった入力へ再帰的に伝播する（スコープ付き）。
@@ -126,6 +126,12 @@ fn dce_keep_reason(kind : @ssa.OpKind) -> String {
     @ssa.Load(_, _, _, _)
     | @ssa.LoadLane(_, _, _, _, _, _)
     | @ssa.TableGet(_, _, _, _) => "dce:kept-trap"
+    // Phase 8 atomic: load/RMW/cmpxchg/wait/notify は trap し得る。
+    @ssa.AtomicLoad(_, _, _, _)
+    | @ssa.AtomicRmw(_, _, _, _, _, _)
+    | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
+    | @ssa.AtomicWait(_, _, _, _, _, _)
+    | @ssa.AtomicNotify(_, _, _, _) => "dce:kept-trap"
     @ssa.GlobalSet(_, _, _)
     | @ssa.Store(_, _, _, _)
     | @ssa.StoreLane(_, _, _, _, _)
@@ -139,7 +145,9 @@ fn dce_keep_reason(kind : @ssa.OpKind) -> String {
     | @ssa.TableFill(_, _, _, _, _)
     | @ssa.TableCopy(_, _, _, _, _)
     | @ssa.TableInit(_, _, _, _, _)
-    | @ssa.ElemDrop(_) => "dce:kept-effect"
+    | @ssa.ElemDrop(_)
+    | @ssa.AtomicStore(_, _, _, _)
+    | @ssa.AtomicFence => "dce:kept-effect"
     _ => "dce:kept-effect"
   }
 }

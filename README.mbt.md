@@ -62,7 +62,7 @@ Still value-level models: they do not prove the whole dataflow (joins, loops),
 the bitwise `known_zero`/`known_one` transfer for and/or/xor/rotates (the
 arithmetic low-bits bound is the proved instance), arbitrary shift amounts, trap
 preservation of the whole program, or that generated code matches the model.
-See `docs/ssa/design.md` §12.28.
+See `docs/ssa/design.md` §12.29.
 
 These are **value-level models**: they do not prove that the generated code
 matches the model, that operands are evaluated exactly once, that

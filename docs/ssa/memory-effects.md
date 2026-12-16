@@ -59,7 +59,8 @@
 - O3（解決済み）: `Load`/`Store` の dump は schema v1 の行追加で確定。形式は
   `v6 = i32.load offset=4 align=2 addr=v0 : i32` / `store i32.store8 value=v2 addr=v0 offset=0 align=0`
   （offset/align は u32 10 進、pos 非表示）。
-- O4: アトミックの順序モデル（Phase 8 で別途）。
+- O4（Phase 8 で確定）: アトミックは `sync=true`・`orders_ops=true`・DCE 不可、順序は
+  既存の pos 狭義単調順序で固定する（§11）。
 
 
 ## 6. Global の効果（Phase 7-global）
@@ -120,13 +121,80 @@
 - imported 関数・imported global・imported table は runtime の既存スロット
   （`rt.fn_sig_*` / `rt.g_N` / `rt.tables`）をそのまま使う。ホストからの値注入は未実装。
 
+## 11. atomic の効果と契約（Phase 8）
 
-## 11. Phase 9 最適化パス（constprop / cse / dce / range）の効果契約
+- 対象: threads proposal の atomic 67 命令（0xFE）。SIMD 236 命令とは別集計。
+  内訳: atomic load 7・atomic store 7・atomic RMW/xchg 42（6 演算 × 7 形状）・
+  atomic cmpxchg 7・`memory.atomic.wait32/64` 2・`memory.atomic.notify` 1・
+  `atomic.fence` 1。
+- IR（`internal/ssa`）:
+  - `AtomicShape` 7 種（`AtomicI32` / `AtomicI64` / `AtomicI32_8U` / `AtomicI32_16U` /
+    `AtomicI64_8U` / `AtomicI64_16U` / `AtomicI64_32U`）が幅（1/2/4/8）・結果型（i32/i64）・
+    自然アラインメント指数（0/1/2/3）・mnemonic・Runtime メソッド名を決める。
+  - `AtomicRmwOp` 6 種（add/sub/and/or/xor/xchg）、`AtomicWaitKind` 2 種（wait32/wait64）。
+  - `OpKind`: `AtomicLoad(shape, memarg, addr, out)` /
+    `AtomicStore(shape, memarg, addr, val)` /
+    `AtomicRmw(op, shape, memarg, addr, val, out)` /
+    `AtomicCmpxchg(shape, memarg, addr, expected, replacement, out)` /
+    `AtomicWait(kind, memarg, addr, expected, timeout, out)` /
+    `AtomicNotify(memarg, addr, count, out)` / `AtomicFence`。
+- 効果:
 
-- 基準: `feat/p9-opt`（PR base `origin/main 2c706bd`、Phase 8 atomic 統合前）。
-  Phase 8 の atomic op は本節の分類表に未反映であり、統合時に
-  `op_effect` / `op_is_removable` / `op_output` / `op_inputs` / `cse_decision` へ追加して
-  「trap・副作用を落とさない・CSE/constprop の対象にしない・range は ⊤」を固定すること。
+  | 命令 | may_trap | reads_memory | writes_memory | host_reentry | sync | orders_ops | DCE |
+  |---|---|---|---|---|---|---|---|
+  | atomic load | true | true | false | false | true | true | 不可 |
+  | atomic store | true | false | true | false | true | true | 不可 |
+  | atomic rmw / xchg | true | true | true | false | true | true | 不可 |
+  | atomic cmpxchg | true | true | true | false | true | true | 不可 |
+  | wait32 / wait64 | true | true | false | true | true | true | 不可 |
+  | notify | true | true | false | true | true | true | 不可 |
+  | fence | false | false | false | false | true | true | 不可 |
+
+  - atomic は順序固定（`sync=true` で `orders_ops=true`）。未使用結果でも trap・副作用・
+    順序を保持するため、簡約パスの DCE は削除しない。R01-R05 は atomic を書き換えない。
+  - fence はメモリ操作・trap を持たず `sync` のみ。memory セクション無しのモジュールでも
+    適格。
+- 型と memarg:
+  - address は i32。値型・結果型は shape の結果型（sub-width でも元の i32/i64）。
+  - wait の引数は `[addr(i32), expected(wait32=i32 / wait64=i64), timeout(i64)] -> i32`、
+    notify は `[addr(i32), count(i32)] -> i32`。
+  - atomic の memarg align は threads 仕様どおり **自然アラインメントへの一致** を要求する
+    （`2^align = access width`。過大・過小とも不正 Wasm）。非 atomic の `align <= natural`
+    とは扱いが異なる。Builder・Verifier・Lower・Root 検証層で検査し、Root 検証層は
+    `invalid wasm: atomic alignment must equal natural alignment: ...` を strict / 非 strict
+    共通の明示エラーにする。
+- メモリゲートと shared flag:
+  - atomic は memory 0（32-bit）のみ。`multi-memory` / `memory64` / `memory-absent` は
+    既存の理由キーで不適格。`atomic.fence` は memory ゲート対象外。
+  - threads 仕様の検証規則は atomic に shared を要求しない（atomic は shared / unshared
+    両方で valid。V8 も unshared atomic を受理する）。ただし wait は unshared で実行時
+    trap する仕様である。既存 Legacy runtime は単一スレッド近似で shared を検査せず
+    wait が 1/2 を返すため（Q3/Q17）、SSA も同じ Runtime メソッドを呼んで Legacy と
+    挙動を一致させる。この差は既知制約として残す。
+- trap と意味論（既存 Legacy runtime と一致）:
+  - 実効アドレスは既存 load/store と同じく `@rt.mem_addr(addr, offset)`。
+  - natural alignment 違反は `wasm trap: unaligned atomic`（`check_atomic_align`）。
+    OOB は `wasm trap: out of bounds memory access`。順序は「実効アドレス計算 →
+    整列検査 → 幅込み境界検査 → アクセス」。
+  - wait32/64 は整列検査後に値を load して expected と比較し、不一致 1 / 一致 2 を返す
+    （単一スレッド近似でブロックしない）。notify は整列検査と i32 load の後 0 を返す。
+    fence は no-op。RMW/cmpxchg は load・op・store の単一スレッド実装（既存 runtime）。
+  - i64 sub-width store は `.to_int()`、i64 の 8/16 ビット RMW/cmpxchg は入力を
+    `.to_int()`・結果を `.to_int64()` する。i64.rmw32/cmpxchg_u は Int64 入出力のため
+    変換しない（Legacy `emitter_func.mbt` と 1:1）。
+- 簡約パス: `op_output`（load/rmw/cmpxchg/wait/notify は単一出力、store/fence は出力なし）、
+  `op_inputs`（addr / val / expected / replacement / timeout / count）、
+  `op_is_removable=false`、`rebuild_kind` は入力値の置換のみ。
+- lower: 既存の `rt.mem.atomic_*` を呼ぶ 1 op = 1 文。未使用結果は `let _ =`、store と
+  fence は式文で残す。スカラー atomic のみの関数は `_w2m_mem_data` 束縛を出さない。
+
+## 12. Phase 9 最適化パス（constprop / cse / dce / range）の効果契約
+
+- Phase 8 atomic 統合後: atomic op は §11 の効果・`op_output` / `op_inputs` /
+  `op_is_removable=false` に従い、DCE では `dce:kept-trap`（load/RMW/cmpxchg/wait/notify）または
+  `dce:kept-effect`（store/fence）、CSE では `cse:effectful-op`、constprop では
+  `constprop:unsupported-op`、range では `range:unsupported-op` / ⊤ に分類される。
+  trap・副作用を落とさず、CSE/constprop の対象にしないことをテストで固定する。
 - **DCE**（`internal/ssa_pass/dce.mbt`）: 削除するのは `op_is_removable` が true の演算
   （`Const`・非 trap 整数 `Bin`/`Un`・`Cmp`・`Select`・`GlobalGet`・`MemorySize`・
   `TableSize`・`RefIsNull`・`RefFunc`・pure SIMD）で、結果が未使用かつ trap しないもの。

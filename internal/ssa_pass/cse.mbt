@@ -1,7 +1,7 @@
 ///|
 /// Phase 9: 共通部分式除去（CSE、独立 ON/OFF）。
 ///
-/// 契約（`docs/ssa/design.md` §10、§12.28）:
+/// 契約（`docs/ssa/design.md` §10、§12.29）:
 /// - 対象: **同一基本領域（Region）内**で、同じ純粋・非 trap の整数演算が
 ///   同じ SSA 値 ID の入力（と即値）を持つ場合、後者を前者の定義値へ置換して
 ///   後者の op を削除する。
@@ -333,7 +333,15 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
     | @ssa.TableCopy(_, _, _, _, _)
     | @ssa.TableInit(_, _, _, _, _)
     | @ssa.Call(_, _, _, _, _, _, _)
-    | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => Reject("effectful-op")
+    | @ssa.CallIndirect(_, _, _, _, _, _, _, _)
+    | @ssa.AtomicLoad(_, _, _, _)
+    | @ssa.AtomicStore(_, _, _, _)
+    | @ssa.AtomicRmw(_, _, _, _, _, _)
+    | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
+    | @ssa.AtomicWait(_, _, _, _, _, _)
+    | @ssa.AtomicNotify(_, _, _, _)
+    // Phase 8 atomic: sync・memory 効果を持つため CSE 対象外。
+    | @ssa.AtomicFence => Reject("effectful-op")
     // 参照型・SIMD は pure でも Phase 9 の対象外（NaN を含む float SIMD は別理由）。
     @ssa.F32x4Splat(_, _)
     | @ssa.F64x2Splat(_, _)

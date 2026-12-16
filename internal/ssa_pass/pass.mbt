@@ -2,12 +2,12 @@
 /// Phase 5/9 の独立 SSA 簡約パス・解析の公開 API
 /// （R01-R05 + constprop / cse / dce / range）。
 ///
-/// 位置づけ（`docs/ssa/design.md` §2/§10/§12.28）:
+/// 位置づけ（`docs/ssa/design.md` §2/§10/§12.29）:
 ///   Builder → Verifier → **本パス（独立・ON/OFF 可）** → 再検証 → lower
 ///
 /// 決定論:
 /// - 規則は r01 → r02 → r03 → r04 → r05 → constprop → cse → dce → range の
-///   固定順で 1 回ずつ走査する（Phase 9 は r01..r05 の後、§12.28）。
+///   固定順で 1 回ずつ走査する（Phase 9 は r01..r05 の後、§12.29）。
 /// - `applied` は常に 9 要素（上記固定順、0 件も含む）。`rejected` は件数 > 0 の
 ///   理由キーだけを `String::compare`（shortlex）昇順で返す。
 /// - Map の反復順・ハッシュ順に依存しない。

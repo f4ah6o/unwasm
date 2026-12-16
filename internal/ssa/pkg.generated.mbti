@@ -20,6 +20,52 @@ pub impl Show for BuildError
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) enum AtomicRmwOp {
+  RmwAdd
+  RmwSub
+  RmwAnd
+  RmwOr
+  RmwXor
+  RmwXchg
+}
+pub fn AtomicRmwOp::name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AtomicShape {
+  AtomicI32
+  AtomicI64
+  AtomicI32_8U
+  AtomicI32_16U
+  AtomicI64_8U
+  AtomicI64_16U
+  AtomicI64_32U
+}
+pub fn AtomicShape::align_exp(Self) -> Int32
+pub fn AtomicShape::cmpxchg_method(Self) -> String
+pub fn AtomicShape::cmpxchg_mnemonic(Self) -> String
+pub fn AtomicShape::is_i64_subword(Self) -> Bool
+pub fn AtomicShape::load_method(Self) -> String
+pub fn AtomicShape::load_mnemonic(Self) -> String
+pub fn AtomicShape::result_type(Self) -> SType
+pub fn AtomicShape::rmw_method(Self, AtomicRmwOp) -> String
+pub fn AtomicShape::rmw_mnemonic(Self, AtomicRmwOp) -> String
+pub fn AtomicShape::store_method(Self) -> String
+pub fn AtomicShape::store_mnemonic(Self) -> String
+pub fn AtomicShape::store_needs_to_int(Self) -> Bool
+pub fn AtomicShape::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AtomicWaitKind {
+  Wait32
+  Wait64
+}
+pub fn AtomicWaitKind::align_exp(Self) -> Int32
+pub fn AtomicWaitKind::expected_type(Self) -> SType
+pub fn AtomicWaitKind::mnemonic(Self) -> String
+pub fn AtomicWaitKind::runtime_method(Self) -> String
+pub fn AtomicWaitKind::width(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
 pub(all) enum BinOp {
   I32Add
   I32Sub
@@ -145,6 +191,13 @@ pub(all) struct Builder {
 }
 pub fn Builder::all_true(Self, V128LaneKind) -> Unit raise BuildError
 pub fn Builder::any_true(Self) -> Unit raise BuildError
+pub fn Builder::atomic_cmpxchg(Self, AtomicShape, MemArg) -> ValueId raise BuildError
+pub fn Builder::atomic_fence(Self) -> Unit raise BuildError
+pub fn Builder::atomic_load(Self, AtomicShape, MemArg) -> ValueId raise BuildError
+pub fn Builder::atomic_notify(Self, MemArg) -> ValueId raise BuildError
+pub fn Builder::atomic_rmw(Self, AtomicRmwOp, AtomicShape, MemArg) -> ValueId raise BuildError
+pub fn Builder::atomic_store(Self, AtomicShape, MemArg) -> Unit raise BuildError
+pub fn Builder::atomic_wait(Self, AtomicWaitKind, MemArg) -> ValueId raise BuildError
 pub fn Builder::bin(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bin_div(Self, BinOp) -> Unit raise BuildError
 pub fn Builder::bitmask(Self, V128LaneKind) -> Unit raise BuildError
@@ -505,6 +558,13 @@ pub(all) enum OpKind {
   Store(StoreKind, MemArg, ValueId, ValueId)
   LoadLane(LoadLaneKind, MemArg, Int32, ValueId, ValueId, ValueId)
   StoreLane(StoreLaneKind, MemArg, Int32, ValueId, ValueId)
+  AtomicLoad(AtomicShape, MemArg, ValueId, ValueId)
+  AtomicStore(AtomicShape, MemArg, ValueId, ValueId)
+  AtomicRmw(AtomicRmwOp, AtomicShape, MemArg, ValueId, ValueId, ValueId)
+  AtomicCmpxchg(AtomicShape, MemArg, ValueId, ValueId, ValueId, ValueId)
+  AtomicWait(AtomicWaitKind, MemArg, ValueId, ValueId, ValueId, ValueId)
+  AtomicNotify(MemArg, ValueId, ValueId, ValueId)
+  AtomicFence
   MemorySize(Int32, ValueId)
   MemoryGrow(Int32, ValueId, ValueId)
   MemoryInit(Int32, Int32, ValueId, ValueId, ValueId)
