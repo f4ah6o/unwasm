@@ -61,13 +61,21 @@ fn type_lists_equal(a : Array[@ssa.SType], b : Array[@ssa.SType]) -> Bool {
 ///|
 /// `op` が正常に後続へ抜けるか（構造 op は子領域の完了性を見る）。
 /// 到達不能コードの解析・生成を打ち切るために使う（design §5.5）。
+/// 深い入れ子（block.wast の巨大な if/block 連鎖）で再帰が指数爆発しないよう、
+/// 領域完了性・自己ラベル脱出をラベルキーでメモ化する。
 fn op_falls_through(op : @ssa.Op) -> Bool {
+  let cache : Map[Int32, Bool] = Map([])
+  op_falls_through_cached(op, cache)
+}
+
+///|
+fn op_falls_through_cached(op : @ssa.Op, cache : Map[Int32, Bool]) -> Bool {
   match op.kind {
-    @ssa.Block(_, child, _) => region_completes(child, false)
-    @ssa.Loop(_, child, _) => region_completes(child, true)
+    @ssa.Block(_, child, _) => region_completes_cached(child, false, 0, cache)
+    @ssa.Loop(_, child, _) => region_completes_cached(child, true, 0, cache)
     @ssa.If(_, _, then_region, else_region, _) =>
-      region_completes(then_region, false) ||
-      region_completes(else_region, false)
+      region_completes_cached(then_region, false, 0, cache) ||
+      region_completes_cached(else_region, false, 1, cache)
     _ => true
   }
 }
@@ -83,14 +91,20 @@ fn target_is_label(target : @ssa.BranchTarget, label : Int32) -> Bool {
 
 ///|
 /// 演算の部分木（再帰）に、ラベル `label` への到達可能な分岐があるか。
-fn op_targets_label(op : @ssa.Op, label : Int32) -> Bool {
+fn op_targets_label_cached(
+  op : @ssa.Op,
+  label : Int32,
+  cache : Map[Int32, Bool],
+) -> Bool {
   match op.kind {
     @ssa.BrIf(_, target, _) => target_is_label(target, label)
-    @ssa.Block(_, child, _) => region_targets_label(child, label)
-    @ssa.Loop(_, child, _) => region_targets_label(child, label)
+    @ssa.Block(_, child, _) =>
+      region_targets_label_cached(child, 0, label, cache)
+    @ssa.Loop(_, child, _) =>
+      region_targets_label_cached(child, 0, label, cache)
     @ssa.If(_, _, then_region, else_region, _) =>
-      region_targets_label(then_region, label) ||
-      region_targets_label(else_region, label)
+      region_targets_label_cached(then_region, 0, label, cache) ||
+      region_targets_label_cached(else_region, 1, label, cache)
     _ => false
   }
 }
@@ -98,13 +112,18 @@ fn op_targets_label(op : @ssa.Op, label : Int32) -> Bool {
 ///|
 /// 領域の部分木に、ラベル `label` への到達可能な分岐があるか。
 /// 領域自身の終端も含む（到達可能な場合のみ）。
-fn region_targets_label(region : @ssa.Region, label : Int32) -> Bool {
+fn region_targets_label_cached(
+  region : @ssa.Region,
+  _tag : Int32,
+  label : Int32,
+  cache : Map[Int32, Bool],
+) -> Bool {
   let mut all_complete = true
   for op in region.ops {
-    if op_targets_label(op, label) {
+    if op_targets_label_cached(op, label, cache) {
       return true
     }
-    if !op_falls_through(op) {
+    if !op_falls_through_cached(op, cache) {
       all_complete = false
       break
     }
@@ -130,12 +149,17 @@ fn region_targets_label(region : @ssa.Region, label : Int32) -> Bool {
 ///|
 /// 領域の op 列だけを走査し、ラベル `label` への到達可能な分岐があるか
 /// （領域自身の終端は見ない。完了性の判定で使う）。
-fn region_ops_target_label(region : @ssa.Region, label : Int32) -> Bool {
+/// メモ化キャッシュを共有する版。
+fn region_ops_target_label_cached(
+  region : @ssa.Region,
+  label : Int32,
+  cache : Map[Int32, Bool],
+) -> Bool {
   for op in region.ops {
-    if op_targets_label(op, label) {
+    if op_targets_label_cached(op, label, cache) {
       return true
     }
-    if !op_falls_through(op) {
+    if !op_falls_through_cached(op, cache) {
       break
     }
   }
@@ -151,50 +175,84 @@ fn region_ops_target_label(region : @ssa.Region, label : Int32) -> Bool {
 /// - Loop: 正常終了（Yield）経路のみ。自己ラベルへの分岐は continue であり、
 ///   外側ラベル・関数ラベル・return は後続へ伝播しない。
 fn region_completes(region : @ssa.Region, is_loop : Bool) -> Bool {
+  let cache : Map[Int32, Bool] = Map([])
+  region_completes_cached(region, is_loop, 0, cache)
+}
+
+///|
+/// メモ化付き領域完了性。`tag` は If の then/else が同じ LabelId を共有する
+/// ため、`(label.index, tag)` をキーにする（0: Block/Loop/then/body、1: else）。
+fn region_completes_cached(
+  region : @ssa.Region,
+  is_loop : Bool,
+  tag : Int32,
+  cache : Map[Int32, Bool],
+) -> Bool {
+  let key = match region.label {
+    Some(l) => Some(l.index * 2 + tag)
+    None => None
+  }
+  match key {
+    Some(k) =>
+      match cache.get(k) {
+        Some(v) => return v
+        None => ()
+      }
+    None => ()
+  }
   let mut all_complete = true
   for op in region.ops {
-    if !op_falls_through(op) {
+    if !op_falls_through_cached(op, cache) {
       all_complete = false
       break
     }
   }
   // 入れ子領域からの自己ラベル脱出（Block/If のみ）。
+  let mut result = false
   match region.label {
     Some(l) =>
-      if !is_loop && region_ops_target_label(region, l.index) {
-        return true
+      if !is_loop && region_ops_target_label_cached(region, l.index, cache) {
+        result = true
       }
     None => ()
   }
-  if !all_complete {
-    return false
-  }
-  match region.term {
-    @ssa.Yield(_) => true
-    @ssa.Br(l, _) =>
-      match region.label {
-        Some(self) => !is_loop && self.index == l.index
-        None => false
-      }
-    @ssa.BrTable(_, targets, _) =>
-      match region.label {
-        Some(self) => {
-          let mut escapes = false
-          for target in targets {
-            match target {
-              @ssa.Label(tl) =>
-                if tl.index == self.index && !is_loop {
-                  escapes = true
-                }
-              @ssa.Function => ()
-            }
+  if !result {
+    result = if !all_complete {
+      false
+    } else {
+      match region.term {
+        @ssa.Yield(_) => true
+        @ssa.Br(l, _) =>
+          match region.label {
+            Some(self) => !is_loop && self.index == l.index
+            None => false
           }
-          escapes
-        }
-        None => false
+        @ssa.BrTable(_, targets, _) =>
+          match region.label {
+            Some(self) => {
+              let mut escapes = false
+              for target in targets {
+                match target {
+                  @ssa.Label(tl) =>
+                    if tl.index == self.index && !is_loop {
+                      escapes = true
+                    }
+                  @ssa.Function => ()
+                }
+              }
+              escapes
+            }
+            None => false
+          }
+        _ => false
       }
-    @ssa.Return(_) | @ssa.Unreachable => false
+    }
   }
+  match key {
+    Some(k) => cache[k] = result
+    None => ()
+  }
+  result
 }
 
 ///|

@@ -1,5 +1,11 @@
 # 旧文字列出力経路の棚卸し（Phase 0）
 
+> **Phase 14 完了注記**: 本稿の Phase 0 定量・棚卸しは履歴記録である。Phase 14 で
+> `emitter_func.mbt` / `eval_ir.mbt` / `recover_expr.mbt` / `loop_store.mbt` / `dce.mbt` /
+> `opt_range.mbt` と `Inline(String)` 等の旧文字列経路・Legacy 切替を撤去した。
+> 現在の再導入防止検査は `docs/ssa/audit/legacy_paths_audit.sh`（CI 実行）と
+> `docs/ssa/design.md` §12.34 を参照。以下の表は撤去前の基準を示す。
+
 対象: `3f5622bd1a6480040058c26ae583ce73bea1102c`（origin/main）。目的は Phase 14 で「`Inline(String)` と、任意のコード文字列で演算を隠す同等経路」を
 漏れなく廃止できるようにするための現状固定である。本稿の数値は再実行可能（末尾 §6）。
 
@@ -116,6 +122,25 @@ Legacy 経路（`emitter_func.mbt` の `push_val_recover` / `push_val_bool` / `r
   判断する分岐を追加しない（`expr.length()` 型の判断を grep で 0 件にする検査は Phase 14 の
   再導入防止 CI に含める）。`docs/ssa/audit/legacy_paths_audit.sh` の「文字列長に依存する分岐
   3」は Legacy 側の件数のみを数える（SSA 側は 0）。
+
+## 8. Phase 14 撤去結果（2026-12-16）
+
+Phase 14 の独立 PR（PR #68 の main マージ後に実施）で以下を撤去した:
+
+- ファイル: `emitter_func.mbt`、`eval_ir.mbt`、`recover_expr.mbt`、`loop_store.mbt`、
+  `dce.mbt`、`opt_range.mbt`、`eval_ir_wbtest.mbt`、`loop_store_wbtest.mbt`。
+- シンボル: `Inline(`、`Emit(String`、`EvalStmt`、`Raw(String)`、`SsaMode`、
+  `enable_opt` / `enable_recover`、`ssa_fallback_*`、`opt_recover_*`、
+  `emit_defined_function` はコードから 0 件（履歴コメント除く）。
+- API/CLI: `SsaMode`、`SsaOptions.mode` / `strict`、`TranspileConfig.enable_opt` /
+  `enable_recover`、`--ssa` / `--ssa-strict` / `--no-opt` / `--no-recover` / `--recover`。
+- 共有部分: `module_plan.mbt`（モジュール計画・到達関数 DCE）と `emitter_pkg.mbt`
+  （runtime/boot/chunk 外枠）に集約。最終レンダリングは `internal/moon_ast` の Pretty Printer のみ。
+- 再導入防止: `docs/ssa/audit/legacy_paths_audit.sh` を CI（`Stable Check`）で実行し、
+  旧ファイル・旧シンボル・旧切替が 1 件でもあれば失敗する。
+- 検証: `moon test --target all`、`moon prove` 48 goals、`tools/ssa_e2e --self-check`
+  305 cases / 2,861 cells / self_check 1,323、`tools/roundtrip` 1,380/1,380、
+  `tools/eval_order_regression` 48/48。
 
 ## 付録 A. A 経路 全 39 件（演算の文字列化＝移行対象）
 

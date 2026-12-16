@@ -1,5 +1,9 @@
 # Phase 0: 正常・負例 fixture 目録（Phase 0 レビュー後改訂 v2）
 
+> **Phase 14 完了注記**: Phase 14 で Legacy 経路・fallback 切替・旧 API/CLI（SsaMode 等）を撤去した。
+> 本稿の `fallback` / `SsaMode` / `--ssa` の記述は Phase 0〜13 時点の履歴である。
+> 現行仕様は `docs/ssa/design.md` §9 / §12.34 を参照。
+
 - 対象: wasm2moon Structured SSA 移行
 - base SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`
 - 契約: 本ディレクトリの [design.md](design.md)（以下 design）§4〜§6, §9, §11, §12, §15

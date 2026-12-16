@@ -300,7 +300,7 @@ moon run --target native tools/ssa_e2e -- --oracle engine
 | オプション | 既定 | 意味 |
 |---|---|---|
 | `--oracle <engine>` | `engine` | 参照オラクル。Node 標準 WebAssembly API の `engine` のみ（`wasm5` は未接続） |
-| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（fallback 数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E48/E49 の旧 `rt.mem.data` 直書き形の拒否、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）、E62 の生成コード検査（bounds check/abort 欠落・sig/table 取違え・引数入替・`func_packed` 化け）、E63 の生成コード検査（call-free の immutable/mutable 束縛取り違え・再読込の追加/欠落・`let mut` 欠落・直接 `rt.mem.data` 参照・table_get 欠落）の改ざんを検出できることを確認する（design §11.5） |
+| `--self-check` | off | 比較器の有効性検査。期待値 1 ビット改ざんで runner 値比較が不一致になること、runner 出力改ざんでオラクル比較が不一致になること、strict 拒否ケースの期待エラー改ざん、統計期待値（関数数・規則別適用回数）と op 名の改ざん、E47/E48/E49 の trap 後メモリ hex と生成コードの境界検査（`check_v128` / `check_bytes` の経由と幅）、E48/E49 の旧 `rt.mem.data` 直書き形の拒否、E51 の生成コード検査（呼び出し名・引数数・shuffle lane 即値 0/15/16/31）、E52 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 7` の禁止）、E53 の生成コード検査（実 API 名・2 引数・呼び出し回数・比較結果の int 化禁止）、E54 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 15` の禁止・q15 の取り違え）、E55 の生成コード検査（実 API 名・引数数・shift 7 回・呼び出し側 `& 31` / `& 63` の禁止・s/u 取り違え・V128 のまま）、E56 の生成コード検査（実 API 名・1 入力/2 入力の引数数・呼び出し回数・s/u と low/high の取り違え・V128 のまま）、E57 の生成コード検査（入れ子括弧引数・replace_lane の `(v, x, lane)` 引数順・extract_lane の lane 分布・呼び出し回数・`.` による型変換禁止）、E58 の生成コード検査（実 API 名・引数数・呼び出し回数・比較/変換結果の int 化禁止・trunc_sat の回避用 `i32x4_splat` / `v128_xor` の回数）、E59 の生成コード検査（global の読み書き順序・未使用 get の DCE・f32/f64 のビット保持初期化・v128 の `@simd.i32x4_const` 初期化と `@simd` import・global export）、E60 の生成コード検査（対象 12 演算の `_w2m_quiet_f32x4` / `_w2m_quiet_f64x2` ラップ・chunk 先頭のヘルパ定義 1 個と順序・`_w2m_quiet_` の余分な出現/二重ラップ禁止・pmin/pmax の比較+bitselect ヘルパ呼び出しと旧 `@simd.f32x4_pmin` 等の非生成・ヘルパ定義の重複/欠落/引数順違反・ヘルパ不要 E57 ケースの `_w2m_` 非生成・ヘルパ本体の quiet bit 定数と `@simd.v128_or_` / bitselect）、E61 の生成コード検査（`(rt.fn_sig_<sig_id>[<slot>])(rt, ...)` の呼び出し欠落・slot 入れ替え・0 結果束縛・引数順入れ替え・`let _ =` 欠落）、E62 の生成コード検査（bounds check/abort 欠落・sig/table 取違え・引数入替・`func_packed` 化け）、E63 の生成コード検査（call-free の immutable/mutable 束縛取り違え・再読込の追加/欠落・`let mut` 欠落・直接 `rt.mem.data` 参照・table_get 欠落）の改ざんを検出できることを確認する（design §11.5） |
 | `--work-root <dir>` | `.local/ssa_e2e` | 生成パッケージと作業ファイルの置き場。環境変数 `W2M_SSA_E2E_WORK` でも指定可。workspace 配下を使うこと |
 | `-h`, `--help` | | 使い方表示 |
 
@@ -338,8 +338,8 @@ PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
 ssa_e2e simplify: cases=60 applied=[bce=1,cse=2,dce=7,r01=3,r02=4,r03=7,r04=13,r05=6,addr=4,expr=20,licm=1,range=2,load-fwd=2,constprop=1,store-elim=1] rejected=[...]
-self_check: 1326/1326 tampered cases detected
-ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
+self_check: 1323/1323 tampered cases detected
+ssa_e2e: cases=305 fixtures=76 passed=305 failed=0 cells=2861/2861
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -499,7 +499,7 @@ ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
   S-STORE-ELIM-trap/read、S-LICM-trap）は生成コードが OFF と同一または意味保存で、
   OFF/ON/engine の 3 者が一致する。
 - Phase 11 追加後（2026-12-16, Linux, worktree `feat/p11-expr`）:
-  `cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868`、`self_check=1326/1326`、
+  `cases=305 fixtures=76 passed=305 failed=0 cells=2861/2861`、`self_check=1323/1323`、
   `ssa_e2e simplify: cases=60`。S11 の 9 ケース（S-EXPR-pos / mem / i64-store8 / load-multi /
   trap-order / multi-call / call-once / simd / atomic）を追加し、`expr` の適用件数は
   S11 合計で `expr=20`（pos=4, mem=2, i64-store8=2, load-multi=2, trap-order=0, multi-call=1,
@@ -518,7 +518,7 @@ ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
   2 を返す（重複評価・副作用の重複/消失の検出）。S-EXPR-trap-order は cond=0 でも
   分岐前の OOB load が trap することを確認する。複数関数モジュール（multi-call /
   call-once）のために、簡約ケースの統計期待関数数はバイト列の関数数から導出する
-  （`e2e_simplify_expected_funcs`、1 関数ケースは従来どおり 1 を要求し fallback=0 も維持）。
+  （`e2e_simplify_expected_funcs`、1 関数ケースは従来どおり 1 を要求）。
 - 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases + Phase 10 最適化 16 cases + Phase 11 式復元 9 cases = 60）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
@@ -541,8 +541,7 @@ ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
 | E07 | A01: identity | strict SSA | `OK:i32:0x0000002a` |
 | E08 | A05: 早期 return | strict SSA | `OK:i32:0x00000006` |
 | E09 | A08: `unreachable` | strict SSA | exit≠0、`trap:unreachable` |
-| E10-strict | B06: `i32.rem_s` | strict | `TranspileError`（`strict SSA` + `i32.rem_s@2`）、生成物なし |
-| E10-fallback | B06: `i32.rem_s` | fallback | `OK:i32:0x00000001`、理由 `i32.rem_s@2` |
+| E10-strict | table 無し `call_indirect` | strict | `TranspileError`（`strict SSA` + `call_indirect@1`）、生成物なし |
 | E11 | A13: `local.set`/`local.get` | strict SSA | `OK:i32:0x0000002a` |
 | E12 | A14: `local.tee` | strict SSA | `OK:i32:0x0000002a`（2 * 21） |
 | E13 | A15: `select` | strict SSA | `OK:i32:0x00000007` |
@@ -836,9 +835,8 @@ ssa_e2e: cases=306 fixtures=76 passed=306 failed=0 cells=2868/2868
 2. Node engine オラクルで元 Wasm を実行し、期待値を独立に取得
    （JSON: `{status, value, host_calls}`。`value` は
    `i32:0x%08x` / `i64:0x%016x` / `void` / `trap:<kind>`）。
-3. `transpile_with_ssa(m, cfg, {mode: SsaOn, strict})`。strict ケースは
-   `ssa_functions == 対象関数数` かつ `ssa_fallback_functions == 0` を断言。
-   fallback ケースは `ssa_functions == 0` かつ理由キーを断言。
+3. `transpile_with_ssa(m, cfg, { simplify: [] })`（strict SSA 固定）。実行ケースは
+   `ssa_functions == 対象関数数` を断言する（fallback は存在しない）。
 4. `out.files`（+ `data_bin`）を生成ディレクトリへ全書き出し。
 5. `runner/moon.pkg`（`<mod>/boot` を import）と `runner/main.mbt` を生成。
    runner は `@boot.Module::new()` と export 名呼び出し（`m.f(...)`）だけを使う。
@@ -856,7 +854,7 @@ trap variant は runner が途中終了するため 1 ケース 1 variant に限
 
 | セル | 内容 |
 |---|---|
-| `ssa-stats` | strict の統計断言（関数数・フォールバック数・理由キー） |
+| `ssa-stats` | strict SSA の関数数断言 |
 | `oracle-expectation` | オラクル結果が静的期待値と一致 |
 | `write-package` | 生成パッケージ全ファイル + data.bin の書き出し |
 | `runner-build` | native release ビルド成功 |
@@ -869,7 +867,7 @@ Phase 5/9/10 の `S-*` ケースは以下を追加で検査する（1 ケース 
 
 | セル | 内容 |
 |---|---|
-| `off-ssa-stats` | OFF の SSA 関数数・fallback 0・適用/不適用とも 0 |
+| `off-ssa-stats` | OFF の SSA 関数数・適用/不適用とも 0 |
 | `on-ssa-stats` | ON の規則別適用回数が期待値と一致（合計も一致） |
 | `off-value` | OFF の variant 結果が静的期待値と一致 |
 | `on-value` | ON の variant 結果が静的期待値と一致 |
@@ -938,7 +936,7 @@ export 関数自身が多値結果を返すケースは core spec（`call` / `fu
 
 E67 は threads proposal の atomic 67 命令を strict SSA で実行検証する。67 命令は
 SIMD 236 命令とは別集計で、次の 7 ケースに分けて Node engine オラクルと比較する。
-すべて strict SSA（fallback 0）で生成し、生成コードが `rt.mem.atomic_*` を直接呼ぶこと
+すべて strict SSA で生成し、生成コードが `rt.mem.atomic_*` を直接呼ぶこと
 （Legacy フォールバックなし）を静的検査する。
 
 - `E67-atomic-load-store`: shared memory（flags=0x03、min=1、max=4、export "memory"）で

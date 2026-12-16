@@ -6,9 +6,9 @@
 /// - E04/E05: i64.const は Phase 4 で lower 対象になったため strict SSA で
 ///   生成・実行し、ビット保持をオラクルと比較する（Phase 2a/3 は fallback だった）。
 /// - E10: Phase 4 で i32.rem_s が SSA 対象になったため strict 実行
-///   （7 % 2 = 1）。未対応命令の代表は Phase 6 で float が適格になったため
-///   飽和 trunc（`i32.trunc_sat_f32_s`、Phase 6 のホワイトリスト外）へ差し替え、
-///   strict 拒否と非 strict フォールバックの 2 変種を維持する。
+///   （7 % 2 = 1）。Phase 14 で全 Wasm コア命令が SSA 対応になったため、
+///   E10-strict は table の無い `call_indirect`（`call_indirect@1`）で
+///   strict 拒否を検証する（fallback 変種は Phase 14 で撤去）。
 /// - E09: unreachable の trap 分類（exit 非ゼロ + stderr 文言 + オラクル一致）。
 /// - E11-E16: Phase 2a（local.set/tee、select、drop、除算の正常・ゼロ除算 trap、
 ///   i64 除算）を strict SSA で生成・実行する。
@@ -60,8 +60,6 @@
 enum CaseMode {
   /// strict SSA で生成する（生成物は新経路）。
   Strict
-  /// 非 strict。対象関数は Legacy へフォールバックする（Phase 2 ゲーティング）。
-  Fallback
   /// strict で TranspileError。生成物を書かない。
   StrictReject
 }
@@ -78,9 +76,6 @@ struct E2eCase {
   expected_status : String // "ok" | "trap"
   expected_value : String // "i32:0x.." / "i64:0x.." / "void" / "trap:<kind>"
   expected_ssa_functions : Int32
-  expected_fallback : Int32
-  /// フォールバック理由（key の部分一致。fixtures §9-5 の `<mnemonic>@<idx>`）。
-  expected_reason : String?
   /// strict 拒否時の TranspileError メッセージ部分一致。
   expected_error : String?
 }
@@ -6404,8 +6399,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000000c",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E02: A02 の const 42
@@ -6419,8 +6412,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E03: A07 の mul/add。f(5) = 5 * 5 + 7 = 32
@@ -6436,8 +6427,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000020",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E04: A11 の i64.const 5（Phase 4 で strict SSA の lower 対象になった）
@@ -6451,8 +6440,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000000000005",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E05: A12 の i64.const -1（bit 0xFFFF...F の保持。strict SSA で実行）
@@ -6466,8 +6453,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xffffffffffffffff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E06: A06 の 0 引数・0 戻り（OK:void）
@@ -6481,8 +6466,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "void",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E07: A01 の identity。f(42) = 42
@@ -6496,8 +6479,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E08: A05 の早期 return。f(5) = 6（到達不能 const 42 は実行されない）
@@ -6513,8 +6494,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000006",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E09: A08 の unreachable（trap:unreachable、exit 非ゼロ）
@@ -6528,8 +6507,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:unreachable",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E10 (strict 変種): Phase 4 で rem_s が SSA 対象になった。f() = 7 % 2 = 1。
@@ -6543,45 +6520,24 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000001",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
-    // E10 (strict 拒否変種): 未対応命令の代表は i32.trunc_sat_f32_s
-    // （Phase 6 のホワイトリスト外）。f() = { f32.const 0; trunc_sat; drop; 1 }
-    // は i32.trunc_sat_f32_s@1 で不適格。
+    // E10 (strict 拒否変種): 全 Wasm コア命令が SSA 対応になったため、table の
+    // 無い call_indirect を不適格命令の代表にする。f() = { i32.const 0;
+    // call_indirect 0 0; drop; 1 } は call_indirect@1 で不適格。
     {
       id: "E10-strict",
       fixture: "E10",
-      title: "strict rejects i32.trunc_sat_f32_s (no generated output)",
+      title: "strict rejects call_indirect without a table (no generated output)",
       bytes: e2e_module([], [0x7F], [0], [
-        0x43, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x1A, 0x41, 1,
+        0x41, 0x00, 0x11, 0x00, 0x00, 0x1A, 0x41, 1,
       ]),
       mode: StrictReject,
       arg_specs: [],
       expected_status: "error",
       expected_value: "error",
       expected_ssa_functions: 0,
-      expected_fallback: 0,
-      expected_reason: None,
-      expected_error: Some("i32.trunc_sat_f32_s@1"),
-    },
-    // E10 (fallback 変種): 非 strict は Legacy 生成。飽和 trunc を drop して 1 を返す。
-    {
-      id: "E10-fallback",
-      fixture: "E10",
-      title: "non-strict fallback executes legacy trunc_sat (1)",
-      bytes: e2e_module([], [0x7F], [0], [
-        0x43, 0x00, 0x00, 0x00, 0x00, 0xFC, 0x00, 0x1A, 0x41, 1,
-      ]),
-      mode: Fallback,
-      arg_specs: [],
-      expected_status: "ok",
-      expected_value: "i32:0x00000001",
-      expected_ssa_functions: 0,
-      expected_fallback: 1,
-      expected_reason: Some("i32.trunc_sat_f32_s@1"),
-      expected_error: None,
+      expected_error: Some("call_indirect@1"),
     },
     // E11: Phase 2a local.set + local.get。f(x) は local 1 経由の identity。
     {
@@ -6596,8 +6552,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E12: Phase 2a local.tee。f(x) = tee した値 + 再 get = 2 * x（21 → 42）。
@@ -6613,8 +6567,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E13: Phase 2a select。f(a, b, c) = select(a, b, c)、c=2（非 0 は真値）。
@@ -6631,8 +6583,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000007",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E14: Phase 2a i32.div_s。(-7) / 2 = -3（0 方向への切り捨て）。
@@ -6646,8 +6596,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xfffffffd",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E15: Phase 2a i32.div_s のゼロ除算 trap（10 / 0）。
@@ -6661,8 +6609,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E16: Phase 2a i64.div_s。(-7L) / 2L = -3L。
@@ -6676,8 +6622,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xfffffffffffffffd",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E17: Phase 3 値を返す if。f(c, a, b) = if c { a * 2 } else { b * 3 }。
@@ -6699,8 +6643,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000000a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E18: Phase 3 block 脱出。f(x) = block (result i32) { br 0 (x+1); 99 }。
@@ -6721,8 +6663,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E19: Phase 3 loop（運搬引数 + continue + 状態 local）。
@@ -6755,8 +6695,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000008",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E20: Phase 3 br_table。f(sel, x) = block { block { br_table sel [L1] L0(x) } ;
@@ -6781,8 +6719,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000006b",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E17: Phase 2a select の cond=0（偽値選択）。
@@ -6798,8 +6734,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000009",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E18: select は両辺を事前評価する（非選択側の div 0 でも trap する）。
@@ -6815,8 +6749,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E19: drop は効果を消さない（div 0 の trap が残る）。
@@ -6832,8 +6764,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E20: i64 select（非 0 cond）。
@@ -6851,8 +6781,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xfffffffffffffff9",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E21: Phase 3 入れ子。f(c, x) = block { if c { x + 1 } else { block { x * 3 } } }。
@@ -6878,8 +6806,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000000f",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E22: Phase 3 多値ブロック。`TypeIdx` ブロック型 ()->(i32,i32) で 20, 22 を
@@ -6905,8 +6831,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E23: Phase 3 早期 return + 到達不能。f(c, x) = block {
@@ -6931,8 +6855,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000006",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E24: Phase 3 到達不能の伝播。f(c, x) = if c { unreachable } else { x }。
@@ -6954,8 +6876,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:unreachable",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E25: Phase 3 状態 join（E17-E24 に続く追加ケース）。可変 local 1 を
@@ -6980,8 +6900,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000015",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E26: 追加ケース。関数ラベルへの br_if（条件付き return）。
@@ -7001,8 +6919,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000005",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E27: 追加ケース。関数ラベルを含む br_table（block ラベルと混在）。
@@ -7025,8 +6941,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000005",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // -----------------------------------------------------------------
@@ -7045,8 +6959,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xffffffffffffffff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E33: i64 add/mul の幅境界。f(a, b) = (a + b) * a。
@@ -7064,8 +6976,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x8000000000000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E34: i32 div/rem の境界。f(a, b) = a / 1 + a % b。
@@ -7086,8 +6996,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x80000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E35: i64 div/rem の幅境界（符号あり・符号なし）。
@@ -7108,8 +7016,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x7fffffffffffffff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E36: シフト量の mod 幅。f(x, n) = i32.shl(x, n) + i64.shl(i64(x), n + n)。
@@ -7131,8 +7037,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x000000002468acf0",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E37: clz/ctz/popcnt。f(a) = clz(a) + ctz(a) + popcnt(a)。
@@ -7151,8 +7055,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000011",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E38: extend/wrap の連鎖。f(a) = i64.extend_i32_s(a)
@@ -7180,8 +7082,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00000003fffffc00",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E39: 符号比較。f(a, b) = lt_s*1 + lt_u*2 + gt_s*4 + gt_u*8 + le_s*16 + ge_s*32。
@@ -7204,8 +7104,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000019",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E40: rotl/rotr。f(a, n) = i64.rotl(a, n) + i64.rotr(a, n)。
@@ -7225,8 +7123,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x12468acf13579ace",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E41: SIMD S1 の最小縦断。i32x4 lane で
@@ -7255,8 +7151,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x45454545",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E42: S2 の v128 受け渡し。f(v128) -> v128 が
@@ -7306,8 +7200,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x45454545",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E43: S2 の整数 lane 23 命令。V = i32x4 [0x80000000, 0xFFFFFFFF,
@@ -7325,8 +7217,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x090076e96735a075",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E44: スカラー float の正常系。f32(a,b) と f64(c,d) の二項 14・単項 14・
@@ -7346,8 +7236,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x11064b55cf6928b5",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E44: NaN 比較。f32/f64 とも NaN との eq/lt/gt/le/ge は false、ne は true
@@ -7369,8 +7257,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000004",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E44: NaN 値の種別比較（f32.min(NaN, 1.0) → nan:f32。payload は非決定）。
@@ -7388,8 +7274,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "nan:f32",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E44: NaN 値の種別比較（f64.min(NaN, 1.0) → nan:f64）。
@@ -7407,8 +7291,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "nan:f64",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: 変換 22 命令。整数→float（convert s/u × i32/i64 × f32/f64）、
@@ -7431,8 +7313,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x87d44fc8c2d8969e",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: trunc の NaN trap（i32.trunc_f32_s(NaN)）。rt ヘルパの
@@ -7451,8 +7331,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: trunc の範囲外 trap（i64.trunc_f64_s(1e20)、2^63 以上）。
@@ -7469,8 +7347,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: trunc の成功境界。i32.trunc_f32_s(-2147483648.0) = i32.min と
@@ -7489,8 +7365,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xffffffff80000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i32.trunc_f32_s の下限外（-2147483904.0 = 0xCF000001、-2^31 の次の f32）。
@@ -7507,8 +7381,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i32.trunc_f32_u の負値（-1.0 < 0）。
@@ -7525,8 +7397,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i32.trunc_f32_u の上限（2^32 は u32 の範囲外）。
@@ -7543,8 +7413,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i32.trunc_f64_s の NaN。
@@ -7561,8 +7429,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i32.trunc_f64_s の上限（2^31 は i32 の範囲外）。
@@ -7579,8 +7445,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i64.trunc_f32_s の NaN。
@@ -7597,8 +7461,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i64.trunc_f32_s の上限（2^63 は i64 の範囲外）。
@@ -7615,8 +7477,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i64.trunc_f64_u の負値（-1.0 < 0）。
@@ -7633,8 +7493,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E45: i64.trunc_f64_u の上限（2^64 は u64 の範囲外）。
@@ -7651,8 +7509,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:integer_overflow",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E46: Phase 7-memory-1 の load 14 命令。offset/非アライン/little-endian/
@@ -7669,8 +7525,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xf54a0c59e1bf25a4",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E46: Phase 7-memory-1 の store 9 命令。sub-width truncate、幅外バイトの
@@ -7687,8 +7541,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x4e50bf1ad8758743",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 1 page の最終有効位置（65532..65535）の i32.load は成功する。
@@ -7710,8 +7562,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x11223344",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 1B 超過（65533）の i32.load は OOB trap。
@@ -7733,8 +7583,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 8 バイト幅の最終有効位置（65528..65535）は成功する。
@@ -7756,8 +7604,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x1122334455667788",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 8 バイト幅で 1B 超過（65529+8 > 65536）は OOB trap。
@@ -7779,8 +7625,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 2 バイト幅で 1B 超過（65535+2 > 65536）は OOB trap。
@@ -7802,8 +7646,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 巨大 offset（65536）。ea = 0 + 65536 で OOB trap。
@@ -7825,8 +7667,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: offset=0x80000000（u32 の上位ビット）。`mem_addr` の u64 計算で
@@ -7852,8 +7692,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 0 ページメモリへのアクセスは OOB trap（Node/Legacy と同じ語彙）。
@@ -7875,8 +7713,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 部分 store 失敗時のメモリ不変。成功した store8(65534, 0x11) は残り、
@@ -7899,8 +7735,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 同一アドレスへの複数 store の順序（store 1 → store 2 → load = 2）。
@@ -7922,8 +7756,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000002",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: load と store の順序（store7 → load7 → store9 → load9 のチェックサム）。
@@ -7945,8 +7777,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000000f42430",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 評価順 addr → val。addr の 1/0 が val の OOB load より先に trap。
@@ -7968,8 +7798,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: store の境界検査はオペランド評価の後。val の 1/0 が先に trap。
@@ -7991,8 +7819,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 未使用 load の trap 保持（drop しても削除されない）。
@@ -8014,8 +7840,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: 未使用 store の trap 保持（結果を持たない store も削除されない）。
@@ -8037,8 +7861,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: if の両枝の store（cond=1 は 11、cond=0 は 22）と join 後の load。
@@ -8060,8 +7882,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000000b",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     {
@@ -8082,8 +7902,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000016",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E47: loop 本体の store を 3 反復（i=0,1,2）し、脱出後の load は 2。
@@ -8105,8 +7923,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000002",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: SIMD S3a の v128.load。16B の LE 解釈・lane 選択・非アライン
@@ -8123,8 +7939,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x000e7bd6f19773f2",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: SIMD S3a の v128.store → v128.load の roundtrip。非アライン store、
@@ -8141,8 +7955,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00124f17f1ed4eaa",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: v128.store の offset（addr=0 offset=16 → 実効 16..31）。同じ offset の
@@ -8165,8 +7977,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00246173f72d4a43",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 16B 幅の最終有効位置（65520 = byte_len - 16）は成功する。
@@ -8188,8 +7998,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x8f8e8d8c",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 1B 超過（65521 + 16 > 65536）の v128.load は OOB trap。
@@ -8211,8 +8019,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 1B 超過（65521）の v128.store は OOB trap（16B 幅の検査）。
@@ -8234,8 +8040,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: offset=0x80000000（u32 上位ビット）は実効アドレス計算で OOB trap。
@@ -8257,8 +8061,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 未使用 v128.load の trap 保持（drop しても削除されない）。
@@ -8280,8 +8082,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 未使用 v128.store の trap 保持（結果を持たない store も削除されない）。
@@ -8303,8 +8103,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 評価順 addr → val。addr の 1/0 が val の OOB v128.load より先に trap。
@@ -8326,8 +8124,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: v128.load → v128.store → v128.load の順序（store を跨いだ load の値）。
@@ -8349,8 +8145,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0002273b610d8a48",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E48: 16B OOB store は 1 バイトも書かない（Node の trap 後メモリで検査）。
@@ -8372,8 +8166,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: SIMD S3b の拡張 load 6 命令。8B 読みの符号拡張・ゼロ拡張を
@@ -8390,8 +8182,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x001fceb03c65322a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: splat 4 命令。読み込んだスカラーが全 lane に複製されることを
@@ -8408,8 +8198,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x003f576b75f6587e",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: zero 2 命令。下位 lane に値、上位 lane がゼロであることを全 lane で
@@ -8426,8 +8214,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x002ce5170c46cfae",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane load 4 命令。指定 lane だけが読み込み値に変わり、他の lane は
@@ -8450,8 +8236,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x2f081066830e4ccf",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane store 4 命令。指定 lane の幅だけが書き換わり、前後のバイトと
@@ -8474,8 +8258,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0045f0b2fdedc283",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 1B 幅の最終有効位置 65535（byte_len - 1）は成功する。
@@ -8497,8 +8279,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x000000008b3ca360",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 1B 幅の 1B 超過（65536）は OOB trap。
@@ -8520,8 +8300,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 2B 幅の最終有効位置 65534（byte_len - 2）は成功する。
@@ -8543,8 +8321,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00000045b71d5ce0",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 2B 幅の 1B 超過（65535 + 2 > 65536）は OOB trap。
@@ -8566,8 +8342,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 4B 幅（load32_zero / load32_splat）の最終有効位置 65532 は成功する。
@@ -8589,8 +8363,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x002b928c1f1bd708",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 4B 幅の 1B 超過（65533 + 4 > 65536）の load32_zero は OOB trap。
@@ -8612,8 +8384,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 4B 幅の 1B 超過（65533）の load32_splat は OOB trap。
@@ -8635,8 +8405,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B 幅の最終有効位置 65528 は、拡張 load 6 + load64_splat +
@@ -8659,8 +8427,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x795f824b75652240",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B 幅の 1B 超過（65529 + 8 > 65536）の拡張 load は OOB trap。
@@ -8682,8 +8448,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B 幅の 1B 超過（65529）の load64_splat は OOB trap。
@@ -8705,8 +8469,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B 幅の 1B 超過（65529）の load64_zero は OOB trap。
@@ -8728,8 +8490,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane 命令の最終有効位置。各幅の lane load と lane store が
@@ -8752,8 +8512,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x96dba1564e74a480",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B lane load の 1B 超過（65536）は OOB trap。
@@ -8775,8 +8533,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 16B lane load の 1B 超過（65535 + 2 > 65536）は OOB trap。
@@ -8798,8 +8554,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 32 lane load の 1B 超過（65533 + 4 > 65536）は OOB trap。
@@ -8821,8 +8575,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 64 lane load の 1B 超過（65529 + 8 > 65536）は OOB trap。
@@ -8844,8 +8596,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 8B lane store の 1B 超過（65536）は OOB trap。
@@ -8867,8 +8617,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 16B lane store の 1B 超過（65535 + 2 > 65536）は OOB trap。
@@ -8890,8 +8638,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 32 lane store の 1B 超過（65533 + 4 > 65536）は OOB trap。
@@ -8913,8 +8659,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 64 lane store の 1B 超過（65529 + 8 > 65536）は OOB trap。
@@ -8936,8 +8680,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 未使用 lane store の trap 保持（offset=0x80000000 の実効アドレス OOB）。
@@ -8959,8 +8701,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: 未使用の OOB 拡張 load の trap 保持（drop しても削除されない）。
@@ -8982,8 +8722,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: offset=0x80000000（u32 上位ビット）の load16x4_u は実効アドレス OOB。
@@ -9005,8 +8743,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane store の評価順 addr → vec。addr の 1/0 が vec の OOB load より
@@ -9029,8 +8765,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane load の評価順 addr → vec。addr の 1/0 が vec の OOB load より
@@ -9053,8 +8787,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:divide_by_zero",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: lane store → load の順序。store8/32/64_lane が直後の load に見え、
@@ -9077,8 +8809,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x001339dc108eae28",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E49: OOB な 64 lane store は 1 バイトも書かない（Node の trap 後メモリと
@@ -9101,8 +8831,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E51-logic: S4a の v128.not/and/andnot/or。A, B は全バイトで異なり、
@@ -9117,8 +8845,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xffa1c7d3017d4da7",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E51-bitselect: (a&c)|(b&~c) を 8 ビット境界パターン（0x00/0xFF/0x01/
@@ -9133,8 +8859,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x061106516bef132b",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E51-shuffle: 2 入力 A/B から lane 即値 0/15/16/31（A[0], A[15], B[0],
@@ -9150,8 +8874,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xecbeeb1a849bef12",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E51-swizzle: index 0..15（恒等）と範囲外 index 混在列。`@simd.i8x16_swizzle`
@@ -9166,8 +8888,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x21bf289ef7cc0cd5",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E50: S4 前確認。v128 を block/if/loop で運搬する。
@@ -9204,8 +8924,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x44444444",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-unary: abs（-128 → 0x80 の wrap を含む）/ neg（-128 → -128）/
@@ -9221,8 +8939,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xb601ed8156d1c43f",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-addsub: add/sub の wrap と add_sat_s/u・sub_sat_s/u の飽和境界
@@ -9237,8 +8953,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x6beb105b57218583",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-minmax-avgr: min_s/min_u/max_s/max_u の signed/unsigned 境界と、
@@ -9253,8 +8967,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x9f100a374bfc19e1",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-shift-shl: i8x16.shl に count 0/1/7/8/9/15/255（count & 7 =
@@ -9269,8 +8981,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xee763427c8411f56",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-shift-shr-s: 算術右シフトの符号拡張と count & 7 マスク。
@@ -9284,8 +8994,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xc05b9fe8fcaf2a26",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E52-shift-shr-u: 論理右シフトのゼロ拡張と count & 7 マスク。
@@ -9299,8 +9007,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x287d16ea539d7622",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E53-i8x16: i8x16 の 10 比較すべて。0x00/0x01、0x7F/0x80、0xFF/0x00 の
@@ -9316,8 +9022,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x5fb9a092475458a0",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E53-i16x8: i16x8 の 10 比較すべて。0x7FFF/0x8000、0xFFFF/0x0000 の
@@ -9333,8 +9037,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xc2cc1b7e40c6e450",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E53-i32x4: i32x4 の 10 比較すべて。0x7FFFFFFF/0x80000000、
@@ -9350,8 +9052,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xe72177213906fcb8",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E53-i64x2: 符号付き 6 比較（eq/ne/lt_s/gt_s/le_s/ge_s）。0x7FFFFFFF.../
@@ -9367,8 +9067,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xd72630df3332c3b8",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-unary: i16x8.abs / neg。abs(-32768) と neg(-32768) が 0x8000 の
@@ -9384,8 +9082,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x8e6b7db4fb541b04",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-addsub: add/sub の i16 wrap と add_sat_s/u・sub_sat_s/u の飽和境界
@@ -9401,8 +9097,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x04e20e3ea2a0a52b",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-minmax-avgr: min_s/min_u/max_s/max_u の signed/unsigned 境界と、
@@ -9417,8 +9111,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x019dbea405fed1cc",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-mul: 0x8000*2 / 0x7FFF*0x7FFF / 0xFFFF*0xFFFF / 0x8000*0x8000 /
@@ -9433,8 +9125,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x6f0cfb26a6a658dc",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-q15mulr: sat_s((a*b+0x4000)>>15)。(-32768)*(-32768) は +32768 から
@@ -9449,8 +9139,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x5da71a8cad592df2",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-shift-shl: i16x8.shl に count 0/1/8/15/16/17/255（count & 15 =
@@ -9465,8 +9153,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x87098cdc3e9a57fa",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-shift-shr-s: 算術右シフトの符号拡張と count & 15 マスク。
@@ -9480,8 +9166,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x3a3c6f0857083c42",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E54-shift-shr-u: 論理右シフトのゼロ拡張と count & 15 マスク。
@@ -9495,8 +9179,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x5e64af41f6bef1b2",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-unary: i32x4.abs / neg。abs/neg(0x80000000) が 0x80000000 の
@@ -9512,8 +9194,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xeda127cbd5ad1894",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-addsub: add/sub の 32-bit wrap（0x7FFFFFFF+1、INT_MIN+INT_MIN、
@@ -9539,8 +9219,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x3a3a06ef3340ac34",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-mul: 0x80000000*2=0、0xFFFFFFFF*0xFFFFFFFF=1、
@@ -9567,8 +9245,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xfedc49a72b6b4836",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-minmax: min_s/min_u/max_s/max_u の s/u 境界
@@ -9594,8 +9270,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x74b67ed8bb6e1a5e",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-shift-shl: i32x4.shl に count 0/1/16/31/32/33/255
@@ -9615,8 +9289,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xbdd252256608600a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-shift-shr-s: 算術右シフトの符号拡張と count & 31 マスク。
@@ -9635,8 +9307,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xd226d501795c0152",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i32x4-shift-shr-u: 論理右シフトのゼロ拡張と count & 31 マスク。
@@ -9655,8 +9325,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xe2019b6948c1c28a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-unary: i64x2.abs / neg。abs/neg(0x8000000000000000) が
@@ -9671,8 +9339,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xfece3e1424b6d726",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-addsub: add/sub の 64-bit wrap（0x7FFF...+1、INT64_MIN+INT64_MIN、
@@ -9698,8 +9364,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x01341bfe6d1177ac",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-mul: 0x8000000000000000*2=0、(-1)*(-1)=1、
@@ -9725,8 +9389,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x6cda3b17e4260fa4",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-shift-shl: i64x2.shl に count 0/1/32/63/64/65/255
@@ -9746,8 +9408,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x61c5ea23067326dc",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-shift-shr-s: 算術右シフトの符号拡張と count & 63 マスク。
@@ -9766,8 +9426,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xe7115782da8ac6bb",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E55-i64x2-shift-shr-u: 論理右シフトのゼロ拡張と count & 63 マスク。
@@ -9786,8 +9444,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x5930d644f1af2b77",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-narrow-i8x16: i8x16.narrow_i16x8_s/u の飽和境界（127/128/-128/-129、
@@ -9802,8 +9458,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x4992e1208b5ce826",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-narrow-i16x8: i16x8.narrow_i32x4_s/u の飽和境界（32767/32768/-32768/
@@ -9818,8 +9472,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xdd42f8dfa234326d",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extend-i16x8: i16x8.extend_{low,high}_i8x16_{s,u} の下位/上位半分と
@@ -9834,8 +9486,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x6c6a5b125418ffba",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extend-i32x4: i32x4.extend_{low,high}_i16x8_{s,u}（-32768/-1 等）。
@@ -9849,8 +9499,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xdbf885902b688412",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extend-i64x2: i64x2.extend_{low,high}_i32x4_{s,u}（0x80000000 が
@@ -9865,8 +9513,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x50b316dffe640f6a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extmul-i16x8: i16x8.extmul_{low,high}_i8x16_{s,u} の境界
@@ -9881,8 +9527,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x78b9b9e20fbeebd6",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extmul-i32x4: i32x4.extmul_{low,high}_i16x8_{s,u} の境界
@@ -9897,8 +9541,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xb38f7cf1c00ba58c",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extmul-i64x2: i64x2.extmul_{low,high}_i32x4_{s,u} の境界
@@ -9914,8 +9556,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x7d0ff9daa6465412",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extadd-i16x8: i16x8.extadd_pairwise_i8x16_s/u の隣接ペア和
@@ -9930,8 +9570,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x5efe753886920458",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-extadd-i32x4: i32x4.extadd_pairwise_i16x8_s/u の隣接ペア和
@@ -9946,8 +9584,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x91ef7a77efdd2f0c",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E56-dot-i16x8: i32x4.dot_i16x8_s のペア積和（-32768*-32768*2 の wrap で
@@ -9962,8 +9598,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x09c8942f400e615f",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-splat-lane-f32x4: f32x4.splat（5 値）・extract_lane 全 4 lane・
@@ -9983,8 +9617,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xd17f4d30ce018759",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-splat-lane-f64x2: f64x2.splat（5 値）・extract_lane 全 2 lane・
@@ -10004,8 +9636,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x7c944e61386fe187",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-arith-f32x4: f32x4.abs/neg（±0 の符号・±inf・subnormal・NaN）、
@@ -10026,8 +9656,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x7df2837dadfd76c1",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-arith-f64x2: f64x2.abs/neg/sqrt/add/sub/mul/div（±0・±inf・subnormal・
@@ -10047,8 +9675,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x73be96c231ace436",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-minmax-f32x4: f32x4.min/max/pmin/pmax。NaN 伝播と pmin/pmax の
@@ -10068,8 +9694,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xc3bc7e5631800000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-minmax-f64x2: f64x2.min/max/pmin/pmax。NaN 順序差と ±0 差を含む。
@@ -10088,8 +9712,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xcb30000000000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-rounding-f32x4: f32x4.ceil/floor/trunc/nearest。nearest の ties-to-even
@@ -10109,8 +9731,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xf63facc7898de7dc",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E57-rounding-f64x2: f64x2.ceil/floor/trunc/nearest。0.5 ties の even 丸め、
@@ -10130,8 +9750,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x1f00000000000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-cmp-f32x4: f32x4 の比較 6 命令（eq/ne/lt/gt/le/ge）。NaN は全比較
@@ -10147,8 +9765,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xb7c805728fee827e",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-cmp-f64x2: f64x2 の比較 6 命令。NaN 同士・NaN 対有限・±0 の両方向・
@@ -10164,8 +9780,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xb880b827a341c9b0",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-demote-f64x2: f64x2 → f32x4 demote。通常値・±0・f64 subnormal・
@@ -10185,8 +9799,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x7160f8e8bbb0b58a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-promote-f32x4: f32x4 → f64x2 promote_low。下位 2 lane の正確拡張と
@@ -10206,8 +9818,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xa9151cf040000000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-convert-f32x4: i32x4 → f32x4 convert_s/u。INT_MIN/INT_MAX、-1、0、1、
@@ -10227,8 +9837,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x41d3393db1443698",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-convert-f64x2: i32x4 下位 2 lane → f64x2 convert_low_s/u。上位 2 lane が
@@ -10248,8 +9856,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xbcc962fede400000",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-trunc-sat-f32x4: f32x4 → i32x4 trunc_sat_s/u。NaN → 0、±inf 飽和、
@@ -10269,8 +9875,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xcb955d972f8df805",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E58-trunc-sat-f64x2: f64x2 → i32x4 trunc_sat_s_zero/u_zero。NaN → 0、
@@ -10290,8 +9894,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x9ea2d1abe696bbc6",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-scalar-const-get: i32/i64/f32/f64 global の const 初期化を get し、
@@ -10318,8 +9920,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0002be82482df529",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-scalar-set-order: mutable global の set→get、set/get/set 順序、
@@ -10347,8 +9947,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000000000037",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-scalar-bits: f32/f64 global の NaN payload・-0.0 をビット保持で get し、
@@ -10375,8 +9973,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xc916a54836875e5d",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-v128-get-simd: v128.const で初期化した mutable/immutable global を
@@ -10405,8 +10001,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x001968ef868b964a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-v128-set-roundtrip: v128 global の set→get roundtrip を 3 個の
@@ -10432,8 +10026,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00000022d69433b4",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E59-v128-dce-order: 未使用の immutable v128 global get（g1）を drop し、
@@ -10459,8 +10051,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000001148940",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E60-quiet-f32x4: S6b sNaN quieting。f32x4.min/max（4 入力対）と
@@ -10481,8 +10071,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xe64df822cc58c644",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E60-quiet-f64x2: S6b sNaN quieting。f64x2.min/max（5 入力対）と
@@ -10503,8 +10091,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x088cf83934f85528",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E60-pminpmax-f32x4: pmin/pmax はオペランド選択（ラップ・quiet 化しない）。
@@ -10525,8 +10111,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xcea3b1fae18c33b8",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E60-pminpmax-f64x2: pmin/pmax の sNaN 第 1 オペランド選択・qNaN payload・
@@ -10546,8 +10130,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xac1ca147f4f5d0ff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-scalar-types: i32/i64/f32/f64 の callee を直接呼び、引数と
@@ -10579,8 +10161,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x41134567ca3bce06",
       expected_ssa_functions: 5,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-void-order: 0 結果 callee の bump を step がネストして呼び、
@@ -10604,8 +10184,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000021",
       expected_ssa_functions: 3,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-global-mem: callee が mutable global と memory を更新し、
@@ -10628,8 +10206,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x00000a08d2b3e8d1",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-recursion: 自己再帰 fact と相互再帰 is_even/is_odd（同一
@@ -10652,8 +10228,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000007270e01",
       expected_ssa_functions: 4,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-arg-order: 引数評価中に global を書き換える 2 引数呼び出し。
@@ -10676,8 +10250,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0009431f",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-unused-result: 副作用のある callee の結果を drop しても
@@ -10700,8 +10272,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000070",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-trap-unreachable: callee boom の unreachable trap が wrap →
@@ -10724,8 +10294,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:unreachable",
       expected_ssa_functions: 3,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-trap-oob: callee peek の out of bounds load trap が caller へ
@@ -10748,8 +10316,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E61-call-v128: v128 引数 2 個・v128 戻り値の vadd と v128→v128 の
@@ -10772,8 +10338,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000274caf4574f4",
       expected_ssa_functions: 3,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-scalar-types: funcref table 0 に i32/i64/f32/f64 の 1 引数
@@ -10791,8 +10355,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x410b4567ca3bcca0",
       expected_ssa_functions: 5,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-v128: table 0（scalar combine）と table 1（v128 sig の 2 関数）を
@@ -10808,8 +10370,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0002527bb3985a90",
       expected_ssa_functions: 4,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-arg-order: 2 引数 callee への call_indirect で、引数 1・引数 2 の
@@ -10825,8 +10385,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00009e39",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-recursion: 自己再帰 fact と相互再帰 even/odd が同じ funcref table
@@ -10841,8 +10399,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000000124f81",
       expected_ssa_functions: 4,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-callee-global-mem: 間接呼び出しした callee が mutable global と
@@ -10857,8 +10413,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000132375326cdb",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-trap-oob: table 長 2 に対し index 2 は範囲外。Node engine の
@@ -10873,8 +10427,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-trap-oob-neg: index -1 も範囲外（明示 bounds check の符号なし比較を
@@ -10889,8 +10441,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-trap-uninitialized: table の index 1 は未初期化（elem は index 0 のみ）。
@@ -10906,8 +10456,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:indirect_call_type_mismatch",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E62-indirect-trap-mismatch: callee は (i64)->i64 だが call site の type index は
@@ -10922,8 +10470,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:indirect_call_type_mismatch",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E63-callfree-loop-v128: call を含まない v128 メモリループ（k1 相当の簡易版）。
@@ -10940,8 +10486,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x000008ce",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E63-grow-call-v128: 直接 call した callee が memory.grow し、caller が
@@ -10958,8 +10502,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xde20d6ad7480ccdd",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E63-grow-callee-v128: callee が memory.grow 後に新メモリ[0..3] を scalar store
@@ -10976,8 +10518,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xd4eb6fa69214e48e",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E63-indirect-grow-v128: 同じ grow callee を call_indirect 経由で呼ぶ。
@@ -10993,8 +10533,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xd4eb6fa69214e48e",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-bulk-init-fill-copy: Phase 7-bulk（memory.init/data.drop/memory.fill/
@@ -11010,8 +10548,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xb1afafb1",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-bulk-init-oob-trap: memory.init の src+len が data segment を超える。
@@ -11025,8 +10561,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-bulk-data-drop-trap: data.drop 済みセグメントへの memory.init は trap。
@@ -11040,8 +10574,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-bulk-copy-boundary: 最終有効位置・末尾ちょうど（65536）での長さ 0。
@@ -11055,8 +10587,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xb4b4b4b4",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-bulk-copy-oob-trap: dst+len が 1 ページ境界を 1B 超える。
@@ -11070,8 +10600,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-grow-v128-reload: 同一関数の memory.grow 後も新ページの v128.store/load
@@ -11086,8 +10614,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000002a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E64-grow-fail: max=1 の memory への grow(1) は trap せず -1 を返す。
@@ -11101,8 +10627,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xffffffff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-ref-null-func-isnull: ref.null funcref/externref と ref.is_null。
@@ -11116,8 +10640,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000002",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-ops: table.get/set/size/grow/fill/copy と call_indirect。
@@ -11131,8 +10653,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000045",
       expected_ssa_functions: 3,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-init-elem-drop: passive elem の table.init と elem.drop。
@@ -11146,8 +10666,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000000c",
       expected_ssa_functions: 3,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-elem-drop-trap: elem.drop 済みセグメントへの table.init は trap。
@@ -11161,8 +10679,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-get-oob-trap: table.get index 5 (table min=1)。
@@ -11176,8 +10692,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-set-oob-trap: table.set index 1 (table min=1)。
@@ -11191,8 +10705,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-fill-oob-trap: table.fill dst=1 len=1 (table min=1)。
@@ -11206,8 +10718,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E65-table-grow-fail: max=1 の table への grow(1) は -1（trap しない）。
@@ -11221,8 +10731,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0xffffffff",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E66-multi-call-direct: 多値結果の直接 call（タプル束縛）。
@@ -11236,8 +10744,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x0000001f",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E66-multi-call-indirect: 多値結果の call_indirect。
@@ -11251,8 +10757,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000007",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E66-multi-partial-drop: 多値結果の片方だけ使用（`_` パターン）。
@@ -11266,8 +10770,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i32:0x00000005",
       expected_ssa_functions: 2,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-load-store: shared memory 上の atomic load/store 14 命令。
@@ -11281,8 +10783,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0xb5bfc9d57999ebed",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-rmw: shared memory 上の atomic RMW/xchg 42 命令。
@@ -11296,8 +10796,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x60dd5decb045efda",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-cmpxchg: shared memory 上の atomic cmpxchg 7 命令（一致・不一致）。
@@ -11311,8 +10809,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x1326394d9310221a",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-wait-notify-fence: wait32/wait64/notify/fence の契約。
@@ -11326,8 +10822,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x0000000000000006",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-trap-unaligned: 自然アラインメント違反の実行時 trap。
@@ -11341,8 +10835,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:unaligned_atomic",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-trap-oob: atomic load の OOB trap。
@@ -11356,8 +10848,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "trap",
       expected_value: "trap:out_of_bounds",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
     // E67-atomic-unshared: unshared memory 上の atomic（wait を除く）。
@@ -11371,8 +10861,6 @@ fn e2e_cases() -> Array[E2eCase] {
       expected_status: "ok",
       expected_value: "i64:0x122436489fe62dc5",
       expected_ssa_functions: 1,
-      expected_fallback: 0,
-      expected_reason: None,
       expected_error: None,
     },
   ]

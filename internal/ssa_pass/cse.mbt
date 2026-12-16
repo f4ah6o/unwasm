@@ -102,6 +102,14 @@ fn unop_is_float(op : @ssa.UnOp) -> Bool {
     | @ssa.I64TruncF32U
     | @ssa.I64TruncF64S
     | @ssa.I64TruncF64U
+    | @ssa.I32TruncSatF32S
+    | @ssa.I32TruncSatF32U
+    | @ssa.I32TruncSatF64S
+    | @ssa.I32TruncSatF64U
+    | @ssa.I64TruncSatF32S
+    | @ssa.I64TruncSatF32U
+    | @ssa.I64TruncSatF64S
+    | @ssa.I64TruncSatF64U
     | @ssa.F32DemoteF64
     | @ssa.F64PromoteF32
     | @ssa.I32ReinterpretF32

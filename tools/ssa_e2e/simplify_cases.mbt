@@ -105,7 +105,6 @@ fn e2e_simplify_off_stats_ok(
 ) -> Bool {
   stats.ssa_functions == funcs &&
   funcs > 0 &&
-  stats.ssa_fallback_functions == 0 &&
   e2e_simplify_total(stats.ssa_simplify_applied) == 0 &&
   e2e_simplify_total(stats.ssa_simplify_rejected) == 0
 }
@@ -127,9 +126,7 @@ fn e2e_simplify_on_stats_ok(
   c : SimplifyCase,
   funcs : Int32,
 ) -> Bool {
-  if stats.ssa_functions != funcs ||
-    funcs <= 0 ||
-    stats.ssa_fallback_functions != 0 {
+  if stats.ssa_functions != funcs || funcs <= 0 {
     return false
   }
   let mut ok = true
@@ -184,7 +181,7 @@ fn e2e_simplify_transpile(
   let res : Result[@w2m.TranspileOutput, String] = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { mode: SsaOn, strict: true, simplify: rules, }
+    let ssa : @w2m.SsaOptions = { simplify: rules, }
     Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
   } catch {
     e => Err("\{e}")
@@ -317,7 +314,6 @@ fn e2e_run_simplify_case(
   o.check(
     e2e_simplify_off_stats_ok(off_out.stats, expected_funcs),
     "off-ssa-stats functions=\{off_out.stats.ssa_functions} " +
-    "fallbacks=\{off_out.stats.ssa_fallback_functions} " +
     e2e_simplify_stats_format(off_out.stats),
   )
   o.off_values.append(

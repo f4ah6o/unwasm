@@ -62,7 +62,7 @@ test "S2 P1: generated v128 identity package passes moon check --deny-warn" {
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_s2_identity"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }
@@ -86,7 +86,7 @@ test "S2 P1: generated v128 local package passes moon check --deny-warn" {
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_s2_local"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }
@@ -108,7 +108,7 @@ test "S2 P1: generated v128 mutable-param package passes moon check --deny-warn"
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_s2_mut_param"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }
@@ -133,7 +133,7 @@ test "S2 R7: dead v128.const drop emits no @simd import (deny-warn)" {
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_r7_dead_const"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }
@@ -161,7 +161,7 @@ test "S2 R7: dead v128.xor drop emits no @simd import (deny-warn)" {
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_r7_dead_xor"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }
@@ -215,7 +215,7 @@ test "S2 R7: custom function name @simd.fake needs no @simd import (deny-warn)" 
   let out = @w2m.transpile_with_ssa(
     m,
     @w2m.TranspileConfig::default("ssa_r7_fake_name"),
-    { mode: @w2m.SsaOn, strict: true, simplify: [], },
+    { simplify: [], },
   ) catch {
     e => abort("transpile failed: \{e}")
   }

@@ -1,0 +1,734 @@
+///|
+/// Phase 14: SSA 経路と SSA 以外の共通生成（runtime/boot/メタ）が使うモジュール計画。
+/// 旧 Legacy emitter 撤去に伴い `emitter_func.mbt` から共有部分だけを分離した。
+
+///|
+priv struct FuncPlan {
+  wasm_idx : Int32
+  sig_id : Int32
+  slot_in_sig : Int32
+  chunk_id : Int32 // -1 for imported, -2 for dead/dropped, -3 for overridden w/ dropped body
+  mbt_name : String
+  import_field : String? // field name on Host struct if imported
+  import_origin : (String, String)? // original (module_name, name) if imported
+  override_field : String? // field name on Overrides struct if overridable
+}
+
+///|
+priv struct ModulePlan {
+  mod_name : String
+  chunk_size : Int32
+  num_chunks : Int32
+  num_dropped_funcs : Int32
+  num_overridden_funcs : Int32
+  reachable_def_indices : Array[Int32]
+  canonical_sigs : Array[FuncType]
+  type_to_sig : Array[Int32] // wasm type_idx -> canonical sig_id
+  sig_counts : Array[Int32] // number of functions per canonical sig_id
+  funcs : Array[FuncPlan] // indexed by wasm func idx (imports first, then defined)
+  num_imported_funcs : Int32
+  global_types : Array[ValType]
+  num_imported_globals : Int32
+  mem_min : Int32
+  mem_max : Int32
+  mem_shared : Bool
+  has_memory : Bool
+  table_types : Array[ValType]
+  table_mins : Array[Int32]
+  table_maxs : Array[Int32]
+  use_external_data : Bool
+  total_data_bytes : Int32
+}
+
+///|
+fn build_module_plan(
+  m : WasmModule,
+  cfg : TranspileConfig,
+) -> ModulePlan raise TranspileError {
+  let sig_map : Map[String, Int32] = Map([])
+  let canonical_sigs : Array[FuncType] = []
+  let type_to_sig : Array[Int32] = Array(capacity=m.types.length())
+  for ft in m.types {
+    let k = sig_key(ft)
+    let sid = match sig_map.get(k) {
+      Some(id) => id
+      None => {
+        let id = canonical_sigs.length()
+        sig_map[k] = id
+        canonical_sigs.push(ft)
+        id
+      }
+    }
+    type_to_sig.push(sid)
+  }
+
+  let sig_counts = Array::make(canonical_sigs.length(), 0)
+  let funcs : Array[FuncPlan] = []
+  let used_import_fields : Map[String, Int32] = Map([])
+
+  let mut mem_min = 0
+  let mut mem_max = 65536
+  let mut mem_shared = false
+  let mut has_memory = false
+  let global_types : Array[ValType] = []
+  let table_types : Array[ValType] = []
+  let table_mins : Array[Int32] = []
+  let table_maxs : Array[Int32] = []
+
+  for imp in m.imports {
+    match imp.desc {
+      Func(tidx) => {
+        if tidx < 0 || tidx >= type_to_sig.length() {
+          raise TranspileError("invalid import type index \{tidx}")
+        }
+        let sid = type_to_sig[tidx]
+        let slot = sig_counts[sid]
+        sig_counts[sid] = slot + 1
+        let base_field = sanitize_ident(imp.module_name + "_" + imp.name)
+        let field = match used_import_fields.get(base_field) {
+          None => {
+            used_import_fields[base_field] = 1
+            base_field
+          }
+          Some(c) => {
+            used_import_fields[base_field] = c + 1
+            base_field + "_" + c.to_string()
+          }
+        }
+        let fidx = funcs.length()
+        funcs.push({
+          wasm_idx: fidx,
+          sig_id: sid,
+          slot_in_sig: slot,
+          chunk_id: -1,
+          mbt_name: "imp_" + fidx.to_string(),
+          import_field: Some(field),
+          import_origin: Some((imp.module_name, imp.name)),
+          override_field: None,
+        })
+      }
+      Memory(lim) => {
+        has_memory = true
+        mem_min = lim.min
+        mem_shared = lim.shared
+        mem_max = match lim.max {
+          Some(mx) => mx
+          None => 65536
+        }
+      }
+      Global(vt, _) => global_types.push(vt)
+      Table(elem, lim) => {
+        table_types.push(elem)
+        table_mins.push(lim.min)
+        table_maxs.push(
+          match lim.max {
+            Some(mx) => mx
+            None => -1
+          },
+        )
+      }
+    }
+  }
+  let num_imported_funcs = funcs.length()
+  let num_imported_globals = global_types.length()
+
+  for mem in m.memories {
+    if !has_memory {
+      has_memory = true
+      mem_min = mem.min
+      mem_shared = mem.shared
+      mem_max = match mem.max {
+        Some(mx) => mx
+        None => 65536
+      }
+    }
+  }
+  for g in m.globals {
+    global_types.push(g.val_type)
+  }
+  for t in m.tables {
+    table_types.push(t.elem_type)
+    table_mins.push(t.limits.min)
+    table_maxs.push(
+      match t.limits.max {
+        Some(mx) => mx
+        None => -1
+      },
+    )
+  }
+
+  let chunk_size = if cfg.chunk_size <= 0 { 250 } else { cfg.chunk_size }
+  let num_defined = m.func_type_indices.length()
+
+  let override_set : Map[String, Bool] = Map([])
+  for name in cfg.override_funcs {
+    override_set[name] = true
+  }
+  let export_func_names : Map[Int32, Array[String]] = Map([])
+  for exp in m.exports {
+    match exp.kind {
+      Func =>
+        match export_func_names.get(exp.index) {
+          Some(arr) => arr.push(exp.name)
+          None => export_func_names[exp.index] = [exp.name]
+        }
+      _ => ()
+    }
+  }
+  let matched_overrides : Map[Int32, String] = Map([])
+  let skip_body_fidxs : Map[Int32, Bool] = Map([])
+  if override_set.length() > 0 {
+    for i = 0; i < num_defined; i = i + 1 {
+      let fidx = num_imported_funcs + i
+      let mut hit : String? = None
+      match m.func_names.get(fidx) {
+        Some(n) => if override_set.contains(n) { hit = Some(n) }
+        None => ()
+      }
+      if hit is None {
+        match export_func_names.get(fidx) {
+          Some(names) =>
+            for n in names {
+              if override_set.contains(n) {
+                hit = Some(n)
+                break
+              }
+            }
+          None => ()
+        }
+      }
+      match hit {
+        Some(n) => {
+          matched_overrides[fidx] = n
+          if cfg.drop_overridden_bodies {
+            skip_body_fidxs[fidx] = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+
+  let reachable = if cfg.enable_dce {
+    compute_reachable_funcs(m, num_imported_funcs, skip_body_fidxs)
+  } else {
+    FixedArray::make(num_imported_funcs + num_defined, true)
+  }
+  let reachable_def_indices : Array[Int32] = []
+  let used_override_fields : Map[String, Int32] = Map([])
+  let mut num_dropped_funcs = 0
+  let mut num_overridden_funcs = 0
+
+  for i = 0; i < num_defined; i = i + 1 {
+    let fidx = num_imported_funcs + i
+    let tidx = m.func_type_indices[i]
+    let sid = type_to_sig[tidx]
+    if reachable[fidx] {
+      let slot = sig_counts[sid]
+      sig_counts[sid] = slot + 1
+      let override_field : String? = match matched_overrides.get(fidx) {
+        Some(raw_name) => {
+          num_overridden_funcs += 1
+          let base = sanitize_ident(raw_name)
+          let field = match used_override_fields.get(base) {
+            None => {
+              used_override_fields[base] = 1
+              base
+            }
+            Some(c) => {
+              used_override_fields[base] = c + 1
+              base + "_" + c.to_string()
+            }
+          }
+          Some(field)
+        }
+        None => None
+      }
+      if override_field is Some(_) && cfg.drop_overridden_bodies {
+        funcs.push({
+          wasm_idx: fidx,
+          sig_id: sid,
+          slot_in_sig: slot,
+          chunk_id: -3,
+          mbt_name: "f_" + fidx.to_string(),
+          import_field: None,
+          import_origin: None,
+          override_field,
+        })
+      } else {
+        let live_idx = reachable_def_indices.length()
+        reachable_def_indices.push(i)
+        let chunk_id = live_idx / chunk_size
+        funcs.push({
+          wasm_idx: fidx,
+          sig_id: sid,
+          slot_in_sig: slot,
+          chunk_id,
+          mbt_name: "f_" + fidx.to_string(),
+          import_field: None,
+          import_origin: None,
+          override_field,
+        })
+      }
+    } else {
+      num_dropped_funcs += 1
+      funcs.push({
+        wasm_idx: fidx,
+        sig_id: sid,
+        slot_in_sig: -1,
+        chunk_id: -2,
+        mbt_name: "f_" + fidx.to_string(),
+        import_field: None,
+        import_origin: None,
+        override_field: None,
+      })
+    }
+  }
+  if canonical_sigs.length() >= 1024 {
+    raise TranspileError(
+      "too many canonical signatures (\{canonical_sigs.length()} >= 1024) for func_packed",
+    )
+  }
+  for sid = 0; sid < sig_counts.length(); sid = sid + 1 {
+    if sig_counts[sid] >= 1048576 {
+      raise TranspileError(
+        "too many functions in signature \{sid} (\{sig_counts[sid]} >= 1048576) for func_packed",
+      )
+    }
+  }
+
+  let num_live = reachable_def_indices.length()
+  let num_chunks = if num_live == 0 {
+    0
+  } else {
+    (num_live + chunk_size - 1) / chunk_size
+  }
+
+  // Deterministic Tarjan SCC + weighted call-graph locality chunk packing
+  let packed_reachable_def_indices = if num_chunks > 1 {
+    pack_chunks_by_locality(
+      m, reachable_def_indices, num_imported_funcs, num_defined, chunk_size, funcs,
+    )
+  } else {
+    reachable_def_indices
+  }
+
+  let mut total_data_bytes = 0
+  for d in m.datas {
+    total_data_bytes += d.data.length()
+  }
+  let use_external_data = total_data_bytes > cfg.external_data_threshold
+
+  {
+    mod_name: cfg.mod_name,
+    chunk_size,
+    num_chunks,
+    num_dropped_funcs,
+    num_overridden_funcs,
+    reachable_def_indices: packed_reachable_def_indices,
+    canonical_sigs,
+    type_to_sig,
+    sig_counts,
+    funcs,
+    num_imported_funcs,
+    global_types,
+    num_imported_globals,
+    mem_min,
+    mem_max,
+    mem_shared,
+    has_memory,
+    table_types,
+    table_mins,
+    table_maxs,
+    use_external_data,
+    total_data_bytes,
+  }
+}
+
+///|
+fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
+  for instr in instrs {
+    match instr {
+      Call(fidx) | RefFunc(fidx) => out.push(fidx)
+      Block(_, body) | Loop(_, body) => collect_instr_refs(body, out)
+      If(_, then_b, else_b) => {
+        collect_instr_refs(then_b, out)
+        collect_instr_refs(else_b, out)
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Exports・start・elem（間接呼び出しテーブル）・global 初期化式から到達可能な
+/// Wasm 関数集合を求める。`skip_body_fidxs` は本体を辿らない（override で本体破棄）。
+fn compute_reachable_funcs(
+  m : WasmModule,
+  num_imported_funcs : Int32,
+  skip_body_fidxs : Map[Int32, Bool],
+) -> FixedArray[Bool] {
+  let total = num_imported_funcs + m.codes.length()
+  let visited = FixedArray::make(total, false)
+  let queue : Array[Int32] = []
+
+  fn mark(fidx : Int32) -> Unit {
+    if fidx >= 0 && fidx < total && !visited[fidx] {
+      visited[fidx] = true
+      queue.push(fidx)
+    }
+  }
+
+  for exp in m.exports {
+    match exp.kind {
+      Func => mark(exp.index)
+      _ => ()
+    }
+  }
+  match m.start {
+    Some(fidx) => mark(fidx)
+    None => ()
+  }
+  for seg in m.elems {
+    for fidx in seg.func_indices {
+      if fidx >= 0 {
+        mark(fidx)
+      }
+    }
+  }
+  let init_refs : Array[Int32] = []
+  for g in m.globals {
+    collect_instr_refs(g.init, init_refs)
+  }
+  for fidx in init_refs {
+    mark(fidx)
+  }
+
+  let mut head = 0
+  let refs : Array[Int32] = []
+  while head < queue.length() {
+    let fidx = queue[head]
+    head += 1
+    if fidx >= num_imported_funcs && !skip_body_fidxs.contains(fidx) {
+      let def_idx = fidx - num_imported_funcs
+      refs.clear()
+      collect_instr_refs(m.codes[def_idx].body, refs)
+      for target in refs {
+        mark(target)
+      }
+    }
+  }
+  visited
+}
+
+///|
+/// 本体で書き込みのある local 添字を集める（到達不能コードも含む）。
+fn collect_modified_locals(
+  instrs : Array[Instr],
+  modified : Map[Int32, Bool],
+) -> Unit {
+  for instr in instrs {
+    match instr {
+      LocalSet(idx) | LocalTee(idx) => modified[idx] = true
+      Block(_, body) | Loop(_, body) => collect_modified_locals(body, modified)
+      If(_, then_b, else_b) => {
+        collect_modified_locals(then_b, modified)
+        collect_modified_locals(else_b, modified)
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn sat_add_i32(a : Int32, b : Int32) -> Int32 {
+  let cap = 1000000000
+  if a >= cap - b {
+    cap
+  } else {
+    a + b
+  }
+}
+
+///|
+fn collect_call_weights(
+  instrs : Array[Instr],
+  loop_depth : Int32,
+  num_imported_funcs : Int32,
+  def_to_live : FixedArray[Int32],
+  src_u : Int32,
+  out_edges : Map[Int32, Int32],
+) -> Unit {
+  for instr in instrs {
+    match instr {
+      Call(fidx) =>
+        if fidx >= num_imported_funcs {
+          let def_i = fidx - num_imported_funcs
+          if def_i >= 0 && def_i < def_to_live.length() {
+            let v = def_to_live[def_i]
+            if v >= 0 && v != src_u {
+              let shift = if loop_depth * 3 > 12 { 12 } else { loop_depth * 3 }
+              let w = 1 << shift
+              let prev = out_edges.get(v).unwrap_or(0)
+              out_edges[v] = sat_add_i32(prev, w)
+            }
+          }
+        }
+      Block(_, body) =>
+        collect_call_weights(
+          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+      Loop(_, body) =>
+        collect_call_weights(
+          body,
+          loop_depth + 1,
+          num_imported_funcs,
+          def_to_live,
+          src_u,
+          out_edges,
+        )
+      If(_, then_b, else_b) => {
+        collect_call_weights(
+          then_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+        collect_call_weights(
+          else_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn pack_chunks_by_locality(
+  m : WasmModule,
+  reachable_def_indices : Array[Int32],
+  num_imported_funcs : Int32,
+  num_defined : Int32,
+  chunk_size : Int32,
+  funcs : Array[FuncPlan],
+) -> Array[Int32] {
+  let n = reachable_def_indices.length()
+  let def_to_live = FixedArray::make(num_defined, -1)
+  for u = 0; u < n; u = u + 1 {
+    def_to_live[reachable_def_indices[u]] = u
+  }
+
+  // 1. Build directed adjacency (sorted) and undirected affinity lists
+  let adj : Array[Array[Int32]] = Array(capacity=n)
+  let aff_map : Array[Map[Int32, Int32]] = Array(capacity=n)
+  for _u = 0; _u < n; _u = _u + 1 {
+    adj.push([])
+    aff_map.push(Map([]))
+  }
+  for u = 0; u < n; u = u + 1 {
+    let def_i = reachable_def_indices[u]
+    let out_edges : Map[Int32, Int32] = Map([])
+    if def_i >= 0 && def_i < m.codes.length() {
+      collect_call_weights(
+        m.codes[def_i].body,
+        0,
+        num_imported_funcs,
+        def_to_live,
+        u,
+        out_edges,
+      )
+    }
+    let targets : Array[Int32] = []
+    out_edges.each(fn(v, w) {
+      targets.push(v)
+      let prev_uv = aff_map[u].get(v).unwrap_or(0)
+      aff_map[u][v] = sat_add_i32(prev_uv, w)
+      let prev_vu = aff_map[v].get(u).unwrap_or(0)
+      aff_map[v][u] = sat_add_i32(prev_vu, w)
+    })
+    targets.sort()
+    adj[u] = targets
+  }
+  let aff : Array[Array[(Int32, Int32)]] = Array(capacity=n)
+  for u = 0; u < n; u = u + 1 {
+    let pairs : Array[(Int32, Int32)] = []
+    aff_map[u].each(fn(v, w) { pairs.push((v, w)) })
+    pairs.sort_by(fn(a, b) { a.0.compare(b.0) })
+    aff.push(pairs)
+  }
+
+  // 2. Iterative Tarjan SCC in ascending live index order
+  let index_arr = FixedArray::make(n, -1)
+  let lowlink = FixedArray::make(n, 0)
+  let on_stack = FixedArray::make(n, false)
+  let tarjan_stack : Array[Int32] = []
+  let scc_id = FixedArray::make(n, -1)
+  let sccs : Array[Array[Int32]] = []
+  let mut cur_index = 0
+
+  // Explicit DFS stack: (node, next_edge_idx)
+  let dfs_stack : Array[(Int32, Int32)] = []
+  for start = 0; start < n; start = start + 1 {
+    if index_arr[start] != -1 {
+      continue
+    }
+    index_arr[start] = cur_index
+    lowlink[start] = cur_index
+    cur_index += 1
+    tarjan_stack.push(start)
+    on_stack[start] = true
+    dfs_stack.push((start, 0))
+
+    while dfs_stack.length() > 0 {
+      let top_pos = dfs_stack.length() - 1
+      let (v, ei) = dfs_stack[top_pos]
+      let edges = adj[v]
+      if ei < edges.length() {
+        dfs_stack[top_pos] = (v, ei + 1)
+        let w = edges[ei]
+        if index_arr[w] == -1 {
+          index_arr[w] = cur_index
+          lowlink[w] = cur_index
+          cur_index += 1
+          tarjan_stack.push(w)
+          on_stack[w] = true
+          dfs_stack.push((w, 0))
+        } else if on_stack[w] {
+          if index_arr[w] < lowlink[v] {
+            lowlink[v] = index_arr[w]
+          }
+        }
+      } else {
+        ignore(dfs_stack.pop())
+        if lowlink[v] == index_arr[v] {
+          let sid = sccs.length()
+          let comp : Array[Int32] = []
+          while true {
+            let w = tarjan_stack.pop().unwrap()
+            on_stack[w] = false
+            scc_id[w] = sid
+            comp.push(w)
+            if w == v {
+              break
+            }
+          }
+          comp.sort()
+          sccs.push(comp)
+        }
+        if dfs_stack.length() > 0 {
+          let parent = dfs_stack[dfs_stack.length() - 1].0
+          if lowlink[v] < lowlink[parent] {
+            lowlink[parent] = lowlink[v]
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Deterministic greedy SCC + affinity chunk packing
+  let assigned = FixedArray::make(n, false)
+  let score = FixedArray::make(n, 0)
+  let in_cands = FixedArray::make(n, false)
+  let cands : Array[Int32] = []
+  let ordered_defs : Array[Int32] = Array(capacity=n)
+  let mut next_unassigned = 0
+  let mut cur_chunk_id = 0
+
+  fn add_node(
+    u : Int32,
+    cur : Array[Int32],
+    assigned : FixedArray[Bool],
+    score : FixedArray[Int32],
+    in_cands : FixedArray[Bool],
+    cands : Array[Int32],
+    aff : Array[Array[(Int32, Int32)]],
+  ) -> Unit {
+    assigned[u] = true
+    cur.push(u)
+    for pair in aff[u] {
+      let nb = pair.0
+      let w = pair.1
+      if !assigned[nb] {
+        if !in_cands[nb] {
+          in_cands[nb] = true
+          cands.push(nb)
+        }
+        score[nb] = sat_add_i32(score[nb], w)
+      }
+    }
+  }
+
+  while ordered_defs.length() < n {
+    while next_unassigned < n && assigned[next_unassigned] {
+      next_unassigned += 1
+    }
+    if next_unassigned >= n {
+      break
+    }
+    let cur : Array[Int32] = Array(capacity=chunk_size)
+    // Seed chunk with next_unassigned and its SCC members
+    let seed = next_unassigned
+    let seed_scc = sccs[scc_id[seed]]
+    for node in seed_scc {
+      if !assigned[node] && cur.length() < chunk_size {
+        add_node(node, cur, assigned, score, in_cands, cands, aff)
+      }
+    }
+    if !assigned[seed] && cur.length() < chunk_size {
+      add_node(seed, cur, assigned, score, in_cands, cands, aff)
+    }
+
+    while cur.length() < chunk_size {
+      let mut best = -1
+      let mut best_score = -1
+      for c in cands {
+        if !assigned[c] {
+          let sc = score[c]
+          if sc > best_score || (sc == best_score && (best == -1 || c < best)) {
+            best = c
+            best_score = sc
+          }
+        }
+      }
+      if best == -1 {
+        while next_unassigned < n && assigned[next_unassigned] {
+          next_unassigned += 1
+        }
+        if next_unassigned >= n {
+          break
+        }
+        best = next_unassigned
+      }
+      let comp = sccs[scc_id[best]]
+      let mut unassigned_in_comp = 0
+      for node in comp {
+        if !assigned[node] {
+          unassigned_in_comp += 1
+        }
+      }
+      if unassigned_in_comp > 1 &&
+        cur.length() + unassigned_in_comp <= chunk_size {
+        for node in comp {
+          if !assigned[node] {
+            add_node(node, cur, assigned, score, in_cands, cands, aff)
+          }
+        }
+      } else {
+        add_node(best, cur, assigned, score, in_cands, cands, aff)
+      }
+    }
+
+    for c in cands {
+      score[c] = 0
+      in_cands[c] = false
+    }
+    cands.clear()
+
+    for u in cur {
+      let def_i = reachable_def_indices[u]
+      let fidx = num_imported_funcs + def_i
+      let fp = funcs[fidx]
+      funcs[fidx] = { ..fp, chunk_id: cur_chunk_id, }
+      ordered_defs.push(def_i)
+    }
+    cur_chunk_id += 1
+  }
+  ordered_defs
+}

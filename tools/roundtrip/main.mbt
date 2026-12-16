@@ -136,7 +136,6 @@ fn print_usage() -> Unit {
     "Options:\n" +
     "  --suite <smoke|full>           Corpus suite (default: smoke)\n" +
     "  --targets <js,native,wasm>     Target backends (default: js,native,wasm)\n" +
-    "  --modes <off,prior,recover>    Transpile modes (default: off,prior,recover)\n" +
     "  --oracle <engine,wasm5>        Reference oracles (default: engine)\n" +
     "  --out <dir>                    Output directory for reports\n" +
     "  --replay <case.json>           Replay a single saved case\n" +
@@ -149,7 +148,7 @@ fn print_usage() -> Unit {
 fn parse_args(args : Array[String]) -> Result[RoundtripConfig, String] {
   let mut suite = "smoke"
   let mut targets = ["js", "native", "wasm"]
-  let mut modes = ["off", "prior", "recover"]
+  let modes = ["ssa"]
   let mut oracles = ["engine"]
   let mut out_dir = ""
   let mut replay_path : String? = None
@@ -181,20 +180,6 @@ fn parse_args(args : Array[String]) -> Result[RoundtripConfig, String] {
       }
       targets = match
         validate_unique_allowed(raw, ["js", "native", "wasm"], "--targets") {
-        Ok(xs) => xs
-        Err(e) => return Err(e)
-      }
-    } else if a == "--modes" {
-      if i + 1 >= args.length() {
-        return Err("--modes requires a value")
-      }
-      i += 1
-      let raw = match split_csv_strict(args[i], "--modes") {
-        Ok(xs) => xs
-        Err(e) => return Err(e)
-      }
-      modes = match
-        validate_unique_allowed(raw, ["off", "prior", "recover"], "--modes") {
         Ok(xs) => xs
         Err(e) => return Err(e)
       }
@@ -342,37 +327,12 @@ fn default_i64_inputs() -> Array[Int64] {
 fn transpile_for_mode(
   wasm_bytes : Bytes,
   out_dir : String,
-  mode : String,
+  _mode : String,
 ) -> Result[@w2m.TranspileStats, String] {
   try {
     let m = @w2m.decode(wasm_bytes)
-    let cfg : @w2m.TranspileConfig = match mode {
-      "off" =>
-        {
-          ..@w2m.TranspileConfig::default("rt/gen"),
-          enable_opt: false,
-          enable_recover: false,
-        }
-      "prior" =>
-        {
-          ..@w2m.TranspileConfig::default("rt/gen"),
-          enable_opt: true,
-          enable_recover: false,
-        }
-      "recover" =>
-        {
-          ..@w2m.TranspileConfig::default("rt/gen"),
-          enable_opt: true,
-          enable_recover: true,
-        }
-      _ => return Err("unknown mode: \{mode}")
-    }
-    // Phase 13: 既定 API が strict SSA になったため、Legacy 比較モードは明示する。
-    let out = @w2m.transpile_with_ssa(m, cfg, {
-      mode: @w2m.SsaMode::Legacy,
-      strict: false,
-      simplify: [],
-    })
+    let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default("rt/gen")
+    let out = @w2m.transpile(m, cfg)
     for f in out.files {
       let full_path = @common.path_join(out_dir, f.path)
       let dir = @common.path_dirname(full_path)
@@ -842,8 +802,7 @@ fn parse_case_json_strict(text : String) -> Result[ParsedCase, String] {
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
-  let modes = match
-    validate_unique_allowed(raw_modes, ["off", "prior", "recover"], "modes") {
+  let modes = match validate_unique_allowed(raw_modes, ["ssa"], "modes") {
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
@@ -1685,20 +1644,12 @@ fn main {
   let mut total_harness_err = 0
   let mut total_unsupported = 0
   let mut total_skipped = 0
-  let mut r01_count = 0
-  let mut r02_count = 0
-  let mut r03_count = 0
-  let mut r04_count = 0
-  let mut r05_count = 0
-  let mut rif_count = 0
-  let mut rec_candidates = 0
-  let mut rec_rejected = 0
   let mut shrunk_once = false
 
   for mode in cfg.modes {
     let gen_dir = @common.path_join(work, "gen_" + mode)
     let _ = @sys.mkdir_p(gen_dir)
-    let stats = match transpile_for_mode(wasm_bytes, gen_dir, mode) {
+    let _stats = match transpile_for_mode(wasm_bytes, gen_dir, mode) {
       Ok(st) => st
       Err(err) => {
         for target in cfg.targets {
@@ -1719,16 +1670,6 @@ fn main {
         }
         continue
       }
-    }
-    if mode == "recover" {
-      r01_count = stats.opt_recover_r01_applied
-      r02_count = stats.opt_recover_r02_applied
-      r03_count = stats.opt_recover_r03_applied
-      r04_count = stats.opt_recover_r04_applied
-      r05_count = stats.opt_recover_r05_applied
-      rif_count = stats.opt_recover_if_expr_applied
-      rec_candidates = stats.opt_recover_candidates
-      rec_rejected = stats.opt_recover_rejected
     }
 
     let runner_dir = @common.path_join(gen_dir, "runner")
@@ -2027,21 +1968,6 @@ fn main {
     let _ = @sys.remove_dir_all(work)
     @sys.die("failed to write summary.json")
   }
-  let rules_obj = Json::object({
-    "R01": Json::number(r01_count.to_double()),
-    "R02": Json::number(r02_count.to_double()),
-    "R03": Json::number(r03_count.to_double()),
-    "R04": Json::number(r04_count.to_double()),
-    "R05": Json::number(r05_count.to_double()),
-    "IF_EXPR": Json::number(rif_count.to_double()),
-    "candidates": Json::number(rec_candidates.to_double()),
-    "rejected": Json::number(rec_rejected.to_double()),
-  })
-  let rules_path = @common.path_join(out_dir, "rules.json")
-  if @sys.write_text(rules_path, rules_obj.stringify() + "\n") != 0 {
-    let _ = @sys.remove_dir_all(work)
-    @sys.die("failed to write rules.json")
-  }
   let mv = @sys.run_cmd([moon_bin, "version", "--all"], work)
   let nv = @sys.run_cmd(["node", "--version"], work)
   let toolchain_obj = Json::object({
@@ -2061,12 +1987,6 @@ fn main {
     e => {
       let _ = @sys.remove_dir_all(work)
       @sys.die("summary.json parse verification failed: \{e}")
-    }
-  }
-  let _ = @json.parse(@sys.read_text(rules_path)) catch {
-    e => {
-      let _ = @sys.remove_dir_all(work)
-      @sys.die("rules.json parse verification failed: \{e}")
     }
   }
   let _ = @json.parse(@sys.read_text(toolchain_path)) catch {
@@ -2095,7 +2015,7 @@ fn main {
 
   let _ = @sys.remove_dir_all(work)
   println(
-    "Roundtrip summary: pass=\{total_pass}/\{expected_cells} mismatch=\{total_mismatch} build_err=\{total_build_err} harness_err=\{total_harness_err} unsupported=\{total_unsupported} skipped=\{total_skipped} (R01=\{r01_count} R02=\{r02_count} R03=\{r03_count} R04=\{r04_count} R05=\{r05_count} IF=\{rif_count})",
+    "Roundtrip summary: pass=\{total_pass}/\{expected_cells} mismatch=\{total_mismatch} build_err=\{total_build_err} harness_err=\{total_harness_err} unsupported=\{total_unsupported} skipped=\{total_skipped}",
   )
   if recorded_cells != expected_cells ||
     total_pass != expected_cells ||

@@ -119,57 +119,27 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           moon run cmd/main --target native -- --help > /dev/null
-          # Phase 13: 既定は strict SSA。不明オプション・Legacy 専用フラグは失敗する。
-          if moon run cmd/main --target native -- --unknown-option > /dev/null 2>&1; then
-            echo "error: default + unknown option must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --no-opt > /dev/null 2>&1; then
-            echo "error: default + --no-opt must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=on --unknown-option > /dev/null 2>&1; then
-            echo "error: --ssa=on + unknown option must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=on --no-opt > /dev/null 2>&1; then
-            echo "error: --ssa=on + --no-opt must fail"; exit 1
-          fi
-          # Phase 9/13: --ssa-simplify は既定の SSA 経路で受理され、Legacy 明示時のみ失敗する。
-          if moon run cmd/main --target native -- --ssa=legacy --ssa-simplify=dce > /dev/null 2>&1; then
-            echo "error: --ssa=legacy + --ssa-simplify must fail"; exit 1
-          fi
+          # Phase 14: Legacy 経路・旧切替フラグは撤去済み。いずれも不明オプションとして非ゼロ。
+          for flag in --unknown-option --ssa=legacy --ssa=on --ssa=off --ssa-strict --no-opt --no-recover --recover; do
+            if moon run cmd/main --target native -- "$flag" > /dev/null 2>&1; then
+              echo "error: removed/unknown option $flag must fail"; exit 1
+            fi
+          done
+          # --ssa-simplify は SSA 経路の既定 all を個別指定できる。
           if ! moon run cmd/main --target native -- --ssa-simplify=constprop > /dev/null 2>&1; then
-            echo "error: default + --ssa-simplify=constprop must be accepted"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=on --ssa-simplify=unknown_rule > /dev/null 2>&1; then
-            echo "error: --ssa=on + unknown --ssa-simplify rule must fail"; exit 1
+            echo "error: --ssa-simplify=constprop must be accepted"; exit 1
           fi
           if moon run cmd/main --target native -- --ssa-simplify=unknown_rule > /dev/null 2>&1; then
-            echo "error: default + unknown --ssa-simplify rule must fail"; exit 1
+            echo "error: unknown --ssa-simplify rule must fail"; exit 1
           fi
-          if moon run cmd/main --target native -- --ssa=legacy --unknown-option > /dev/null 2>&1; then
-            :
-          else
-            echo "error: --ssa=legacy + unknown option must keep legacy exit 0"; exit 1
+          if moon run cmd/main --target native -- --ssa-simplify > /dev/null 2>&1; then
+            echo "error: --ssa-simplify without value must fail"; exit 1
           fi
-          if moon run cmd/main --target native -- --unknown-option --ssa=legacy > /dev/null 2>&1; then
-            :
-          else
-            echo "error: unknown option before --ssa=legacy must keep legacy exit 0"; exit 1
-          fi
-          if moon run cmd/main --target native -- --unknown-option --mod-name > /dev/null 2>&1; then
-            echo "error: default + unknown + missing option value must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --unknown-option --help > /dev/null 2>&1; then
-            echo "error: default + unknown + --help must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa > /dev/null 2>&1; then
-            echo "error: legacy + unknown + missing --ssa value must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa-simplify=bogus > /dev/null 2>&1; then
-            echo "error: legacy + unknown + unknown --ssa-simplify rule must fail"; exit 1
-          fi
-          if moon run cmd/main --target native -- --ssa=on --ssa-simplify=all --no-opt > /dev/null 2>&1; then
-            echo "error: --ssa=on + --ssa-simplify=all + --no-opt must fail"; exit 1
-          fi
+
+      - name: Legacy path reintroduction check (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash docs/ssa/audit/legacy_paths_audit.sh
 
       - name: eval order & trap regression (js + native + wasm)
         if: runner.os == 'Linux'
@@ -183,7 +153,7 @@ jobs:
           WASM5_BIN="$RUN_DIR/wasm5_oracle.exe"
           bash tools/wasm5_oracle/build.sh "$WASM5_BIN"
           export W2M_WASM5_ORACLE="$WASM5_BIN"
-          moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --modes off,prior,recover --oracle engine,wasm5 --out "$RUN_DIR/smoke"
+          moon run tools/roundtrip --target native -- --suite smoke --targets js,native,wasm --oracle engine,wasm5 --out "$RUN_DIR/smoke"
           moon run tools/roundtrip --target native -- --replay "$RUN_DIR/smoke/sample_case.json" --out "$RUN_DIR/replay"
           bash tools/roundtrip/verify_cli_negative_and_shrink.sh "$RUN_DIR/smoke"
           rm -rf "$RUN_DIR"

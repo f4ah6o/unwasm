@@ -2,7 +2,6 @@
 struct RunnerArgs {
   spec_json_dir : String
   target : String
-  ssa : String
   filter : Array[String]
   jobs : Int32
   batch_size : Int32
@@ -20,7 +19,7 @@ struct RunnerArgs {
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--ssa off|on|strict] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--negative-details] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
+    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--negative-details] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
   )
 }
 
@@ -50,7 +49,6 @@ fn split_csv(s : String) -> Array[String] {
 fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   let mut spec_json_dir = "/tmp/spec_json"
   let mut target = "js"
-  let mut ssa = "off"
   let mut filter : Array[String] = []
   let mut jobs = @sys.cpu_count()
   if jobs < 1 {
@@ -86,15 +84,6 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       target = args[i]
       if target != "js" && target != "native" && target != "both" {
         return Err("error: --target must be 'js', 'native', or 'both'")
-      }
-    } else if a == "--ssa" {
-      if i + 1 >= args.length() {
-        return Err("error: --ssa requires a value")
-      }
-      i += 1
-      ssa = args[i]
-      if ssa != "off" && ssa != "on" && ssa != "strict" {
-        return Err("error: --ssa must be 'off', 'on', or 'strict'")
       }
     } else if a == "--filter" {
       if i + 1 >= args.length() {
@@ -164,7 +153,6 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   Ok({
     spec_json_dir,
     target,
-    ssa,
     filter,
     jobs,
     batch_size,
@@ -178,17 +166,6 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     write_baseline,
     show_help,
   })
-}
-
-///|
-/// `--ssa` の CLI 値を `transpile_with_ssa` の設定へ写す。
-/// `off` は従来の Legacy 経路（既定）、`on` / `strict` は Structured SSA。
-fn ssa_options_for(ssa : String) -> @w2m.SsaOptions {
-  match ssa {
-    "on" => { mode: @w2m.SsaMode::SsaOn, strict: false, simplify: [], }
-    "strict" => { mode: @w2m.SsaMode::SsaOn, strict: true, simplify: [], }
-    _ => { mode: @w2m.SsaMode::Legacy, strict: false, simplify: [], }
-  }
 }
 
 ///|
@@ -2209,7 +2186,8 @@ fn main {
     return
   }
 
-  let ssa_opts = ssa_options_for(args.ssa)
+  // Phase 14: Legacy 経路を撤去したため、spec_runner は strict SSA（簡約 OFF）固定。
+  let ssa_opts : @w2m.SsaOptions = { simplify: [], }
   let t0 = @sys.now_ms()
   let filter_set : Map[String, Bool] = Map([])
   for f in args.filter {
@@ -2354,7 +2332,7 @@ fn main {
   }
 
   println(
-    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, ssa=\{args.ssa}, jobs=\{args.jobs}, batch_size=\{args.batch_size})...",
+    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, ssa=strict, jobs=\{args.jobs}, batch_size=\{args.batch_size})...",
   )
 
   let work_root = @sys.mkdtemp("w2m_spec_")
@@ -2449,7 +2427,7 @@ fn main {
     println("")
     if mt > 0 || neg_malformed_text > 0 {
       println(
-        "assert_malformed (bin, ssa=\{args.ssa}): \{neg_m_pass}/\{mt} (\{format_pct(neg_m_pass, mt)}) [decode-reject=\{m_decode}, transpile-reject=\{m_transpile}, fail=\{neg_m_fail}]",
+        "assert_malformed (bin, ssa=strict): \{neg_m_pass}/\{mt} (\{format_pct(neg_m_pass, mt)}) [decode-reject=\{m_decode}, transpile-reject=\{m_transpile}, fail=\{neg_m_fail}]",
       )
     }
     if neg_malformed_text > 0 {
@@ -2459,18 +2437,18 @@ fn main {
     }
     if it > 0 {
       println(
-        "assert_invalid (ssa=\{args.ssa}): \{neg_i_pass}/\{it} (\{format_pct(neg_i_pass, it)}) [decode-reject=\{i_decode}, transpile-reject=\{i_transpile}, fail=\{neg_i_fail}]",
+        "assert_invalid (ssa=strict): \{neg_i_pass}/\{it} (\{format_pct(neg_i_pass, it)}) [decode-reject=\{i_decode}, transpile-reject=\{i_transpile}, fail=\{neg_i_fail}]",
       )
     }
     if args.negative_details {
       print_negative_details(
-        "assert_malformed (bin, ssa=\{args.ssa})",
+        "assert_malformed (bin, ssa=strict)",
         args.spec_json_dir,
         neg_malformed,
         mres.outcomes,
       )
       print_negative_details(
-        "assert_invalid (ssa=\{args.ssa})",
+        "assert_invalid (ssa=strict)",
         args.spec_json_dir,
         neg_invalid,
         ires.outcomes,

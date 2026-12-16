@@ -242,6 +242,15 @@ pub(all) enum MUnOp {
   I64TruncF32U
   I64TruncF64S
   I64TruncF64U
+  // Phase 14: scalar trunc_sat（saturating、trap しない）
+  I32TruncSatF32S
+  I32TruncSatF32U
+  I32TruncSatF64S
+  I32TruncSatF64U
+  I64TruncSatF32S
+  I64TruncSatF32U
+  I64TruncSatF64S
+  I64TruncSatF64U
   // Phase 6: 幅変換（demote/promote）
   F32DemoteF64
   F64PromoteF32
@@ -1533,6 +1542,47 @@ fn un_body_str(op : MUnOp, operand : MExpr) -> (String, Int32) {
       ("@rt.i64_trunc_f64_s(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
     I64TruncF64U =>
       ("@rt.i64_trunc_f64_u(" + expr_str(operand, 0, false) + ")", PREC_ATOM)
+    // Phase 14: scalar trunc_sat。f32 は f64 経由で既存 sat ヘルパを呼ぶ。
+    I32TruncSatF32S =>
+      (
+        "@rt.i32_trunc_sat_f64_s(" + recv_str(operand) + ".to_double())",
+        PREC_ATOM,
+      )
+    I32TruncSatF32U =>
+      (
+        "@rt.i32_trunc_sat_f64_u(" + recv_str(operand) + ".to_double())",
+        PREC_ATOM,
+      )
+    I32TruncSatF64S =>
+      (
+        "@rt.i32_trunc_sat_f64_s(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
+    I32TruncSatF64U =>
+      (
+        "@rt.i32_trunc_sat_f64_u(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
+    I64TruncSatF32S =>
+      (
+        "@rt.i64_trunc_sat_f64_s(" + recv_str(operand) + ".to_double())",
+        PREC_ATOM,
+      )
+    I64TruncSatF32U =>
+      (
+        "@rt.i64_trunc_sat_f64_u(" + recv_str(operand) + ".to_double())",
+        PREC_ATOM,
+      )
+    I64TruncSatF64S =>
+      (
+        "@rt.i64_trunc_sat_f64_s(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
+    I64TruncSatF64U =>
+      (
+        "@rt.i64_trunc_sat_f64_u(" + expr_str(operand, 0, false) + ")",
+        PREC_ATOM,
+      )
     // Phase 6: 幅変換。
     F32DemoteF64 =>
       ("Float::from_double(" + expr_str(operand, 0, false) + ")", PREC_ATOM)

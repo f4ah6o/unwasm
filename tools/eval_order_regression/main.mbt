@@ -4,9 +4,9 @@
 /// soundness.
 ///
 /// Builds minimal valid Wasm modules directly, verifies expected behavior on
-/// Node's WebAssembly engine, then transpiles each module in `off`, `prior`,
-/// and `recover` modes and executes the release-built Pure MoonBit output on
-/// `js`, `native`, and `wasm` targets.
+/// Node's WebAssembly engine, then transpiles each module with the SSA path and
+/// executes the release-built Pure MoonBit output on `js`, `native`, and `wasm`
+/// targets.
 
 ///|
 struct RegressionCase {
@@ -16,7 +16,7 @@ struct RegressionCase {
   expected : String // e.g. "ok:1,2", "ok:-6|host=1", "trap:divide_by_zero", "trap:out_of_bounds"
   has_host_ping : Bool // imports env.ping : () -> i32
   forbid_host_ping : Bool // if true, stdout must NOT contain "HOST:ping"
-  expected_rules : (Int32, Int32, Int32, Int32)? // exact R01, R02, R03, R05 counts in recover mode
+  expected_rules : (Int32, Int32, Int32, Int32)? // exact r01/r02/r03/r05 counts in SSA simplify
 }
 
 ///|
@@ -325,7 +325,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((0, 0, 4, 0)),
+      expected_rules: None,
     },
     // Pack clz(8)=60, ctz(8)=3 and popcnt(-1)=64 into separate bytes.
     {
@@ -338,7 +338,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4195132",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((3, 0, 0, 0)),
+      expected_rules: None,
     },
     // Each comparison contributes a distinct bit. Only 2^32-1 may fire R05.
     {
@@ -358,7 +358,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
     },
     // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
-    //    Safe R02 and R03 MUST still fire in recover mode.
+    //    Safe r02 MUST still fire in SSA simplify mode (r03 is covered by e2e S-*).
     {
       name: "normal_const_xor_shift_ext_wrap",
       wasm_bytes: make_i32_module([
@@ -372,7 +372,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:13",
       has_host_ping: false,
       forbid_host_ping: false,
-      expected_rules: Some((0, 1, 1, 0)),
+      expected_rules: Some((0, 1, 0, 0)),
     },
   ]
 }
@@ -483,40 +483,27 @@ fn classify_runtime_output(
 }
 
 ///|
-fn transpile_mode(
+
+///|
+fn ssa_rule_count(stats : @w2m.TranspileStats, key : String) -> Int32 {
+  for pair in stats.ssa_simplify_applied {
+    let (k, v) = pair
+    if k == key {
+      return v
+    }
+  }
+  0
+}
+
+///|
+fn transpile_ssa(
   wasm_bytes : Bytes,
   out_dir : String,
-  mode : String,
 ) -> Result[(String, @w2m.TranspileStats), String] {
   try {
     let m = @w2m.decode(wasm_bytes)
-    let cfg : @w2m.TranspileConfig = match mode {
-      "off" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: false,
-          enable_recover: false,
-        }
-      "prior" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: true,
-          enable_recover: false,
-        }
-      "recover" =>
-        {
-          ..@w2m.TranspileConfig::default("reg/gen"),
-          enable_opt: true,
-          enable_recover: true,
-        }
-      _ => return Err("unknown mode: \{mode}")
-    }
-    // Phase 13: 既定 API が strict SSA になったため、Legacy 比較モードは明示する。
-    let out = @w2m.transpile_with_ssa(m, cfg, {
-      mode: @w2m.SsaMode::Legacy,
-      strict: false,
-      simplify: [],
-    })
+    let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default("reg/gen")
+    let out = @w2m.transpile(m, cfg)
     let mut chunk_src = ""
     for f in out.files {
       let full_path = @common.path_join(out_dir, f.path)
@@ -531,7 +518,7 @@ fn transpile_mode(
     }
     Ok((chunk_src, out.stats))
   } catch {
-    e => Err("transpile error: \{e}")
+    e => Err("\{e}")
   }
 }
 
@@ -593,7 +580,7 @@ fn main {
   }
 
   let cases = build_regression_cases()
-  let modes = ["off", "prior", "recover"]
+  let modes = ["ssa"]
   let targets = ["js", "native", "wasm"]
   let moon_bin = @common.path_join(@sys.moon_home(), "bin/moon")
   let moonrun_bin = @common.path_join(@sys.moon_home(), "bin/moonrun")
@@ -625,8 +612,7 @@ fn main {
     for mode in modes {
       let gen_dir = @common.path_join(case_dir, "gen_" + mode)
       let _ = @sys.mkdir_p(gen_dir)
-      let (chunk_src, stats) = match
-        transpile_mode(c.wasm_bytes, gen_dir, mode) {
+      let (chunk_src, stats) = match transpile_ssa(c.wasm_bytes, gen_dir) {
         Ok(pair) => pair
         Err(err) => {
           for target in targets {
@@ -639,16 +625,16 @@ fn main {
           continue
         }
       }
-      if mode == "recover" && c.expected_rules is Some(expected) {
+      if c.expected_rules is Some(expected) {
         let actual = (
-          stats.opt_recover_r01_applied,
-          stats.opt_recover_r02_applied,
-          stats.opt_recover_r03_applied,
-          stats.opt_recover_r05_applied,
+          ssa_rule_count(stats, "r01"),
+          ssa_rule_count(stats, "r02"),
+          ssa_rule_count(stats, "r03"),
+          ssa_rule_count(stats, "r05"),
         )
         if actual != expected {
           println(
-            "RULE FIRE FAILURE for \{c.name}: R01/R02/R03/R05 expected \{expected.0}/\{expected.1}/\{expected.2}/\{expected.3}, got \{actual.0}/\{actual.1}/\{actual.2}/\{actual.3}",
+            "RULE FIRE FAILURE for \{c.name}: r01/r02/r03/r05 expected \{expected.0}/\{expected.1}/\{expected.2}/\{expected.3}, got \{actual.0}/\{actual.1}/\{actual.2}/\{actual.3}",
           )
           fail_cells += 1
         }

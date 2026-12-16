@@ -1,5 +1,5 @@
 ///|
-/// Phase 7-validation: SSA 経路（SsaOn / SsaOff）のモジュール事前検証。
+/// Phase 7-validation: SSA 経路のモジュール事前検証。
 ///
 /// DCE・emission の前に全定義関数（到達不能・DCE 対象を含む）を検証する。
 /// 対象は次の 3 つ:
@@ -11,9 +11,8 @@
 ///     関数末の余分スタックを BuildError として検出する（`build_ssa_func` と同じ
 ///     構築経路だが、簡約・統計・emission は行わない）。
 /// (3) 不適格な関数: SSA 構築できないため、既存挙動を保ちつつ最小限の不正を
-///     検出する。`global-immutable-set:` は既存の明示エラー、strict は既存の
-///     `strict SSA:` エラー（関数索引の順序を維持）、非 strict は local 索引の
-///     範囲（unknown local）を検査する。
+///     検出する。`global-immutable-set:` は既存の明示エラー、その他は
+///     `strict SSA:` エラー（関数索引の順序を維持）で拒否する。
 ///
 /// エラー文言は `invalid wasm: <理由> (function #<fidx>)`。fidx は import 込みの
 /// wasm 関数索引。既存テストが `SSA build failed` / `E_SSA_BUILD_*` を参照して
@@ -21,7 +20,6 @@
 fn ssa_validate_module(
   m : WasmModule,
   plan : ModulePlan,
-  strict : Bool,
 ) -> Unit raise TranspileError {
   for def_idx = 0; def_idx < m.codes.length(); def_idx = def_idx + 1 {
     let fidx = plan.num_imported_funcs + def_idx
@@ -46,14 +44,11 @@ fn ssa_validate_module(
             "invalid wasm: global.set to immutable global (\{reason}, " +
             "function #\{fidx})",
           )
-        } else if strict {
+        } else {
           // strict は従来どおり適格性エラーで拒否する（A100/A103/B04 の文言維持）。
           raise TranspileError(
             "strict SSA: function #\{fidx} is not eligible: \{reason}",
           )
-        } else {
-          let num_locals = ft.params.length() + fb.locals.length()
-          ssa_validate_local_indices(fb.body, num_locals, fidx)
         }
     }
   }

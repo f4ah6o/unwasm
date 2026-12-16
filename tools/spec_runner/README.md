@@ -6,7 +6,7 @@ WebAssembly core spec の `wast2json` 出力（`<name>/<name>.json` と `.wasm`�
 
 ## 実行例
 
-既存の core spec ratchet（既定は Legacy、`--ssa off`）:
+既存の core spec ratchet（Phase 14 以降は strict SSA 固定）:
 
 ```bash
 moon run tools/spec_runner -- \
@@ -24,15 +24,14 @@ SIMD spec（58 ファイル）は Structured SSA 経路で実行する:
 export PATH="$HOME/.moon/bin:$PATH"
 moon run --target native tools/spec_runner -- \
   --spec-json-dir /path/to/spec_json \
-  --ssa on \
   --target native \
   --batch-size 16 \
   --check-negative
 ```
 
 `--target js` / `--target both` で JS バックエンドも比較できる。
-`--ssa strict` は SSA 非対応関数の Legacy フォールバックを禁止する
-（SIMD 関数は `on` でもフォールバックしない）。
+`tools/spec_runner` は Phase 14 以降 strict SSA（簡約 OFF）固定で、SSA 非対応関数は
+明示エラーになる（Legacy フォールバックなし）。
 
 ### unsupported テストの扱い（native の expected-panic）
 
@@ -44,7 +43,7 @@ unsupported を合格に数えない（バッチ内の trap テストから優�
 そのため native の `assert_trap` は実行できた件数だけが `trap_pass` になり、
 `core_baseline.json` の native 側は `trap_pass: 0` と `trap_active: 606`（対象件数）の
 両方を記録する。ratchet は `trap_pass` を比較するだけなので、native の未実行件数は
-`trap_pass < trap_active` を運用者が確認して判断する（`--ssa strict` の自動ゲートも
+`trap_pass < trap_active` を運用者が確認して判断する（`tools/spec_runner` の strict 自動ゲートも
 未実行を検出しない）。実際の trap 検証は wasm / wasm-gc / js ターゲット、または
 native の独立 executable を子プロセス実行する `tools/ssa_e2e` で行う。
 
@@ -52,7 +51,7 @@ native の独立 executable を子プロセス実行する `tools/ssa_e2e` で�
 
 | オプション | 説明 |
 |---|---|
-| `--ssa off\|on\|strict` | 変換経路。既定 `off` は従来の Legacy（既存 CI 不変）。`on` / `strict` は `transpile_with_ssa` と `SsaOptions{mode: SsaOn, strict: mode == "strict", simplify: []}` を使う。`prepare_module`・`materialize_batch`・`--check-negative` のすべてで同じ設定を使う。 |
+| `--ssa` | Phase 14 で撤去。strict SSA（`SsaOptions{ simplify: [] }`）固定。`prepare_module`・`materialize_batch`・`--check-negative` のすべてで同じ設定を使う。 `--ssa` を渡すと不明オプションエラーになる。 |
 | `--check-negative` | `assert_invalid`（binary）と `assert_malformed`（binary）のモジュールを `decode` → `transpile_with_ssa` で検査し、`decode` 拒否 / `transpile` 拒否 / 受理（fail）を集計する。 |
 | `--negative-details` | `--check-negative` の各対象について、区分（decode-reject / transpile-reject / accepted）・wast の行番号・`text` の期待文言・拒否時のエラー文言を 1 行ずつ出力する。既定出力は変更しない。 |
 | `--target js\|native\|both` | 生成テストの実行バックエンド。 |
@@ -108,26 +107,17 @@ signaling NaN を quiet 化するのを避けるため）。
 
 - 対象は `assert_invalid`（binary）と `assert_malformed`（binary）。
   どちらも `decode` を先に試し、成功したものだけ `transpile_with_ssa` する。
-  `decode` 拒否と `transpile` 拒否を分けて集計する（Legacy の SIMD 拒否による
-  誤った pass を避けるため、`--ssa` と同じ設定を使う）。ただし未実装機能による
-  TranspileError も「拒否」に数えられるため、`--ssa on` での実測では
-  拒否理由が `invalid wasm:`（検証層）であることを `--negative-details` で
-  確認してから数字を読む。Phase 7-validation 以降、SIMD spec 58 ファイルの
-  `--ssa on` 実測は 669/669 拒否:
+  `decode` 拒否と `transpile` 拒否を分けて集計する。ただし未実装機能による
+  TranspileError も「拒否」に数えられるため、拒否理由が `invalid wasm:`（検証層）で
+  あることを `--negative-details` で確認してから数字を読む。S6 当時の strict SSA
+  実測は 669/669 拒否:
   `decode-reject=48, transpile-reject=621, fail=0`
   （48 = invalid lane index の decode 拒否。621 = 600 type mismatch + 20 alignment +
   1 unknown local。extra stack の `simd_load.19` は type mismatch 600 に含まれる）。
-  `--ssa on` は `SsaOptions{mode: SsaOn, strict: false}`、`--ssa strict` は
-  `strict: true` で、どちらも同じ検証層（全定義関数の alignment スキャン →
-  適格関数の SSA 構築検証、DCE 前）を通る。不適格関数は `strict` なら
-  `strict SSA:`、非 strict なら local 索引スキャン（unknown local）を行う。
-  alignment 超過は適格性に関係なく `invalid wasm: alignment ...` で拒否される
-  （strict でも alignment エラーが先に出る）。`--ssa strict` の負例実測も
-  `669/669 [decode-reject=48, transpile-reject=621, fail=0]`。
-- `--ssa off`（Legacy）は検証層の対象外（Phase 14 撤去予定）。`transpile_with_ssa` を
-  `mode: Legacy` で呼ぶ既存挙動のままなので、decode で落ちない invalid モジュールは
-  `decode-reject=48 / transpile-reject=0 / fail=621` として受理される。Legacy の
-  検証が必要な場合は `--ssa on` または `--ssa strict` で実行する。
+  Phase 14 以降は strict SSA 固定で、検証層（全定義関数の alignment スキャン →
+  適格関数の SSA 構築検証、DCE 前）を通る。不適格関数は `strict SSA:`、alignment
+  超過は適格性に関係なく `invalid wasm: alignment ...` で拒否される（alignment が先）。
+- Legacy 経路は Phase 14 で撤去したため、`--ssa off` 等は不明オプションになる。
 - `assert_malformed` の `module_type: "text"` は `wast2json` が `.wat` を残すだけで
   バイナリを生成しないため対象外。件数を `assert_malformed (text): N case(s) ignored`
   として表示する（SIMD spec の malformed 510 件はすべて text）。
@@ -140,7 +130,7 @@ signaling NaN を quiet 化するのを避けるため）。
 
 - 複数結果の v128 は skip（未検証）で、合格には数えない。
 - 定義 v128 global は SSA（Phase 7-global）で対応済み。imported global は未対応（`global-import` 不適格）のため、
-  対象モジュールは Legacy フォールバックまたは明示エラーになる。連鎖（linking）モジュールは
+  対象モジュールは strict SSA の明示エラーになる。連鎖（linking）モジュールは
   `--filter` の対象に含めても task 0 で実行されない。
 - 生成テストは `boot/spec_test.mbt` を `moon test` で実行する。`moon check --deny-warn`
   を生成パッケージへ直接実行すると、既存のテストコード由来の

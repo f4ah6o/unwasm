@@ -1769,39 +1769,12 @@ pub fn transpile_with_ssa(
   cfg : TranspileConfig,
   ssa : SsaOptions,
 ) -> TranspileOutput raise TranspileError {
-  // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
+  // 簡約設定の検証（未知の規則名は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
-  // Phase 13: enable_opt / enable_recover は Legacy emitter 専用の設定。
-  // SSA 経路では最適化を SsaOptions.simplify、復元モードを Legacy 経路で扱うため、
-  // false を黙って無視せず明示エラーにする（enable_dce は共有 DCE で有効）。
-  match ssa.mode {
-    Legacy => ()
-    SsaOff | SsaOn => {
-      if !cfg.enable_opt {
-        raise TranspileError(
-          "TranspileConfig.enable_opt=false is legacy-only; use SsaOptions.simplify (or mode=Legacy)",
-        )
-      }
-      if !cfg.enable_recover {
-        raise TranspileError(
-          "TranspileConfig.enable_recover=false is legacy-only; use SsaOptions.simplify (or mode=Legacy)",
-        )
-      }
-    }
-  }
   let plan = build_module_plan(m, cfg)
-  // Phase 7-global: v128 global は SSA で get/set/初期化を lower する。Legacy
-  // は v128 を Int に写像するため扱えず、Legacy モードのときだけ従来どおり
-  // 明示エラーにする（SsaOn / SsaOff では許可）。
-  if ssa.mode is Legacy {
-    match ssa_module_first_global_v128(m, plan) {
-      Some((gidx, detail)) => raise ssa_legacy_global_v128_error(gidx, detail)
-      None => ()
-    }
-  }
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
-  // SSA でも明示エラーにする（Legacy は上で拒否済み）。
+  // 明示エラーにする。
   for i = 0; i < m.globals.length(); i = i + 1 {
     let g = m.globals[i]
     if g.val_type != V128 {
@@ -1816,31 +1789,8 @@ pub fn transpile_with_ssa(
       }
     }
   }
-  // Legacy（--ssa なし）は SIMD 命令を意味論どおりに lower できない。v128→
-  // スカラー写像で黙って誤生成する前に、到達関数の SIMD を明示エラーにする。
-  // 到達不能/未到達（DCE で落ちる）関数は生成物に影響しないため対象外。
-  // S2: v128 を型（引数・戻り値・宣言 local）に使うだけの関数も Legacy emitter
-  // は Int に写像するため、同じく明示エラーにする（0xFD 命令が無くても対象）。
-  if ssa.mode is Legacy {
-    match ssa_module_first_simd(m, plan) {
-      Some((fidx, mnemonic)) => raise ssa_legacy_simd_error(fidx, mnemonic)
-      None => ()
-    }
-    match ssa_module_first_v128_type(m, plan) {
-      Some((fidx, what)) => raise ssa_legacy_v128_type_error(fidx, what)
-      None => ()
-    }
-    match ssa_module_first_import_v128(plan) {
-      Some((fidx, what)) => raise ssa_legacy_import_v128_error(fidx, what)
-      None => ()
-    }
-  }
-  // Phase 7-validation: SSA 経路（SsaOn / SsaOff）では DCE・emission の前に
-  // 全定義関数を検証する。Legacy（--ssa なし）は既存挙動を維持する。
-  match ssa.mode {
-    Legacy => ()
-    SsaOff | SsaOn => ssa_validate_module(m, plan, ssa.strict)
-  }
+  // Phase 7-validation: DCE・emission の前に全定義関数を検証する。
+  ssa_validate_module(m, plan)
   let files : Array[GeneratedFile] = []
 
   // Root moon.mod
@@ -1857,7 +1807,6 @@ pub fn transpile_with_ssa(
   files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
-  let opt_stats = OptStats::new()
   let ssa_stats = SsaBuildStats::new()
   let num_live = plan.reachable_def_indices.length()
   // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
@@ -1877,22 +1826,17 @@ pub fn transpile_with_ssa(
     // Phase 12 (P10-5): 直接 call 対象（同一 chunk・非 override 定義関数）を
     // chunk ごとに 1 回だけ構築する。関数ごとに全 plan.funcs を走査すると
     // 大規模入力で O(F^2) になり、call のない bulk でも変換時間を押し上げる。
-    let direct_callees : Map[Int32, Bool] = if ssa.mode is Legacy {
-      Map([])
-    } else {
-      let map : Map[Int32, Bool] = Map([])
-      for i, pfp in plan.funcs {
-        if pfp.chunk_id == c && pfp.override_field is None {
-          map[i] = true
-        }
+    let direct_callees : Map[Int32, Bool] = Map([])
+    for i, pfp in plan.funcs {
+      if pfp.chunk_id == c && pfp.override_field is None {
+        direct_callees[i] = true
       }
-      map
     }
     let sb = StringBuilder(capacity=4096)
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(
-        emit_function(m, plan, def_i, opt_stats, ssa, ssa_stats, direct_callees),
+        emit_function(m, plan, def_i, ssa, ssa_stats, direct_callees),
       )
     }
     let chunk_src = sb.to_string()
@@ -1949,11 +1893,6 @@ pub fn transpile_with_ssa(
     files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
-  // Phase 12 (P10-5): SSA lower が数えた直接 call / fn_sig 経由 call を
-  // Legacy 経路のカウンタへ合算する（CLI サマリの direct_calls/indirect_calls）。
-  opt_stats.direct_intra_chunk_calls += ssa_stats.direct_intra_chunk_calls
-  opt_stats.indirect_cross_chunk_calls += ssa_stats.indirect_cross_chunk_calls
-
   // boot/ package
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
   files.push({ path: "boot/moon.pkg", content: boot_pkg, })
@@ -1973,26 +1912,9 @@ pub fn transpile_with_ssa(
       num_chunks: plan.num_chunks,
       num_canonical_sigs: plan.canonical_sigs.length(),
       total_data_bytes: plan.total_data_bytes,
-      opt_mem_addr_elided: opt_stats.mem_addr_elided,
-      opt_mem_bce_elided: opt_stats.mem_bce_elided,
-      opt_mem_dom_bce_elided: opt_stats.mem_dom_bce_elided,
-      opt_div_trap_elided: opt_stats.div_trap_elided,
-      opt_atomic_align_elided: opt_stats.atomic_align_elided,
-      opt_b2i_elided: opt_stats.b2i_elided,
-      opt_stack_flushes_elided: opt_stats.stack_flushes_elided,
-      opt_recover_r01_applied: opt_stats.recover_r01_applied,
-      opt_recover_r02_applied: opt_stats.recover_r02_applied,
-      opt_recover_r03_applied: opt_stats.recover_r03_applied,
-      opt_recover_r04_applied: opt_stats.recover_r04_applied,
-      opt_recover_r05_applied: opt_stats.recover_r05_applied,
-      opt_recover_if_expr_applied: opt_stats.recover_if_expr_applied,
-      opt_recover_candidates: opt_stats.recover_candidates,
-      opt_recover_rejected: opt_stats.recover_rejected,
-      direct_intra_chunk_calls: opt_stats.direct_intra_chunk_calls,
-      indirect_cross_chunk_calls: opt_stats.indirect_cross_chunk_calls,
+      direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
+      indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
       ssa_functions: ssa_stats.functions,
-      ssa_fallback_functions: ssa_stats.fallback_functions,
-      ssa_fallback_reasons: ssa_stats.fallback_reason_list(),
       ssa_op_counts: ssa_stats.op_count_list(),
       ssa_simplify_applied: ssa_stats.simplify_applied_list(),
       ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
