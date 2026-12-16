@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify]",
+    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify] [--bundle] [--override-slot <sig>:<slot>]",
   )
 }
 
@@ -133,7 +133,8 @@ fn main {
       "_build/js/release/build/\{c}/\{c}.core",
     )
     let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
-    if @sys.is_file(mjs_path) &&
+    if !args.bundle &&
+      @sys.is_file(mjs_path) &&
       @sys.is_file(chunk_core) &&
       @sys.file_mtime(mjs_path) >= @sys.file_mtime(chunk_core) {
       built_chunks.push(c)
@@ -225,7 +226,16 @@ fn main {
           }
           let _ = @sys.remove_file(proc.out_log)
           let _ = @sys.remove_file(proc.err_log)
-          if args.minify {
+          if args.bundle {
+            let raw_js = @sys.read_text(proc.job.mjs_path)
+            let pre_js = @common.minify_js_chunk_for_bundle(raw_js)
+            if @sys.write_text(proc.job.mjs_path, pre_js) != 0 {
+              let _ = @sys.remove_dir_all(log_dir)
+              @sys.die(
+                "error: failed to write pre-minified \{proc.job.mjs_path}",
+              )
+            }
+          } else if args.minify {
             let raw_js = @sys.read_text(proc.job.mjs_path)
             let min_js = @common.minify_js_chunk(raw_js)
             if @sys.write_text(proc.job.mjs_path, min_js) != 0 {
@@ -248,22 +258,54 @@ fn main {
   let _ = @sys.remove_dir_all(log_dir)
   built_chunks.sort_by(fn(a, b) { a.compare(b) })
 
-  // Step 3: Generate zero-chunk ESM registerAll(rt) entrypoint
-  let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")
-  let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
-  if @sys.is_file(reg_mbt_path) {
-    let orig_reg = @sys.read_text(reg_mbt_path)
-    let (index_js, n_assigns) = @common.gen_register_js(orig_reg, built_chunks)
+  // Step 3: Either bundle all chunks into a single devirtualized ESM module,
+  // or generate the split-ESM registerAll(rt) entrypoint.
+  if args.bundle {
+    println(
+      "[split-js] Bundling \{built_chunks.length()} chunks with static call devirtualization...",
+    )
+    let preminified : Array[String] = Array(capacity=built_chunks.length())
+    for c in built_chunks {
+      let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
+      preminified.push(@sys.read_text(mjs_path))
+      let _ = @sys.remove_file(mjs_path)
+      let dts_path = @common.path_join(split_dir, "\{c}.d.ts")
+      if @sys.is_file(dts_path) {
+        let _ = @sys.remove_file(dts_path)
+      }
+    }
+    let res = @common.bundle_js_chunks(
+      preminified,
+      args.override_slots,
+      args.minify,
+    )
     let index_path = @common.path_join(split_dir, "index.mjs")
-    if @sys.write_text(index_path, index_js) != 0 {
+    if @sys.write_text(index_path, res.code) != 0 {
       @sys.die("error: failed to write \{index_path}")
     }
+    let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
     println(
-      "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs, \{n_assigns} registrations) in \{elapsed} -> \{index_path}",
+      "[split-js] SUCCESS! Bundled \{built_chunks.length()} chunks (\{total_funcs} funcs, \{res.deduped_decls} deduped decls, \{res.devirtualized_calls} devirtualized calls, \{res.registered_slots} slots) in \{elapsed} -> \{index_path}",
     )
   } else {
-    println(
-      "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs) in \{elapsed}",
-    )
+    let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")
+    let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+    if @sys.is_file(reg_mbt_path) {
+      let orig_reg = @sys.read_text(reg_mbt_path)
+      let (index_js, n_assigns) = @common.gen_register_js(
+        orig_reg, built_chunks,
+      )
+      let index_path = @common.path_join(split_dir, "index.mjs")
+      if @sys.write_text(index_path, index_js) != 0 {
+        @sys.die("error: failed to write \{index_path}")
+      }
+      println(
+        "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs, \{n_assigns} registrations) in \{elapsed} -> \{index_path}",
+      )
+    } else {
+      println(
+        "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs) in \{elapsed}",
+      )
+    }
   }
 }

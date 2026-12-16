@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn bundle_js_chunks(Array[String], Array[String], Bool) -> JsBundleResult
+
 pub fn embed_spec_for(String) -> (String, String)?
 
 pub fn escape_asm_string(String) -> String
@@ -13,6 +15,8 @@ pub fn escape_asm_string(String) -> String
 pub fn extract_cpio_entry(Bytes, Array[String]) -> Bytes?
 
 pub fn extract_param_names(String) -> Array[String]
+
+pub fn finalize_bundled_js(String) -> String
 
 pub fn format_elapsed_ms(Int64) -> String
 
@@ -41,6 +45,8 @@ pub fn is_gzip(Bytes) -> Bool
 pub fn join_strings(Array[String], String) -> String
 
 pub fn minify_js_chunk(String) -> String
+
+pub fn minify_js_chunk_for_bundle(String) -> String
 
 pub fn normalize_path(String) -> String
 
@@ -110,7 +116,16 @@ pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
   minify : Bool
+  bundle : Bool
+  override_slots : Array[String]
   show_help : Bool
+}
+
+pub(all) struct JsBundleResult {
+  code : String
+  deduped_decls : Int32
+  devirtualized_calls : Int32
+  registered_slots : Int32
 }
 
 #derive(Eq, @debug.Debug)
