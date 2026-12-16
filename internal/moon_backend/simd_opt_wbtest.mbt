@@ -1,0 +1,109 @@
+///|
+/// SIMD 性能改善パス（`simd_opt.mbt`）の whitebox テスト。
+/// インライン境界検査・`mem_min_pages` による `< 0` ガード省略・`memory.grow` 後の
+/// `_w2m_mem_len` 再読込・負 offset フォールバック・`@rt.b2i` 条件展開を検証する。
+
+///|
+test "simd_opt: inline SIMD bounds check hoists limit and elides check_v128" {
+  // param addr で offset=0 の v128.load（mem_min_pages=1 -> 65536 >= 16 なので lim < 0 不要）。
+  let vf = p10_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128],
+    [p10_op(0, @ssa.Load(@ssa.V128Load, p10_ma(4, 0), p10_v(0), p10_v(1)))],
+    @ssa.Yield([p10_v(1)]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("let _w2m_mem_len = rt.mem.byte_len"))
+  assert_true(on.contains("let _w2m_mem_lim_16 = _w2m_mem_len - 16"))
+  assert_true(
+    on.contains(
+      "if p_0.reinterpret_as_uint() > _w2m_mem_lim_16.reinterpret_as_uint()",
+    ),
+  )
+  assert_false(on.contains("_w2m_mem_lim_16 < 0"))
+  assert_true(on.contains("@simd.v128_load(_w2m_mem_data, p_0)"))
+  assert_false(on.contains("check_v128"))
+  assert_false(on.contains("@rt.mem_addr"))
+
+  // mem_min_pages=0 の場合は lim < 0 ガードを残す。
+  let min0 = p10_lower(vf, p10_opts(true, true, false, true, 0))
+  assert_true(min0.contains("if _w2m_mem_lim_16 < 0"))
+  assert_true(min0.contains("@simd.v128_load(_w2m_mem_data, p_0)"))
+
+  // offset=16 の場合は span=32 に統合され、`p_0 + 16` で直接アクセスする。
+  let off16 = p10_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128],
+    [p10_op(0, @ssa.Load(@ssa.V128Load, p10_ma(4, 16), p10_v(0), p10_v(1)))],
+    @ssa.Yield([p10_v(1)]),
+  )
+  let on16 = p10_lower(off16, p10_opts(true, true, false, true, 1))
+  assert_true(on16.contains("let _w2m_mem_lim_32 = _w2m_mem_len - 32"))
+  assert_true(on16.contains("@simd.v128_load(_w2m_mem_data, p_0 + 16)"))
+  assert_false(on16.contains("check_v128"))
+
+  // 負の offset (-1) は安全側で従来の mem_addr + check_v128 にフォールバックする。
+  let neg = p10_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.V128],
+    [p10_op(0, @ssa.Load(@ssa.V128Load, p10_ma(4, -1), p10_v(0), p10_v(1)))],
+    @ssa.Yield([p10_v(1)]),
+  )
+  let on_neg = p10_lower(neg, p10_opts(true, true, false, true, 1))
+  assert_true(on_neg.contains("rt.mem.check_v128(@rt.mem_addr(p_0, -1))"))
+  assert_false(on_neg.contains("_w2m_mem_len"))
+}
+
+///|
+test "simd_opt: inline SIMD bounds reloads _w2m_mem_len after memory.grow" {
+  let gf = p10_func(
+    [@ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.V128],
+    [
+      p10_op(0, @ssa.Const(@ssa.I32(1), p10_v(1))),
+      p10_op(1, @ssa.MemoryGrow(0, p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Load(@ssa.V128Load, p10_ma(4, 0), p10_v(0), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let out = p10_lower(gf, p10_opts(true, true, false, true, 1))
+  assert_true(out.contains("mut _w2m_mem_len : Int = rt.mem.byte_len"))
+  assert_true(out.contains("_w2m_mem_len = rt.mem.byte_len"))
+  assert_true(out.contains("let _w2m_lim_0 = _w2m_mem_len - 16"))
+  assert_true(out.contains("@simd.v128_load(_w2m_mem_data, p_0)"))
+  assert_false(out.contains("check_v128"))
+}
+
+///|
+test "simd_opt: enable_expr unwraps @rt.b2i in select condition" {
+  let sf = p10_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Cmp(@ssa.I32LtS, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Select(p10_v(2), p10_v(0), p10_v(1), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let off = p10_lower(sf, LowerMemOpts::none())
+  assert_true(off.contains("if v_2 != 0"))
+  let expr_opts : LowerMemOpts = {
+    enable_addr: false,
+    enable_bce: false,
+    enable_licm: false,
+    enable_expr: true,
+    direct_callees: Map([]),
+    enable_store_sink: false,
+    mem_shared: false,
+    has_memory: false,
+    mem_min_pages: 0,
+  }
+  let on = p10_lower(sf, expr_opts)
+  assert_true(on.contains("if p_0 < p_1 { p_0 } else { p_1 }"))
+  assert_false(on.contains("@rt.b2i"))
+}
