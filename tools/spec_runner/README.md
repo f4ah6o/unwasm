@@ -124,7 +124,7 @@ signaling NaN を quiet 化するのを避けるため）。
   alignment 超過は適格性に関係なく `invalid wasm: alignment ...` で拒否される
   （strict でも alignment エラーが先に出る）。`--ssa strict` の負例実測も
   `669/669 [decode-reject=48, transpile-reject=621, fail=0]`。
-- `--ssa off`（Legacy）は検証層の対象外（Phase 13 予定）。`transpile_with_ssa` を
+- `--ssa off`（Legacy）は検証層の対象外（Phase 14 撤去予定）。`transpile_with_ssa` を
   `mode: Legacy` で呼ぶ既存挙動のままなので、decode で落ちない invalid モジュールは
   `decode-reject=48 / transpile-reject=0 / fail=621` として受理される。Legacy の
   検証が必要な場合は `--ssa on` または `--ssa strict` で実行する。

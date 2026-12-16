@@ -332,10 +332,13 @@ fn main {
       i += 1
       dump_ssa_path = Some(args[i])
     } else if a.has_prefix("--") {
-      println("error: unknown option \{a}")
-      print_usage()
+      // 後続の --ssa=legacy で Legacy 互換（exit 0）が決まる場合があるため、
+      // ここで break せず解析を続けてから判定する（順序依存を避ける）。
+      if !cli_parse_error {
+        println("error: unknown option \{a}")
+        print_usage()
+      }
       cli_parse_error = true
-      break
     } else {
       positional.push(a)
     }

@@ -84,7 +84,8 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
   `--ssa=on --ssa-simplify=all`（または `addr,bce,load-fwd,store-elim,licm`）
   と OFF を同一マシン・同一 release 条件で比較し、K1〜K4 の中央値・
   生成コードサイズ・命令数（`@rt.mem_addr` / `check_*` の削減数）を記録する。
-  Phase 10 の最適化は OFF 既定のままなので、既定性能は変わらない。
+  Phase 10 時点の最適化は OFF 既定のままなので、既定性能は変わらない
+  （Phase 13 で SSA 経路の既定が全 15 規則 ON になった）。
 - Phase 10 時点の静的計数（e2e S10 の生成 `chunk_000/funcs.mbt`、OFF→ON）:
   S-ADDR-pos `@rt.mem_addr` 1→0・119→102 bytes、S-ADDR-const-off 1→0・122→109 bytes、
   S-BCE-pos `load_i32`→`load_i32_unchecked`（境界検査 1→0）、
@@ -102,7 +103,8 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
 ## 8. Phase 11 式復元（expr）と Phase 12 への引き継ぎ
 
 - Phase 11 の `expr` は lower 時の式復元計画で、単一使用の純粋・非 trap 式を `let` から
-  使用箇所の式へ畳む。SSA IR・dump・Verifier は変えず、既定 OFF。適用件数は
+  使用箇所の式へ畳む。SSA IR・dump・Verifier は変えず、Phase 11 時点では既定 OFF
+  （Phase 13 で SSA 経路の既定 ON）。適用件数は
   `TranspileStats.ssa_simplify_applied` の `expr`（CLI サマリの `ssa_simplify=[...]` の
   15 番目）で観測できる。不適用理由は `expr:multi-use` / `cross-region` / `not-dominating` /
   `cost` / `depth` / `budget` / `licm-hoisted` / `trap` / `float-nan` / `memory` / `atomic` /
@@ -328,6 +330,8 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
   ノイズ内だが、core_call/wasm のビルド時間は 91.3→102.2 ms（+12.0%）で 5% 超監視対象。
   bulk の変換時間（base SSA-all 比 +15.3%、P1 修正後）、サイズ（base Legacy 比 +82%）、
   ビルド時間（+39〜41%、native +8%）は 5% 超の退行として記録し、既定化前に調査を要する。
+  （2026-12-16 追記: S8 は未達のまま、ユーザー判断「未達でも良い」により Phase 13 の
+  strict SSA 既定化を実施。S8 を合格扱いにはしない。）
   original 比は指標 2〜6 では定義できない/目標外（`docs/ssa/baseline.md` §2.2、
   `docs/simd/s8.md` §3.3）。
 - **未実施・限界**: (1) K1〜K4 のループ検査除去・展開の実装（今回の Phase 12 では未実装）、

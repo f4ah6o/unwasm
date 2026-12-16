@@ -573,7 +573,8 @@ pub fn transpile_with_ssa(
 
 - 関数適格性は §5.9 の `ssa_eligibility_reason`（シグネチャ型 `i32`/`i64` のみ・結果個数 ≤1・可変 local なし・
   命令ホワイトリストは Phase ごとに拡張される（Phase 4 時点: 構造制御 + local/select/drop + i32/i64 全算術・比較・変換 + i64.const）で判定し、
-  `SsaOff`/`SsaOn` では「明示的に不適格な関数だけ」Legacy 出力へ切り替える。
+  `strict=false` の `SsaOff`/`SsaOn` では「明示的に不適格な関数だけ」Legacy 出力へ切り替える
+  （Phase 13 既定の `strict=true` では切り替えず `TranspileError`）。
 - 走査は無条件終端（`unreachable`/`return`）で打ち切る。到達不能コード内の未対応命令を理由にフォールバックしない（実行不能コードは意味論に影響しない）。
 - フォールバック理由キーは `"<mnemonic>@<instr_index>"`（深さ優先の命令位置）。`ssa_op_counts` のキーは wasm mnemonic（例 `i32.add`）。
 - strict: 未対応命令・Verifier 失敗・lower 失敗で `TranspileError`。フォールバック禁止。全関数が新経路で生成されたことを統計で断言できる。
@@ -1558,6 +1559,10 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     `TranspileError` / CLI 非ゼロ終了。不明オプションも既定では非ゼロ終了。
 - **互換と Phase 14 への引き継ぎ**: Legacy 経路・`--ssa=legacy`・明示 Legacy を渡す
   `transpile_with_ssa` はまだ残る（ツールの Legacy 比較テストも明示 Legacy に切替）。
+  `TranspileConfig.enable_opt=false` / `enable_recover=false` は Legacy emitter 専用で、
+  SSA 経路では黙って無視せず明示エラーにする（`enable_dce` は共有の到達関数 DCE で有効）。
+  `tools/spec_runner` の `--ssa off` 既定（Legacy）と `--ssa on` の非 strict 写像
+  （`strict=false`・`simplify=[]`）は S6/CI ratchet と既存挙動を守るため Phase 14 まで残す。
   Phase 14 の独立 PR で Legacy 経路・`Inline(String)`・暗黙 fallback・切り替え・
   死んだ補助処理を撤去し、旧経路依存テストを元 Wasm / 独立期待値へ置換する。
 - **検証**: `ssa_wbtest.mbt` の既定オプション検証（mode/strict/15 規則、`transpile` と

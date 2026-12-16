@@ -1771,6 +1771,24 @@ pub fn transpile_with_ssa(
 ) -> TranspileOutput raise TranspileError {
   // 簡約設定の検証（未知の規則名・Legacy との併用は明示エラー）。
   let _ = ssa_simplify_rules(ssa)
+  // Phase 13: enable_opt / enable_recover は Legacy emitter 専用の設定。
+  // SSA 経路では最適化を SsaOptions.simplify、復元モードを Legacy 経路で扱うため、
+  // false を黙って無視せず明示エラーにする（enable_dce は共有 DCE で有効）。
+  match ssa.mode {
+    Legacy => ()
+    SsaOff | SsaOn => {
+      if !cfg.enable_opt {
+        raise TranspileError(
+          "TranspileConfig.enable_opt=false is legacy-only; use SsaOptions.simplify (or mode=Legacy)",
+        )
+      }
+      if !cfg.enable_recover {
+        raise TranspileError(
+          "TranspileConfig.enable_recover=false is legacy-only; use SsaOptions.simplify (or mode=Legacy)",
+        )
+      }
+    }
+  }
   let plan = build_module_plan(m, cfg)
   // Phase 7-global: v128 global は SSA で get/set/初期化を lower する。Legacy
   // は v128 を Int に写像するため扱えず、Legacy モードのときだけ従来どおり

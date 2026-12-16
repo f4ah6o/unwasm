@@ -136,6 +136,9 @@ jobs:
           if moon run cmd/main --target native -- --ssa=legacy --ssa-simplify=dce > /dev/null 2>&1; then
             echo "error: --ssa=legacy + --ssa-simplify must fail"; exit 1
           fi
+          if ! moon run cmd/main --target native -- --ssa-simplify=constprop > /dev/null 2>&1; then
+            echo "error: default + --ssa-simplify=constprop must be accepted"; exit 1
+          fi
           if moon run cmd/main --target native -- --ssa=on --ssa-simplify=unknown_rule > /dev/null 2>&1; then
             echo "error: --ssa=on + unknown --ssa-simplify rule must fail"; exit 1
           fi
@@ -147,8 +150,10 @@ jobs:
           else
             echo "error: --ssa=legacy + unknown option must keep legacy exit 0"; exit 1
           fi
-          if moon run cmd/main --target native -- --ssa=on --ssa-simplify=unknown_rule > /dev/null 2>&1; then
-            echo "error: --ssa=on + unknown --ssa-simplify rule must fail"; exit 1
+          if moon run cmd/main --target native -- --unknown-option --ssa=legacy > /dev/null 2>&1; then
+            :
+          else
+            echo "error: unknown option before --ssa=legacy must keep legacy exit 0"; exit 1
           fi
           if moon run cmd/main --target native -- --ssa=on --ssa-simplify=all --no-opt > /dev/null 2>&1; then
             echo "error: --ssa=on + --ssa-simplify=all + --no-opt must fail"; exit 1

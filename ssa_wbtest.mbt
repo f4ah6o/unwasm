@@ -2489,6 +2489,36 @@ test "ssa: default options are strict SSA with all 15 simplify rules" {
     ssa_test_cfg(),
   )
   assert_eq(legacy_bad.stats.ssa_functions, 0)
+  // Phase 13: Legacy 専用の enable_opt / enable_recover=false は SSA 経路で
+  // 黙って無視せず明示エラーにする。明示 Legacy では従来どおり有効。
+  let opt_off_cfg : TranspileConfig = { ..ssa_test_cfg(), enable_opt: false, }
+  let opt_msg = try {
+    let _ = transpile(ssa_test_decode(bytes), opt_off_cfg)
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(opt_msg.contains("enable_opt=false is legacy-only"))
+  let legacy_opt_off = ssa_test_transpile_legacy(
+    ssa_test_decode(bytes),
+    opt_off_cfg,
+  )
+  assert_eq(legacy_opt_off.stats.ssa_functions, 0)
+  let rec_off_cfg : TranspileConfig = {
+    ..ssa_test_cfg(),
+    enable_recover: false,
+  }
+  let rec_msg = try {
+    let _ = transpile_with_ssa(
+      ssa_test_decode(bytes),
+      rec_off_cfg,
+      SsaOptions::default(),
+    )
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(rec_msg.contains("enable_recover=false is legacy-only"))
 }
 
 ///|
