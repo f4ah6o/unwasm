@@ -16623,7 +16623,7 @@ fn ssa_test_a103_extern_table_bytes() -> Bytes {
 
 ///|
 /// A103 用: v128 シグネチャ（type 0 = (v128)->v128）の call_indirect を含む
-/// 関数が、別理由（atomic.fence@4）で不適格になったモジュール。非 strict の
+/// 関数が、別理由（ref.null@4）で不適格になったモジュール。非 strict の
 /// Legacy フォールバックは禁止される（明示エラー）。
 fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
   let body : Array[Int32] = [0xFD, 0x0C]
