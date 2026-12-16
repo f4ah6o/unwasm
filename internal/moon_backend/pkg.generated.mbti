@@ -28,6 +28,7 @@ pub(all) struct LowerMemOpts {
   mem_shared : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  fast_memory : Bool
 }
 pub fn LowerMemOpts::none() -> Self
 
