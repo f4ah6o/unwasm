@@ -55,3 +55,4 @@ Then run the binary from any directory with zero sidecar files:
 | Native Linux 7.3.8+ boot to BusyBox (`base ~ #`, 5-run median) | 315.2 ms | **250.9 ms** | **-20.4% (1.26x faster)** |
 | JS split ESM total `.mjs` / `.tar.gz` | 75.52 MB / 16.90 MB | **30.02 MB** / **10.96 MB** | **-60.2% / -35.1%** |
 | Node.js `import` time / RSS / HeapUsed | 1,629.2 ms / 207.2 MB / 106.5 MB | **897.6 ms** / **86.6 MB** / **40.7 MB** | **-44.9% / -58.2% / -61.8%** |
+| JS bundled ESM (`--bundle`, 53,078 direct calls) | 75.52 MB / 16.90 MB | **29.16 MB** / **10.72 MB** (`import` **883.7 ms**, Heap **38.3 MB**) | **-61.4% / -36.6%** |

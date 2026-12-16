@@ -1341,9 +1341,185 @@ fn merge_let_decls(src : String) -> String {
 ///   `BigInt.asIntN(64,)`, and `undefined` to short reserved helpers (`$0`..`$3`).
 /// - Pass 2C: Converts function-body `const` -> `let` and merges consecutive `let` decls.
 pub fn minify_js_chunk(src : String) -> String {
+  minify_js_chunk_impl(src, true, true, true)
+}
+
+///|
+/// Pre-minify a single split chunk for `--bundle` mode: runs whitespace
+/// stripping, function-local variable shortening, and Passes 2D/2A/2F/2E while
+/// preserving canonical `_M0*` / `$oob` global names for cross-chunk
+/// deduplication and static `fn_sig` call devirtualization.
+pub fn minify_js_chunk_for_bundle(src : String) -> String {
+  minify_js_chunk_impl(src, false, false, false)
+}
+
+///|
+/// Finalize a merged bundle: runs global BigInt constant deduplication,
+/// frequency-based global `_M0*` / `$oob` mangling, single-copy builtin helper
+/// aliasing (`$0`..`$3`), and `let`/`var` declaration merging.
+pub fn finalize_bundled_js(src : String) -> String {
+  let n = src.length()
+  let (alias_map, skip_ranges) = collect_bigint_const_dedup(src)
+  let num_skips = skip_ranges.length()
+  let global_freq : Map[String, Int32] = Map([])
+  let mut i = 0
+  let mut skip_idx = 0
+  let mut prev_non_ws = 0
+  while i < n {
+    if skip_idx < num_skips && i == skip_ranges[skip_idx].0 {
+      i = skip_ranges[skip_idx].1
+      skip_idx += 1
+      continue
+    }
+    let c = src.code_unit_at(i).to_int()
+    if c == 34 || c == 39 || c == 96 {
+      i = skip_js_string(src, i)
+      prev_non_ws = c
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 47 {
+      i += 2
+      while i < n && src.code_unit_at(i).to_int() != 10 {
+        i += 1
+      }
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 42 {
+      i += 2
+      while i + 1 < n {
+        if src.code_unit_at(i).to_int() == 42 &&
+          src.code_unit_at(i + 1).to_int() == 47 {
+          i += 2
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if is_js_ident_start(c) {
+      let start = i
+      i += 1
+      while i < n && is_js_ident_part(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      let raw_ident = slice_str(src, start, i)
+      if is_global_renameable_ident(raw_ident, prev_non_ws) {
+        let ident = alias_map.get(raw_ident).unwrap_or(raw_ident)
+        if !is_ascii_digit_code(ident.code_unit_at(0).to_int()) {
+          match global_freq.get(ident) {
+            Some(cnt) => global_freq[ident] = cnt + 1
+            None => global_freq[ident] = 1
+          }
+        }
+      }
+      prev_non_ws = src.code_unit_at(i - 1).to_int()
+      continue
+    }
+    if !is_ascii_space_code(c) && c != 10 {
+      prev_non_ws = c
+    }
+    i += 1
+  }
+  let pairs : Array[(String, Int32)] = Array(capacity=global_freq.length())
+  global_freq.each(fn(k, v) { pairs.push((k, v)) })
+  pairs.sort_by(fn(a, b) {
+    if a.1 != b.1 {
+      b.1.compare(a.1)
+    } else {
+      a.0.compare(b.0)
+    }
+  })
+  let global_rename : Map[String, String] = Map([])
+  for idx = 0; idx < pairs.length(); idx = idx + 1 {
+    let orig = pairs[idx].0
+    let short_name = encode_global_name(idx)
+    if short_name.length() < orig.length() {
+      global_rename[orig] = short_name
+    }
+  }
+  let out = StringBuilder(capacity=n)
+  i = 0
+  skip_idx = 0
+  prev_non_ws = 0
+  while i < n {
+    if skip_idx < num_skips && i == skip_ranges[skip_idx].0 {
+      i = skip_ranges[skip_idx].1
+      skip_idx += 1
+      continue
+    }
+    let c = src.code_unit_at(i).to_int()
+    if c == 34 || c == 39 || c == 96 {
+      let end = skip_js_string(src, i)
+      out.write_string(slice_str(src, i, end))
+      prev_non_ws = c
+      i = end
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 47 {
+      let start = i
+      i += 2
+      while i < n && src.code_unit_at(i).to_int() != 10 {
+        i += 1
+      }
+      out.write_string(slice_str(src, start, i))
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 42 {
+      let start = i
+      i += 2
+      while i + 1 < n {
+        if src.code_unit_at(i).to_int() == 42 &&
+          src.code_unit_at(i + 1).to_int() == 47 {
+          i += 2
+          break
+        }
+        i += 1
+      }
+      out.write_string(slice_str(src, start, i))
+      continue
+    }
+    if is_js_ident_start(c) {
+      let start = i
+      i += 1
+      while i < n && is_js_ident_part(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      let raw_ident = slice_str(src, start, i)
+      let tok = if is_global_renameable_ident(raw_ident, prev_non_ws) {
+        let ident = alias_map.get(raw_ident).unwrap_or(raw_ident)
+        global_rename.get(ident).unwrap_or(ident)
+      } else {
+        raw_ident
+      }
+      out.write_string(tok)
+      prev_non_ws = tok.code_unit_at(tok.length() - 1).to_int()
+      continue
+    }
+    out.write_char(Int32::unsafe_to_char(c))
+    if !is_ascii_space_code(c) && c != 10 {
+      prev_non_ws = c
+    }
+    i += 1
+  }
+  let renamed = out.to_string()
+  let aliased = alias_builtin_helpers(renamed)
+  merge_let_decls(aliased)
+}
+
+///|
+fn minify_js_chunk_impl(
+  src : String,
+  rename_globals : Bool,
+  run_builtin_alias : Bool,
+  run_merge_let : Bool,
+) -> String {
   let n = src.length()
   // Pass 0: Deduplicate top-level hoisted BigInt constants
-  let (alias_map, skip_ranges) = collect_bigint_const_dedup(src)
+  let (alias_map, skip_ranges) = if rename_globals {
+    collect_bigint_const_dedup(src)
+  } else {
+    (Map([]), [])
+  }
   let num_skips = skip_ranges.length()
 
   // Pass 1A: Scan global frequencies and per-function local scopes
@@ -1470,11 +1646,13 @@ pub fn minify_js_chunk(src : String) -> String {
     }
   })
   let global_rename : Map[String, String] = Map([])
-  for idx = 0; idx < pairs.length(); idx = idx + 1 {
-    let orig = pairs[idx].0
-    let short_name = encode_global_name(idx)
-    if short_name.length() < orig.length() {
-      global_rename[orig] = short_name
+  if rename_globals {
+    for idx = 0; idx < pairs.length(); idx = idx + 1 {
+      let orig = pairs[idx].0
+      let short_name = encode_global_name(idx)
+      if short_name.length() < orig.length() {
+        global_rename[orig] = short_name
+      }
     }
   }
 
@@ -1597,7 +1775,15 @@ pub fn minify_js_chunk(src : String) -> String {
   let stage2d = elim_dead_undef_locals(stage1)
   let stage2a = collapse_bool_if_chains(stage2d)
   let stage2f = collapse_fn_sig_calls(stage2a)
-  let stage2b = alias_builtin_helpers(stage2f)
+  let stage2b = if run_builtin_alias {
+    alias_builtin_helpers(stage2f)
+  } else {
+    stage2f
+  }
   let stage2e = hoist_rt_mem(stage2b)
-  merge_let_decls(stage2e)
+  if run_merge_let {
+    merge_let_decls(stage2e)
+  } else {
+    stage2e
+  }
 }

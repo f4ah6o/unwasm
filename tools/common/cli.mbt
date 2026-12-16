@@ -153,6 +153,8 @@ pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
   minify : Bool
+  bundle : Bool
+  override_slots : Array[String]
   show_help : Bool
 }
 
@@ -160,18 +162,38 @@ pub(all) struct JsBuildArgs {
 pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] {
   let positional : Array[String] = []
   let mut minify = true
-  for a in args {
+  let mut bundle = false
+  let override_slots : Array[String] = []
+  let mut i = 0
+  while i < args.length() {
+    let a = args[i]
     if a == "-h" || a == "--help" {
-      return Ok({ project_dir: "", output_dir: None, minify, show_help: true, })
+      return Ok({
+        project_dir: "",
+        output_dir: None,
+        minify,
+        bundle,
+        override_slots,
+        show_help: true,
+      })
     } else if a == "--no-minify" {
       minify = false
     } else if a == "--minify" {
       minify = true
+    } else if a == "--bundle" {
+      bundle = true
+    } else if a == "--override-slot" {
+      if i + 1 >= args.length() {
+        return Err("error: --override-slot requires a <sig>:<slot> value")
+      }
+      i += 1
+      override_slots.push(args[i])
     } else if a.has_prefix("-") {
       return Err("error: unknown option \{a}")
     } else {
       positional.push(a)
     }
+    i += 1
   }
   if positional.length() < 1 {
     return Err("error: missing <generated_project_dir>")
@@ -181,7 +203,14 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
   } else {
     None
   }
-  Ok({ project_dir: positional[0], output_dir, minify, show_help: false, })
+  Ok({
+    project_dir: positional[0],
+    output_dir,
+    minify,
+    bundle,
+    override_slots,
+    show_help: false,
+  })
 }
 
 ///|

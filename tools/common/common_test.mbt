@@ -441,3 +441,68 @@ test "minify_js_chunk collapses fn_sig bounds-check dispatch chains" {
   assert_true(reg_min.contains("rt.fn_sig_24[0]="))
   assert_false(reg_min.contains(".length)"))
 }
+
+///|
+test "parse_js_build_args parses --bundle and --override-slot" {
+  let res = @common.parse_js_build_args([
+    "/tmp/proj", "/tmp/out", "--bundle", "--override-slot", "0:12", "--override-slot",
+    "7:349",
+  ])
+  match res {
+    Ok(a) => {
+      assert_eq(a.project_dir, "/tmp/proj")
+      assert_eq(a.output_dir, Some("/tmp/out"))
+      assert_true(a.minify)
+      assert_true(a.bundle)
+      assert_eq(a.override_slots, ["0:12", "7:349"])
+    }
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+}
+
+///|
+test "bundle_js_chunks deduplicates helpers, devirtualizes static calls, and respects override slots" {
+  let c0 =
+    #|class $PanicError extends Error {}
+    #|function $oob() { throw new Error("oob"); }
+    #|function _M0chunk0_callee(rt, p_0) { return p_0 + 1; }
+    #|function _M0chunk0_overridden(rt, p_0) { return p_0 + 2; }
+    #|function _M0chunk0_reg(rt) {
+    #|  const _tmp$0 = rt.fn_sig_0;
+    #|  if (5 >>> 0 < _tmp$0.length) { _tmp$0[5] = _M0chunk0_callee; } else { $oob(); }
+    #|  const _tmp$1 = rt.fn_sig_0;
+    #|  if (9 >>> 0 < _tmp$1.length) { _tmp$1[9] = _M0chunk0_overridden; } else { $oob(); }
+    #|}
+    #|export { _M0chunk0_reg as register_chunk };
+  let c1 =
+    #|class $PanicError extends Error {}
+    #|function $oob() { throw new Error("oob"); }
+    #|function _M0chunk1_caller(rt, p_0) {
+    #|  const _tmp$0 = rt.fn_sig_0;
+    #|  const _tmp$1 = 5 >>> 0 < _tmp$0.length ? _tmp$0[5] : $oob();
+    #|  const v_0 = _tmp$1(rt, p_0);
+    #|  const _tmp$2 = rt.fn_sig_0;
+    #|  const _tmp$3 = 9 >>> 0 < _tmp$2.length ? _tmp$2[9] : $oob();
+    #|  return _tmp$3(rt, v_0);
+    #|}
+    #|function _M0chunk1_reg(rt) {
+    #|  const _tmp$0 = rt.fn_sig_0;
+    #|  if (12 >>> 0 < _tmp$0.length) { _tmp$0[12] = _M0chunk1_caller; } else { $oob(); }
+    #|}
+    #|export { _M0chunk1_reg as register_chunk };
+  let pre0 = @common.minify_js_chunk_for_bundle(c0)
+  let pre1 = @common.minify_js_chunk_for_bundle(c1)
+  let res = @common.bundle_js_chunks([pre0, pre1], ["0:9"], true)
+  // Both shared helpers ($PanicError and $oob) were deduplicated
+  assert_eq(res.deduped_decls, 2)
+  // Slot 0:5 was devirtualized, while overridden slot 0:9 remained indirect
+  assert_eq(res.devirtualized_calls, 1)
+  assert_eq(res.registered_slots, 3)
+  assert_false(res.code.contains("rt.fn_sig_0[5]("))
+  assert_true(res.code.contains("rt.fn_sig_0[9]("))
+  // All registrations remain intact for call_indirect and overrides
+  assert_true(res.code.contains("rt.fn_sig_0[5]="))
+  assert_true(res.code.contains("rt.fn_sig_0[9]="))
+  assert_true(res.code.contains("rt.fn_sig_0[12]="))
+  assert_true(res.code.contains("export{registerAll}"))
+}
