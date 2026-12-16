@@ -2112,10 +2112,12 @@ fn lower_body_region(
 ///   多値 block/loop/if を運搬できる。
 ///
 /// # 状態と分岐
-/// - 状態（mutable local）は `let mut l_<idx>` へ lower し、構造 op の入口/出口・
-///   分岐で slot へコピーする。slot は実際に読まれる場合だけ宣言する。
-/// - 分岐は「全ソースを不変な SSA 値名で読む → 互いに異なる slot へ書く」ため、
-///   順序コピーで並列コピーと同じ意味になる（§4.4）。
+/// - 状態（mutable local）は `let mut l_<idx>` へ lower する。`LocalSet`/`LocalTee`
+///   が即時に更新し、Loop 先頭の状態 param は slot から読み、Block/If の状態出力も
+///   slot から読む。分岐・出口では状態 slot へ書き戻さず、値結果 slot だけを
+///   コピーする（Phase 12c）。slot は実際に読まれる場合だけ宣言する。
+/// - 値結果の分岐コピーは「全ソースを不変な SSA 値名で読む → 互いに異なる slot へ
+///   書く」ため、順序コピーで並列コピーと同じ意味になる（§4.4）。
 /// - 未対応・不正形状は必ず `LowerError`。内部 panic や誤変換をしない。
 pub fn lower_func(
   name : String,

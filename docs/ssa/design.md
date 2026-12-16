@@ -509,8 +509,8 @@ func params=[i32, i32] results=[i32] locals=[]
 
 1. 関数シグネチャは Legacy と完全一致: `pub fn {mbt_name}(rt : @rt.Runtime, p_0 : T, ...) -> R`。0 値は `Unit`、複数値はタプル型。呼び出し規約を変えない。
 2. 値: 各 `ValueId` を決定的な変数名（`let v_N : T = <expr>`）へ lower する。Phase 1 は平坦な `let` 列。式の復元（使用回数・コスト・深さによる折り畳み）は Phase 11 の `expr`（lower 時の独立計画。Phase 11 時点は既定 OFF、Phase 13 で SSA 経路の既定 ON）として実装する（§12.31）。
-3. 領域: `block` はラベル付きブロック + 結果 slot、`loop` はラベル付き `while true` + `continue`/`break`、`if` は文 `if` + 両枝を結果 slot へ。分岐引数の代入は全ソースの一時退避後に書く（並列コピー）。
-4. 状態は Backend が可変局所変数（`let mut l_N`）へ lower する。状態引数は各領域入口で受け、出口・分岐で並列コピーする。
+3. 領域: `block` はラベル付きブロック + 結果 slot、`loop` はラベル付き `while true` + `continue`/`break`、`if` は文 `if` + 両枝を結果 slot へ。値結果の分岐引数代入は全ソースの一時退避後に書く（並列コピー）。
+4. 状態は Backend が可変局所変数（`let mut l_N`）へ lower する。状態引数は各領域入口で受け、`LocalSet`/`LocalTee` が即時に slot を更新する。Loop 先頭の状態 param は slot から読み、Block/If の状態出力も slot から読むため、分岐・出口では状態 slot を書き戻さず値結果 slot だけをコピーする（Phase 12c）。
 5. クリーンアップ: 未使用の一時変数・slot を出さない（決定論的 DCE を lower 内で行う）。空の状態運搬は省略可能。
 6. 診断: `abort("wasm trap: ...")` の文言は Legacy と同一（テスト・既存利用者の観測対象）。
 
@@ -645,8 +645,8 @@ pub fn transpile_with_ssa(
   として運搬し、出口の状態部分は現在の状態写像値と identity。If の then/else は同一 LabelId を共有。
 - Verifier: design §6.1 の完全化（分岐型/状態 identity、If 両枝 join、Function ターゲットの状態 arity、
   共有 If ラベル、非 body ラベルの必須性）。
-- AST/lower: ラベル付き block / `while true` ループ / if 式、break/continue、多値タプル、状態 slot への
-  コピー。多値**関数**結果は `tools/common/codegen.mbt` の再パース契約（Phase 7-multi で
+- AST/lower: ラベル付き block / `while true` ループ / if 式、break/continue、多値タプル、値結果 slot への
+  コピー（状態 slot は LocalSet/Tee で即時更新し、分岐・出口ではコピーしない）。多値**関数**結果は `tools/common/codegen.mbt` の再パース契約（Phase 7-multi で
   括弧付きタプル戻り型に対応済み）により Phase 7-multi で解放した。
 - テスト: internal/ssa 163、moon_ast/printer 20・lower 70、root SSA 61、e2e 32 cases/189 cells/self-check 63。
 - 送り: 構造制御をまたぐ最適化（Phase 9-11）、多値関数結果の解放（codegen 追随後）。
@@ -1464,7 +1464,7 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   hoist、複数使用の複製はしない。対象外 op の結果（load / call / div / trunc / atomic /
   多値 call 等）は従来どおり `let` / `let (a, b)` / `let _` のまま残る。
   評価順は「Wasm の左から右」を SSA の op 順で保存し、`BrIf` の分岐引数や `Select` の
-  選択枝へ純粋式を移しても観測可能な効果はない。状態 slot の並列コピー・LICM hoist・
+  選択枝へ純粋式を移しても観測可能な効果はない。値結果 slot の並列コピー（状態 slot は即時更新で独立）・LICM hoist・
   addr / bce のメモリ生成とは独立に働く（LICM hoist 対象のみ上記のとおり除外）。
 - **240 文字制限と Legacy**: SSA 経路には 240 文字判定を残さない（上記）。Legacy の
   `push_val_recover` / `push_val_bool` / `recover_not` の `expr.length() <= 240` は
