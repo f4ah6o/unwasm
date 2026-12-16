@@ -5311,12 +5311,12 @@ fn e2e_e62_mismatch_bytes() -> Bytes {
 // ---------------------------------------------------------------------------
 // SIMD S7b: v128 メモリの `_w2m_mem_data` 束縛と memory.grow 後の再読込（E63）。
 //
-// SSA IR に MemGrow op は無く、`memory.grow` を含む関数は SSA 不適格になる
-// （strict は TranspileError、非 strict は Legacy フォールバック）。そこで grow は
-// Legacy フォールバックする callee 側に置き、SSA の caller が call/call_indirect
-// 直後の `_w2m_mem_data = rt.mem.data` 再読込で新しいデータ配列を読むこと、
-// grow 前後で v128.load/v128.store が同じ意味を保つことを Node engine オラクルと
-// native runner の値比較で検証する。
+// 当初は SSA IR に MemoryGrow が無かったため grow を Legacy フォールバックする
+// callee 側に置いていたが、Phase 7-bulk で `memory.grow` も SSA 適格になったため、
+// grow callee を含む E63 3 ケースは strict SSA（2 関数）へ更新した。SSA の caller が
+// call/call_indirect 直後の `_w2m_mem_data = rt.mem.data` 再読込で新しいデータ配列を
+// 読むこと、grow 前後で v128.load/v128.store が同じ意味を保つことを Node engine
+// オラクルと native runner の値比較で検証する。
 //
 // E63-callfree-loop-v128: call を含まない v128 メモリループ（k1 相当の簡易版）。
 //   v128.load と v128.store をループ内で行い、immutable な

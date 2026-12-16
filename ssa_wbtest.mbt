@@ -16619,7 +16619,7 @@ fn ssa_test_a103_extern_table_bytes() -> Bytes {
 
 ///|
 /// A103 用: v128 シグネチャ（type 0 = (v128)->v128）の call_indirect を含む
-/// 関数が、別理由（memory.size@4）で不適格になったモジュール。非 strict の
+/// 関数が、別理由（atomic.fence@4）で不適格になったモジュール。非 strict の
 /// Legacy フォールバックは禁止される（明示エラー）。
 fn ssa_test_a103_v128_fallback_bytes() -> Bytes {
   let body : Array[Int32] = [0xFD, 0x0C]
@@ -17589,10 +17589,9 @@ test "ssa: A103 legacy call_indirect output is unchanged and SSA adds bounds che
 //   `rt.mem.check_v128` / `check_bytes` / `@rt.mem_addr` は従来どおり残す。
 // - v128 メモリ op の無い関数（call のみ・スカラー load/store のみ）は束縛も
 //   再読込も出さず、従来の生成コードとバイト同一。
-// - SSA IR に MemGrow op は無く、`memory.grow` は SSA 不適格。よって再読込の
-//   トリガは Call / CallIndirect のみで、callee 側の memory.grow は非 strict の
-//   Legacy フォールバックとして呼び出し後の再読込で意味を保存する（動的検証は
-//   tools/ssa_e2e の E63、この A108 では Legacy callee の生成と統計も固定する）。
+// - Phase 7-bulk で MemoryGrow が加わり、再読込トリガは Call / CallIndirect /
+//   同一関数内の MemoryGrow。callee 側の memory.grow も SSA 適格になり、call 後
+//   再読込で意味を保存する（動的検証は tools/ssa_e2e の E63/E64）。
 // ---------------------------------------------------------------------------
 
 ///|
@@ -17881,9 +17880,8 @@ fn ssa_test_a108_no_v128_bytes() -> Bytes {
 
 ///|
 /// A108: callee が memory.grow するモジュール（memory 1 page、max なし）。
-/// func 0 grow(delta) = memory.grow(delta)（(i32)->i32、SSA 不適格なので
-/// 非 strict では Legacy フォールバック）、func 1 f() = grow(1); drop;
-/// v128.load(0) lane0（SSA、call 直後に再読込）。
+/// func 0 grow(delta) = memory.grow(delta)（(i32)->i32、Phase 7-bulk で SSA 適格）、
+/// func 1 f() = grow(1); drop; v128.load(0) lane0（SSA、call 直後に再読込）。
 fn ssa_test_a108_grow_callee_bytes() -> Bytes {
   let grow : Array[Int32] = [0x20, 0x00, 0x40, 0x00] // local.get 0; memory.grow 0
   let f : Array[Int32] = [
