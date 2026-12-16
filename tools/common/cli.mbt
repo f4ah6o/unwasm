@@ -9,6 +9,8 @@ pub(all) struct NativeBuildArgs {
   embed_disk : String?
   embed_data_img : String?
   is_static : Bool
+  opt_level : String?
+  strip : Bool
   show_help : Bool
 }
 
@@ -24,6 +26,8 @@ pub fn parse_native_build_args(
   let mut embed_disk : String? = None
   let mut embed_data_img : String? = None
   let mut is_static = false
+  let mut opt_level : String? = None
+  let mut strip = false
   let mut show_help = false
 
   let mut i = 0
@@ -65,6 +69,14 @@ pub fn parse_native_build_args(
       embed_data_img = Some(args[i])
     } else if a == "--static" {
       is_static = true
+    } else if a == "--strip" {
+      strip = true
+    } else if a == "--opt" {
+      if i + 1 >= args.length() {
+        return Err("error: --opt requires a value")
+      }
+      i += 1
+      opt_level = Some(args[i])
     } else if a.has_prefix("-") {
       return Err("error: unknown option \{a}")
     } else {
@@ -83,6 +95,8 @@ pub fn parse_native_build_args(
       embed_disk,
       embed_data_img,
       is_static,
+      opt_level,
+      strip,
       show_help: true,
     })
   }
@@ -102,6 +116,8 @@ pub fn parse_native_build_args(
     embed_disk,
     embed_data_img,
     is_static,
+    opt_level,
+    strip,
     show_help: false,
   })
 }
@@ -111,15 +127,21 @@ pub fn parse_native_build_args(
 pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
+  minify : Bool
   show_help : Bool
 }
 
 ///|
 pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] {
   let positional : Array[String] = []
+  let mut minify = true
   for a in args {
     if a == "-h" || a == "--help" {
-      return Ok({ project_dir: "", output_dir: None, show_help: true, })
+      return Ok({ project_dir: "", output_dir: None, minify, show_help: true, })
+    } else if a == "--no-minify" {
+      minify = false
+    } else if a == "--minify" {
+      minify = true
     } else if a.has_prefix("-") {
       return Err("error: unknown option \{a}")
     } else {
@@ -134,7 +156,7 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
   } else {
     None
   }
-  Ok({ project_dir: positional[0], output_dir, show_help: false, })
+  Ok({ project_dir: positional[0], output_dir, minify, show_help: false, })
 }
 
 ///|

@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir]",
+    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify]",
   )
 }
 
@@ -110,6 +110,10 @@ fn main {
   println(
     "[split-js] Compiling \{chunks.length()} chunks independently to ESM .mjs ...",
   )
+  let reg_mbt_path_early = @common.path_join(proj_dir, "boot/register.mbt")
+  let use_chunk_reg = @sys.is_file(reg_mbt_path_early) &&
+    @sys.read_text(reg_mbt_path_early).contains(".register_chunk(rt)")
+
   let built_chunks : Array[String] = []
   let mut total_funcs = 0
   let pending : Array[JsChunkJob] = []
@@ -117,8 +121,10 @@ fn main {
 
   for c in chunks {
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    let funcs = @common.parse_chunk_funcs(@sys.read_text(funcs_path))
-    if funcs.length() == 0 {
+    let funcs_src = @sys.read_text(funcs_path)
+    let funcs = @common.parse_chunk_funcs(funcs_src)
+    let has_reg = use_chunk_reg && @common.has_register_chunk(funcs_src)
+    if funcs.length() == 0 && !has_reg {
       done += 1
       continue
     }
@@ -139,15 +145,20 @@ fn main {
       }
       continue
     }
-    let exports : Array[String] = Array(capacity=funcs.length())
-    for f in funcs {
-      exports.push("\{f.name}:\{f.name}")
+    let export_arg = if has_reg {
+      "register_chunk:register_chunk"
+    } else {
+      let exports : Array[String] = Array(capacity=funcs.length())
+      for f in funcs {
+        exports.push("\{f.name}:\{f.name}")
+      }
+      @common.join_strings(exports, ",")
     }
     pending.push({
       cname: c,
       chunk_core,
       mjs_path,
-      export_arg: @common.join_strings(exports, ","),
+      export_arg,
       num_funcs: funcs.length(),
     })
   }
@@ -214,6 +225,14 @@ fn main {
           }
           let _ = @sys.remove_file(proc.out_log)
           let _ = @sys.remove_file(proc.err_log)
+          if args.minify {
+            let raw_js = @sys.read_text(proc.job.mjs_path)
+            let min_js = @common.minify_js_chunk(raw_js)
+            if @sys.write_text(proc.job.mjs_path, min_js) != 0 {
+              let _ = @sys.remove_dir_all(log_dir)
+              @sys.die("error: failed to write minified \{proc.job.mjs_path}")
+            }
+          }
           built_chunks.push(proc.job.cname)
           total_funcs += proc.job.num_funcs
           done += 1

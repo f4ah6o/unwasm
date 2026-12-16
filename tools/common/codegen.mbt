@@ -191,6 +191,73 @@ pub fn gen_boot_split_pkg(mod_name : String) -> String {
 }
 
 ///|
+/// Return true if a chunk `funcs.mbt` exports `pub fn register_chunk(rt : @rt.Runtime)`.
+pub fn has_register_chunk(funcs_mbt : String) -> Bool {
+  funcs_mbt.contains("pub fn register_chunk(rt : @rt.Runtime)")
+}
+
+///|
+/// Generate lightweight per-chunk extern declarations (`w2m_register_chunk_NNN`)
+/// instead of per-function trampolines.
+pub fn gen_boot_split_chunk_externs(chunks : Array[String]) -> String {
+  let sorted = chunks.copy()
+  sorted.sort_by(fn(a, b) { a.compare(b) })
+  let lines : Array[String] = Array(capacity=sorted.length())
+  for c in sorted {
+    lines.push(
+      "///|\n#owned(rt)\nextern \"C\" fn w2m_register_\{c}(rt : @rt.Runtime) -> Unit = \"w2m_register_\{c}\"\n",
+    )
+  }
+  join_strings(lines, "\n")
+}
+
+///|
+/// Rewrite `@chunk_NNN.register_chunk(rt)` calls in `boot/register.mbt` to
+/// `w2m_register_chunk_NNN(rt)`.
+pub fn rewrite_register_mbt_chunks(orig_reg : String) -> String {
+  let chars = orig_reg.to_array()
+  let n = chars.length()
+  let sb = StringBuilder(capacity=n + 64)
+  let suffix = ".register_chunk(rt)".to_array()
+  let slen = suffix.length()
+  let mut i = 0
+  while i < n {
+    if chars[i] == '@' &&
+      i + 7 < n &&
+      chars[i + 1] == 'c' &&
+      chars[i + 2] == 'h' &&
+      chars[i + 3] == 'u' &&
+      chars[i + 4] == 'n' &&
+      chars[i + 5] == 'k' &&
+      chars[i + 6] == '_' {
+      let c_start = i + 1
+      let mut j = i + 7
+      while j < n && is_digit(chars[j]) {
+        j += 1
+      }
+      if j > i + 7 && j + slen <= n {
+        let mut ok = true
+        for k = 0; k < slen; k = k + 1 {
+          if chars[j + k] != suffix[k] {
+            ok = false
+            break
+          }
+        }
+        if ok {
+          let cname = slice_chars(chars, c_start, j)
+          sb.write_string("w2m_register_\{cname}(rt)")
+          i = j + slen
+          continue
+        }
+      }
+    }
+    sb.write_char(chars[i])
+    i += 1
+  }
+  sb.to_string()
+}
+
+///|
 pub fn gen_boot_split_externs(funcs : Array[ChunkFunc]) -> String {
   let sorted = funcs.copy()
   sorted.sort_by(fn(a, b) { a.name.compare(b.name) })
@@ -411,11 +478,24 @@ pub fn gen_register_js(
   lines.push("};")
   lines.push("")
   lines.push("export function registerAll(rt) {")
-  for a in assigns {
-    let (sig, slot, cname, fn_name) = a
-    lines.push("  rt.\{sig}[\{slot}] = \{cname}.\{fn_name};")
+  if assigns.length() > 0 {
+    for a in assigns {
+      let (sig, slot, cname, fn_name) = a
+      lines.push("  rt.\{sig}[\{slot}] = \{cname}.\{fn_name};")
+    }
+    lines.push("}")
+    lines.push("")
+    (join_strings(lines, "\n"), assigns.length())
+  } else if orig_reg_mbt.contains(".register_chunk(rt)") {
+    for c in chunks {
+      lines.push("  \{c}.register_chunk(rt);")
+    }
+    lines.push("}")
+    lines.push("")
+    (join_strings(lines, "\n"), chunks.length())
+  } else {
+    lines.push("}")
+    lines.push("")
+    (join_strings(lines, "\n"), 0)
   }
-  lines.push("}")
-  lines.push("")
-  (join_strings(lines, "\n"), assigns.length())
 }

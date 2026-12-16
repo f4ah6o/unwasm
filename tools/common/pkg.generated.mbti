@@ -18,6 +18,8 @@ pub fn format_elapsed_ms(Int64) -> String
 
 pub fn format_int64_commas(Int64) -> String
 
+pub fn gen_boot_split_chunk_externs(Array[String]) -> String
+
 pub fn gen_boot_split_externs(Array[ChunkFunc]) -> String
 
 pub fn gen_boot_split_pkg(String) -> String
@@ -32,9 +34,13 @@ pub fn gen_panic_stub_c() -> String
 
 pub fn gen_register_js(String, Array[String]) -> (String, Int32)
 
+pub fn has_register_chunk(String) -> Bool
+
 pub fn is_gzip(Bytes) -> Bool
 
 pub fn join_strings(Array[String], String) -> String
+
+pub fn minify_js_chunk(String) -> String
 
 pub fn normalize_path(String) -> String
 
@@ -59,6 +65,8 @@ pub fn path_dirname(String) -> String
 pub fn path_join(String, String) -> String
 
 pub fn rewrite_register_mbt(String, Map[String, ChunkFunc]) -> String
+
+pub fn rewrite_register_mbt_chunks(String) -> String
 
 pub fn slice_chars(Array[Char], Int32, Int32) -> String
 
@@ -101,6 +109,7 @@ pub(all) struct ExampleBuildArgs {
 pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
+  minify : Bool
   show_help : Bool
 }
 
@@ -123,6 +132,8 @@ pub(all) struct NativeBuildArgs {
   embed_disk : String?
   embed_data_img : String?
   is_static : Bool
+  opt_level : String?
+  strip : Bool
   show_help : Bool
 }
 
