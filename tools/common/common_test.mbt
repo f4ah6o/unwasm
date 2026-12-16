@@ -177,3 +177,87 @@ test "formatting and path helpers" {
   assert_eq(@common.path_basename("/a/b/c/"), "c")
   assert_eq(@common.escape_asm_string("a\\b\"c"), "a\\\\b\\\"c")
 }
+
+///|
+test "register_chunk split helpers" {
+  let chunk_src =
+    #|pub fn f_0(rt : @rt.Runtime) -> Unit { ignore(rt) }
+    #|pub fn register_chunk(rt : @rt.Runtime) -> Unit {
+    #|  rt.fn_sig_0[0] = f_0
+    #|}
+  assert_true(@common.has_register_chunk(chunk_src))
+  assert_false(
+    @common.has_register_chunk("pub fn f_0(rt : @rt.Runtime) -> Unit {}"),
+  )
+
+  let ext = @common.gen_boot_split_chunk_externs(["chunk_001", "chunk_000"])
+  assert_true(
+    ext.contains(
+      "extern \"C\" fn w2m_register_chunk_000(rt : @rt.Runtime) -> Unit = \"w2m_register_chunk_000\"",
+    ),
+  )
+  assert_true(
+    ext.contains(
+      "extern \"C\" fn w2m_register_chunk_001(rt : @rt.Runtime) -> Unit = \"w2m_register_chunk_001\"",
+    ),
+  )
+
+  let orig_reg =
+    #|fn register_imports_and_packed(rt : @rt.Runtime) -> Unit {
+    #|  @chunk_000.register_chunk(rt)
+    #|  @chunk_001.register_chunk(rt)
+    #|}
+  let rewritten = @common.rewrite_register_mbt_chunks(orig_reg)
+  assert_true(rewritten.contains("w2m_register_chunk_000(rt)"))
+  assert_true(rewritten.contains("w2m_register_chunk_001(rt)"))
+  assert_false(rewritten.contains("@chunk_000"))
+
+  let (js, count) = @common.gen_register_js(orig_reg, ["chunk_000", "chunk_001"])
+  assert_eq(count, 2)
+  assert_true(js.contains("chunk_000.register_chunk(rt);"))
+  assert_true(js.contains("chunk_001.register_chunk(rt);"))
+}
+
+///|
+test "minify_js_chunk preserves semantics and shrinks symbols" {
+  let js =
+    #|// leading comment
+    #|function _M0FP36f4ah6o13unkernel__mbt10chunk__00014register__chunk(rt) {
+    #|    const v_878 = 1n + 0xff;
+    #|    const l_0 = v_878 !== 0n ? v_878 : rt.mem.load_i64(0);
+    #|    const _labelled_block_result$1 = "_M0_keep v_878";
+    #|    return l_0;
+    #|}
+    #|export { _M0FP36f4ah6o13unkernel__mbt10chunk__00014register__chunk as register_chunk };
+  let min = @common.minify_js_chunk(js)
+  assert_true(min.length() < js.length())
+  assert_false(
+    min.contains("_M0FP36f4ah6o13unkernel__mbt10chunk__00014register__chunk"),
+  )
+  assert_false(min.contains("_labelled_block_result$1"))
+  // Exported alias, property access, BigInt/hex literals, and string contents preserved
+  assert_true(min.contains("as register_chunk"))
+  assert_true(min.contains("rt.mem.load_i64(0)"))
+  assert_true(min.contains("1n+0xff"))
+  assert_true(min.contains("\"_M0_keep v_878\""))
+  // Ternary operand v_878 must be renamed consistently with its declaration
+  assert_false(min.contains("?v_878:"))
+}
+
+///|
+test "cli parsers opt strip and no-minify" {
+  match
+    @common.parse_native_build_args([
+      "/tmp/proj", "./out", "--opt", "-Os", "--strip",
+    ]) {
+    Ok(v) => {
+      assert_eq(v.opt_level, Some("-Os"))
+      assert_eq(v.strip, true)
+    }
+    Err(e) => fail(e)
+  }
+  match @common.parse_js_build_args(["/tmp/proj", "/tmp/js", "--no-minify"]) {
+    Ok(v) => assert_eq(v.minify, false)
+    Err(e) => fail(e)
+  }
+}

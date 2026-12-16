@@ -18,6 +18,12 @@ fn print_usage() -> Unit {
     "  --embed-data-img <path>   Embed optional kwblk data.img (/dev/wdb)",
   )
   println("  --static                  Pass -static to the linker (Linux)")
+  println(
+    "  --opt <flag>              C compiler optimization flag (e.g. -Os, -O2; default: WASM2MOON_OPT or -O2)",
+  )
+  println(
+    "  --strip                   Strip symbols from final native executable",
+  )
 }
 
 ///|
@@ -167,7 +173,10 @@ fn main {
   let moon_include = @common.path_join(mhome, "include")
   let moon_lib = @common.path_join(mhome, "lib")
   let cc = @sys.get_env_or("CC", "gcc")
-  let opt_level = @sys.get_env_or("WASM2MOON_OPT", "-O2")
+  let opt_level = match args.opt_level {
+    Some(v) => v
+    None => @sys.get_env_or("WASM2MOON_OPT", "-O2")
+  }
 
   let proj_dir = @sys.abs_path(args.project_dir)
   let split_dir = @common.path_join(proj_dir, "_split")
@@ -236,7 +245,12 @@ fn main {
   println(
     "[split-build] Compiling \{chunks.length()} chunks independently to .o ...",
   )
+  let orig_reg_path = @common.path_join(proj_dir, "boot/register.mbt")
+  let orig_reg_preview = @sys.read_text(orig_reg_path)
+  let use_chunk_reg = orig_reg_preview.contains(".register_chunk(rt)")
+
   let chunk_objs : Array[String] = []
+  let reg_chunks : Array[String] = []
   let all_funcs_list : Array[@common.ChunkFunc] = []
   let all_funcs_map : Map[String, @common.ChunkFunc] = Map([])
   let pending : Array[ChunkJob] = []
@@ -244,46 +258,74 @@ fn main {
 
   for c in chunks {
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    let funcs = @common.parse_chunk_funcs(@sys.read_text(funcs_path))
-    for f in funcs {
-      if !all_funcs_map.contains(f.name) {
-        all_funcs_list.push(f)
-      }
-      all_funcs_map[f.name] = f
-    }
-    if funcs.length() == 0 {
-      done += 1
-      continue
-    }
+    let funcs_src = @sys.read_text(funcs_path)
     let chunk_core = @common.path_join(
       proj_dir,
       "_build/native/release/build/\{c}/\{c}.core",
     )
     let c_path = @common.path_join(split_dir, "\{c}.c")
     let o_path = @common.path_join(split_dir, "\{c}.o")
-    if @sys.is_file(o_path) &&
-      @sys.is_file(chunk_core) &&
-      @sys.file_mtime(o_path) >= @sys.file_mtime(chunk_core) {
-      chunk_objs.push(o_path)
-      done += 1
-      if done % 16 == 0 || done == chunks.length() {
-        let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
-        println("  compiled \{done}/\{chunks.length()} chunks (\{elapsed})")
+    if use_chunk_reg {
+      if !@common.has_register_chunk(funcs_src) {
+        done += 1
+        continue
       }
-      continue
+      reg_chunks.push(c)
+      if @sys.is_file(o_path) &&
+        @sys.is_file(chunk_core) &&
+        @sys.file_mtime(o_path) >= @sys.file_mtime(chunk_core) {
+        chunk_objs.push(o_path)
+        done += 1
+        if done % 16 == 0 || done == chunks.length() {
+          let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+          println("  compiled \{done}/\{chunks.length()} chunks (\{elapsed})")
+        }
+        continue
+      }
+      pending.push({
+        cname: c,
+        chunk_core,
+        c_path,
+        o_path,
+        export_arg: "register_chunk:w2m_register_\{c}",
+        stage: 0,
+      })
+    } else {
+      let funcs = @common.parse_chunk_funcs(funcs_src)
+      for f in funcs {
+        if !all_funcs_map.contains(f.name) {
+          all_funcs_list.push(f)
+        }
+        all_funcs_map[f.name] = f
+      }
+      if funcs.length() == 0 {
+        done += 1
+        continue
+      }
+      if @sys.is_file(o_path) &&
+        @sys.is_file(chunk_core) &&
+        @sys.file_mtime(o_path) >= @sys.file_mtime(chunk_core) {
+        chunk_objs.push(o_path)
+        done += 1
+        if done % 16 == 0 || done == chunks.length() {
+          let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+          println("  compiled \{done}/\{chunks.length()} chunks (\{elapsed})")
+        }
+        continue
+      }
+      let exports : Array[String] = Array(capacity=funcs.length())
+      for f in funcs {
+        exports.push("\{f.name}:w2m_\{f.name}")
+      }
+      pending.push({
+        cname: c,
+        chunk_core,
+        c_path,
+        o_path,
+        export_arg: @common.join_strings(exports, ","),
+        stage: 0,
+      })
     }
-    let exports : Array[String] = Array(capacity=funcs.length())
-    for f in funcs {
-      exports.push("\{f.name}:w2m_\{f.name}")
-    }
-    pending.push({
-      cname: c,
-      chunk_core,
-      c_path,
-      o_path,
-      export_arg: @common.join_strings(exports, ","),
-      stage: 0,
-    })
   }
 
   let cpus = @sys.cpu_count()
@@ -331,6 +373,8 @@ fn main {
           cc,
           "-c",
           opt_level,
+          "-ffunction-sections",
+          "-fdata-sections",
           "-I\{moon_include}",
           "-Dmoonbit_init=moonbit_init_\{job.cname}",
           "-Wno-everything",
@@ -411,11 +455,17 @@ fn main {
     @sys.die("error: failed to copy boot/module.mbt")
   }
 
-  let orig_reg = @sys.read_text(
-    @common.path_join(proj_dir, "boot/register.mbt"),
-  )
-  let externs_src = @common.gen_boot_split_externs(all_funcs_list)
-  let new_reg = @common.rewrite_register_mbt(orig_reg, all_funcs_map)
+  let orig_reg = orig_reg_preview
+  let externs_src = if use_chunk_reg {
+    @common.gen_boot_split_chunk_externs(reg_chunks)
+  } else {
+    @common.gen_boot_split_externs(all_funcs_list)
+  }
+  let new_reg = if use_chunk_reg {
+    @common.rewrite_register_mbt_chunks(orig_reg)
+  } else {
+    @common.rewrite_register_mbt(orig_reg, all_funcs_map)
+  }
   if @sys.write_text(
       @common.path_join(boot_split_dir, "externs.mbt"),
       externs_src,
@@ -480,7 +530,9 @@ fn main {
     [
       cc,
       "-c",
-      opt_level,
+      "-Os",
+      "-ffunction-sections",
+      "-fdata-sections",
       "-I\{moon_include}",
       "-Wno-everything",
       boot_main_c,
@@ -543,6 +595,18 @@ fn main {
   let link_cmd : Array[String] = [cc]
   if args.is_static {
     link_cmd.push("-static")
+  }
+  let is_macos = @sys.is_dir("/System/Library")
+  if is_macos {
+    link_cmd.push("-Wl,-dead_strip")
+    if args.strip {
+      link_cmd.push("-Wl,-x")
+    }
+  } else {
+    link_cmd.push("-Wl,--gc-sections")
+    if args.strip {
+      link_cmd.push("-Wl,-s")
+    }
   }
   link_cmd.push(boot_main_o)
   link_cmd.push(ffi_o)
