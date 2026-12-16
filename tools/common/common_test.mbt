@@ -276,8 +276,7 @@ test "minify_js_chunk deduplicates hoisted BigInt constants" {
     #|}
     #|export { f };
   let min = @common.minify_js_chunk(js)
-  // Duplicate immutable 0n and 8n declarations are dropped; mutated _M0mut_zero is kept
-  // Only two `=0n;` (canonical + mutated) and one `=8n;` remain
+  // Immutable short positive BigInts (0n, 8n) are inlined directly; mutated _M0mut_zero is kept
   let mut count_0n = 0
   let mut count_8n = 0
   for part in @common.split_lines(min.replace_all(old=";", new="\n")) {
@@ -288,8 +287,9 @@ test "minify_js_chunk deduplicates hoisted BigInt constants" {
       count_8n += 1
     }
   }
-  assert_eq(count_0n, 2)
-  assert_eq(count_8n, 1)
+  assert_eq(count_0n, 1)
+  assert_eq(count_8n, 0)
+  assert_true(min.contains("0n+0n+8n+8n+"))
 }
 
 ///|
@@ -370,4 +370,74 @@ test "minify_js_chunk preserves live bool-if temporary when referenced later" {
   let min = @common.minify_js_chunk(js)
   // v_0 is returned inside the if-body, so ?1:0 must NOT be collapsed
   assert_true(min.contains("?1:0"))
+}
+
+///|
+test "minify_js_chunk eliminates dead unit labelled_block_result, hoists rt.mem, inlines short BigInt, and merges top-level var" {
+  let js =
+    #|var _M0c0 = 0n;
+    #|var _M0c1 = 8n;
+    #|var _M0big1 = 18446744073709551615n;
+    #|var _M0big2 = 18446744073709551552n;
+    #|function _M0baz(rt, p_0) {
+    #|  let _labelled_block_result;
+    #|  _L$0: {
+    #|    if (p_0 === 0) {
+    #|      _labelled_block_result = undefined;
+    #|      break _L$0;
+    #|    }
+    #|    load(rt.mem, p_0);
+    #|    load(rt.mem, p_0 + 4);
+    #|    load(rt.mem, p_0 + 8);
+    #|  }
+    #|  return _M0c0 + _M0c1 + _M0big1 + _M0big2;
+    #|}
+    #|export { _M0baz as baz };
+  let min = @common.minify_js_chunk(js)
+  // Short positive BigInt constants inlined (no var decls)
+  assert_false(min.contains("=0n"))
+  assert_false(min.contains("=8n"))
+  assert_true(min.contains("0n+8n"))
+  // Large BigInt top-level vars merged with comma
+  assert_true(min.contains("18446744073709551615n,$"))
+  // Dead unit labelled_block_result stripped (no undefined assignment left)
+  assert_false(min.contains("=undefined;"))
+  assert_false(min.contains("=$3;"))
+  // rt.mem hoisted once and merged into function body let
+  assert_true(min.contains("=rt.mem;"))
+  assert_false(min.contains("load(rt.mem"))
+}
+
+///|
+test "minify_js_chunk collapses fn_sig bounds-check dispatch chains" {
+  let js =
+    #|function $oob() { throw new Error("oob"); }
+    #|function _M0caller(rt, p_0) {
+    #|  const _tmp$0 = rt.fn_sig_7;
+    #|  const _tmp$1 = 349 >>> 0 < _tmp$0.length ? _tmp$0[349] : $oob();
+    #|  const v_0 = _tmp$1(rt, p_0);
+    #|  const _tmp$2 = rt.fn_sig_0;
+    #|  const _tmp$3 = 12 >>> 0 < _tmp$2.length ? _tmp$2[12] : $oob();
+    #|  _tmp$3(rt, v_0);
+    #|  const _tmp$4 = rt.fn_sig_5;
+    #|  const _tmp$5 = 9 >>> 0 < _tmp$4.length ? _tmp$4[9] : $oob();
+    #|  return _tmp$5(rt, v_0);
+    #|}
+    #|export { _M0caller as caller };
+  let min = @common.minify_js_chunk(js)
+  assert_true(min.contains("=rt.fn_sig_7[349](rt,"))
+  assert_true(min.contains("rt.fn_sig_0[12](rt,"))
+  assert_true(min.contains("return rt.fn_sig_5[9](rt,"))
+  assert_false(min.contains(".length?"))
+  // Registration bounds check collapse
+  let reg_js =
+    #|function $oob() { throw new Error("oob"); }
+    #|function _M0reg(rt) {
+    #|  const _tmp$0 = rt.fn_sig_24;
+    #|  if (0 >>> 0 < _tmp$0.length) { _tmp$0[0] = _M0caller; } else { $oob(); }
+    #|}
+    #|export { _M0reg as register };
+  let reg_min = @common.minify_js_chunk(reg_js)
+  assert_true(reg_min.contains("rt.fn_sig_24[0]="))
+  assert_false(reg_min.contains(".length)"))
 }
