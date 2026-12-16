@@ -990,7 +990,7 @@ fn find_substr(haystack : String, needle : String) -> Int32 {
 }
 
 ///|
-fn parse_total_tests(combined : String) -> (Int32, Int32, Int32)? {
+fn parse_total_tests(combined : String) -> (Int32, Int32, Int32, Int32)? {
   let marker = "Total tests: "
   let pos = find_substr(combined, marker)
   if pos < 0 {
@@ -1013,8 +1013,20 @@ fn parse_total_tests(combined : String) -> (Int32, Int32, Int32)? {
     return None
   }
   let t2_chars = tail2.to_array()
-  let (failed, _) = parse_int_from_chars(t2_chars, f_pos + f_marker.length())
-  Some((tot, passed, failed))
+  let (failed, p3) = parse_int_from_chars(t2_chars, f_pos + f_marker.length())
+  let tail3 = @common.slice_chars(t2_chars, p3, t2_chars.length())
+  // moon 0.1.20261207 の native は expected-panic テストを実行せず
+  // `, unsupported: N` として報告する。この N を pass 扱いしない。
+  let u_marker = ", unsupported: "
+  let u_pos = find_substr(tail3, u_marker)
+  let unsupported = if u_pos < 0 {
+    0
+  } else {
+    let t3_chars = tail3.to_array()
+    let (u, _) = parse_int_from_chars(t3_chars, u_pos + u_marker.length())
+    u
+  }
+  Some((tot, passed, failed, unsupported))
 }
 
 ///|
@@ -1072,8 +1084,8 @@ fn count_failed_traps_for(combined : String, mod_id : String) -> Int32 {
 fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool {
   match parse_total_tests(combined) {
     None => false
-    Some((_, _, failed_t)) => {
-      if failed_t == 0 {
+    Some((_, _, failed_t, unsupported_t)) => {
+      if failed_t == 0 && unsupported_t == 0 {
         for res in results {
           let active_ret = res.ret_total - res.ret_skip
           let active_trap = res.trap_total - res.trap_skip
@@ -1113,6 +1125,35 @@ fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool 
           trap_failed = active_trap
         }
         res.trap_pass = active_trap - trap_failed
+      }
+      // unsupported は「未実行」であり合格ではない。trap テスト（native の
+      // expected-panic）から優先的に差し引き、残りは return テストから差し引く。
+      // 差し引き上限は既に失敗を除いた pass 数（res.trap_pass / res.ret_pass）に
+      // する（active を上限にすると failed と unsupported の併用時に過大計上する）。
+      let mut unsup_left = unsupported_t
+      for res in results {
+        if unsup_left <= 0 {
+          break
+        }
+        let ut = if unsup_left < res.trap_pass {
+          unsup_left
+        } else {
+          res.trap_pass
+        }
+        res.trap_pass = res.trap_pass - ut
+        unsup_left -= ut
+      }
+      for res in results {
+        if unsup_left <= 0 {
+          break
+        }
+        let ur = if unsup_left < res.ret_pass {
+          unsup_left
+        } else {
+          res.ret_pass
+        }
+        res.ret_pass = res.ret_pass - ur
+        unsup_left -= ur
       }
       true
     }

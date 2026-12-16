@@ -34,6 +34,20 @@ moon run --target native tools/spec_runner -- \
 `--ssa strict` は SSA 非対応関数の Legacy フォールバックを禁止する
 （SIMD 関数は `on` でもフォールバックしない）。
 
+### unsupported テストの扱い（native の expected-panic）
+
+moon `0.1.20261207` の `moon test --target native` は、名前が `panic ` で始まる
+expected-panic テスト（spec_runner が `assert_trap` 用に生成する
+`test "panic trap__<mod>__..."`）を実行せず `unsupported` として報告する。
+spec_runner は `Total tests: T, passed: P, failed: F, unsupported: U` の `U` を読み、
+unsupported を合格に数えない（バッチ内の trap テストから優先的に差し引く）。
+そのため native の `assert_trap` は実行できた件数だけが `trap_pass` になり、
+`core_baseline.json` の native 側は `trap_pass: 0` と `trap_active: 606`（対象件数）の
+両方を記録する。ratchet は `trap_pass` を比較するだけなので、native の未実行件数は
+`trap_pass < trap_active` を運用者が確認して判断する（`--ssa strict` の自動ゲートも
+未実行を検出しない）。実際の trap 検証は wasm / wasm-gc / js ターゲット、または
+native の独立 executable を子プロセス実行する `tools/ssa_e2e` で行う。
+
 ## 主なオプション
 
 | オプション | 説明 |
@@ -44,7 +58,7 @@ moon run --target native tools/spec_runner -- \
 | `--target js\|native\|both` | 生成テストの実行バックエンド。 |
 | `--filter a,b` | `.wast` 名（拡張子なし）で絞り込む。 |
 | `--batch-size N` | 1 つの `moon test` 実行にまとめる module 数。 |
-| `--fail-on-target-diff` | `--target both` で js/native の結果が異なれば exit 1。 |
+| `--fail-on-target-diff` | `--target both` で js/native の `compile_ok` / `ret_pass` が異なれば exit 1。実行環境差のある `trap_pass` は比較対象外なので、trap は baseline の `trap_pass` / `trap_active` を確認する。 |
 | `--baseline FILE` / `--write-baseline FILE` | 既存 core spec のラチェット用。 |
 
 ## v128 の扱い
