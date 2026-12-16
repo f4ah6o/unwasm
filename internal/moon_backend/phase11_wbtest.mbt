@@ -373,6 +373,33 @@ test "phase11 lower: store/load order is preserved and pure address/value arithm
 }
 
 ///|
+/// `i64.store8/16` の値に式展開された i64 の Bin / Select が来ても、
+/// `.to_int()` のレシーバが括弧で包まれた有効な MoonBit 式として生成される。
+test "phase11 lower: i64 sub-width store parenthesizes inlined value before to_int" {
+  let ma : @ssa.MemArg = { align: 2, offset: 0, }
+  let h = p11_func(
+    [@ssa.I32, @ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p11_op(0, @ssa.Bin(@ssa.I64Add, p11_v(1), p11_v(2), p11_v(3))),
+      p11_op(1, @ssa.Select(p11_v(0), p11_v(1), p11_v(2), p11_v(4))),
+      p11_op(2, @ssa.Store(@ssa.I64Store8, ma, p11_v(0), p11_v(3))),
+      p11_op(3, @ssa.Store(@ssa.I64Store16, ma, p11_v(0), p11_v(4))),
+      p11_op(4, @ssa.Const(@ssa.I32(0), p11_v(5))),
+    ],
+    @ssa.Yield([p11_v(5)]),
+  )
+  let on = p11_lower(h, p11_opts(true))
+  assert_false(on.contains("let v_3"))
+  assert_false(on.contains("let v_4"))
+  assert_true(on.contains("(p_1 + p_2).to_int()"))
+  assert_true(on.contains("(if p_0 != 0 { p_1 } else { p_2 }).to_int()"))
+  let stats = p11_lower_stats(h, p11_opts(true))
+  assert_eq(stats.expr_applied, 3)
+}
+
+///|
 test "phase11 lower: trapping op stays a let before later loads (not delayed or duplicated)" {
   let ma : @ssa.MemArg = { align: 2, offset: 0, }
   // v2 = p0 / p1（trap し得る）を v3 の load より前に置き、戻り値は v2。

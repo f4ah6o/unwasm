@@ -1418,7 +1418,8 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
     浮動小数点・float SIMD・trunc・div/rem・load/store / memory.* / atomic / table / global /
     local.* / call / call_indirect / 構造 op は対象外で、不適用理由を `expr:trap` /
     `expr:float-nan` / `expr:memory` / `expr:atomic` / `expr:table` / `expr:global` /
-    `expr:state` / `expr:call` / `expr:unsupported` に記録する（構造 op は候補外で件数に数えない）。
+    `expr:state` / `expr:call` に記録する（構造 op / `BrIf` / `Drop` は候補収集の対象外で
+    件数に数えない。`expr:unsupported` / `expr:control` は防御的分類で現行経路では到達しない）。
     多値 call は 1 op につき `expr:call` 1 件（結果ごとに数えない）。multi-result の
     構造 op 出力は候補にしない。合成ゼロ初期化 Const（pos < 0）も候補にしない。
   - **インライン化条件**: 使用回数が 1（重み込み）、同一 Region、支配、式コスト <= 12、
@@ -1453,6 +1454,9 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   残置する。Legacy は式を文字列として保持するため、AST ノード数・深さへの置換には文字列の
   再解釈が必要になり、`legacy-paths.md` A-35 の「生成文字列の字句走査」を増やすことになる。
   残存理由と撤去予定は `docs/ssa/legacy-paths.md` の A-15 / A-36 / A-39 と §7 に明記する。
+- **統計の意味**: `expr` の `applied` は計画した候補数（addr / bce / licm と同じ規約）。
+  lower が実際に `let` を省くのは `needed` な値のみで、dead な純粋連鎖では `expr` が
+  計画件数を報告しても OFF/ON の生成コードが同一になり得る。既存の lower DCE が dead 値を落とす。
 - **証明と未証明範囲**: 新しい `moon prove` 補題は追加していない（CI ratchet は Phase 10 の
   **48 goals のまま**、p10 の 6 補題分）。未証明: 使用回数・Region・支配の
   データフロー健全性、純粋性分類と lower の対応、コスト / 深さ / 予算上限が生成コード肥大を
@@ -1464,8 +1468,8 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   effect/trap 非展開・store/load 順序・cost/depth の生成形・240 文字超 v128 式の展開・Select・
   block/loop/if 跨ぎ・ループ内展開と LICM 優先）、root `ssa_wbtest.mbt` の Phase 11 節
   （dump/生成コード/統計の ON/OFF 差分・SsaOptions 検証・決定性）、`cmd/main/phase11_wbtest.mbt`
-  （CLI 規則名・サマリ）、`tools/ssa_e2e` の S11 8 ケース（S-EXPR-pos / mem / load-multi /
-  trap-order / multi-call / call-once / simd / atomic、OFF/ON/engine 3 者比較 + self-check）。
+  （CLI 規則名・サマリ）、`tools/ssa_e2e` の S11 9 ケース（S-EXPR-pos / mem / i64-store8 /
+  load-multi / trap-order / multi-call / call-once / simd / atomic、OFF/ON/engine 3 者比較 + self-check）。
   既存の 9 / 14 キー期待値は 15 キー化と `expr` の計画件数（IR 不変の計画が 1 件増える箇所）のみ
   最小更新し、理由コメントを付ける。既存テストの削除・skip・ratchet 緩和はなし。
 

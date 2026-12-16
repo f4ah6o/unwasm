@@ -2780,10 +2780,11 @@ fn mem_store_method_unchecked(kind : MMemStoreKind) -> String {
 /// store の値式の描画。i64 の sub-width store（`i64.store8/16/32`）は
 /// Legacy と同じく `.to_int()` で下位 32bit へ truncate する。
 fn mem_store_value_str(kind : MMemStoreKind, value : MExpr) -> String {
-  let s = expr_str(value, 0, false)
+  // 式展開された値（Bin/If/Lit 等）を `.to_int()` に直結すると
+  // 優先順位・型エラーを起こすため、メソッドレシーバとして括弧付きで描画する。
   match kind {
-    I64_8 | I64_16 | I64_32 => s + ".to_int()"
-    _ => s
+    I64_8 | I64_16 | I64_32 => recv_str(value) + ".to_int()"
+    _ => expr_str(value, 0, false)
   }
 }
 

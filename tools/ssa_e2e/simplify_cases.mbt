@@ -2610,6 +2610,48 @@ fn e2e_simplify_cases() -> Array[SimplifyCase] {
         },
       ],
     },
+    // S-EXPR-i64-store8: i64.add の結果を単一使用の store 値として i64.store8 へ
+    // 展開する。`.to_int()` のレシーバが括弧で包まれた有効な MoonBit 式になること
+    // （括弧なしだと `p_1 + p_2.to_int()` になり型エラー）をビルドで固定する。
+    {
+      id: "S-EXPR-i64-store8",
+      fixture: "S11",
+      title: "expr inlines i64.add into i64.store8 value with parenthesized to_int",
+      bytes: e2e_module_mem(
+        [0x7F, 0x7E, 0x7E],
+        [0x7E],
+        [0],
+        [
+          0x20, 0x00, // local.get 0 (addr)
+           0x20, 0x01, // local.get 1
+           0x20, 0x02, // local.get 2
+           0x7C, // i64.add
+           0x3C, 0x00, 0x00, // i64.store8 align=0 offset=0
+           0x42, 0x00, // i64.const 0
+        ],
+        1,
+        None,
+        [],
+      ),
+      rules: ["expr"],
+      expected_applied: [("expr", 2)],
+      variants: [
+        {
+          args: [
+            "i32:0x00000000", "i64:0x0000000000000005", "i64:0x0000000000000003",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+        {
+          args: [
+            "i32:0x00000001", "i64:0xffffffffffffffff", "i64:0x0000000000000002",
+          ],
+          expected_status: "ok",
+          expected_value: "i64:0x0000000000000000",
+        },
+      ],
+    },
     // S-EXPR-trap-order: load を if の前に実行し、その結果を then 枝でのみ使う。
     // cond=0 でも OOB load は trap しなければならない（load を枝へ遅らせると
     // trap が消える）。単一 trap variant。

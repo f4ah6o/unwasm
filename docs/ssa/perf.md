@@ -106,7 +106,11 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
   `TranspileStats.ssa_simplify_applied` の `expr`（CLI サマリの `ssa_simplify=[...]` の
   15 番目）で観測できる。不適用理由は `expr:multi-use` / `cross-region` / `not-dominating` /
   `cost` / `depth` / `budget` / `licm-hoisted` / `trap` / `float-nan` / `memory` / `atomic` /
-  `table` / `global` / `state` / `call` / `control` / `unsupported`。
+  `table` / `global` / `state` / `call`。構造 op / `BrIf` / `Drop` は候補収集の対象外で
+  記録されない（`expr:control` / `expr:unsupported` は防御的分類で現行経路では到達しない）。
+  `expr` の `applied` は計画した候補数であり、lower が実際に `let` を省くのは `needed`
+  な値のみ。dead な純粋連鎖（`add`→`mul`→`drop`）では `expr` が計画件数を報告しても
+  OFF/ON の生成コードが同一になり得る。
 - 静的効果（whitebox lower テスト、生成 `chunk_000/funcs.mbt` の `let v_` 数と式の出現数）:
   - 単一使用の純粋連鎖 `(p0 * 5) + 7` は `let v_` 3→0（const + add + mul の 3 値展開）。
   - 複数使用 `v2 = p0 + p1; v2 * v2` は 2→1 let、`p0 + p1` の出現は 1 回のまま
@@ -120,9 +124,10 @@ Phase 1 以降、harness をリポジトリ内へ移すかは Phase 12 で決定
     展開して store→load の順序を保つ（e2e S-EXPR-mem/load-multi の OFF/ON/engine 一致）。
   - e2e S11 の生成 `chunk_000/funcs.mbt` 静的計数（OFF→ON、`let v_` 数 / bytes）:
     S-EXPR-pos 4→0 / 141→77、S-EXPR-mem 3→1 / 212→180、S-EXPR-load-multi 4→2 / 253→221、
+    S-EXPR-i64-store8 2→0 / 187→157（`(p_1 + p_2).to_int()`）、
     S-EXPR-trap-order 4→4 / 341→341（ON=OFF）、S-EXPR-multi-call 1→0 / 219→203、
     S-EXPR-call-once 6→3 / 296→248、S-EXPR-simd 6→0 / 432→336（描画式 240 文字超）、
-    S-EXPR-atomic 1→1 / 126→126（ON=OFF）。S11 8 ケースの `expr` 適用合計は 18。
+    S-EXPR-atomic 1→1 / 126→126（ON=OFF）。S11 9 ケースの `expr` 適用合計は 20。
 - Phase 12 では `--ssa=on --ssa-simplify=all`（`expr` を含む 15 規則）と OFF を同一マシン・
   同一 release 条件で比較し、K1〜K4 の中央値・生成コードサイズ・
   `let v_` 数・`@rt.mem_addr` / `check_*` の削減数と、式復元による一時変数削減の

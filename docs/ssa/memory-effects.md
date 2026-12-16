@@ -309,7 +309,9 @@
 - メモリアクセスのオペランド（アドレス・store 値）に単一使用の純粋整数式がある場合、
   その式だけを使用箇所（load/store の addr / val 式）へ展開する。これは op 順・
   評価順（addr → val）を変えず、純粋非 trap なので trap/副作用の順序に影響しない
-  （e2e S-EXPR-mem）。addr / bce / licm の lower 計画とは独立で、相互作用は
+  （e2e S-EXPR-mem）。i64 sub-width store（`i64.store8/16/32`）では、展開した値を
+  `.to_int()` のレシーバとして括弧付きで描画する（e2e S-EXPR-i64-store8）。
+  addr / bce / licm の lower 計画とは独立で、相互作用は
   LICM の hoist 対象を `expr` が展開しないこと（`expr:licm-hoisted`）のみ。
 - 未証明範囲: 純粋性分類と lower の対応、使用回数・Region・支配の健全性、評価順序
   保存一般（design §12.31）。これらは whitebox テストと e2e S11 で固定する。
