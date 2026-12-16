@@ -173,6 +173,10 @@ fn t_only(rule : String) -> PassConfig {
     "r03" => cfg = { ..cfg, enable_r03: true, }
     "r04" => cfg = { ..cfg, enable_r04: true, }
     "r05" => cfg = { ..cfg, enable_r05: true, }
+    "constprop" => cfg = { ..cfg, enable_constprop: true, }
+    "cse" => cfg = { ..cfg, enable_cse: true, }
+    "dce" => cfg = { ..cfg, enable_dce: true, }
+    "range" => cfg = { ..cfg, enable_range: true, }
     _ => abort("unknown rule \{rule}")
   }
   cfg

@@ -2,7 +2,7 @@
 ## Proving optimization guards
 
 Run `moon prove` from the module root with Z3 on PATH (Ubuntu: `sudo apt install z3`).
-Linux CI requires a successful run with at least 27 proved goals (ratchet). Z3 is only
+Linux CI requires a successful run with at least 42 proved goals (ratchet). Z3 is only
 needed for proofs, not for normal builds, tests, or generated programs.
 
 `internal/div_guard` checks the shared i32/i64 signed division guard: success
@@ -39,6 +39,31 @@ independent SSA reduction rules (a separate proof-only package with logic-side
   identity; clz/ctz results are in [0, 64] and therefore satisfy the pass's
   syntactic upper-32-zero witness.
 
+`internal/lemmas/p9/*.mbtp` adds the Phase 9 value-level lemmas for the
+independent optimization passes `constprop`, `cse`, `dce` and `range`
+(`internal/ssa_pass`). They are also a separate proof-only package (15 goals):
+
+- **wrap/range guards** (`p9_wrap_*`, `p9_shl_range`, `p9_shr_u_range`): i32
+  wrap of `add`/`sub`/`mul`-by-16 is the mathematical result when no overflow
+  or underflow occurs; shl by 4 (multiplication by 16) stays within a shifted
+  bound; `shr_u` by 4 is monotone. These are the conditions under which the
+  `range` pass narrows an unsigned range instead of falling back to top.
+- **low bits** (`p9_low_bits_bound`): the low 4 bits of any i32 value are at
+  most 15 (arithmetic model for `x & 0xf`'s `umax` and `known_zero` upper bits).
+- **signed conversions** (`p9_sint32_range`, `p9_sext8_range`,
+  `p9_sext16_range`, `p9_extend_u_range`): the signed range derived from an
+  unsigned range and the `extend8_s`/`extend16_s`/`extend_i32_u` ranges.
+- **select/traps** (`p9_select_nonzero`, `p9_select_zero`,
+  `p9_rem_min_minus_one_safe`): a constant select condition picks the modeled
+  branch; `div_s` traps on a zero divisor or MIN/-1 while `rem_s` traps only on
+  a zero divisor (`rem_s(MIN, -1) = 0` is not folded away into a trap).
+
+Still value-level models: they do not prove the whole dataflow (joins, loops),
+the bitwise `known_zero`/`known_one` transfer for and/or/xor/rotates (the
+arithmetic low-bits bound is the proved instance), arbitrary shift amounts, trap
+preservation of the whole program, or that generated code matches the model.
+See `docs/ssa/design.md` §12.29.
+
 These are **value-level models**: they do not prove that the generated code
 matches the model, that operands are evaluated exactly once, that
 trap/evaluation order is preserved, that the range facts (`umax`, `known_zero`,
@@ -55,7 +80,8 @@ rule enforces this today).
 The proofs are checked in the default unbounded-integer proof prelude, which is
 what CI runs. The optional machine-integer prelude is not part of CI; it stays
 green for `internal/div_guard` and `internal/lemmas` (11 existing goals), but it
-is not fully green for the Phase 5 package with this toolchain version.
+is not fully green for the Phase 5 package with this toolchain version. The
+Phase 9 package is checked in the default prelude (like Phase 5).
 `moon prove` cannot produce counterexamples: a false theorem ends in a
 timeout/unknown failure, and a run only reports the first failing goal, so
 "no counterexample" also depends on differential tests; only a fully green run

@@ -37,10 +37,11 @@ pub(all) enum SsaMode {
 pub(all) struct SsaOptions {
   mode : SsaMode
   strict : Bool
-  /// 独立 SSA 簡約パスの有効規則（`"r01"`..`"r05"`）。
-  /// 空配列が既定 = 簡約 OFF。`mode` が Legacy のときは空でなければならない
+  /// 独立 SSA 簡約パス・解析の有効規則（`"r01"`..`"r05"`, `"constprop"`,
+  /// `"cse"`, `"dce"`, `"range"`）。
+  /// 空配列が既定 = 全パス OFF。`mode` が Legacy のときは空でなければならない
   /// （`transpile_with_ssa` が明示エラーにする）。並び順に意味は持たせず、
-  /// 重複は無視する。
+  /// 重複は無視する（実行順は固定）。
   simplify : Array[String]
 }
 
@@ -98,11 +99,14 @@ pub(all) struct TranspileStats {
   ssa_op_counts : Array[(String, Int32)]
   /// (規則キー, 適用回数) を `String::compare`（shortlex）昇順で保持する。
   /// 簡約 OFF では空。
-  /// 規則キーは `"r01"`..`"r05"`。不適用の規則は現れない。
+  /// 規則キーは `"r01"`..`"r05"`, `"constprop"`, `"cse"`, `"dce"`, `"range"`。
+  /// 適用 0 の規則は現れない。
   ssa_simplify_applied : Array[(String, Int32)]
   /// (不適用理由キー, 件数) を `String::compare`（shortlex）昇順で保持する。
   /// 簡約 OFF では空。
-  /// キーの書式は簡約パスの実装契約に従う（例 `"r05:upper32-not-proven"`）。
+  /// キーの書式はパス実装の契約に従う（例 `"r05:upper32-not-proven"`、
+  /// `"constprop:trap-preserved"`、`"cse:trap-op"`、`"dce:kept-trap"`、
+  /// `"range:unsupported-op"`）。
   ssa_simplify_rejected : Array[(String, Int32)]
 }
 

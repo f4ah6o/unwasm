@@ -1,4 +1,4 @@
-# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1/8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b の e2e 差分テスト
+# tools/ssa_e2e — Structured SSA Phase 1/2a/3/4/5/6/7-memory-1/8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b + Phase 9 独立パスの e2e 差分テスト
 
 `docs/ssa/fixtures.md` §7 の E01-E40（Phase 1-4: 最小経路/状態/構造化制御/全算術）を
 実行する（E25 は Phase 3 の追加ケース: 状態 join）。SIMD S1 は E41
@@ -16,6 +16,15 @@ Phase 5 では、独立 SSA 簡約パス（R01-R05）の `S-*` ケースを追�
 **簡約 ON（規則を明示）・簡約 OFF（規則なし）・Node engine オラクル** の 3 者を
 比較し、規則別の適用回数（`ssa_simplify_applied`）と不適用理由
 （`ssa_simplify_rejected`）を assert する。結果は i64 のまま比較する。
+
+Phase 9 では、独立 ON/OFF パス（`constprop` / `cse` / `dce` / `range`）の `S-*` ケース
+8 個を fixture `S09` として追加する。各ケースは 1 パスだけを ON にして **ON・OFF・
+engine オラクル** の 3 者比較を行い、`ssa_simplify_applied` の期待値（0 を含む）を
+assert する。`constprop` は定数折り畳み（S-CONSTPROP-pos）と trap 保存
+（S-CONSTPROP-trap）、`cse` は重複の統合（S-CSE-pos、2 件）と trap 演算の非統合
+（S-CSE-neg）、`dce` は drop された純粋チエーンの削除（S-DCE-pos、6 件）と trap 保存
+（S-DCE-trap）、`range` は解析のみで IR 不変（S-RANGE-pos、S-RANGE-neg）を固定する。
+`range` ケースは生成パッケージ・実行結果が OFF と同一であることも差分セルで確認する。
 
 Phase 7-memory-1 は基本 load/store 23 命令の E46/E46-store と、OOB trap・評価順の
 E47 を追加する。E46 は memory 0 の 1 ページ + active data segment を使い、
@@ -305,9 +314,9 @@ PASS E53-i32x4 (8/8 cells): strict i32x4 eq/ne/lt/gt/le/ge s/u masks at 32-bit b
 PASS E53-i64x2 (8/8 cells): strict i64x2 eq/ne/lt/gt/le/ge_s signed masks at 64-bit boundaries (i64 checksum)
 PASS S-R01-pos (34/34 cells): R01 applies: popcnt of a zero-extended i32 (boundary popcounts)
 ...
-ssa_e2e simplify: cases=27 applied=[r01=3,r02=4,r03=7,r04=13,r05=6] rejected=[r01:popcnt-operand-not-zero-extended-i32=2,...]
-self_check: 1194/1194 tampered cases detected
-ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
+ssa_e2e simplify: cases=35 applied=[cse=2,dce=7,r01=3,r02=4,r03=7,r04=13,r05=6,range=2,constprop=1] rejected=[cse:trap-op=2,dce:kept-trap=1,range:unbounded=1,r02:in-width-extend=1,...]
+self_check: 1226/1226 tampered cases detected
+ssa_e2e: cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642
 ```
 
 失敗時は `FAIL <ID>: <title>` とセル名（expected/actual 付き）を出す。
@@ -318,7 +327,6 @@ ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
 - Phase 3 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=63/63`。
 - Phase 4 時点: `cases=42 fixtures=40 passed=42 failed=0 cells=290/290`、`self_check=136/136`。
 - Phase 5 時点: `cases=69 fixtures=46 passed=69 failed=0 cells=928/928`、`self_check=244/244`。
-  簡約 27 ケースの規則別適用回数は `r01=3, r02=4, r03=7, r04=13, r05=6`、不適用理由は 9 種。
 - SIMD S1 追加後: `cases=70 fixtures=47 passed=70 failed=0 cells=935/935`、`self_check=247/247`。
 - SIMD S2 追加後: `cases=72 fixtures=49 passed=72 failed=0 cells=949/949`（E42/E43 追加。
   self-check は 255 前後）。
@@ -442,7 +450,13 @@ ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
   wait/notify/fence、unaligned trap、OOB trap、unshared）を追加した。E67 は shared/unshared
   memory を持つモジュールを Node engine オラクルと比較し、unaligned を `trap:unaligned_atomic`
   に正規化する。
-- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約、27 cases）。
+- Phase 8 + Phase 9 統合後: `cases=281 fixtures=74 passed=281 failed=0 cells=2642/2642`、
+  `self_check=1226/1226`、`ssa_e2e simplify: cases=35`。S09 の 8 ケース（constprop/cse/dce/range の
+  ON/OFF 3 者比較）を追加し、Phase 8 atomic は各パスで安全側に分類される（DCE は kept-trap /
+  kept-effect、CSE は effectful-op、constprop は unsupported-op、range は ⊤）。
+  簡約 35 ケースの規則別適用回数は `cse=2, dce=7, r01=3, r02=4, r03=7, r04=13, r05=6, range=2, constprop=1`
+  （Phase 5 の R 規則 + Phase 9 の独立パス）、不適用理由は 13 種。
+- 内訳: E01-E67（Phase 1-8 + SIMD S1/S2/S3a/S3b/S4a/S4b/S4c/S4d/S4e/S4f/S5a/S5b/S6b + Phase 7-global/call/indirect/ref/table/bulk/multi + SIMD S7b + Phase 8 atomic、計 246 exec cases。E10 は 3 変種）+ S-*（Phase 5 簡約 27 cases + Phase 9 独立パス 8 cases = 35）。
   E41 は `0xFD` + LEB128 subopcode、lane 即値、16B の `v128.const` を手書き Wasm に含め、
   strict SSA で native 生成・実行して `i32:0x45454545` を engine オラクルと比較する
   （LE の lane 順を逆に実装すると 0x10101010 になるため、16B の LE 解釈と lane 3 選択の両方を固定できる）。
@@ -663,7 +677,7 @@ ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
 - E44/E45 の期待値は Node engine の実行結果。非 NaN はビット一致、NaN は種別一致、
   trap は rt ヘルパの文言を `trap:integer_overflow` に正規化して比較する
   （Node engine の "float unrepresentable in integer range" と同じ分類）。
-- S-* 27 ケースは Phase 5 の簡約 e2e で、各ケースを簡約 ON（規則明示）・OFF・engine の
+- S-* 35 ケースは Phase 5/9 の簡約・独立パス e2e で、各ケースをパス ON（規則明示）・OFF・engine の
   3 者比較にかけ、`ssa_simplify_applied` / `ssa_simplify_rejected` を assert する。
 - E10 は 1 fixture・3 変種（strict 実行、strict 拒否、非 strict フォールバック）。
   サマリの `cases` と `fixtures` が 2 だけずれるのはこのため（E10 のみ 3 変種）。
@@ -701,9 +715,20 @@ ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
 | S-R04-trap | R04 のシフト量の `i64.div_s(7,0)` → trap 保存 | 1 | 1 |
 | S-R05-trap | R05 の証明対象 `extend_u(i32.div_s(7,0))` → trap 保存 | 1 | 1 |
 | S-ALL | 全規則 ON（各規則 1 回・相互作用なし） | 1 each | 8 |
+| S-CONSTPROP-pos | `i64.const 7 * 5` を折り畳み、引数 x を足す | 1 | 5（x=0/1/-1/i32.min/0x12345678） |
+| S-CONSTPROP-trap | 定数 `7 / 0` は trap するので折り畳まない | 0 | 1（trap:divide_by_zero） |
+| S-CSE-pos | 重複した `i32.add` と `extend_u` を統合 | 2 | 6（和の境界・ラップ） |
+| S-CSE-neg | 重複した `i32.div_s` は trap し得るので統合しない | 0 | 4（負値の切り捨て） |
+| S-DCE-pos | drop された純粋チエーン（drop 2 + 定義 4）を削除 | 6 | 4（x を返す） |
+| S-DCE-trap | drop だけを消し、`x / 0` の trap は保存 | 1 | 1（trap:divide_by_zero） |
+| S-RANGE-pos | `x & 0x0f` と `extend_i32_u` の範囲（IR 不変） | 2 | 6（境界マスク値） |
+| S-RANGE-neg | 不明な `i64.mul` は範囲を確定できない（IR 不変） | 0 | 5（i64 ラップ乗算） |
 
 - 適用回数は `SsaOptions.simplify` に指定した規則の `ssa_simplify_applied` を
   ON 実行で、全規則 0 を OFF 実行で assert する。`S-ALL` だけは 5 規則すべて。
+  Phase 9 の `S-CONSTPROP-*` / `S-CSE-*` / `S-DCE-*` / `S-RANGE-*` は 1 パスだけを
+  有効化し、期待値 0 のケースも `expected_applied` にキーを 0 で明示する
+  （`on-ssa-stats` の合計検査と self-check のため）。
 - 非適用ケースは `ssa_simplify_rejected` の理由キー（`rNN:<reason>`）も ON で assert
   する（`S-ALL` の rejected は空）。
 - 統計配列の順序は `String::compare`（短い順→文字コード順 = shortlex）で固定する
@@ -730,7 +755,7 @@ ssa_e2e: cases=273 fixtures=73 passed=273 failed=0 cells=2498/2498
 7. `_build/native/release/build/runner/runner.exe` を実行し、stdout の
    `OK:` 行または trap 分類を期待値・オラクルと比較する。
 
-Phase 5 の `S-*` ケースは上記の 1-2 に加えて、同じ Wasm を簡約 OFF（`simplify: []`）と
+Phase 5/9 の `S-*` ケースは上記の 1-2 に加えて、同じ Wasm を簡約 OFF（`simplify: []`）と
 ON（`simplify: [<規則>]`）の 2 通りで transpile し、それぞれ別ディレクトリへ
 生成パッケージを書き出す（1 ケース 2 ビルド）。variant は runner 内で順に呼び、
 各 variant について ON・OFF・オラクルの status/value を三者一致させる。
@@ -749,7 +774,7 @@ trap variant は runner が途中終了するため 1 ケース 1 variant に限
 
 strict 拒否ケースは 3 セル（TranspileError 発生・メッセージ照合・生成物なし）。
 
-Phase 5 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 + 4 × variants セル）:
+Phase 5/9 の `S-*` ケースは以下を追加で検査する（1 ケース = 2 + 4 × variants セル）:
 
 | セル | 内容 |
 |---|---|

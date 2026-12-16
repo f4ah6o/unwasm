@@ -25,7 +25,10 @@ test "r01 applies: wrap(popcnt(zext32(x))) -> i32.popcnt(x)" {
   assert_false(text.contains("i32.wrap_i64"))
   assert_false(text.contains("i64.extend_i32_u"))
   assert_eq(t_error_codes(result.func), "")
-  assert_eq(t_applied_keys(result), "r01,r02,r03,r04,r05")
+  assert_eq(
+    t_applied_keys(result),
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range",
+  )
   assert_eq(result.rejected.length(), 0)
 }
 

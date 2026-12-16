@@ -97,7 +97,9 @@ test "phase8 simplify: unused atomic load survives DCE" {
     @ssa.Yield([]),
   )
   assert_eq(t_error_codes(f), "")
-  let result = simplify(f, PassConfig::all())
+  // R01 単独のスコープ付き DCE で atomic load が残ることを確認する
+  //（全パス ON では独立 DCE が未使用の extend/popcnt/wrap も落とす）。
+  let result = simplify(f, t_only("r01"))
   assert_eq(t_applied(result, "r01"), 1)
   let ops = result.func.body.ops
   assert_eq(ops.length(), 2)
@@ -193,6 +195,40 @@ test "phase8 simplify: all atomic families are never rewritten, removed or reord
   assert_eq(t_dump(result.func), before)
   assert_true(t_dump(result.func).contains("atomic.fence"))
   assert_eq(t_error_codes(result.func), "")
+}
+
+///|
+/// Phase 9 統合: atomic op は各独立パスで安全側に分類され、折畳み・CSE・DCE の
+/// 対象にならない（dce:kept-trap / cse:effectful-op / constprop:unsupported-op /
+/// range:unsupported-op）。
+test "phase9 integration: atomic ops are kept and classified by each pass" {
+  let f = t_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      t_op(0, @ssa.AtomicLoad(@ssa.AtomicI32, a8p_memarg(2, 0), t_v(0), t_v(1))),
+      t_op(1, @ssa.AtomicLoad(@ssa.AtomicI32, a8p_memarg(2, 0), t_v(0), t_v(2))),
+    ],
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let rd = simplify(f, t_only("dce"))
+  assert_eq(t_applied(rd, "dce"), 0)
+  assert_eq(t_rejected(rd, "dce:kept-trap"), 2)
+  assert_eq(rd.func.body.ops.length(), 2)
+  let rc = simplify(f, t_only("cse"))
+  assert_eq(t_applied(rc, "cse"), 0)
+  assert_eq(t_rejected(rc, "cse:effectful-op"), 2)
+  assert_eq(rc.func.body.ops.length(), 2)
+  let rp = simplify(f, t_only("constprop"))
+  assert_eq(t_applied(rp, "constprop"), 0)
+  assert_eq(t_rejected(rp, "constprop:unsupported-op"), 2)
+  assert_eq(t_dump(rp.func), t_dump(f))
+  let rr = simplify(f, t_only("range"))
+  assert_eq(t_applied(rr, "range"), 0)
+  assert_eq(t_rejected(rr, "range:unsupported-op"), 2)
+  assert_eq(t_dump(rr.func), t_dump(f))
 }
 
 ///|

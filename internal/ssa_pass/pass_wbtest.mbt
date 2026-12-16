@@ -82,7 +82,10 @@ test "ssa_pass: default config is the identity and reports zero counts" {
   assert_eq(t_dump(result.func), t_dump(f))
   assert_eq(t_applied_total(result), 0)
   assert_eq(t_rejected_total(result), 0)
-  assert_eq(t_applied_keys(result), "r01,r02,r03,r04,r05")
+  assert_eq(
+    t_applied_keys(result),
+    "r01,r02,r03,r04,r05,constprop,cse,dce,range",
+  )
   assert_eq(t_error_codes(result.func), "")
 }
 
@@ -90,9 +93,14 @@ test "ssa_pass: default config is the identity and reports zero counts" {
 test "ssa_pass: all-enabled on a function without rule patterns changes nothing" {
   let f = t_simple_add()
   let result = simplify(f, PassConfig::all())
+  // IR は恒等（add は非定数入力なので constprop/range は事実を作れない）。
   assert_eq(t_dump(result.func), t_dump(f))
   assert_eq(t_applied_total(result), 0)
-  assert_eq(t_rejected_total(result), 0)
+  // 非適用理由だけが記録される: constprop の非定数オペランド 1 件と
+  // range の不明入力 1 件（どちらも安全側で書き換えない）。
+  assert_eq(t_rejected(result, "constprop:operand-not-constant"), 1)
+  assert_eq(t_rejected(result, "range:unbounded"), 1)
+  assert_eq(t_rejected_total(result), 2)
   assert_eq(t_error_codes(result.func), "")
 }
 
@@ -256,8 +264,15 @@ test "ssa_pass: combined fixture applies each rule with the expected counts" {
   assert_eq(t_applied(result, "r03"), 2)
   assert_eq(t_applied(result, "r04"), 3)
   assert_eq(t_applied(result, "r05"), 1)
-  assert_eq(t_applied_total(result), 8)
-  assert_eq(result.rejected.length(), 0)
+  // Phase 9: 独立 DCE が未使用の純粋演算 5 個を削除し、範囲解析が
+  // i32.popcnt の範囲 [0, 32] を得る。constprop/cse は適用なし。
+  assert_eq(t_applied(result, "constprop"), 0)
+  assert_eq(t_applied(result, "cse"), 0)
+  assert_eq(t_applied(result, "dce"), 5)
+  assert_eq(t_applied(result, "range"), 1)
+  assert_eq(t_applied_total(result), 14)
+  assert_eq(t_rejected(result, "constprop:operand-not-constant"), 5)
+  assert_eq(result.rejected.length(), 1)
   assert_eq(t_error_codes(result.func), "")
 }
 

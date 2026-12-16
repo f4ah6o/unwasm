@@ -18300,6 +18300,250 @@ test "ssa: A109 out-of-range data.drop is ineligible" {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 9: 独立最適化パス（constprop / cse / dce / range）の root 配線。
+// ON/OFF の dump・生成コード・統計・SsaOptions 検証・決定性を固定する。
+// 実行意味論の 3 者比較は tools/ssa_e2e の S-* が担う。
+// ---------------------------------------------------------------------------
+
+///|
+/// a(i32) -> i32: `i32.const 7; i32.const 5; i32.add; end`（定数 add）。
+fn ssa_test_p9_const_add_wasm() -> Bytes {
+  ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 5, 0x6A])
+}
+
+///|
+test "ssa phase9: constprop ON folds constants in dump, code and stats" {
+  let bytes = ssa_test_p9_const_add_wasm()
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  assert_eq(off.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_fallback_functions, 0)
+  assert_eq(off.stats.ssa_simplify_applied, [])
+  assert_eq(off.stats.ssa_simplify_rejected, [])
+  assert_eq(on.stats.ssa_simplify_applied, [("constprop", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  // dump は OFF が i32.add、ON は const 12 になる。
+  assert_true(off.ssa_dump.contains("i32.add"))
+  assert_true(on.ssa_dump.contains("= const 12 : i32"))
+  assert_false(on.ssa_dump.contains("i32.add"))
+  // 生成コードも変わる（OFF は加算式、ON は畳み込まれた定数）。
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code != on_code)
+  assert_true(on_code.contains("12"))
+  // 2 回変換しても同じ（決定論）。
+  let again = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  assert_true(ssa_test_files_equal(on.files, again.files))
+  assert_eq(on.ssa_dump, again.ssa_dump)
+  assert_eq(on.stats.ssa_simplify_applied, again.stats.ssa_simplify_applied)
+}
+
+///|
+test "ssa phase9: constprop preserves traps and never folds float constants" {
+  // 7 / 0 は trap し得るので折り畳まない。
+  let div = ssa_test_wasm([], [0x7F], [0], [0x41, 7, 0x41, 0, 0x6D])
+  let off = ssa_test_ssa_rules(div, [], SsaOn)
+  let on = ssa_test_ssa_rules(div, ["constprop"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [])
+  assert_eq(on.stats.ssa_simplify_rejected, [("constprop:trap-preserved", 1)])
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  assert_true(ssa_test_files_equal(on.files, off.files))
+  assert_true(on.ssa_dump.contains("i32.div_s"))
+  assert_true(
+    ssa_test_find(on.files, "chunk_000/funcs.mbt").contains("@rt.i32_div_s"),
+  )
+  // f32.add(1.0, 2.0) は NaN/丸めの自由度があるので折り畳まない。
+  let fadd = ssa_test_wasm([], [0x7D], [0], [
+    0x43, 0x00, 0x00, 0x80, 0x3F, 0x43, 0x00, 0x00, 0x00, 0x40, 0x92,
+  ])
+  let foff = ssa_test_ssa_rules(fadd, [], SsaOn)
+  let fon = ssa_test_ssa_rules(fadd, ["constprop"], SsaOn)
+  assert_eq(fon.stats.ssa_simplify_applied, [])
+  assert_eq(fon.stats.ssa_simplify_rejected, [("constprop:unsupported-op", 1)])
+  assert_eq(fon.ssa_dump, foff.ssa_dump)
+  assert_true(ssa_test_files_equal(fon.files, foff.files))
+  assert_true(fon.ssa_dump.contains("f32.add"))
+}
+
+///|
+test "ssa phase9: cse removes the duplicate add in a multi-result function" {
+  // f(a,b) -> (a+b, a+b)
+  let bytes = ssa_test_wasm([0x7F, 0x7F], [0x7F, 0x7F], [0], [
+    0x20, 0, 0x20, 1, 0x6A, 0x20, 0, 0x20, 1, 0x6A,
+  ])
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["cse"], SsaOn)
+  assert_eq(off.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_functions, 1)
+  assert_eq(on.stats.ssa_simplify_applied, [("cse", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  assert_eq(ssa_test_a108_line_count(off.ssa_dump, "i32.add"), 2)
+  assert_eq(ssa_test_a108_line_count(on.ssa_dump, "i32.add"), 1)
+  assert_true(off.ssa_dump != on.ssa_dump)
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(off_code != on_code)
+  // OFF の生成コードは加算を 2 回、ON は 1 回だけ含む。
+  assert_eq(ssa_test_a108_line_count(off_code, " + "), 2)
+  assert_eq(ssa_test_a108_line_count(on_code, " + "), 1)
+  // 元の pos は再採番されない（最初の add の pos が残る）。
+  assert_true(on.ssa_dump.contains("i32.add"))
+}
+
+///|
+test "ssa phase9: cse does not merge trapping or effectful ops in wasm" {
+  // f(a,b) -> (a/b, a/b, load(a), load(a)): div と load は統合しない。
+  let bytes = ssa_test_wasm_mem(
+    [0x7F, 0x7F],
+    [0x7F, 0x7F, 0x7F, 0x7F],
+    [0],
+    [
+      0x20, 0, 0x20, 1, 0x6D, // div_s
+       0x20, 0, 0x20, 1, 0x6D, // div_s (dup)
+       0x20, 0, 0x28, 2, 0, // i32.load
+       0x20, 0, 0x28, 2, 0, // i32.load (dup)
+    ],
+    1,
+    [],
+  )
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["cse"], SsaOn)
+  assert_eq(on.stats.ssa_simplify_applied, [])
+  // shortlex（短いキーが先）昇順: `cse:trap-op` < `cse:effectful-op`。
+  assert_eq(on.stats.ssa_simplify_rejected, [
+    ("cse:trap-op", 2),
+    ("cse:effectful-op", 2),
+  ])
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  assert_true(ssa_test_files_equal(on.files, off.files))
+  assert_eq(ssa_test_a108_line_count(on.ssa_dump, "i32.div_s"), 2)
+  assert_eq(ssa_test_a108_line_count(on.ssa_dump, "i32.load"), 2)
+}
+
+///|
+test "ssa phase9: dce removes dropped pure chains at SSA level only" {
+  // f(a) -> a: { a + 1; drop; return a }
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [
+    0x20, 0, 0x41, 1, 0x6A, 0x1A, 0x20, 0,
+  ])
+  // OFF は lower DCE が純粋 let を落とすため生成コードは同じになるが、
+  // SSA dump と統計は DCE ON でだけ変わる（SSA パス独立の観測点）。
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["dce"], SsaOn)
+  assert_eq(off.stats.ssa_simplify_applied, [])
+  assert_eq(off.stats.ssa_simplify_rejected, [])
+  // drop 1 + add 1 + const 1 の 3 個を削除。
+  assert_eq(on.stats.ssa_simplify_applied, [("dce", 3)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  assert_true(off.ssa_dump.contains("i32.add"))
+  assert_true(off.ssa_dump.contains("drop"))
+  assert_false(on.ssa_dump.contains("i32.add"))
+  assert_false(on.ssa_dump.contains("drop"))
+  assert_true(off.ssa_dump != on.ssa_dump)
+  // 生成コードは lower の既存 DCE と整合し、OFF/ON とも意味が同じ。
+  let off_code = ssa_test_find(off.files, "chunk_000/funcs.mbt")
+  let on_code = ssa_test_find(on.files, "chunk_000/funcs.mbt")
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  assert_false(on_code.contains(" + "))
+  assert_false(off_code.contains(" + "))
+  // trap を drop しても div は残る（DCE ON でも trap を消さない）。
+  let trap = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x20, 0, 0x20, 1, 0x6D, 0x1A, 0x41, 0,
+  ])
+  let toff = ssa_test_ssa_rules(trap, [], SsaOn)
+  let ton = ssa_test_ssa_rules(trap, ["dce"], SsaOn)
+  assert_true(ton.ssa_dump.contains("i32.div_s"))
+  assert_true(ton.ssa_dump != toff.ssa_dump) // drop は消える
+  assert_eq(ssa_test_a108_line_count(ton.ssa_dump, "i32.div_s"), 1)
+  assert_true(ton.stats.ssa_simplify_rejected.contains(("dce:kept-trap", 1)))
+  assert_true(
+    ssa_test_find(ton.files, "chunk_000/funcs.mbt").contains("@rt.i32_div_s"),
+  )
+}
+
+///|
+test "ssa phase9: dce is the default-off identity and range is analysis-only" {
+  // range ON は dump・生成コードを変えず、統計だけを記録する。
+  // f(a) -> a & 0x0f: known bits から umax=15 の事実が得られる。
+  let bytes = ssa_test_wasm([0x7F], [0x7F], [0], [0x20, 0, 0x41, 0x0F, 0x71])
+  let off = ssa_test_ssa_rules(bytes, [], SsaOn)
+  let on = ssa_test_ssa_rules(bytes, ["range"], SsaOn)
+  assert_eq(off.stats.ssa_simplify_applied, [])
+  assert_eq(off.stats.ssa_simplify_rejected, [])
+  assert_eq(on.stats.ssa_simplify_applied, [("range", 1)])
+  assert_eq(on.stats.ssa_simplify_rejected, [])
+  assert_eq(on.ssa_dump, off.ssa_dump)
+  assert_true(ssa_test_files_equal(on.files, off.files))
+  // 不明な add 入力は安全側（range:unbounded）で、IR を書き換えない。
+  let unknown = ssa_test_wasm([0x7F, 0x7F], [0x7F], [0], [
+    0x20, 0, 0x20, 1, 0x6A,
+  ])
+  let uoff = ssa_test_ssa_rules(unknown, [], SsaOn)
+  let uon = ssa_test_ssa_rules(unknown, ["range"], SsaOn)
+  assert_eq(uon.stats.ssa_simplify_applied, [])
+  assert_eq(uon.stats.ssa_simplify_rejected, [("range:unbounded", 1)])
+  assert_eq(uon.ssa_dump, uoff.ssa_dump)
+  assert_true(ssa_test_files_equal(uon.files, uoff.files))
+  // r01..r05 だけの指定では新パスは走らない（range は 0 のまま）。
+  let old = ssa_test_ssa_rules(
+    unknown,
+    ["r01", "r02", "r03", "r04", "r05"],
+    SsaOn,
+  )
+  assert_eq(old.stats.ssa_simplify_applied, [])
+  assert_eq(old.stats.ssa_simplify_rejected, [])
+}
+
+///|
+test "ssa phase9: new passes combine in a fixed order and stats are deterministic" {
+  // 定数 add: constprop が畳み、DCE が未使用になった定数を落とす。
+  let bytes = ssa_test_p9_const_add_wasm()
+  let a = ssa_test_ssa_rules(bytes, ["constprop", "dce", "cse", "range"], SsaOn)
+  let b = ssa_test_ssa_rules(bytes, ["range", "cse", "dce", "constprop"], SsaOn)
+  // shortlex 順（短いキーが先）: "dce" < "constprop"。
+  assert_eq(a.stats.ssa_simplify_applied, [("dce", 2), ("constprop", 1)])
+  assert_eq(a.stats.ssa_simplify_rejected, [])
+  assert_eq(b.stats.ssa_simplify_applied, a.stats.ssa_simplify_applied)
+  assert_eq(b.stats.ssa_simplify_rejected, a.stats.ssa_simplify_rejected)
+  assert_eq(a.ssa_dump, b.ssa_dump)
+  assert_true(ssa_test_files_equal(a.files, b.files))
+  // 畳み込み後の const 7/const 5 は DCE で消え、const 12 と yield だけが残る。
+  assert_true(a.ssa_dump.contains("= const 12 : i32"))
+  assert_false(a.ssa_dump.contains("= const 7 : i32"))
+  assert_false(a.ssa_dump.contains("= const 5 : i32"))
+}
+
+///|
+test "ssa phase9: new rule names are validated and require the SSA path" {
+  let bytes = ssa_test_p9_const_add_wasm()
+  // 新規則は SsaOff / SsaOn の両経路で使える。
+  let off = ssa_test_ssa_rules(bytes, ["constprop"], SsaOff)
+  let on = ssa_test_ssa_rules(bytes, ["constprop"], SsaOn)
+  assert_true(ssa_test_files_equal(off.files, on.files))
+  assert_eq(off.ssa_dump, on.ssa_dump)
+  assert_eq(off.stats.ssa_simplify_applied, [("constprop", 1)])
+  assert_eq(on.stats.ssa_simplify_applied, [("constprop", 1)])
+  // 未知の規則名は明示エラー。
+  try {
+    let _ = ssa_test_ssa_rules(bytes, ["dce2"], SsaOn)
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("invalid SsaOptions.simplify rule"))
+  }
+  // Legacy モードとの併用は明示エラー（新規則も同じ）。
+  try {
+    let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+      mode: Legacy,
+      strict: false,
+      simplify: ["range"],
+    })
+    assert_true(false)
+  } catch {
+    e => assert_true("\{e}".contains("requires mode=ssa-off or ssa-on"))
+  }
+}
+
 // Phase 8: atomic 67 命令（strict SSA）
 // ---------------------------------------------------------------------------
 
