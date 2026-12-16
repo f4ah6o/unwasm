@@ -63,6 +63,7 @@ fn p10_opts(
     mem_shared: false,
     has_memory,
     mem_min_pages,
+    fast_memory: false,
   }
 }
 

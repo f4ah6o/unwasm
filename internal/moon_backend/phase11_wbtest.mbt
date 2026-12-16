@@ -53,6 +53,7 @@ fn p11_opts(expr : Bool) -> LowerMemOpts {
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
+    fast_memory: false,
   }
 }
 
@@ -68,6 +69,7 @@ fn p11_opts_licm(expr : Bool, licm : Bool) -> LowerMemOpts {
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
+    fast_memory: false,
   }
 }
 
