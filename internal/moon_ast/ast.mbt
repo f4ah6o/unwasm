@@ -3342,8 +3342,9 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
 
 ///|
 fn indent_str(n : Int32) -> String {
-  let sb = StringBuilder()
-  for i = 0; i < n; i = i + 1 {
+  let capped = if n <= 0 { 0 } else if n > 24 { 24 } else { n }
+  let sb = StringBuilder(capacity=capped)
+  for i = 0; i < capped; i = i + 1 {
     sb.write_char(' ')
   }
   sb.to_string()
