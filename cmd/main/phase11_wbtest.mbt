@@ -6,13 +6,13 @@
 test "cli phase11: expr rule name is accepted and summary includes all 15 keys" {
   assert_true(ssa_simplify_rule_known("expr"))
   let holder : Array[String] = []
-  set_ssa_simplify("expr", holder)
+  assert_true(set_ssa_simplify_checked("expr", holder))
   assert_eq(holder, ["expr"])
   holder.clear()
-  set_ssa_simplify("expr,licm", holder)
+  assert_true(set_ssa_simplify_checked("expr,licm", holder))
   assert_eq(holder, ["expr", "licm"])
   holder.clear()
-  set_ssa_simplify("all", holder)
+  assert_true(set_ssa_simplify_checked("all", holder))
   assert_eq(holder.length(), 15)
   assert_eq(holder[14], "expr")
   assert_eq(

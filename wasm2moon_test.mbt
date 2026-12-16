@@ -28,6 +28,20 @@ fn make_wasm(sections : Array[(Int32, Array[Int32])]) -> Bytes {
 }
 
 ///|
+/// Phase 13: 既定 API が strict SSA になったため、Legacy 出力を検証するテストは
+/// Legacy 設定を明示する（Phase 14 で Legacy 経路撤去時に置換/削除）。
+fn legacy_transpile(
+  m : @wasm2moon.WasmModule,
+  cfg : @wasm2moon.TranspileConfig,
+) -> @wasm2moon.TranspileOutput raise @wasm2moon.TranspileError {
+  @wasm2moon.transpile_with_ssa(m, cfg, {
+    mode: @wasm2moon.SsaMode::Legacy,
+    strict: false,
+    simplify: [],
+  })
+}
+
+///|
 fn find_file(
   files : Array[@wasm2moon.GeneratedFile],
   suffix : String,
@@ -125,7 +139,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     override_funcs: [],
     drop_overridden_bodies: false,
   }
-  let out = @wasm2moon.transpile(m, cfg)
+  let out = legacy_transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
   assert_eq(out.stats.num_defined_funcs, 3)
   assert_eq(out.stats.num_imports, 1)
@@ -155,10 +169,7 @@ test "dce drops unreachable defined functions" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
-    m,
-    @wasm2moon.TranspileConfig::default("test/dce"),
-  )
+  let out = legacy_transpile(m, @wasm2moon.TranspileConfig::default("test/dce"))
   assert_eq(out.stats.num_defined_funcs, 1)
   assert_eq(out.stats.num_dropped_funcs, 1)
 }
@@ -183,7 +194,7 @@ test "br_if flushes pending stack values before branch condition" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/br_if"),
   )
@@ -241,7 +252,7 @@ test "if/else multi-value, i64 unsigned compare, sign-ext, and bulk-memory" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/features"),
   )
@@ -288,7 +299,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     override_funcs: [],
     drop_overridden_bodies: false,
   }
-  let out_ext = @wasm2moon.transpile(m, cfg_ext)
+  let out_ext = legacy_transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
   assert_eq(out_ext.stats.total_data_bytes, 16)
 
@@ -302,7 +313,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     override_funcs: [],
     drop_overridden_bodies: false,
   }
-  let out_inl = @wasm2moon.transpile(m, cfg_inl)
+  let out_inl = legacy_transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
 }
 
@@ -337,7 +348,7 @@ test "override_funcs routes intra-chunk calls via fn_sig and emits Overrides" {
     override_funcs: ["helper"],
     drop_overridden_bodies: false,
   }
-  let out_keep = @wasm2moon.transpile(m, cfg_keep)
+  let out_keep = legacy_transpile(m, cfg_keep)
   assert_eq(out_keep.stats.num_overridden_funcs, 1)
   assert_eq(out_keep.stats.num_defined_funcs, 2)
   let rt_mbt = find_file(out_keep.files, "rt/runtime.mbt").unwrap()
@@ -355,11 +366,51 @@ test "override_funcs routes intra-chunk calls via fn_sig and emits Overrides" {
     override_funcs: ["helper"],
     drop_overridden_bodies: true,
   }
-  let out_drop = @wasm2moon.transpile(m, cfg_drop)
+  let out_drop = legacy_transpile(m, cfg_drop)
   assert_eq(out_drop.stats.num_overridden_funcs, 1)
   assert_eq(out_drop.stats.num_defined_funcs, 1)
   let reg_drop = find_file(out_drop.files, "boot/register.mbt").unwrap()
   assert_true(reg_drop.contains("unimplemented override: helper"))
+}
+
+///|
+/// Phase 13: 公開 API `transpile` の既定は strict SSA + 全 15 規則で、
+/// 不適格関数はフォールバックせず `TranspileError` にする。
+test "phase13: default public API is strict SSA without fallback" {
+  // f(x) = x + 1
+  let ok_wasm = make_wasm([
+    (1, [1, 0x60, 1, 0x7F, 1, 0x7F]),
+    (3, [1, 0]),
+    (7, [1, 1, 0x66, 0x00, 0x00]),
+    (10, [1, 7, 0, 0x20, 0, 0x41, 1, 0x6A, 0x0B]),
+  ])
+  let out = @wasm2moon.transpile(
+    @wasm2moon.decode(ok_wasm),
+    @wasm2moon.TranspileConfig::default("test/p13"),
+  )
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(out.stats.ssa_fallback_functions, 0)
+  assert_true(out.stats.ssa_simplify_applied.length() > 0)
+  // f() = { f32.const 0; i32.trunc_sat_f32_s; drop; 1 }（SSA 不適格）
+  let bad_wasm = make_wasm([
+    (1, [1, 0x60, 0, 1, 0x7F]),
+    (3, [1, 0]),
+    (10, [1, 12, 0, 0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x41, 1, 0x0B]),
+  ])
+  let mut caught = false
+  try {
+    let _ = @wasm2moon.transpile(
+      @wasm2moon.decode(bad_wasm),
+      @wasm2moon.TranspileConfig::default("test/p13bad"),
+    )
+    abort("expected strict SSA error")
+  } catch {
+    e => {
+      caught = true
+      assert_true("\{e}".contains("strict SSA"))
+    }
+  }
+  assert_true(caught)
 }
 
 ///|
@@ -386,7 +437,7 @@ test "snapshot and restore APIs are emitted in rt and boot" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/snap"),
   )
@@ -430,7 +481,7 @@ test "spec compliance: keyword escaping, mem_addr, table_maxs, drop eval, f32_co
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/spec_fixes"),
   )
@@ -540,7 +591,7 @@ test "wasm threads (0xFE) atomics, shared memory, and arbitrary import origin me
 
   let m = @wasm2moon.decode(wasm)
   assert_eq(m.imports.length(), 2)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/atomics"),
   )
@@ -612,7 +663,7 @@ test "opt: masked and guarded linear memory accesses elide mem_addr and BCE" {
   let m = @wasm2moon.decode(wasm)
 
   // With opt enabled (default)
-  let out_opt = @wasm2moon.transpile(
+  let out_opt = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/opt_mem"),
   )
@@ -627,7 +678,7 @@ test "opt: masked and guarded linear memory accesses elide mem_addr and BCE" {
     ..@wasm2moon.TranspileConfig::default("test/no_opt_mem"),
     enable_opt: false,
   }
-  let out_no_opt = @wasm2moon.transpile(m, cfg_no_opt)
+  let out_no_opt = legacy_transpile(m, cfg_no_opt)
   assert_eq(out_no_opt.stats.opt_mem_addr_elided, 0)
   assert_eq(out_no_opt.stats.opt_mem_bce_elided, 0)
   let funcs_no_opt = find_file(out_no_opt.files, "chunk_000/funcs.mbt").unwrap()
@@ -683,7 +734,7 @@ test "opt: div/rem trap elision and atomic alignment elision respect soundness" 
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/opt_div_atomic"),
   )
@@ -725,7 +776,7 @@ test "opt: loop-modified locals are soundly invalidated before loop body" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/opt_loop"),
   )
@@ -769,7 +820,7 @@ test "opt: dominated pointer-base BCE elides repeated, lower-offset, and base+co
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out_opt = @wasm2moon.transpile(
+  let out_opt = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/dom_bce"),
   )
@@ -783,7 +834,7 @@ test "opt: dominated pointer-base BCE elides repeated, lower-offset, and base+co
   assert_true(funcs.contains("rt.mem.load_i32_unchecked((l_0 + (4)))"))
   assert_true(funcs.contains("rt.mem.load_i32(@rt.mem_addr(l_0, 24))"))
 
-  let out_no_opt = @wasm2moon.transpile(m, {
+  let out_no_opt = legacy_transpile(m, {
     ..@wasm2moon.TranspileConfig::default("test/dom_bce_off"),
     enable_opt: false,
   })
@@ -827,7 +878,7 @@ test "opt: local.set invalidates dominated checked_end while loop-invariant poin
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/dom_loop"),
   )
@@ -856,7 +907,7 @@ test "rt: generated Memory::copy uses blit_to and Memory::fill uses fill" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/rt_bulk"),
   )
@@ -905,7 +956,7 @@ test "opt: i64 pointer arithmetic -> i32.wrap_i64 preserves alignment and BCE" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/i64_wrap"),
   )
@@ -941,7 +992,7 @@ test "opt: b2i elision in if/br_if/select and constant shift inlining" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/b2i_shift"),
   )
@@ -977,7 +1028,7 @@ test "opt: local snapshot protects aliased local and elides unrelated flush" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/sel_flush"),
   )
@@ -1006,7 +1057,7 @@ test "rt: 0-page memory bounds check guards against underflow" {
     (10, code_sec),
   ])
   let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     m,
     @wasm2moon.TranspileConfig::default("test/zero_mem"),
   )
@@ -1050,7 +1101,7 @@ test "opt: SCC locality chunk packing co-locates mutually calling funcs and emit
     ..@wasm2moon.TranspileConfig::default("test/scc_pack"),
     chunk_size: 2,
   }
-  let out = @wasm2moon.transpile(m, cfg)
+  let out = legacy_transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 2)
   assert_eq(out.stats.direct_intra_chunk_calls, 4)
   assert_eq(out.stats.indirect_cross_chunk_calls, 0)
@@ -1090,10 +1141,7 @@ test "select eagerly materializes potentially trapping unselected operands" {
     customs: [],
     func_names: {},
   }
-  let out = @wasm2moon.transpile(
-    wm,
-    @wasm2moon.TranspileConfig::default("t/sel"),
-  )
+  let out = legacy_transpile(wm, @wasm2moon.TranspileConfig::default("t/sel"))
   let c0 = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
   // The load expression must be evaluated before the `if` branch so OOB traps eagerly.
   assert_true(c0.contains("load_i32"))
@@ -1207,10 +1255,7 @@ test "expression recovery R01-R05 and value-returning if positive and negative c
     customs: [],
     func_names: {},
   }
-  let out = @wasm2moon.transpile(
-    wm,
-    @wasm2moon.TranspileConfig::default("t/rec"),
-  )
+  let out = legacy_transpile(wm, @wasm2moon.TranspileConfig::default("t/rec"))
   assert_eq(out.stats.opt_recover_r01_applied, 3)
   assert_eq(out.stats.opt_recover_r02_applied, 1)
   assert_eq(out.stats.opt_recover_r03_applied, 1)
@@ -1228,7 +1273,7 @@ test "expression recovery R01-R05 and value-returning if positive and negative c
     ..@wasm2moon.TranspileConfig::default("t/rec_off"),
     enable_recover: false,
   }
-  let out_off = @wasm2moon.transpile(wm, cfg_off)
+  let out_off = legacy_transpile(wm, cfg_off)
   assert_eq(out_off.stats.opt_recover_r01_applied, 0)
   assert_eq(out_off.stats.opt_recover_r02_applied, 0)
   assert_eq(out_off.stats.opt_recover_r03_applied, 0)
@@ -1267,7 +1312,7 @@ test "soundness: local.tee drops RecoverExpr so global.set does not corrupt save
     customs: [],
     func_names: {},
   }
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     wm,
     @wasm2moon.TranspileConfig::default("t/tee_global"),
   )
@@ -1339,7 +1384,7 @@ test "soundness: trapping single-point ValFact is never dropped by R03 xor or co
     customs: [],
     func_names: {},
   }
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     wm,
     @wasm2moon.TranspileConfig::default("t/trap_fold"),
   )
@@ -1397,7 +1442,7 @@ test "soundness: l_1 update does not falsely invalidate l_10 RecoverExpr" {
     customs: [],
     func_names: {},
   }
-  let out = @wasm2moon.transpile(
+  let out = legacy_transpile(
     wm,
     @wasm2moon.TranspileConfig::default("t/l1_l10"),
   )
@@ -1418,7 +1463,7 @@ test "table.get preserves imported and defined externref results" {
     sections.push((7, [1, 1, 102, 0, 0]))
     sections.push((10, [1, 6, 0, 0x41, 0, 0x25, 0, 0x0b]))
     let m = @wasm2moon.decode(make_wasm(sections))
-    let out = @wasm2moon.transpile(
+    let out = legacy_transpile(
       m,
       @wasm2moon.TranspileConfig::default("test/externref"),
     )

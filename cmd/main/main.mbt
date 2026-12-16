@@ -94,33 +94,45 @@ fn print_usage() -> Unit {
     "  --no-opt                  Disable static range/alignment/BCE optimizations",
   )
   println(
-    "  --ssa <legacy|off|on>     Generation path: legacy (default), ssa-off, ssa-on",
+    "  --ssa <legacy|off|on>     Generation path: ssa-on strict (default), ssa-off, legacy",
   )
   println(
-    "  --ssa-strict              Fail instead of falling back to legacy for unsupported funcs",
+    "  --ssa-strict              Fail instead of falling back (default; kept for compatibility)",
   )
   println(
-    "  --ssa-simplify <spec>     SSA passes: none (default), all, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
+    "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
-  println("                            (requires --ssa=off or --ssa=on)")
+  println(
+    "                            (requires the SSA path; default is all 15 rules)",
+  )
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
   )
   println(
-    "                            (--ssa cannot be combined with --no-opt/--no-recover/--recover)",
+    "                            (--no-opt/--no-recover/--recover require --ssa=legacy)",
   )
 }
 
 ///|
 /// `--ssa legacy|off|on` / `--ssa=legacy|off|on` の値を解析して保持先へ書く。
-fn set_ssa_mode(value : String, holder : Array[@w2m.SsaMode]) -> Unit {
+/// 不正値はメッセージを出して false（呼び出し側で exit 判定を集約する）。
+fn set_ssa_mode_checked(value : String, holder : Array[@w2m.SsaMode]) -> Bool {
   match value {
-    "legacy" => holder[0] = @w2m.SsaMode::Legacy
-    "off" => holder[0] = @w2m.SsaMode::SsaOff
-    "on" => holder[0] = @w2m.SsaMode::SsaOn
+    "legacy" => {
+      holder[0] = @w2m.SsaMode::Legacy
+      true
+    }
+    "off" => {
+      holder[0] = @w2m.SsaMode::SsaOff
+      true
+    }
+    "on" => {
+      holder[0] = @w2m.SsaMode::SsaOn
+      true
+    }
     _ => {
       println("error: --ssa must be legacy, off, or on")
-      @env.exit(1)
+      false
     }
   }
 }
@@ -161,17 +173,17 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
 ///|
 /// `--ssa-simplify none|all|r01,r02,...` の値を解析する。
 /// 未知の規則名は明示エラー（黙って無視しない）。重複は先勝ちで除去する。
-fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
+fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
   if value == "none" {
     holder.clear()
-    return
+    return true
   }
   holder.clear()
   if value == "all" {
     for rule in ssa_simplify_rule_names() {
       holder.push(rule)
     }
-    return
+    return true
   }
   let items : Array[String] = []
   push_csv(items, value)
@@ -179,14 +191,14 @@ fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
     println(
       "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr",
     )
-    @env.exit(1)
+    return false
   }
   for item in items {
     if !ssa_simplify_rule_known(item) {
       println(
         "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, all, or none)",
       )
-      @env.exit(1)
+      return false
     }
     let mut duplicate = false
     for seen in holder {
@@ -198,6 +210,7 @@ fn set_ssa_simplify(value : String, holder : Array[String]) -> Unit {
       holder.push(item)
     }
   }
+  true
 }
 
 ///|
@@ -238,8 +251,13 @@ fn main {
   let mut explicit_recover = false
   let mut explicit_legacy_flag = false
   let mut cli_parse_error = false
-  let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::Legacy]
-  let mut ssa_strict = false
+  let mut cli_fatal_error = false
+  let mut help_requested = false
+  // Phase 13: 既定は strict SSA（SsaOn / strict=true）＋全 15 簡約規則。
+  // `--ssa=legacy` を明示した場合だけ旧経路の既定（非 strict・簡約 OFF）へ戻す。
+  let ssa_mode_ref : Array[@w2m.SsaMode] = [@w2m.SsaMode::SsaOn]
+  let mut ssa_strict = true
+  let mut explicit_strict = false
   let ssa_simplify_ref : Array[String] = []
   let mut explicit_simplify = false
   let mut dump_ssa_path : String? = None
@@ -250,15 +268,15 @@ fn main {
   while i < args.length() {
     let a = args[i]
     if a == "-h" || a == "--help" {
-      print_usage()
-      return
+      help_requested = true
     } else if a == "--override" {
       if i + 1 >= args.length() {
         println("error: --override requires a value")
-        return
+        cli_parse_error = true
+      } else {
+        i += 1
+        push_csv(override_funcs, args[i])
       }
-      i += 1
-      push_csv(override_funcs, args[i])
     } else if a == "--drop-overridden" {
       drop_overridden_bodies = true
     } else if a == "--inline-data" {
@@ -266,10 +284,11 @@ fn main {
     } else if a == "--data-threshold" {
       if i + 1 >= args.length() {
         println("error: --data-threshold requires a value")
-        return
+        cli_parse_error = true
+      } else {
+        i += 1
+        external_data_threshold = parse_int_or(args[i], 65536)
       }
-      i += 1
-      external_data_threshold = parse_int_or(args[i], 65536)
     } else if a == "--no-dce" {
       enable_dce = false
     } else if a == "--no-opt" {
@@ -285,63 +304,105 @@ fn main {
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
-        return
+        cli_parse_error = true
+      } else {
+        i += 1
+        mod_name_opt = Some(args[i])
       }
-      i += 1
-      mod_name_opt = Some(args[i])
     } else if a == "--chunk-size" {
       if i + 1 >= args.length() {
         println("error: --chunk-size requires a value")
-        return
+        cli_parse_error = true
+      } else {
+        i += 1
+        chunk_size_opt = Some(parse_int_or(args[i], 250))
       }
-      i += 1
-      chunk_size_opt = Some(parse_int_or(args[i], 250))
     } else if a == "--ssa" {
       if i + 1 >= args.length() {
         println("error: --ssa requires a value")
-        @env.exit(1)
+        cli_fatal_error = true
+      } else {
+        i += 1
+        if !set_ssa_mode_checked(args[i], ssa_mode_ref) {
+          cli_fatal_error = true
+        }
       }
-      i += 1
-      set_ssa_mode(args[i], ssa_mode_ref)
     } else if a.has_prefix("--ssa=") {
-      set_ssa_mode(a[6:].to_owned(), ssa_mode_ref)
+      if !set_ssa_mode_checked(a[6:].to_owned(), ssa_mode_ref) {
+        cli_fatal_error = true
+      }
     } else if a == "--ssa-strict" {
+      explicit_strict = true
       ssa_strict = true
     } else if a == "--ssa-simplify" {
       if i + 1 >= args.length() {
         println("error: --ssa-simplify requires a value")
-        @env.exit(1)
+        cli_fatal_error = true
+      } else {
+        i += 1
+        explicit_simplify = true
+        if !set_ssa_simplify_checked(args[i], ssa_simplify_ref) {
+          cli_fatal_error = true
+        }
       }
-      i += 1
-      explicit_simplify = true
-      set_ssa_simplify(args[i], ssa_simplify_ref)
     } else if a.has_prefix("--ssa-simplify=") {
       explicit_simplify = true
-      set_ssa_simplify(a[15:].to_owned(), ssa_simplify_ref)
+      if !set_ssa_simplify_checked(a[15:].to_owned(), ssa_simplify_ref) {
+        cli_fatal_error = true
+      }
     } else if a == "--dump-ssa" {
       if i + 1 >= args.length() {
         println("error: --dump-ssa requires a value")
-        @env.exit(1)
+        cli_fatal_error = true
+      } else {
+        i += 1
+        dump_ssa_path = Some(args[i])
       }
-      i += 1
-      dump_ssa_path = Some(args[i])
     } else if a.has_prefix("--") {
+      // 後続の --ssa=legacy で Legacy 互換（exit 0）が決まる場合があるため、
+      // ここで break せず解析を続けてから判定する（順序依存を避ける）。
       println("error: unknown option \{a}")
-      print_usage()
       cli_parse_error = true
-      break
     } else {
       positional.push(a)
     }
     i += 1
   }
 
+  // Phase 13 defaults: legacy 明示時のみ旧既定へ戻す。SSA 経路の簡約規則は
+  // --ssa-simplify 未指定なら全 15 規則を有効化する。
+  if ssa_mode_ref[0] is @w2m.SsaMode::Legacy {
+    if !explicit_strict {
+      ssa_strict = false
+    }
+    if !explicit_simplify {
+      ssa_simplify_ref.clear()
+    }
+  } else if !explicit_simplify {
+    for rule in ssa_simplify_rule_names() {
+      ssa_simplify_ref.push(rule)
+    }
+  }
+
+  // 解析エラーはすべて最終判定へ集約する（引数順序に依存させない）。
+  // --ssa / --ssa-simplify / --dump-ssa の値不足・不正値は Legacy 互換でも
+  // 従来どおり非ゼロ（fatal）。不明オプションや旧オプションの値不足は
+  // Legacy 明示時のみ exit 0 互換を維持する。
+  if cli_fatal_error {
+    print_usage()
+    @env.exit(1)
+  }
   if cli_parse_error {
-    // Legacy の CLI 挙動（exit 0）を維持する。SSA を明示した場合のみ非ゼロ。
+    // Legacy の CLI 挙動（exit 0）を維持する。既定（strict SSA）と明示 SSA は非ゼロ。
+    print_usage()
     if ssa_mode_ref[0] is @w2m.SsaMode::Legacy && !ssa_strict {
       return
     }
     @env.exit(1)
+  }
+  if help_requested {
+    print_usage()
+    return
   }
   if !enable_opt && explicit_recover {
     println("error: --recover cannot be combined with --no-opt")
@@ -358,14 +419,16 @@ fn main {
     _ =>
       if explicit_legacy_flag {
         println(
-          "error: --ssa=<off|on> cannot be combined with --no-opt, --no-recover, or --recover",
+          "error: --no-opt, --no-recover, and --recover are Legacy-only (use --ssa=legacy; default is strict SSA)",
         )
         @env.exit(1)
       }
   }
-  // 簡約設定は SSA 経路でのみ有効。Legacy（既定）との併用は明示エラーにする。
+  // 簡約設定は SSA 経路でのみ有効。明示 Legacy との併用は明示エラーにする。
   if explicit_simplify && ssa_mode_ref[0] is @w2m.SsaMode::Legacy {
-    println("error: --ssa-simplify requires --ssa=off or --ssa=on")
+    println(
+      "error: --ssa-simplify requires the SSA path (default or --ssa=off/on; not --ssa=legacy)",
+    )
     @env.exit(1)
   }
   if !enable_opt {

@@ -142,3 +142,12 @@ cross-chunk fallback, override target stays on fn_sig, P10-6 positive/OFF),
 `tools/ssa_e2e` E61/E63 static expectations and self-check, and the generated-core4 /
 K1-K4 value verification; see `docs/ssa/design.md` §12.32, `docs/ssa/perf.md` §9 and
 `docs/simd/s8.md` §7.
+
+Phase 13 makes strict SSA the default: `SsaOptions::default()` is now
+`{ mode: SsaOn, strict: true, simplify: all 15 rules }`, so `transpile(m, cfg)`
+and the CLI default (no `--ssa`) generate strict SSA with all 15 simplification
+rules and no legacy fallback. Explicit `--ssa=legacy` (and explicit
+`SsaOptions` with `mode: Legacy`) keeps the old path until Phase 14 removes it.
+S8 remains **未達** in the records (`docs/simd/s8.md` §7, `docs/ssa/perf.md` §9);
+Phase 13 was started under the user's explicit decision 「未達でも良い」 and does
+not relabel S8 as passing. See `docs/ssa/design.md` §12.33.

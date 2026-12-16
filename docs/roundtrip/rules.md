@@ -52,4 +52,4 @@ bash tools/roundtrip/verify_cli_negative_and_shrink.sh "$RUN_DIR/smoke"
 moon run tools/roundtrip --target native -- --suite full --targets js,native,wasm --modes off,prior,recover --oracle engine,wasm5 --out "$RUN_DIR/full"
 ```
 
-無効化方法: CLI で `--no-recover`、API で `TranspileConfig { ..TranspileConfig::default(name), enable_recover: false }` を指定する。`--no-opt` は常に `enable_recover` も無効化する。
+無効化方法: CLI で `--no-recover`、API で `TranspileConfig { ..TranspileConfig::default(name), enable_recover: false }` を指定する（いずれも Legacy 経路専用。Phase 13 以降の既定 strict SSA では `enable_recover=false` は明示エラー、CLI は `--ssa=legacy` を併用する）。`--no-opt` は常に `enable_recover` も無効化する。SSA 経路の簡約は `SsaOptions.simplify`（既定全 15 規則）で制御する。

@@ -8,10 +8,12 @@ test "cli phase10: new rule names are accepted and summary includes all 15 keys"
     assert_true(ssa_simplify_rule_known(rule))
   }
   let holder : Array[String] = []
-  set_ssa_simplify("addr,bce,load-fwd,store-elim,licm", holder)
+  assert_true(
+    set_ssa_simplify_checked("addr,bce,load-fwd,store-elim,licm", holder),
+  )
   assert_eq(holder, ["addr", "bce", "load-fwd", "store-elim", "licm"])
   holder.clear()
-  set_ssa_simplify("all", holder)
+  assert_true(set_ssa_simplify_checked("all", holder))
   // Phase 11: all は 15 規則（expr を末尾に含む）。
   assert_eq(holder, [
     "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",

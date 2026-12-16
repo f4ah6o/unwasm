@@ -119,22 +119,53 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           moon run cmd/main --target native -- --help > /dev/null
-          moon run cmd/main --target native -- --unknown-option > /dev/null 2>&1
+          # Phase 13: 既定は strict SSA。不明オプション・Legacy 専用フラグは失敗する。
+          if moon run cmd/main --target native -- --unknown-option > /dev/null 2>&1; then
+            echo "error: default + unknown option must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --no-opt > /dev/null 2>&1; then
+            echo "error: default + --no-opt must fail"; exit 1
+          fi
           if moon run cmd/main --target native -- --ssa=on --unknown-option > /dev/null 2>&1; then
             echo "error: --ssa=on + unknown option must fail"; exit 1
           fi
           if moon run cmd/main --target native -- --ssa=on --no-opt > /dev/null 2>&1; then
             echo "error: --ssa=on + --no-opt must fail"; exit 1
           fi
-          # Phase 9: --ssa-simplify は SSA 経路専用で、新規則も個別指定できる。
-          if moon run cmd/main --target native -- --ssa-simplify=constprop > /dev/null 2>&1; then
-            echo "error: --ssa-simplify without --ssa=off/on must fail"; exit 1
-          fi
+          # Phase 9/13: --ssa-simplify は既定の SSA 経路で受理され、Legacy 明示時のみ失敗する。
           if moon run cmd/main --target native -- --ssa=legacy --ssa-simplify=dce > /dev/null 2>&1; then
             echo "error: --ssa=legacy + --ssa-simplify must fail"; exit 1
           fi
+          if ! moon run cmd/main --target native -- --ssa-simplify=constprop > /dev/null 2>&1; then
+            echo "error: default + --ssa-simplify=constprop must be accepted"; exit 1
+          fi
           if moon run cmd/main --target native -- --ssa=on --ssa-simplify=unknown_rule > /dev/null 2>&1; then
             echo "error: --ssa=on + unknown --ssa-simplify rule must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa-simplify=unknown_rule > /dev/null 2>&1; then
+            echo "error: default + unknown --ssa-simplify rule must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=legacy --unknown-option > /dev/null 2>&1; then
+            :
+          else
+            echo "error: --ssa=legacy + unknown option must keep legacy exit 0"; exit 1
+          fi
+          if moon run cmd/main --target native -- --unknown-option --ssa=legacy > /dev/null 2>&1; then
+            :
+          else
+            echo "error: unknown option before --ssa=legacy must keep legacy exit 0"; exit 1
+          fi
+          if moon run cmd/main --target native -- --unknown-option --mod-name > /dev/null 2>&1; then
+            echo "error: default + unknown + missing option value must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --unknown-option --help > /dev/null 2>&1; then
+            echo "error: default + unknown + --help must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa > /dev/null 2>&1; then
+            echo "error: legacy + unknown + missing --ssa value must fail"; exit 1
+          fi
+          if moon run cmd/main --target native -- --ssa=legacy --unknown-option --ssa-simplify=bogus > /dev/null 2>&1; then
+            echo "error: legacy + unknown + unknown --ssa-simplify rule must fail"; exit 1
           fi
           if moon run cmd/main --target native -- --ssa=on --ssa-simplify=all --no-opt > /dev/null 2>&1; then
             echo "error: --ssa=on + --ssa-simplify=all + --no-opt must fail"; exit 1
