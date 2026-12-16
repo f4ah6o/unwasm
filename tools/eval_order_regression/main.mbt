@@ -16,6 +16,7 @@ struct RegressionCase {
   expected : String // e.g. "ok:1,2", "ok:-6|host=1", "trap:divide_by_zero", "trap:out_of_bounds"
   has_host_ping : Bool // imports env.ping : () -> i32
   forbid_host_ping : Bool // if true, stdout must NOT contain "HOST:ping"
+  expected_rules : (Int32, Int32, Int32, Int32)? // exact r01/r02/r03/r05 counts in SSA simplify
 }
 
 ///|
@@ -123,6 +124,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:1,2",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 2. xor_select_trap: 5 ^ select(-1, -1, 1 / 0) -> divide_by_zero
     {
@@ -134,6 +136,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 3. shift_select_trap: 5 << select(0, 0, 1 / 0) -> divide_by_zero
     {
@@ -145,6 +148,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 4. select_oob_before_div0: unselected v2 is OOB load(65536), cond is 1 / 0
     //    -> MUST observe out_of_bounds (NOT divide_by_zero)
@@ -164,6 +168,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:out_of_bounds",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 5. select_div0_before_oob: v1 is 1 / 0, v2 is OOB load(65536), cond is 0
     //    -> MUST observe divide_by_zero (NOT out_of_bounds)
@@ -183,6 +188,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 6. select_same_const_host_cond: 5 ^ select(-1, -1, call $env.ping)
     //    -> result is -6 and $env.ping MUST be called exactly once
@@ -202,6 +208,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-6|host=1",
       has_host_ping: true,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // 7. trap_before_global_set_and_store:
     //    push (5), push (select -1 -1 (1 / 0)), then global.set 0 (99),
@@ -225,6 +232,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "trap:divide_by_zero",
       has_host_ping: true,
       forbid_host_ping: true,
+      expected_rules: None,
     },
     // 8. if_unselected_branch_trap:
     //    if (1) { 42 } else { 1 / 0 } + if (0) { 1 / 0 } else { 77 } -> 119
@@ -249,6 +257,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:119",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     {
       name: "snapshot_local",
@@ -260,6 +269,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     {
       name: "snapshot_load",
@@ -274,6 +284,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:-9",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     {
       name: "br_if_fallthrough",
@@ -285,6 +296,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:5",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     {
       name: "loop_br_if",
@@ -299,6 +311,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:3",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // Check both operand orders at both widths, including the high i64 bits.
     {
@@ -312,6 +325,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // Pack clz(8)=60, ctz(8)=3 and popcnt(-1)=64 into separate bytes.
     {
@@ -324,6 +338,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:4195132",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: None,
     },
     // Each comparison contributes a distinct bit. Only 2^32-1 may fire R05.
     {
@@ -339,10 +354,11 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:7",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: Some((0, 1, 0, 1)),
     },
     // normal_const_xor_shift_ext_wrap:
     //    (5 ^ -1) + (3 << 2) + i32.wrap_i64(i64.extend_i32_u(7)) = -6 + 12 + 7 = 13
-    //    Safe R02 and R03 MUST still fire in recover mode.
+    //    Safe r02 and r03 MUST still fire in SSA simplify mode.
     {
       name: "normal_const_xor_shift_ext_wrap",
       wasm_bytes: make_i32_module([
@@ -356,6 +372,7 @@ fn build_regression_cases() -> Array[RegressionCase] {
       expected: "ok:13",
       has_host_ping: false,
       forbid_host_ping: false,
+      expected_rules: Some((0, 1, 0, 0)),
     },
   ]
 }
@@ -463,6 +480,19 @@ fn classify_runtime_output(
     return "trap:unreachable"
   }
   "trap:unknown(rc=\{code})"
+}
+
+///|
+
+///|
+fn ssa_rule_count(stats : @w2m.TranspileStats, key : String) -> Int32 {
+  for pair in stats.ssa_simplify_applied {
+    let (k, v) = pair
+    if k == key {
+      return v
+    }
+  }
+  0
 }
 
 ///|
@@ -582,7 +612,7 @@ fn main {
     for mode in modes {
       let gen_dir = @common.path_join(case_dir, "gen_" + mode)
       let _ = @sys.mkdir_p(gen_dir)
-      let (chunk_src, _stats) = match transpile_ssa(c.wasm_bytes, gen_dir) {
+      let (chunk_src, stats) = match transpile_ssa(c.wasm_bytes, gen_dir) {
         Ok(pair) => pair
         Err(err) => {
           for target in targets {
@@ -593,6 +623,20 @@ fn main {
             )
           }
           continue
+        }
+      }
+      if c.expected_rules is Some(expected) {
+        let actual = (
+          ssa_rule_count(stats, "r01"),
+          ssa_rule_count(stats, "r02"),
+          ssa_rule_count(stats, "r03"),
+          ssa_rule_count(stats, "r05"),
+        )
+        if actual != expected {
+          println(
+            "RULE FIRE FAILURE for \{c.name}: r01/r02/r03/r05 expected \{expected.0}/\{expected.1}/\{expected.2}/\{expected.3}, got \{actual.0}/\{actual.1}/\{actual.2}/\{actual.3}",
+          )
+          fail_cells += 1
         }
       }
       if dump_dir.length() > 0 {

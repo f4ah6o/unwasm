@@ -143,14 +143,13 @@ cross-chunk fallback, override target stays on fn_sig, P10-6 positive/OFF),
 K1-K4 value verification; see `docs/ssa/design.md` §12.32, `docs/ssa/perf.md` §9 and
 `docs/simd/s8.md` §7.
 
-Phase 13 makes strict SSA the default: `SsaOptions::default()` is now
-`{ mode: SsaOn, strict: true, simplify: all 15 rules }`, so `transpile(m, cfg)`
-and the CLI default (no `--ssa`) generate strict SSA with all 15 simplification
-rules and no legacy fallback. Explicit `--ssa=legacy` (and explicit
-`SsaOptions` with `mode: Legacy`) keeps the old path until Phase 14 removes it.
+Phase 13 made strict SSA the default (PR #68, main `850831c`): `SsaOptions::default()`
+was changed to strict SSA with all 15 simplify rules, so `transpile(m, cfg)` and
+the CLI default generated strict SSA without fallback. At that point explicit
+`--ssa=legacy` / `mode: Legacy` still kept the old path; Phase 14 then removed it.
 S8 remains **未達** in the records (`docs/simd/s8.md` §7, `docs/ssa/perf.md` §9);
-Phase 13 was started under the user's explicit decision 「未達でも良い」 and does
-not relabel S8 as passing. See `docs/ssa/design.md` §12.33.
+Phase 13 was done under the user's explicit decision 「未達でも良い」 and never
+relabels S8 as passing. See `docs/ssa/design.md` §12.33.
 
 Phase 14 removes the old string-emitter path entirely: `emitter_func.mbt`,
 `eval_ir.mbt`, `recover_expr.mbt`, `loop_store.mbt`, `dce.mbt`, and `opt_range.mbt`
@@ -159,7 +158,9 @@ are deleted, along with `Inline(String)` / `EvalStmt` / `SsaMode`, the `mode` an
 and the legacy CLI switches (`--ssa`, `--ssa-strict`, `--no-opt`,
 `--no-recover`, `--recover`). `transpile` and the CLI are strict SSA only, with the
 default `simplify` set to all 15 rules; the shared module-planning code lives in
-`module_plan.mbt`. `docs/ssa/audit/legacy_paths_audit.sh` is run in CI as a
-reintroduction guard. The S8 record remains **未達** (see `docs/simd/s8.md` §7).
-Tests: wasm/wasm-gc/js 1,200; native 1,245; e2e 305 cases / 2,861 cells /
+`module_plan.mbt`. The remaining final rendering for runtime global initializers
+(`eval_const_expr_mbt` in `emitter_pkg.mbt`) and the fixed runtime templates are
+kept as legitimate final rendering (no `Inline`/`EvalStmt` expression IR remains).
+`docs/ssa/audit/legacy_paths_audit.sh` is run in CI as a reintroduction guard. The S8 record remains **未達** (see `docs/simd/s8.md` §7).
+Tests: wasm/wasm-gc/js 1,216; native 1,261; e2e 305 cases / 2,861 cells /
 self-check 1,323; `moon prove` 48 goals. See `docs/ssa/design.md` §12.34.

@@ -11490,8 +11490,8 @@ fn ssa_test_wasm_mem_funcs(
 }
 
 ///|
-/// SsaOff（`SsaMode::SsaOff`）経路の変換エラー文字列を返す。成功なら "no error"。
-fn ssa_test_ssa_off_error(bytes : Bytes, _strict : Bool) -> String {
+/// strict SSA 経路の変換エラー文字列を返す。成功なら "no error"。
+fn ssa_test_ssa_strict_error(bytes : Bytes, _strict : Bool) -> String {
   try {
     let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       simplify: [],
@@ -11522,7 +11522,7 @@ test "ssa: A105 extra stack at function end is rejected and exact stack is accep
   let simd_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 0 result(s), found 1) (function #0)"
   assert_eq(ssa_test_ssa_error(simd_load19, true), simd_msg)
   assert_eq(ssa_test_ssa_error(simd_load19, false), simd_msg)
-  assert_eq(ssa_test_ssa_off_error(simd_load19, true), simd_msg)
+  assert_eq(ssa_test_ssa_strict_error(simd_load19, true), simd_msg)
   // (b) () -> i32: i32.const 1; i32.const 2（結果 1 に対して 2 値）。
   let extra_result = ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x41, 2])
   let extra_result_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: type mismatch: values remaining on stack at end of function (expected 1 result(s), found 2) (function #0)"
@@ -11852,7 +11852,7 @@ test "ssa: A107 unknown local is rejected in strict SSA paths" {
   )
   let get_strict = "strict SSA: function #0 is not eligible: local.get@0"
   assert_eq(ssa_test_ssa_error(unknown_get, true), get_strict)
-  assert_eq(ssa_test_ssa_off_error(unknown_get, true), get_strict)
+  assert_eq(ssa_test_ssa_strict_error(unknown_get, true), get_strict)
   // 不適格関数（i32.trunc_sat_f32_s@1）では不適格理由が先（B04 と同じ契約）。
   let bad_local_get : Array[Int32] = [
     0x43, 0, 0, 0, 0, 0xFC, 0x00, 0x1A, 0x02, 0x40, 0x20, 5, 0x1A, 0x0B,
@@ -11867,7 +11867,7 @@ test "ssa: A107 unknown local is rejected in strict SSA paths" {
   let after_term = ssa_test_wasm([], [], [0], [0x00, 0x20, 2])
   let after_term_msg = "invalid wasm: unknown local 2 (locals = 0) (function #0)"
   assert_eq(ssa_test_ssa_error(after_term, true), after_term_msg)
-  assert_eq(ssa_test_ssa_off_error(after_term, true), after_term_msg)
+  assert_eq(ssa_test_ssa_strict_error(after_term, true), after_term_msg)
 }
 
 ///|
@@ -15476,4 +15476,1076 @@ test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in 
   let break_pos2 = code2.find("break l0~").unwrap()
   let store_pos2 = code2.find("rt.mem.store_i32").unwrap()
   assert_true(store_pos2 < break_pos2)
+}
+
+///|
+/// 定義 global 1 個分のエントリ（i64）。
+fn ssa_test_global_i64(v : Int64, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  let out : Array[Int32] = [0x7E, mut_flag, 0x42]
+  out.append(ssa_test_sleb64(v))
+  out.push(0x0B)
+  out
+}
+
+///|
+/// 定義 global 1 個分のエントリ（参照型、init は `ref.null <vt>`）。
+fn ssa_test_global_ref(vt : Int32, is_mut : Bool) -> Array[Int32] {
+  let mut_flag = if is_mut { 0x01 } else { 0x00 }
+  [vt, mut_flag, 0xD0, vt, 0x0B]
+}
+
+///|
+/// A52 の 64 mnemonic 一覧（kitchen-sink の統計断言用）。
+fn ssa_test_a52_mnemonics() -> Array[String] {
+  let ops = ssa_test_a52_ops()
+  let out : Array[String] = []
+  for entry in ops {
+    out.push(entry.0)
+  }
+  out
+}
+
+///|
+/// A52 の kitchen-sink: 64 命令を 1 関数で使う wasm。
+/// f(a:i32, b:i64, x:f32, y:f64) -> i64。各命令の結果を
+/// `acc = acc * 1000003 + bits(op)` で畳み込む（実行はしない。構築/lower の
+/// 全命令被覆と統計の固定が目的）。float 定数は NaN payload と -0.0 を含む。
+fn ssa_test_a52_all64_wasm() -> Bytes {
+  let b : Array[Int32] = []
+  let mix = fn() {
+    b.push(0x42)
+    b.append(ssa_test_sleb64(1000003L))
+    b.push(0x7E)
+    b.push(0x7C)
+  }
+  let acc_f32 = fn() {
+    b.push(0xBC)
+    b.push(0xAD)
+    mix()
+  }
+  let acc_f64 = fn() {
+    b.push(0xBD)
+    mix()
+  }
+  let acc_i32 = fn() {
+    b.push(0xAC)
+    mix()
+  }
+  b.push(0x42)
+  b.append(ssa_test_sleb64(0L))
+  b.append(ssa_test_f32_const_bytes(0x7FC00001))
+  acc_f32()
+  b.append(ssa_test_f32_const_bytes(0x80000000))
+  acc_f32()
+  b.append(ssa_test_f64_const_bytes(0x7FF8000000000001L))
+  acc_f64()
+  b.append(ssa_test_f64_const_bytes(0x8000000000000000L))
+  acc_f64()
+  // f32 二項 7（local 2 = x）
+  for op in [0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98] {
+    b.append([0x20, 2, 0x20, 2, op])
+    acc_f32()
+  }
+  // f32 単項 7
+  for op in [0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91] {
+    b.append([0x20, 2, op])
+    acc_f32()
+  }
+  // f32 比較 6
+  for op in [0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60] {
+    b.append([0x20, 2, 0x20, 2, op])
+    acc_i32()
+  }
+  // f64 二項 7（local 3 = y）
+  for op in [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6] {
+    b.append([0x20, 3, 0x20, 3, op])
+    acc_f64()
+  }
+  // f64 単項 7
+  for op in [0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F] {
+    b.append([0x20, 3, op])
+    acc_f64()
+  }
+  // f64 比較 6
+  for op in [0x61, 0x62, 0x63, 0x64, 0x65, 0x66] {
+    b.append([0x20, 3, 0x20, 3, op])
+    acc_i32()
+  }
+  // 変換 22（local 0=i32, 1=i64, 2=f32, 3=f64）。
+  b.append([0x20, 0, 0xB2])
+  acc_f32()
+  b.append([0x20, 0, 0xB3])
+  acc_f32()
+  b.append([0x20, 1, 0xB4])
+  acc_f32()
+  b.append([0x20, 1, 0xB5])
+  acc_f32()
+  b.append([0x20, 0, 0xB7])
+  acc_f64()
+  b.append([0x20, 0, 0xB8])
+  acc_f64()
+  b.append([0x20, 1, 0xB9])
+  acc_f64()
+  b.append([0x20, 1, 0xBA])
+  acc_f64()
+  b.append([0x20, 2, 0xA8])
+  acc_i32()
+  b.append([0x20, 2, 0xA9])
+  acc_i32()
+  b.append([0x20, 3, 0xAA])
+  acc_i32()
+  b.append([0x20, 3, 0xAB])
+  acc_i32()
+  b.append([0x20, 2, 0xAE])
+  mix()
+  b.append([0x20, 2, 0xAF])
+  mix()
+  b.append([0x20, 3, 0xB0])
+  mix()
+  b.append([0x20, 3, 0xB1])
+  mix()
+  b.append([0x20, 3, 0xB6])
+  acc_f32()
+  b.append([0x20, 2, 0xBB])
+  acc_f64()
+  b.append([0x20, 2, 0xBC])
+  acc_i32()
+  b.append([0x20, 3, 0xBD])
+  mix()
+  b.append([0x20, 0, 0xBE])
+  acc_f32()
+  b.append([0x20, 1, 0xBF])
+  acc_f64()
+  ssa_test_wasm([0x7F, 0x7E, 0x7D, 0x7C], [0x7E], [0], b)
+}
+
+///|
+/// 生成 funcs.mbt から最初の `pub fn` 行を取り出す（A52 のシグネチャ比較用）。
+fn ssa_test_first_pub_fn(funcs : String) -> String {
+  for line in ssa_test_lines(funcs) {
+    if line.has_prefix("pub fn f_0(") {
+      return line
+    }
+  }
+  ""
+}
+
+///|
+/// A103 用: 範囲外 table index（table 1 は存在しない、不正 Wasm）。
+fn ssa_test_a103_oob_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([0x7F], [0x7F]), ([0x7F], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x20, 0x00]), ([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x01])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 範囲外 type index（type 5 は存在しない、不正 Wasm）。
+fn ssa_test_a103_oob_type_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([0x7F], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x20, 0x00, 0x41, 0x00, 0x11, 0x05, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: table 節が無いモジュール（call_indirect table=0、不正 Wasm）。
+fn ssa_test_a103_no_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    None,
+    None,
+    None,
+  )
+}
+
+///|
+/// A103 用: 多値結果（2 個）の type を call_indirect する（type 1 は未使用定義）。
+fn ssa_test_a103_multi_result_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([], [0x7F, 0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x6A])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 参照型パラメータ（funcref）の type を call_indirect する。
+fn ssa_test_a103_ref_param_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([0x70], [0x70])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0xD0, 0x70, 0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: 参照型結果（externref）の type を call_indirect する。
+fn ssa_test_a103_ref_result_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F]), ([], [0x6F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
+    Some(ssa_test_ci_tables([1])),
+    None,
+    Some(ssa_test_ci_elem0([0])),
+  )
+}
+
+///|
+/// A103 用: imported table（funcref）経由の call_indirect（table import は
+/// Phase 7-indirect の対象外。import payload は module "e", name "t", kind 1,
+/// funcref, limits min 1）。
+fn ssa_test_a103_import_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    Some([1, 1, 0x65, 1, 0x74, 0x01, 0x70, 0x00, 0x01]),
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    None,
+    None,
+    None,
+  )
+}
+
+///|
+/// A103 用: funcref 以外（externref）の table 経由の call_indirect。
+fn ssa_test_a103_extern_table_bytes() -> Bytes {
+  ssa_test_wasm_indirect(
+    [([], [0x7F])],
+    None,
+    [0],
+    [("f", 0)],
+    [([0], [0x41, 0x00, 0x11, 0x00, 0x00])],
+    Some([1, 0x6F, 0x00, 0x01]),
+    None,
+    None,
+  )
+}
+
+///|
+test "ssa phase14: default options are strict SSA with all 15 simplify rules" {
+  let def = SsaOptions::default()
+  assert_eq(def.simplify, [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce", "expr",
+  ])
+  let bytes = ssa_test_add_mul_wasm()
+  let with_default = transpile_with_ssa(
+    ssa_test_decode(bytes),
+    ssa_test_cfg(),
+    SsaOptions::default(),
+  )
+  let via_transpile = transpile(ssa_test_decode(bytes), ssa_test_cfg())
+  assert_true(ssa_test_files_equal(with_default.files, via_transpile.files))
+  assert_eq(with_default.ssa_dump, via_transpile.ssa_dump)
+  assert_eq(with_default.stats.ssa_functions, 1)
+  assert_true(with_default.stats.ssa_simplify_applied.length() > 0)
+  let none = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    simplify: [],
+  })
+  assert_eq(none.stats.ssa_simplify_applied, [])
+  let msg = try {
+    let _ = ssa_test_ssa_rules(bytes, ["not-a-rule"])
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(msg.contains("invalid SsaOptions.simplify rule"))
+}
+
+///|
+test "ssa: A52 all 64 float instructions in one function (SSA only)" {
+  let bytes = ssa_test_a52_all64_wasm()
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  let mnemonics = ssa_test_a52_mnemonics()
+  assert_eq(mnemonics.length(), 64)
+  for name in mnemonics {
+    if ssa_test_op_count(out.stats.ssa_op_counts, name) == 0 {
+      abort("A52 kitchen-sink: missing op count for \{name}")
+    }
+  }
+  let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+  let sig = ssa_test_first_pub_fn(funcs)
+  assert_true(sig.length() > 0)
+  assert_true(sig.contains("pub fn f_0"))
+}
+
+///|
+test "ssa phase14: A63/A65/A68 memory gates reject memory64, multi-memory, and memory-absent" {
+  let load_body : Array[Int32] = [0x41, 0, 0x28, 2, 0, 0x1A, 0x41, 0]
+  let v128_body = ssa_test_a65_v128_load_body()
+  let s3b_body = ssa_test_a68_family_body(0)
+  for body in [load_body, v128_body, s3b_body] {
+    let b64 = ssa_test_wasm_mem_payload([], [0x7F], [0], body, [1, 0x04, 1], [])
+    let msg64 = ssa_test_ssa_error(b64, true)
+    assert_true(msg64.contains("strict SSA"))
+    assert_true(msg64.contains("memory64"))
+    let bmulti = ssa_test_wasm_mem_payload(
+      [],
+      [0x7F],
+      [0],
+      body,
+      [2, 0x00, 1, 0x00, 1],
+      [],
+    )
+    let msgm = ssa_test_ssa_error(bmulti, true)
+    assert_true(msgm.contains("strict SSA"))
+    assert_true(msgm.contains("multi-memory"))
+    let babsent = ssa_test_wasm([], [0x7F], [0], body)
+    let msg0 = ssa_test_ssa_error(babsent, true)
+    assert_true(msg0.contains("strict SSA"))
+    assert_true(msg0.contains("memory-absent"))
+  }
+}
+
+///|
+test "ssa phase14: A97 global eligibility and immutable global.set rejection" {
+  let imm_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, false)])),
+    [],
+  )
+  let imm_msg = ssa_test_ssa_error(imm_bytes, true)
+  assert_true(imm_msg.contains("invalid wasm: global.set to immutable global"))
+  assert_true(imm_msg.contains("global-immutable-set:0"))
+  let mut_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, true)])),
+    [],
+  )
+  let mut_out = ssa_test_ssa(mut_bytes, true)
+  assert_eq(mut_out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(mut_out.stats.ssa_op_counts, "global.set"), 1)
+  // imported scalar global
+  let imp_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x23, 0x00, 0x41, 0x01, 0x6A],
+    Some(ssa_test_import_global_payload(0x7F, true)),
+    None,
+    [],
+  )
+  let imp_out = ssa_test_ssa(imp_bytes, true)
+  assert_eq(imp_out.stats.ssa_functions, 1)
+  assert_true(imp_out.ssa_dump.contains("global.get 0 : i32"))
+  assert_true(
+    ssa_test_find(imp_out.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+  )
+  // reference-typed global
+  for (vt, vt_name) in [(0x70, "funcref"), (0x6F, "externref")] {
+    let bytes = ssa_test_wasm_globals(
+      [],
+      [vt],
+      [0],
+      [0x23, 0x00],
+      None,
+      Some(ssa_test_globals([ssa_test_global_ref(vt, false)])),
+      [],
+    )
+    let out = ssa_test_ssa(bytes, true)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_true(out.ssa_dump.contains("global.get 0 : " + vt_name))
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+    )
+  }
+}
+
+///|
+test "ssa phase14: A100/A103 call and table eligibility" {
+  // imported call
+  let import_payload : Array[Int32] = [1, 0x01, 0x6D, 0x01, 0x68, 0x00, 0x00]
+  let imp_bytes = ssa_test_wasm_calls_ex(
+    [([0x7F], [0x7F])],
+    Some(import_payload),
+    [0],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x10, 0x00])],
+    None,
+    None,
+    None,
+  )
+  let imp_out = ssa_test_ssa(imp_bytes, true)
+  assert_eq(ssa_test_op_count(imp_out.stats.ssa_op_counts, "call"), 1)
+  assert_true(
+    ssa_test_find(imp_out.files, "chunk_000/funcs.mbt").contains(
+      "(rt.fn_sig_0[0])(rt, p_0)",
+    ),
+  )
+  // multi-value callee
+  let multi_bytes = ssa_test_wasm_calls(
+    [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x20, 0x00]), ([0], [0x20, 0x00, 0x10, 0x00, 0x6A])],
+    None,
+  )
+  let multi_out = ssa_test_ssa(multi_bytes, true)
+  assert_true(
+    ssa_test_find(multi_out.files, "chunk_000/funcs.mbt").contains(
+      "let (v_1, v_2) = f_0(rt, p_0)",
+    ),
+  )
+  // table.get
+  let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
+  let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
+  let tg_bytes = ssa_test_wasm_calls_ex(
+    [([], [0x7F]), ([], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0xD1])],
+    None,
+    Some(table),
+    Some(elem),
+  )
+  let tg_out = ssa_test_ssa(tg_bytes, true)
+  assert_eq(ssa_test_op_count(tg_out.stats.ssa_op_counts, "table.get"), 1)
+  assert_true(
+    ssa_test_find(tg_out.files, "chunk_000/funcs.mbt").contains(
+      "rt.table_get(0, ",
+    ),
+  )
+  // out-of-range table index and non-funcref table rejections
+  let oob = ssa_test_a103_oob_table_bytes()
+  assert_true(ssa_test_ssa_error(oob, true).contains("call_indirect@2"))
+  let ext = ssa_test_a103_extern_table_bytes()
+  let ext_msg = ssa_test_ssa_error(ext, true)
+  assert_true(ext_msg.contains("call_indirect-table-type:externref"))
+  // multi-value call_indirect eligible
+  let mv = ssa_test_a103_multi_result_bytes()
+  let mv_out = ssa_test_ssa(mv, true)
+  assert_eq(ssa_test_op_count(mv_out.stats.ssa_op_counts, "call_indirect"), 1)
+}
+
+///|
+/// A95: scalar global（i32/i64/f32/f64）の get/set の dump・統計・生成コード
+/// golden。定義 global の const 初期化、immutable get、mutable set→get、
+/// 可変 global の set/get/set 順序を 1 関数で固定する。strict SSA 適格
+/// （fallback 0）で、SsaOff も同じ SSA 出力、Legacy も既存の global 経路で
+/// 成功する。
+test "ssa: A95 scalar global get/set dump, stats and generated golden" {
+  let globals = ssa_test_globals([
+    ssa_test_global_i32(42, true),
+    ssa_test_global_i64(-7L, true),
+    ssa_test_global_f32(0x3FC00000, false),
+    ssa_test_global_f64(0xC004000000000000L, true),
+  ])
+  let body : Array[Int32] = [
+    0x23, 0x00, 0x41, 0x01, 0x6A, 0x24, 0x00, // global.get 0; +1; global.set 0
+     0x23, 0x00, // global.get 0
+     0x23, 0x01, 0xA7, 0x6A, // global.get 1; i32.wrap_i64; i32.add
+     0x23, 0x02, 0xA8, 0x6A, // global.get 2; i32.trunc_f32_s; i32.add
+     0x23, 0x03, 0xAA, 0x6A, // global.get 3; i32.trunc_f64_s; i32.add
+     0x41, 0xE4, 0x00, 0x24, 0x00, // i32.const 100; global.set 0
+     0x23, 0x00, 0x41, 0x05, 0x6A, 0x24, 0x00, // global.get 0; +5; global.set 0
+     0x23, 0x00, 0x6A, // global.get 0; i32.add
+  ]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    None,
+    Some(globals),
+    [],
+  )
+  let out = ssa_test_ssa(bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 7)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 3)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\n" +
+    "func params=[] results=[i32] locals=[]\n" +
+    "  v0 = global.get 0 : i32\n" +
+    "  v1 = const 1 : i32\n" +
+    "  v2 = i32.add v0, v1 : i32\n" +
+    "  store global.set 0 value=v2 : i32\n" +
+    "  v3 = global.get 0 : i32\n" +
+    "  v4 = global.get 1 : i64\n" +
+    "  v5 = i32.wrap_i64 v4 : i32\n" +
+    "  v6 = i32.add v3, v5 : i32\n" +
+    "  v7 = global.get 2 : f32\n" +
+    "  v8 = i32.trunc_f32_s v7 : i32\n" +
+    "  v9 = i32.add v6, v8 : i32\n" +
+    "  v10 = global.get 3 : f64\n" +
+    "  v11 = i32.trunc_f64_s v10 : i32\n" +
+    "  v12 = i32.add v9, v11 : i32\n" +
+    "  v13 = const 100 : i32\n" +
+    "  store global.set 0 value=v13 : i32\n" +
+    "  v14 = global.get 0 : i32\n" +
+    "  v15 = const 5 : i32\n" +
+    "  v16 = i32.add v14, v15 : i32\n" +
+    "  store global.set 0 value=v16 : i32\n" +
+    "  v17 = global.get 0 : i32\n" +
+    "  v18 = i32.add v12, v17 : i32\n" +
+    "  yield v18\n\n",
+  )
+  assert_eq(
+    ssa_test_find(out.files, "chunk_000/funcs.mbt"),
+    "///|\n" +
+    "pub fn f_0(rt : @rt.Runtime) -> Int {\n" +
+    "  let v_0 = rt.g_0\n" +
+    "  let v_1 = 1\n" +
+    "  let v_2 = v_0 + v_1\n" +
+    "  rt.g_0 = v_2\n" +
+    "  let v_3 = rt.g_0\n" +
+    "  let v_4 = rt.g_1\n" +
+    "  let v_5 = v_4.to_int()\n" +
+    "  let v_6 = v_3 + v_5\n" +
+    "  let v_7 = rt.g_2\n" +
+    "  let v_8 = @rt.i32_trunc_f64_s(v_7.to_double())\n" +
+    "  let v_9 = v_6 + v_8\n" +
+    "  let v_10 = rt.g_3\n" +
+    "  let v_11 = @rt.i32_trunc_f64_s(v_10)\n" +
+    "  let v_12 = v_9 + v_11\n" +
+    "  let v_13 = 100\n" +
+    "  rt.g_0 = v_13\n" +
+    "  let v_14 = rt.g_0\n" +
+    "  let v_15 = 5\n" +
+    "  let v_16 = v_14 + v_15\n" +
+    "  rt.g_0 = v_16\n" +
+    "  let v_17 = rt.g_0\n" +
+    "  let v_18 = v_12 + v_17\n" +
+    "  return v_18\n" +
+    "}\n",
+  )
+  // 初期化コードは型付き（i32/i64/f32/f64）でビット保持。
+  let boot = ssa_test_find(out.files, "boot/register.mbt")
+  assert_true(boot.contains("  rt.g_0 = 42\n"))
+  assert_true(boot.contains("  rt.g_1 = -7L\n"))
+  assert_true(
+    boot.contains("  rt.g_2 = Float::reinterpret_from_int(1069547520)\n"),
+  )
+  assert_true(
+    boot.contains(
+      "  rt.g_3 = (-4610560118520545280L).reinterpret_as_double()\n",
+    ),
+  )
+}
+
+///|
+/// A97: Phase 7-ref で imported global の get/set も SSA 適格になった。
+/// strict / 非 strict とも SSA で `rt.g_0` の読み書きを生成し、定義 global の
+/// 初期化（boot/register）には imported global が現れないことを固定する。
+test "ssa: A97 imported global is SSA-eligible and preserves legacy behavior" {
+  let imported = ssa_test_import_global_payload(0x7F, true)
+  let body : Array[Int32] = [0x23, 0x00, 0x41, 0x01, 0x6A]
+  let bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    body,
+    Some(imported),
+    None,
+    [],
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
+    assert_true(out.ssa_dump.contains("global.get 0 : i32"))
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("rt.g_0"),
+    )
+  }
+  // global.set も SSA 適格。
+  let set_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    Some(ssa_test_import_global_payload(0x7F, true)),
+    None,
+    [],
+  )
+  for strict in [true, false] {
+    let set_out = ssa_test_ssa(set_bytes, strict)
+    assert_eq(set_out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(set_out.stats.ssa_op_counts, "global.set"), 1)
+    assert_true(
+      ssa_test_find(set_out.files, "chunk_000/funcs.mbt").contains("rt.g_0 ="),
+    )
+  }
+}
+
+///|
+/// A97: immutable global への `global.set`（不正 Wasm）は SSA の strict / 非
+/// strict / SsaOff のすべてで明示エラーにし、Legacy へフォールバックしない。
+/// Legacy 経路の既存挙動（素通しで代入文を出す）は変えない。mutable なら SSA
+/// 適格であることも対照として固定する。
+test "ssa: A97 immutable global.set is rejected in SSA and legacy behavior is unchanged" {
+  let imm_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, false)])),
+    [],
+  )
+  for strict in [true, false] {
+    let msg = ssa_test_ssa_error(imm_bytes, strict)
+    assert_true(msg.contains("invalid wasm: global.set to immutable global"))
+    assert_true(msg.contains("global-immutable-set:0"))
+    assert_true(msg.contains("function #0"))
+  }
+  let off_msg = try {
+    let _ = transpile_with_ssa(ssa_test_decode(imm_bytes), ssa_test_cfg(), {
+      simplify: [],
+    })
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_true(off_msg.contains("global-immutable-set:0"))
+  // mutable なら SSA 適格。
+  let mut_bytes = ssa_test_wasm_globals(
+    [],
+    [0x7F],
+    [0],
+    [0x41, 0x05, 0x24, 0x00, 0x41, 0x00],
+    None,
+    Some(ssa_test_globals([ssa_test_global_i32(1, true)])),
+    [],
+  )
+  let out = ssa_test_ssa(mut_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.set"), 1)
+}
+
+///|
+/// A97: Phase 7-ref で参照型 global（funcref / externref）の get も SSA 適格に
+/// なった。Legacy と同じく Int（-1 sentinel）で lower し、Legacy 経路も従来どおり
+/// 成功する。
+test "ssa: A97 reference-typed globals are eligible in SSA" {
+  for (vt, vt_name) in [(0x70, "funcref"), (0x6F, "externref")] {
+    let bytes = ssa_test_wasm_globals(
+      [],
+      [vt],
+      [0],
+      [0x23, 0x00],
+      None,
+      Some(ssa_test_globals([ssa_test_global_ref(vt, false)])),
+      [],
+    )
+    for strict in [true, false] {
+      let out = ssa_test_ssa(bytes, strict)
+      assert_eq(out.stats.ssa_functions, 1)
+      assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "global.get"), 1)
+      assert_true(out.ssa_dump.contains("global.get 0 : " + vt_name))
+      let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+      assert_true(code.contains("rt.g_0"))
+      assert_true(code.contains("-> Int"))
+    }
+  }
+}
+
+///|
+/// A100: Phase 7-ref/table で `table.get` も SSA 適格になった。funcref table の
+/// 要素を取得して `ref.is_null` に渡す関数を strict / 非 strict とも SSA で生成し、
+/// 明示 bounds check と `rt.table_get` を確認する。Legacy 経路は不変。
+test "ssa: A100 table.get is eligible in SSA and legacy output is unchanged" {
+  let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
+  let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
+  let bytes = ssa_test_wasm_calls_ex(
+    [([], [0x7F]), ([], [0x7F])],
+    None,
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0xD1])],
+    None,
+    Some(table),
+    Some(elem),
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "table.get"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.is_null"), 1)
+    assert_true(out.ssa_dump.contains("table.get 0 index="))
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.table_get(0, "))
+    assert_true(code.contains("rt.tables[0].length()"))
+  }
+}
+
+///|
+/// A100: Phase 7-ref で imported 関数呼び出しも SSA 適格になった。strict /
+/// 非 strict とも `(rt.fn_sig_0[0])(rt, p_0)` を生成し、Legacy の import 呼び出し
+/// `(rt.fn_sig_0[0])(rt, l_0)` は不変。
+test "ssa: A100 imported call is SSA-eligible and legacy is unchanged" {
+  let import_payload : Array[Int32] = [1, 0x01, 0x6D, 0x01, 0x68, 0x00, 0x00]
+  let bytes = ssa_test_wasm_calls_ex(
+    [([0x7F], [0x7F])],
+    Some(import_payload),
+    [0],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x10, 0x00])],
+    None,
+    None,
+    None,
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
+        "(rt.fn_sig_0[0])(rt, p_0)",
+      ),
+    )
+  }
+}
+
+///|
+/// A100: Phase 7-multi で多値結果の callee への直接呼び出しも SSA 適格になった。
+/// callee はタプルを返し、caller はタプル分解 let で受け取って加算する。
+test "ssa: A100 multi-value callee results are eligible in SSA" {
+  let bytes = ssa_test_wasm_calls(
+    [([0x7F], [0x7F, 0x7F]), ([0x7F], [0x7F])],
+    [0, 1],
+    [("f", 1)],
+    [([0], [0x20, 0x00, 0x20, 0x00]), ([0], [0x20, 0x00, 0x10, 0x00, 0x6A])],
+    None,
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("-> (Int, Int)"))
+    assert_true(code.contains("let (v_1, v_2) = f_0(rt, p_0)"))
+    assert_true(code.contains("let v_3 = v_1 + v_2"))
+  }
+}
+
+///|
+/// A100: Phase 7-ref で参照型シグネチャの callee 呼び出しも SSA 適格になった。
+/// funcref 戻り・funcref 引数の callee を通る caller を strict / 非 strict とも
+/// SSA で生成し、参照値が Int として呼び出し境界を越えることを固定する。
+test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
+  let refr = ssa_test_wasm_calls(
+    [([], [0x7F]), ([], [0x70])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x10, 0x01, 0x1A, 0x41, 0x00]), ([0], [0xD0, 0x70])],
+    None,
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(refr, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("f_1(rt)"))
+    assert_true(code.contains("-1"))
+  }
+  let refp = ssa_test_wasm_calls(
+    [([], [0x7F]), ([0x70], [0x7F])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0xD0, 0x70, 0x10, 0x01]), ([0], [0x41, 0x01])],
+    None,
+  )
+  for strict in [true, false] {
+    let out = ssa_test_ssa(refp, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("f_1(rt, "))
+    assert_true(code.contains("-1"))
+  }
+}
+
+///|
+/// A103: 範囲外の table index / type index と table 節の無いモジュール
+/// （いずれも不正 Wasm、decoder は受理）は SSA 不適格。理由は他の不正 Wasm と
+/// 同じく `call_indirect@<instr_index>` で、strict は明示エラー、非 strict は
+/// Legacy へフォールバックして Legacy 出力と一致する（範囲外 type の Legacy は
+/// 配列参照で panic するため strict のみ固定する）。
+test "ssa: A103 out-of-range table and type indices are ineligible with call_indirect@index" {
+  // 範囲外 table index（table 1 は存在しない）。
+  let oob_table = ssa_test_a103_oob_table_bytes()
+  let msg_t = ssa_test_ssa_error(oob_table, true)
+  assert_true(msg_t.contains("strict SSA"))
+  assert_true(msg_t.contains("function #1"))
+  assert_true(msg_t.contains("call_indirect@2"))
+  // 範囲外 type index（type 5 は存在しない）。
+  let oob_type = ssa_test_a103_oob_type_bytes()
+  let msg_ty = ssa_test_ssa_error(oob_type, true)
+  assert_true(msg_ty.contains("strict SSA"))
+  assert_true(msg_ty.contains("function #0"))
+  assert_true(msg_ty.contains("call_indirect@2"))
+  // table 節が無いモジュール（table 0 は存在しない）。
+  let no_table = ssa_test_a103_no_table_bytes()
+  let msg_n = ssa_test_ssa_error(no_table, true)
+  assert_true(msg_n.contains("strict SSA"))
+  assert_true(msg_n.contains("function #0"))
+  assert_true(msg_n.contains("call_indirect@1"))
+}
+
+///|
+/// A103: Phase 7-multi で多値結果の call_indirect も SSA 適格になった。
+/// funcref 以外（externref）の table は引き続き `call_indirect-table-type:<name>` で
+/// 不適格。参照型シグネチャと imported table（funcref）も SSA 適格。
+test "ssa: A103 multi-value and refs are eligible; non-funcref table stays ineligible" {
+  // 多値結果（2 個）の call_indirect。
+  let multi = ssa_test_a103_multi_result_bytes()
+  for strict in [true, false] {
+    let out = ssa_test_ssa(multi, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(
+      out.ssa_dump.contains("call_indirect 0 type=1 : () -> (i32, i32)"),
+    )
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(
+      code.contains("let (v_1, v_2) = (rt.fn_sig_1[_ci_p & 1048575])(rt)"),
+    )
+    assert_true(code.contains("let v_3 = v_1 + v_2"))
+  }
+  // 参照型パラメータ（funcref）は SSA 適格。
+  let ref_param = ssa_test_a103_ref_param_bytes()
+  for strict in [true, false] {
+    let out = ssa_test_ssa(ref_param, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(out.ssa_dump.contains("call_indirect 0 type=1"))
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
+    )
+  }
+  // 参照型結果（externref）も SSA 適格。
+  let ref_result = ssa_test_a103_ref_result_bytes()
+  for strict in [true, false] {
+    let out = ssa_test_ssa(ref_result, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
+    )
+  }
+  // imported table（funcref）も SSA 適格。
+  let imported = ssa_test_a103_import_table_bytes()
+  for strict in [true, false] {
+    let out = ssa_test_ssa(imported, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.tables[0].length()"))
+    assert_true(code.contains("rt.table_get(0, "))
+  }
+  // funcref 以外（externref）の table。
+  let extern_t = ssa_test_a103_extern_table_bytes()
+  let msg_e = ssa_test_ssa_error(extern_t, true)
+  assert_true(msg_e.contains("strict SSA"))
+  assert_true(msg_e.contains("call_indirect-table-type:externref"))
+}
+
+///|
+/// A104: 未使用・export されない関数の中の型不正・スタック不正は、関数が
+/// DCE で落ちる前に検証され拒否される。旧来は DCE が先に走って受理されていた
+/// （S6 の assert_invalid 621 件と同じ構造）。strict / 非 strict / SsaOff の
+/// すべてで同じ `invalid wasm:` エラーになり、Legacy の既存挙動（DCE 後の
+/// 関数だけを生成）は変えない。有効な未使用関数は従来どおり DCE される。
+test "ssa: A104 unused function type and stack errors are rejected before DCE" {
+  // 関数 0（export "f"）は有効、関数 1（未使用・未 export）が型不正。
+  let bad_type_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [
+      ([0], [0x41, 42]),
+      // f32.const 0; i32.const 1; i32.add → i32.add の第 2 オペランドが f32。
+      ([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A]),
+    ],
+    None,
+  )
+  let type_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #1)"
+  assert_eq(ssa_test_ssa_error(bad_type_bytes, true), type_msg)
+  // DCE 無効でも同じ検証エラー（検証は DCE 設定に依存しない）。
+  let no_dce_msg = try {
+    let _ = transpile_with_ssa(
+      ssa_test_decode(bad_type_bytes),
+      ssa_test_cfg_no_dce(),
+      { simplify: [], },
+    )
+    "no error"
+  } catch {
+    e => "\{e}"
+  }
+  assert_eq(no_dce_msg, type_msg)
+  // 関数 1（未使用・未 export）がスタック不足。
+  let bad_stack_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x41, 42]), ([0], [0x6A])],
+    None,
+  )
+  let stack_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_STACK_UNDERFLOW: operand stack underflow (function #1)"
+  assert_eq(ssa_test_ssa_error(bad_stack_bytes, true), stack_msg)
+  // export が 1 つも無いモジュール（全関数が DCE 対象）でも検証される。
+  let no_export_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F])],
+    [0],
+    [],
+    [([0], [0x43, 0, 0, 0, 0, 0x41, 1, 0x6A])],
+    None,
+  )
+  let no_export_msg = "invalid wasm: SSA build failed: E_SSA_BUILD_TYPE_MISMATCH: operand type mismatch (function #0)"
+  assert_eq(ssa_test_ssa_error(no_export_bytes, true), no_export_msg)
+  // 対照: 未使用関数が有効なら従来どおり DCE され、生成は到達関数だけ。
+  let valid_unused_bytes = ssa_test_wasm_mem_funcs(
+    [([], [0x7F]), ([], [])],
+    [0, 1],
+    [("f", 0)],
+    [([0], [0x41, 42]), ([0], [])],
+    None,
+  )
+  let out = ssa_test_ssa(valid_unused_bytes, true)
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_eq(
+    out.ssa_dump,
+    "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n  v0 = const 42 : i32\n  yield v0\n\n",
+  )
+}
+
+///|
+/// A52 の 1 命令 1 関数テーブル（64 命令）。各関数は単一の演算だけを行い、
+/// オペランドはパラメータ（または定数）なので、生成式を Legacy と比較できる。
+fn ssa_test_a52_ops() -> Array[(String, Bytes)] {
+  let bin = fn(t : Int32, op : Int32) -> Bytes {
+    ssa_test_wasm([t, t], [t], [0], [0x20, 0, 0x20, 1, op])
+  }
+  let un = fn(t : Int32, op : Int32) -> Bytes {
+    ssa_test_wasm([t], [t], [0], [0x20, 0, op])
+  }
+  let cmp = fn(t : Int32, op : Int32) -> Bytes {
+    ssa_test_wasm([t, t], [0x7F], [0], [0x20, 0, 0x20, 1, op])
+  }
+  let conv = fn(p : Int32, r : Int32, op : Int32) -> Bytes {
+    ssa_test_wasm([p], [r], [0], [0x20, 0, op])
+  }
+  [
+    (
+      "f32.const",
+      ssa_test_wasm([], [0x7D], [0], ssa_test_f32_const_bytes(0x3FC00000)),
+    ),
+    (
+      "f64.const",
+      ssa_test_wasm(
+        [],
+        [0x7C],
+        [0],
+        ssa_test_f64_const_bytes(0x3FF8000000000000L),
+      ),
+    ),
+    ("f32.add", bin(0x7D, 0x92)),
+    ("f32.sub", bin(0x7D, 0x93)),
+    ("f32.mul", bin(0x7D, 0x94)),
+    ("f32.div", bin(0x7D, 0x95)),
+    ("f32.min", bin(0x7D, 0x96)),
+    ("f32.max", bin(0x7D, 0x97)),
+    ("f32.copysign", bin(0x7D, 0x98)),
+    ("f32.abs", un(0x7D, 0x8B)),
+    ("f32.neg", un(0x7D, 0x8C)),
+    ("f32.ceil", un(0x7D, 0x8D)),
+    ("f32.floor", un(0x7D, 0x8E)),
+    ("f32.trunc", un(0x7D, 0x8F)),
+    ("f32.nearest", un(0x7D, 0x90)),
+    ("f32.sqrt", un(0x7D, 0x91)),
+    ("f32.eq", cmp(0x7D, 0x5B)),
+    ("f32.ne", cmp(0x7D, 0x5C)),
+    ("f32.lt", cmp(0x7D, 0x5D)),
+    ("f32.gt", cmp(0x7D, 0x5E)),
+    ("f32.le", cmp(0x7D, 0x5F)),
+    ("f32.ge", cmp(0x7D, 0x60)),
+    ("f64.add", bin(0x7C, 0xA0)),
+    ("f64.sub", bin(0x7C, 0xA1)),
+    ("f64.mul", bin(0x7C, 0xA2)),
+    ("f64.div", bin(0x7C, 0xA3)),
+    ("f64.min", bin(0x7C, 0xA4)),
+    ("f64.max", bin(0x7C, 0xA5)),
+    ("f64.copysign", bin(0x7C, 0xA6)),
+    ("f64.abs", un(0x7C, 0x99)),
+    ("f64.neg", un(0x7C, 0x9A)),
+    ("f64.ceil", un(0x7C, 0x9B)),
+    ("f64.floor", un(0x7C, 0x9C)),
+    ("f64.trunc", un(0x7C, 0x9D)),
+    ("f64.nearest", un(0x7C, 0x9E)),
+    ("f64.sqrt", un(0x7C, 0x9F)),
+    ("f64.eq", cmp(0x7C, 0x61)),
+    ("f64.ne", cmp(0x7C, 0x62)),
+    ("f64.lt", cmp(0x7C, 0x63)),
+    ("f64.gt", cmp(0x7C, 0x64)),
+    ("f64.le", cmp(0x7C, 0x65)),
+    ("f64.ge", cmp(0x7C, 0x66)),
+    ("f32.convert_i32_s", conv(0x7F, 0x7D, 0xB2)),
+    ("f32.convert_i32_u", conv(0x7F, 0x7D, 0xB3)),
+    ("f32.convert_i64_s", conv(0x7E, 0x7D, 0xB4)),
+    ("f32.convert_i64_u", conv(0x7E, 0x7D, 0xB5)),
+    ("f64.convert_i32_s", conv(0x7F, 0x7C, 0xB7)),
+    ("f64.convert_i32_u", conv(0x7F, 0x7C, 0xB8)),
+    ("f64.convert_i64_s", conv(0x7E, 0x7C, 0xB9)),
+    ("f64.convert_i64_u", conv(0x7E, 0x7C, 0xBA)),
+    ("i32.trunc_f32_s", conv(0x7D, 0x7F, 0xA8)),
+    ("i32.trunc_f32_u", conv(0x7D, 0x7F, 0xA9)),
+    ("i32.trunc_f64_s", conv(0x7C, 0x7F, 0xAA)),
+    ("i32.trunc_f64_u", conv(0x7C, 0x7F, 0xAB)),
+    ("i64.trunc_f32_s", conv(0x7D, 0x7E, 0xAE)),
+    ("i64.trunc_f32_u", conv(0x7D, 0x7E, 0xAF)),
+    ("i64.trunc_f64_s", conv(0x7C, 0x7E, 0xB0)),
+    ("i64.trunc_f64_u", conv(0x7C, 0x7E, 0xB1)),
+    ("f32.demote_f64", conv(0x7C, 0x7D, 0xB6)),
+    ("f64.promote_f32", conv(0x7D, 0x7C, 0xBB)),
+    ("i32.reinterpret_f32", conv(0x7D, 0x7F, 0xBC)),
+    ("i64.reinterpret_f64", conv(0x7C, 0x7E, 0xBD)),
+    ("f32.reinterpret_i32", conv(0x7F, 0x7D, 0xBE)),
+    ("f64.reinterpret_i64", conv(0x7E, 0x7C, 0xBF)),
+  ]
 }

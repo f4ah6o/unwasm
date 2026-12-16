@@ -13,7 +13,7 @@
 
 | 用語 | 定義 |
 |---|---|
-| Legacy | 現行 `emitter_func.mbt` のスタックマシン方式（`EvalStmt`/`PureExpr`/`Inline(String)` を含む文字列合成）。移行完了まで既存挙動を凍結し、新機能は追加しない。 |
+| Legacy | 旧 `emitter_func.mbt` のスタックマシン方式（`EvalStmt`/`PureExpr`/`Inline(String)` を含む文字列合成）。Phase 14 で撤去済み（現行コードには存在しない）。 |
 | SSI | Structured SSA IR（`internal/ssa`）。関数ごとに型付き値・演算・領域を持つ唯一の新 IR。 |
 | Moon AST | 出力用の型付き MoonBit AST（`internal/moon_ast`）。最適化結果をここへ lower し、Pretty Printer だけが文字列化する。 |
 | 領域 (Region) | `block`/`loop`/`if` の枝・関数本体を表す構造化制御単位。引数・演算列・終端・結果型を持つ。 |
@@ -21,7 +21,7 @@
 | 効果 (Effect) | 演算の trap 可能性、メモリ・グローバル・テーブル読み書き、呼び出し、ホスト再入、同期、制御。 |
 
 「独立した 3 種類の IR を作らない」— SSI と Moon AST は直列変換の 2 段であり、どちらも演算を文字列で保持しない。
-Legacy の VSA（EvalStmt）は Phase 14 で撤去される移行専用の旧合成器であり、新 IR の代替ではない。
+Legacy の VSA（EvalStmt）は Phase 14 で撤去済みの旧合成器であり、新 IR の代替ではない。
 
 ## 1. 不変条件（違反したらマージしない）
 

@@ -23,7 +23,7 @@ done
 # 2. 旧 IR / 旧文字列経路のシンボルが .mbt コードに残らないこと
 #    （コメントは履歴説明を含むため除外）
 mbts=$(find . -name '*.mbt' -not -path './_build/*' -not -path './.local/*' 2>/dev/null | sort)
-for sym in 'Inline(' 'Emit(String' 'EvalStmt' 'Raw(String)' 'SsaMode' 'enable_opt' 'enable_recover' 'ssa_fallback_' 'opt_recover_' 'emit_defined_function'; do
+for sym in 'Inline(' 'Emit(String' 'EvalStmt' 'Raw(String)' 'SsaMode' 'enable_opt' 'enable_recover' 'ssa_fallback_' 'opt_recover_' 'opt_mem_' 'opt_div_' 'opt_b2i_' 'opt_atomic_' 'opt_stack_' 'emit_defined_function'; do
   hits=$(echo "$mbts" | xargs -r grep -nF "$sym" 2>/dev/null \
     | grep -vE ':[0-9]+:[[:space:]]*//' || true)
   if [ -n "$hits" ]; then
@@ -41,17 +41,9 @@ if grep -nE 'enable_opt|enable_recover' emitter_rt.mbt >/dev/null 2>&1; then
 fi
 
 # 4. CLI に旧切替フラグが残らないこと
-if grep -nE -- '--ssa=legacy|--ssa-strict|--no-opt|--no-recover|--recover' cmd/main/main.mbt >/dev/null 2>&1; then
+if grep -nE -- '--ssa(=|[^a-zA-Z_-]|$)|--ssa-strict|--no-opt|--no-recover|--recover' cmd/main/main.mbt >/dev/null 2>&1; then
   err "legacy CLI flags remain in cmd/main/main.mbt"
 fi
-
-# 5. 生成コードの文字列式経路が内部 AST/backend に無いこと（コメント除外）
-hits=$(grep -rnE '\b(String *\)|: *String\b)' internal/moon_ast internal/moon_backend \
-  --include='*.mbt' | grep -vE ':[0-9]+:[[:space:]]*//' \
-  | grep -E 'fn .*\(.*: *String|: *String *=' || true)
-# AST printer は識別子・リテラル・診断の String を正当に使うため、ここは forbidden トークン
-# ではなく「演算表現に文字列経路が無いこと」を上のシンボル検査で担保する。
-echo "  (info) AST/backend の String 引数は識別子・テンプレート・診断のみ（禁止ノード検査済み）"
 
 if [ "$fail" -ne 0 ]; then
   echo "legacy path reintroduction check: FAILED" >&2

@@ -638,13 +638,11 @@ TSV 自身を公式資料と照合はしない。独立照合として S0 レビ
 
 ## 7. 未解決事項
 
-1. **Legacy 経路の扱い（Phase 13 で既定変更、Phase 14 で撤去）**: Phase 13 で `transpile` と CLI の既定は
+1. **Legacy 経路の扱い（Phase 13 で既定変更、Phase 14 で撤去済み）**: Phase 13 で `transpile` と CLI の既定は
    strict SSA になり（S8 未達はユーザー判断「未達でも良い」で記録したまま既定化）、Phase 14 で
-   Legacy 経路・旧文字列 emitter・`SsaMode`・旧 CLI 切替を撤去した。SIMD 命令（`v128.const`/`v128.xor`/
-   `i32x4.extract_lane`）を含むモジュールを Legacy で transpile した場合は
-   `TranspileError("SIMD requires --ssa=on: ...")` を返す（`--ssa=on` 必須）。
-   v128 **型のみ**（命令なし）の既存挙動は変えない（従来どおり `type:v128` フォールバック / strict でエラー）。
-   SIMD 命令を含む関数が他理由で SSA 不適格な場合も Legacy フォールバックせず `TranspileError`。
+   Legacy 経路・旧文字列 emitter・`SsaMode`・旧 CLI 切替を撤去した。現在は strict SSA のみで、
+   SIMD 命令（`v128.const`/`v128.xor`/`i32x4.extract_lane` 等）も v128 型も v128 global も
+   SSA で生成する。SSA 不適格な関数はフォールバックせず `TranspileError` になる。
 2. **MoonBit ツールチェーンの固定**: CI の `moonbit-community/setup-moonbit` は版を固定していない
    （Windows は `latest`）。V128 / `core/simd` は実験的 API なので、S1 で最低版を固定し、
    `allow-experimental-packages` と `-alert_experimental` の扱いを契約化する必要がある。

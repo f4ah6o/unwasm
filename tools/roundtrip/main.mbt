@@ -1644,20 +1644,12 @@ fn main {
   let mut total_harness_err = 0
   let mut total_unsupported = 0
   let mut total_skipped = 0
-  let r01_count = 0
-  let r02_count = 0
-  let r03_count = 0
-  let r04_count = 0
-  let r05_count = 0
-  let rif_count = 0
-  let rec_candidates = 0
-  let rec_rejected = 0
   let mut shrunk_once = false
 
   for mode in cfg.modes {
     let gen_dir = @common.path_join(work, "gen_" + mode)
     let _ = @sys.mkdir_p(gen_dir)
-    let stats = match transpile_for_mode(wasm_bytes, gen_dir, mode) {
+    let _stats = match transpile_for_mode(wasm_bytes, gen_dir, mode) {
       Ok(st) => st
       Err(err) => {
         for target in cfg.targets {
@@ -1679,7 +1671,6 @@ fn main {
         continue
       }
     }
-    let _ = stats
 
     let runner_dir = @common.path_join(gen_dir, "runner")
     let _ = @sys.mkdir_p(runner_dir)
@@ -1977,21 +1968,6 @@ fn main {
     let _ = @sys.remove_dir_all(work)
     @sys.die("failed to write summary.json")
   }
-  let rules_obj = Json::object({
-    "R01": Json::number(r01_count.to_double()),
-    "R02": Json::number(r02_count.to_double()),
-    "R03": Json::number(r03_count.to_double()),
-    "R04": Json::number(r04_count.to_double()),
-    "R05": Json::number(r05_count.to_double()),
-    "IF_EXPR": Json::number(rif_count.to_double()),
-    "candidates": Json::number(rec_candidates.to_double()),
-    "rejected": Json::number(rec_rejected.to_double()),
-  })
-  let rules_path = @common.path_join(out_dir, "rules.json")
-  if @sys.write_text(rules_path, rules_obj.stringify() + "\n") != 0 {
-    let _ = @sys.remove_dir_all(work)
-    @sys.die("failed to write rules.json")
-  }
   let mv = @sys.run_cmd([moon_bin, "version", "--all"], work)
   let nv = @sys.run_cmd(["node", "--version"], work)
   let toolchain_obj = Json::object({
@@ -2011,12 +1987,6 @@ fn main {
     e => {
       let _ = @sys.remove_dir_all(work)
       @sys.die("summary.json parse verification failed: \{e}")
-    }
-  }
-  let _ = @json.parse(@sys.read_text(rules_path)) catch {
-    e => {
-      let _ = @sys.remove_dir_all(work)
-      @sys.die("rules.json parse verification failed: \{e}")
     }
   }
   let _ = @json.parse(@sys.read_text(toolchain_path)) catch {
@@ -2045,7 +2015,7 @@ fn main {
 
   let _ = @sys.remove_dir_all(work)
   println(
-    "Roundtrip summary: pass=\{total_pass}/\{expected_cells} mismatch=\{total_mismatch} build_err=\{total_build_err} harness_err=\{total_harness_err} unsupported=\{total_unsupported} skipped=\{total_skipped} (R01=\{r01_count} R02=\{r02_count} R03=\{r03_count} R04=\{r04_count} R05=\{r05_count} IF=\{rif_count})",
+    "Roundtrip summary: pass=\{total_pass}/\{expected_cells} mismatch=\{total_mismatch} build_err=\{total_build_err} harness_err=\{total_harness_err} unsupported=\{total_unsupported} skipped=\{total_skipped}",
   )
   if recorded_cells != expected_cells ||
     total_pass != expected_cells ||
