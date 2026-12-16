@@ -54,6 +54,65 @@ test "apply_batch_output parses per-module return and trap failures" {
 }
 
 ///|
+/// native の expected-panic テストは `unsupported: N` として報告され実行されない。
+/// `apply_batch_output` は未実行分を pass に数えず、trap から優先的に差し引く。
+test "apply_batch_output treats unsupported tests as not passed" {
+  let r1 = ModuleResult::new("m1_m0")
+  r1.ret_total = 6
+  r1.trap_total = 2
+  let r2 = ModuleResult::new("m2_m0")
+  r2.ret_total = 4
+  r2.trap_total = 1
+  let combined =
+    #|Total tests: 13, passed: 10, failed: 0, unsupported: 3.
+  let ok = apply_batch_output(combined, [r1, r2])
+  assert_eq(ok, true)
+  assert_eq(r1.compile_ok, true)
+  assert_eq(r1.ret_pass, 6)
+  assert_eq(r1.ret_fail, 0)
+  assert_eq(r1.trap_pass, 0)
+  assert_eq(r2.compile_ok, true)
+  assert_eq(r2.ret_pass, 4)
+  assert_eq(r2.trap_pass, 0)
+}
+
+///|
+/// failed>0 と unsupported>0 の併用では、差し引き上限を pass 数にすることで
+/// 失敗分を二重に差し引かない。unsupported が trap の pass を超えた分は ret へ流す。
+test "apply_batch_output handles failed plus unsupported and ret spill" {
+  let r1 = ModuleResult::new("m1_m0")
+  r1.ret_total = 0
+  r1.trap_total = 3
+  let r2 = ModuleResult::new("m2_m0")
+  r2.ret_total = 4
+  r2.trap_total = 1
+  let combined =
+    #|m1_m0/boot/spec_test.mbt:2 ("panic trap__m1_m0__1_L20") failed: panic is expected
+    #|Total tests: 13, passed: 4, failed: 1, unsupported: 4.
+  let ok = apply_batch_output(combined, [r1, r2])
+  assert_eq(ok, true)
+  // r1: trap 1 失敗で trap_pass=2、unsupported 2 を差し引いて 0。
+  assert_eq(r1.trap_pass, 0)
+  assert_eq(r1.ret_pass, 0)
+  // 残り unsupported 2: r2 trap_pass=1 を 0 にし、残り 1 を r2 ret_pass 4 -> 3 に差し引く。
+  assert_eq(r2.trap_pass, 0)
+  assert_eq(r2.ret_pass, 3)
+}
+
+///|
+test "apply_batch_output treats summary without unsupported marker as zero" {
+  let r = ModuleResult::new("m_m0")
+  r.ret_total = 3
+  r.trap_total = 2
+  let combined =
+    #|Total tests: 5, passed: 5, failed: 0.
+  let ok = apply_batch_output(combined, [r])
+  assert_eq(ok, true)
+  assert_eq(r.ret_pass, 3)
+  assert_eq(r.trap_pass, 2)
+}
+
+///|
 test "diff_target_reports detects divergences between js and native" {
   let j1 = ModuleResult::new("i32_m0")
   j1.compile_ok = true
