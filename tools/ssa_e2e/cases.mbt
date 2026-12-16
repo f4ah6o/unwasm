@@ -5777,6 +5777,233 @@ fn e2e_e64_grow_fail_bytes() -> Bytes {
 }
 
 ///|
+/// E65: 参照型命令（ref.null funcref/externref と ref.is_null）。f() = 1 + 1 = 2。
+fn e2e_e65_ref_body() -> Array[Int32] {
+  [
+    0xD0, 0x70, 0xD1, // ref.null func; ref.is_null -> 1
+     0xD0, 0x6F, 0xD1, // ref.null extern; ref.is_null -> 1
+     0x6A, // add -> 2
+  ]
+}
+
+///|
+fn e2e_e65_ref_bytes() -> Bytes {
+  e2e_module([], [0x7F], [0], e2e_e65_ref_body())
+}
+
+///|
+/// E65: table.get/ref.is_null/table.set/table.size/table.grow/table.fill/
+/// table.copy と call_indirect を組み合わせる。table は min=2 max=4。
+/// 初期 [null,null]。get(0) で null 確認 (1)、set 0=f0, 1=f1、size=2、
+/// grow(null,2)->2、size=4、fill(1,f1,2) → [f0,f1,f1,null]、
+/// copy(2,0,2) → [f0,f1,f0,f1]、call_indirect 結果 10+20+10+20=60。
+/// 合計 = 1 + 2 + 2 + 4 + 60 = 69 (0x45)。
+fn e2e_e65_table_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  // 1: table.get(0) は null。
+  e2e_i32_const(b, 0)
+  b.append([0x25, 0x00, 0xD1])
+  // table.set(0, ref.func 0), table.set(1, ref.func 1)
+  e2e_i32_const(b, 0)
+  b.append([0xD2, 0x00, 0x26, 0x00])
+  e2e_i32_const(b, 1)
+  b.append([0xD2, 0x01, 0x26, 0x00])
+  // 2: table.size -> 2
+  b.append([0xFC, 0x10, 0x00])
+  // 2: table.grow(init=null, delta=2) -> 旧サイズ 2
+  b.append([0xD0, 0x70])
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x0F, 0x00])
+  // 4: table.size -> 4
+  b.append([0xFC, 0x10, 0x00])
+  // table.fill(dst=1, val=ref.func 1, len=2)
+  e2e_i32_const(b, 1)
+  b.append([0xD2, 0x01])
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x11, 0x00])
+  // table.copy(dst=2, src=0, len=2)
+  e2e_i32_const(b, 2)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x0E, 0x00, 0x00])
+  // call_indirect(0..3) の結果を加算（10+20+10+20=60）。
+  for idx in [0, 1, 2, 3] {
+    e2e_i32_const(b, idx)
+    b.append([0x11, 0x00, 0x00, 0x6A])
+  }
+  // 残りのスタック [1,2,2,64] を 3 回 add して 69。
+  b.append([0x6A, 0x6A, 0x6A])
+  b
+}
+
+///|
+fn e2e_e65_table_bytes() -> Bytes {
+  let table : Array[Int32] = [1, 0x70, 0x01, 2, 4]
+  // funcs 0,1 を ref.func で参照するため declarative elem で宣言する。
+  let elem : Array[Int32] = [1, 0x03, 0x00, 2, 0, 1]
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0, 0, 0],
+    [("f", 2)],
+    [([0], [0x41, 0x0A]), ([0], [0x41, 0x14]), ([0], e2e_e65_table_body())],
+    Some(table),
+    None,
+    Some(elem),
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: table.init（passive elem 0 の funcs [0,1] を table[1..2] へ）→
+/// call_indirect(1)+call_indirect(2) = 5+7 = 12 → elem.drop。
+fn e2e_e65_table_init_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 2)
+  b.append([0xFC, 0x0C, 0x00, 0x00])
+  e2e_i32_const(b, 1)
+  b.append([0x11, 0x00, 0x00])
+  e2e_i32_const(b, 2)
+  b.append([0x11, 0x00, 0x00, 0x6A])
+  b.append([0xFC, 0x0D, 0x00])
+  b
+}
+
+///|
+fn e2e_e65_table_init_bytes() -> Bytes {
+  let table : Array[Int32] = [1, 0x70, 0x00, 4]
+  // 1 passive elem segment（flags=1, elemkind=0, count=2, funcs [0,1]）。
+  let elem : Array[Int32] = [1, 0x01, 0x00, 2, 0, 1]
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0, 0, 0],
+    [("f", 2)],
+    [([0], [0x41, 0x05]), ([0], [0x41, 0x07]), ([0], e2e_e65_table_init_body())],
+    Some(table),
+    None,
+    Some(elem),
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: elem.drop 後の table.init は dropped segment（長さ 0）への書き込みで
+/// OOB trap になる。
+fn e2e_e65_elem_drop_trap_body() -> Array[Int32] {
+  let b : Array[Int32] = []
+  b.append([0xFC, 0x0D, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 0)
+  e2e_i32_const(b, 1)
+  b.append([0xFC, 0x0C, 0x00, 0x00])
+  e2e_i32_const(b, 0)
+  b
+}
+
+///|
+fn e2e_e65_elem_drop_trap_bytes() -> Bytes {
+  let table : Array[Int32] = [1, 0x70, 0x00, 4]
+  // 定義関数は 1 個（index 0）なので、passive elem は func 0 のみを含む。
+  let elem : Array[Int32] = [1, 0x01, 0x00, 1, 0]
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], e2e_e65_elem_drop_trap_body())],
+    Some(table),
+    None,
+    Some(elem),
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: table.get の OOB trap（table min=1、index=5）。
+fn e2e_e65_table_get_oob_bytes() -> Bytes {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 5)
+  // table.get の funcref 結果を i32 へ変換してから返す（OOB trap は get 時点）。
+  b.append([0x25, 0x00, 0xD1])
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], b)],
+    Some([1, 0x70, 0x00, 1]),
+    None,
+    None,
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: table.set の OOB trap（index=1、table min=1）。
+fn e2e_e65_table_set_oob_bytes() -> Bytes {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  b.append([0xD0, 0x70, 0x26, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], b)],
+    Some([1, 0x70, 0x00, 1]),
+    None,
+    None,
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: table.fill の OOB trap（dst=1 len=1、table min=1）。
+fn e2e_e65_table_fill_oob_bytes() -> Bytes {
+  let b : Array[Int32] = []
+  e2e_i32_const(b, 1)
+  b.append([0xD0, 0x70])
+  e2e_i32_const(b, 1)
+  b.append([0xFC, 0x11, 0x00])
+  e2e_i32_const(b, 0)
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], b)],
+    Some([1, 0x70, 0x00, 1]),
+    None,
+    None,
+    None,
+    [],
+  )
+}
+
+///|
+/// E65: table.grow は max=1 の table で失敗し -1 を返す（trap しない）。
+fn e2e_e65_table_grow_fail_bytes() -> Bytes {
+  let b : Array[Int32] = []
+  b.append([0xD0, 0x70])
+  e2e_i32_const(b, 1)
+  b.append([0xFC, 0x0F, 0x00])
+  e2e_module_indirect(
+    [([], [0x7F])],
+    [0],
+    [("f", 0)],
+    [([0], b)],
+    Some([1, 0x70, 0x01, 1, 1]),
+    None,
+    None,
+    None,
+    [],
+  )
+}
+
+///|
 fn e2e_cases() -> Array[E2eCase] {
   [
     // E01: A03 の add。f(5, 7) = 12
@@ -10482,6 +10709,126 @@ fn e2e_cases() -> Array[E2eCase] {
       fixture: "E64",
       title: "memory.grow at max returns -1 without trapping",
       bytes: e2e_e64_grow_fail_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0xffffffff",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-ref-null-func-isnull: ref.null funcref/externref と ref.is_null。
+    {
+      id: "E65-ref-null-func-isnull",
+      fixture: "E65",
+      title: "strict ref.null/ref.is_null for funcref and externref",
+      bytes: e2e_e65_ref_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000002",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-ops: table.get/set/size/grow/fill/copy と call_indirect。
+    {
+      id: "E65-table-ops",
+      fixture: "E65",
+      title: "strict table get/set/size/grow/fill/copy with call_indirect checksum",
+      bytes: e2e_e65_table_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x00000045",
+      expected_ssa_functions: 3,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-init-elem-drop: passive elem の table.init と elem.drop。
+    {
+      id: "E65-table-init-elem-drop",
+      fixture: "E65",
+      title: "strict table.init from passive elem and elem.drop",
+      bytes: e2e_e65_table_init_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "ok",
+      expected_value: "i32:0x0000000c",
+      expected_ssa_functions: 3,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-elem-drop-trap: elem.drop 済みセグメントへの table.init は trap。
+    {
+      id: "E65-elem-drop-trap",
+      fixture: "E65",
+      title: "table.init after elem.drop traps as out of bounds",
+      bytes: e2e_e65_elem_drop_trap_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-get-oob-trap: table.get index 5 (table min=1)。
+    {
+      id: "E65-table-get-oob-trap",
+      fixture: "E65",
+      title: "table.get out of bounds traps with table access message",
+      bytes: e2e_e65_table_get_oob_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-set-oob-trap: table.set index 1 (table min=1)。
+    {
+      id: "E65-table-set-oob-trap",
+      fixture: "E65",
+      title: "table.set out of bounds traps with table access message",
+      bytes: e2e_e65_table_set_oob_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-fill-oob-trap: table.fill dst=1 len=1 (table min=1)。
+    {
+      id: "E65-table-fill-oob-trap",
+      fixture: "E65",
+      title: "table.fill out of bounds traps",
+      bytes: e2e_e65_table_fill_oob_bytes(),
+      mode: Strict,
+      arg_specs: [],
+      expected_status: "trap",
+      expected_value: "trap:out_of_bounds",
+      expected_ssa_functions: 1,
+      expected_fallback: 0,
+      expected_reason: None,
+      expected_error: None,
+    },
+    // E65-table-grow-fail: max=1 の table への grow(1) は -1（trap しない）。
+    {
+      id: "E65-table-grow-fail",
+      fixture: "E65",
+      title: "table.grow at max returns -1 without trapping",
+      bytes: e2e_e65_table_grow_fail_bytes(),
       mode: Strict,
       arg_specs: [],
       expected_status: "ok",

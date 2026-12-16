@@ -2197,11 +2197,7 @@ fn local_type_at(f : @ssa.Func, param_count : Int32, idx : Int32) -> @ssa.SType 
 /// `@simd.i32x4_const(0, 0, 0, 0)` へ描画する（`V128Bits(0L, 0L)`）。
 /// f32/f64 のゼロ値は wasm の local 初期値と同じ **+0.0** のビット
 /// （`0x00000000` / `0x0000000000000000`）で、-0.0 ではない。
-fn zero_lit(
-  _fname : String,
-  _what : String,
-  ty : @ssa.SType,
-) -> @moon_ast.MLit {
+fn zero_lit(_fname : String, _what : String, ty : @ssa.SType) -> @moon_ast.MLit {
   match ty {
     I32 => @moon_ast.MI32(0)
     I64 => @moon_ast.MI64(0L)

@@ -15983,11 +15983,10 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
 }
 
 ///|
-/// A100: `call_indirect` が Phase 7-indirect で SSA 適格になった後も、
-/// 未対応命令（ここでは `table.get`）は不適格のまま。非 strict は理由
-/// `table.get@1` で Legacy へフォールバックし、strict は明示エラー。
-/// Legacy 経路の生成（`rt.table_get`）は不変。
-test "ssa: A100 table.get stays ineligible and legacy output is unchanged" {
+/// A100: Phase 7-ref/table で `table.get` も SSA 適格になった。funcref table の
+/// 要素を取得して `ref.is_null` に渡す関数を strict / 非 strict とも SSA で生成し、
+/// 明示 bounds check と `rt.table_get` を確認する。Legacy 経路は不変。
+test "ssa: A100 table.get is eligible in SSA and legacy output is unchanged" {
   let table : Array[Int32] = [1, 0x70, 0x00, 0x01]
   let elem : Array[Int32] = [1, 0x00, 0x41, 0x00, 0x0B, 1, 0x00]
   let bytes = ssa_test_wasm_calls_ex(
@@ -15995,32 +15994,33 @@ test "ssa: A100 table.get stays ineligible and legacy output is unchanged" {
     None,
     [0, 1],
     [("f", 1)],
-    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0x1A, 0x41, 0x00])],
+    [([0], [0x41, 0x07]), ([0], [0x41, 0x00, 0x25, 0x00, 0xD1])],
     None,
     Some(table),
     Some(elem),
   )
-  let fb = ssa_test_ssa(bytes, false)
-  assert_eq(fb.stats.ssa_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("table.get@1", 1)])
-  let fb_funcs = ssa_test_find(fb.files, "chunk_000/funcs.mbt")
-  assert_true(fb_funcs.contains("rt.table_get(0, (0))"))
-  let msg = ssa_test_ssa_error(bytes, true)
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("function #1"))
-  assert_true(msg.contains("table.get@1"))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "table.get"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.is_null"), 1)
+    assert_true(out.ssa_dump.contains("table.get 0 index="))
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.table_get(0, "))
+    assert_true(code.contains("rt.tables[0].length()"))
+  }
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
   let legacy_funcs = ssa_test_find(legacy.files, "chunk_000/funcs.mbt")
-  assert_true(legacy_funcs.contains("rt.table_get(0, (0))"))
+  assert_true(legacy_funcs.contains("rt.table_get(0,"))
 }
 
 ///|
-/// A100: imported 関数呼び出しは不適格理由 `call-import`（非 strict は Legacy
-/// へフォールバック、strict は明示エラー）。Legacy の import 呼び出し
-/// `(rt.fn_sig_0[0])(rt, l_0)` は不変で、フォールバック出力は Legacy と一致する。
-test "ssa: A100 imported call is ineligible with call-import and legacy is unchanged" {
+/// A100: Phase 7-ref で imported 関数呼び出しも SSA 適格になった。strict /
+/// 非 strict とも `(rt.fn_sig_0[0])(rt, p_0)` を生成し、Legacy の import 呼び出し
+/// `(rt.fn_sig_0[0])(rt, l_0)` は不変。
+test "ssa: A100 imported call is SSA-eligible and legacy is unchanged" {
   let import_payload : Array[Int32] = [1, 0x01, 0x6D, 0x01, 0x68, 0x00, 0x00]
   let bytes = ssa_test_wasm_calls_ex(
     [([0x7F], [0x7F])],
@@ -16032,22 +16032,24 @@ test "ssa: A100 imported call is ineligible with call-import and legacy is uncha
     None,
     None,
   )
-  let fb = ssa_test_ssa(bytes, false)
-  assert_eq(fb.stats.ssa_functions, 0)
-  assert_eq(fb.stats.ssa_fallback_functions, 1)
-  assert_eq(fb.stats.ssa_fallback_reasons, [("call-import", 1)])
+  for strict in [true, false] {
+    let out = ssa_test_ssa(bytes, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains(
+        "(rt.fn_sig_0[0])(rt, p_0)",
+      ),
+    )
+  }
   let legacy = transpile(ssa_test_decode(bytes), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(ssa_test_files_equal(fb.files, legacy.files))
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
       "s_i32_0 = (rt.fn_sig_0[0])(rt, l_0)",
     ),
   )
-  let msg = ssa_test_ssa_error(bytes, true)
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("function #1"))
-  assert_true(msg.contains("call-import"))
 }
 
 ///|
@@ -16081,12 +16083,10 @@ test "ssa: A100 multi-value callee results are ineligible with multi-value-resul
 }
 
 ///|
-/// A100: 呼び出し先シグネチャの未対応型（参照型）は `call-result-type:<name>` /
-/// `call-param-type:<name>` で不適格になる。funcref 戻りの callee を通る caller
-/// は strict で `call-result-type:funcref` を出し、非 strict は caller と callee
-/// の両方がフォールバックする（Legacy 出力は不変）。funcref 引数の call は
-/// スタック型を検査しない decoder の負例で `call-param-type:funcref` を固定する。
-test "ssa: A100 unsupported callee signature types use call-result-type and call-param-type" {
+/// A100: Phase 7-ref で参照型シグネチャの callee 呼び出しも SSA 適格になった。
+/// funcref 戻り・funcref 引数の callee を通る caller を strict / 非 strict とも
+/// SSA で生成し、参照値が Int として呼び出し境界を越えることを固定する。
+test "ssa: A100 ref-typed callee signatures are SSA-eligible" {
   let refr = ssa_test_wasm_calls(
     [([], [0x7F]), ([], [0x70])],
     [0, 1],
@@ -16094,36 +16094,40 @@ test "ssa: A100 unsupported callee signature types use call-result-type and call
     [([0], [0x10, 0x01, 0x1A, 0x41, 0x00]), ([0], [0xD0, 0x70])],
     None,
   )
-  let fb = ssa_test_ssa(refr, false)
-  assert_eq(fb.stats.ssa_functions, 0)
-  assert_eq(fb.stats.ssa_fallback_functions, 2)
-  assert_eq(fb.stats.ssa_fallback_reasons, [
-    ("type:funcref", 1),
-    ("call-result-type:funcref", 1),
-  ])
+  for strict in [true, false] {
+    let out = ssa_test_ssa(refr, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("(rt.fn_sig_1[0])(rt)"))
+    assert_true(code.contains("-1"))
+  }
   let legacy = transpile(ssa_test_decode(refr), ssa_test_cfg())
   assert_eq(legacy.stats.ssa_functions, 0)
-  assert_true(ssa_test_files_equal(fb.files, legacy.files))
   assert_true(
     ssa_test_find(legacy.files, "chunk_000/funcs.mbt").contains(
       "s_i32_0 = f_1(rt)",
     ),
   )
-  let msg = ssa_test_ssa_error(refr, true)
-  assert_true(msg.contains("strict SSA"))
-  assert_true(msg.contains("function #0"))
-  assert_true(msg.contains("call-result-type:funcref"))
   let refp = ssa_test_wasm_calls(
     [([], [0x7F]), ([0x70], [0x7F])],
     [0, 1],
     [("f", 0)],
-    [([0], [0x10, 0x01]), ([0], [0x41, 0x01])],
+    [([0], [0xD0, 0x70, 0x10, 0x01]), ([0], [0x41, 0x01])],
     None,
   )
-  let msg_p = ssa_test_ssa_error(refp, true)
-  assert_true(msg_p.contains("strict SSA"))
-  assert_true(msg_p.contains("function #0"))
-  assert_true(msg_p.contains("call-param-type:funcref"))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(refp, strict)
+    assert_eq(out.stats.ssa_functions, 2)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call"), 1)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "ref.null"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("(rt.fn_sig_1[0])(rt, "))
+    assert_true(code.contains("-1"))
+  }
 }
 
 ///|
@@ -16563,7 +16567,7 @@ fn ssa_test_a103_ref_param_bytes() -> Bytes {
     None,
     [0],
     [("f", 0)],
-    [([0], [0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
+    [([0], [0xD0, 0x70, 0x41, 0x00, 0x11, 0x01, 0x00, 0x1A, 0x41, 0x00])],
     Some(ssa_test_ci_tables([1])),
     None,
     Some(ssa_test_ci_elem0([0])),
@@ -17375,13 +17379,10 @@ test "ssa: A103 out-of-range table and type indices are ineligible with call_ind
 }
 
 ///|
-/// A103: 多値結果・参照型シグネチャ・funcref 以外の table・imported table は
-/// SSA 不適格（`multi-value-result` / `call_indirect-param-type:<name>` /
-/// `call_indirect-result-type:<name>` / `call_indirect-table-type:<name>` /
-/// `call_indirect-table-import`）。strict は明示エラー、非 strict は Legacy へ
-/// フォールバックする（funcref 引数の負例は Legacy の仮想スタックが underflow
-/// するため strict のみ固定する）。
-test "ssa: A103 multi-value, reference types and non-funcref or imported tables are ineligible" {
+/// A103: 多値結果・funcref 以外（externref）の table は引き続き SSA 不適格
+/// （`multi-value-result` / `call_indirect-table-type:<name>`）。一方、Phase 7-ref
+/// で参照型シグネチャと imported table（funcref）は SSA 適格になった。
+test "ssa: A103 multi-value and non-funcref table stay ineligible; refs and imported table are eligible" {
   // 多値結果（2 個）。
   let multi = ssa_test_a103_multi_result_bytes()
   let msg_m = ssa_test_ssa_error(multi, true)
@@ -17394,35 +17395,40 @@ test "ssa: A103 multi-value, reference types and non-funcref or imported tables 
   assert_eq(fb_m.stats.ssa_fallback_reasons, [("multi-value-result", 1)])
   let legacy_m = transpile(ssa_test_decode(multi), ssa_test_cfg())
   assert_true(ssa_test_files_equal(fb_m.files, legacy_m.files))
-  // 参照型パラメータ（funcref）。
+  // 参照型パラメータ（funcref）は SSA 適格。
   let ref_param = ssa_test_a103_ref_param_bytes()
-  let msg_rp = ssa_test_ssa_error(ref_param, true)
-  assert_true(msg_rp.contains("strict SSA"))
-  assert_true(msg_rp.contains("call_indirect-param-type:funcref"))
-  // 参照型結果（externref）。
+  for strict in [true, false] {
+    let out = ssa_test_ssa(ref_param, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(out.ssa_dump.contains("call_indirect 0 type=1"))
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
+    )
+  }
+  // 参照型結果（externref）も SSA 適格。
   let ref_result = ssa_test_a103_ref_result_bytes()
-  let msg_rr = ssa_test_ssa_error(ref_result, true)
-  assert_true(msg_rr.contains("strict SSA"))
-  assert_true(msg_rr.contains("call_indirect-result-type:externref"))
-  let fb_rr = ssa_test_ssa(ref_result, false)
-  assert_eq(fb_rr.stats.ssa_functions, 0)
-  assert_eq(fb_rr.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_rr.stats.ssa_fallback_reasons, [
-    ("call_indirect-result-type:externref", 1),
-  ])
-  let legacy_rr = transpile(ssa_test_decode(ref_result), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(fb_rr.files, legacy_rr.files))
-  // imported table。
+  for strict in [true, false] {
+    let out = ssa_test_ssa(ref_result, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    assert_true(
+      ssa_test_find(out.files, "chunk_000/funcs.mbt").contains("(rt.fn_sig_1["),
+    )
+  }
+  // imported table（funcref）も SSA 適格。
   let imported = ssa_test_a103_import_table_bytes()
-  let msg_i = ssa_test_ssa_error(imported, true)
-  assert_true(msg_i.contains("strict SSA"))
-  assert_true(msg_i.contains("call_indirect-table-import"))
-  let fb_i = ssa_test_ssa(imported, false)
-  assert_eq(fb_i.stats.ssa_functions, 0)
-  assert_eq(fb_i.stats.ssa_fallback_functions, 1)
-  assert_eq(fb_i.stats.ssa_fallback_reasons, [("call_indirect-table-import", 1)])
-  let legacy_i = transpile(ssa_test_decode(imported), ssa_test_cfg())
-  assert_true(ssa_test_files_equal(fb_i.files, legacy_i.files))
+  for strict in [true, false] {
+    let out = ssa_test_ssa(imported, strict)
+    assert_eq(out.stats.ssa_functions, 1)
+    assert_eq(out.stats.ssa_fallback_functions, 0)
+    assert_eq(ssa_test_op_count(out.stats.ssa_op_counts, "call_indirect"), 1)
+    let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
+    assert_true(code.contains("rt.tables[0].length()"))
+    assert_true(code.contains("rt.table_get(0, "))
+  }
   // funcref 以外（externref）の table。
   let extern_t = ssa_test_a103_extern_table_bytes()
   let msg_e = ssa_test_ssa_error(extern_t, true)

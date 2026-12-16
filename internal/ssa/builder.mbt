@@ -1613,7 +1613,10 @@ pub fn Builder::memory_fill(
 ///|
 /// Phase 7-ref: `ref.null <ty>`。ty は funcref/externref。null 値（-1 sentinel）
 /// を表す `Const(NullRef(ty))` を発行して結果値を push する。
-pub fn Builder::ref_null(self : Builder, ty : SType) -> ValueId raise BuildError {
+pub fn Builder::ref_null(
+  self : Builder,
+  ty : SType,
+) -> ValueId raise BuildError {
   self.check_open()
   if !is_ref_type(ty) {
     raise build_err(
@@ -1641,7 +1644,10 @@ pub fn Builder::ref_is_null(self : Builder) -> ValueId raise BuildError {
 
 ///|
 /// Phase 7-ref: `ref.func <fidx>`。funcref（Runtime では関数索引 Int）を push する。
-pub fn Builder::ref_func(self : Builder, fidx : Int32) -> ValueId raise BuildError {
+pub fn Builder::ref_func(
+  self : Builder,
+  fidx : Int32,
+) -> ValueId raise BuildError {
   self.check_open()
   if fidx < 0 {
     raise build_err(TypeMismatch, "ref.func index \{fidx} is out of range")
@@ -1768,7 +1774,10 @@ pub fn Builder::table_init(
 
 ///|
 /// Phase 7-table: `elem.drop eidx`。入力なし・出力なし。
-pub fn Builder::elem_drop(self : Builder, eidx : Int32) -> Unit raise BuildError {
+pub fn Builder::elem_drop(
+  self : Builder,
+  eidx : Int32,
+) -> Unit raise BuildError {
   self.check_open()
   let pos = self.advance()
   self.push_op(pos, ElemDrop(eidx))

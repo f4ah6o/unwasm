@@ -103,3 +103,17 @@
   書き込み前に行い、部分書き込みを残さない。重なり copy は `blit_to` の memmove 意味論。
 - `memory.grow` は `Runtime.mem.data` を差し替えるため、v128 メモリ式を持つ関数では
   grow 直後に `_w2m_mem_data` を再読込する（Call/CallIndirect と同じトリガ）。
+
+## 10. 参照型と table の効果（Phase 7-ref/table）
+
+- `ref.null`（Const の `NullRef`）・`ref.is_null`・`ref.func` は pure。
+- `table.get` / `table.set` は `may_trap` + table 読み書き。SSA lower は call_indirect と同じ
+  符号なし明示 bounds check を先に置き、OOB を `wasm trap: out of bounds table access` に揃える。
+- `table.size` は `reads_table`（順序固定、trap なし、未使用なら DCE 可）。
+  `table.grow` は table 読み書き（trap せず失敗 -1、DCE 不可）。`table.fill` / `table.copy` /
+  `table.init` は `may_trap` + table 書き込み（copy/init は読み取りも）。`elem.drop` は
+  セグメント状態を変えるため保守的に `writes_table` として順序固定する。
+- 参照値は Legacy と同じ `Int`（null=-1、funcref は関数索引）。table 要素型は
+  funcref/externref のみを SSA 適格とし、非参照 table は `table-type:<name>` で不適格。
+- imported 関数・imported global・imported table は runtime の既存スロット
+  （`rt.fn_sig_*` / `rt.g_N` / `rt.tables`）をそのまま使う。ホストからの値注入は未実装。

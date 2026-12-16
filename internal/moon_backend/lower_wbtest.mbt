@@ -228,12 +228,7 @@ test "lower: Float/Double/ref typed values are lowerable" {
     [],
     [@ssa.ExternRef],
     [@ssa.ExternRef],
-    [
-      test_op(
-        0,
-        @ssa.Const(@ssa.NullRef(@ssa.ExternRef), test_v(0)),
-      ),
-    ],
+    [test_op(0, @ssa.Const(@ssa.NullRef(@ssa.ExternRef), test_v(0)))],
     @ssa.Return([test_v(0)]),
   )
   assert_eq(
@@ -1682,12 +1677,7 @@ test "lower: funcref region result lowers as Int slot" {
     [@ssa.FuncRef],
     0,
     1,
-    [
-      test_op(
-        0,
-        @ssa.Const(@ssa.NullRef(@ssa.FuncRef), test_v(0)),
-      ),
-    ],
+    [test_op(0, @ssa.Const(@ssa.NullRef(@ssa.FuncRef), test_v(0)))],
     @ssa.Yield([test_v(0)]),
   )
   let f = test_func(
@@ -1699,8 +1689,7 @@ test "lower: funcref region result lowers as Int slot" {
   )
   let code = lower_printed(f)
   assert_eq(
-    code,
-    "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut rs_0_0 : Int = -1\n  let v_0 = -1\n  rs_0_0 = v_0\n  let v_1 = rs_0_0\n  return v_1\n}\n",
+    code, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  let mut rs_0_0 : Int = -1\n  let v_0 = -1\n  rs_0_0 = v_0\n  let v_1 = rs_0_0\n  return v_1\n}\n",
   )
 }
 
@@ -8770,9 +8759,7 @@ test "lower phase7-indirect: call_indirect type and index errors" {
   )
   let ref_result_code = lower_printed(ref_result)
   assert_true(
-    ref_result_code.contains(
-      "pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int",
-    ),
+    ref_result_code.contains("pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int"),
   )
   assert_true(ref_result_code.contains("rt.table_get(0, p_0)"))
   // 負の table_idx / type_idx / sig_id。

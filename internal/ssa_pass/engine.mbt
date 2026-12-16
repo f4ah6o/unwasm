@@ -690,13 +690,7 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
       @ssa.TableSet(tidx, ty, self.resolve(index), self.resolve(val))
     @ssa.TableSize(tidx, out) => @ssa.TableSize(tidx, out)
     @ssa.TableGrow(tidx, ty, init_v, delta, out) =>
-      @ssa.TableGrow(
-        tidx,
-        ty,
-        self.resolve(init_v),
-        self.resolve(delta),
-        out,
-      )
+      @ssa.TableGrow(tidx, ty, self.resolve(init_v), self.resolve(delta), out)
     @ssa.TableFill(tidx, ty, dst, val, len) =>
       @ssa.TableFill(
         tidx,

@@ -988,6 +988,51 @@ bounds/trap 語彙を前提とし、基本 load/store と `v128.load/store` の�
   size/grow/境界/長さ 0/OOB trap/grow 後 v128 再読込/grow 失敗 -1）と
   wbtest A109。E63 の grow callee 3 cases は strict SSA の 2 関数統計へ更新。
 
+### 12.26 Phase 7-ref/table（参照型・table 命令・imported linking）
+
+- IR:
+  - `ConstLit::NullRef(SType)`（参照型の null。Runtime は -1 sentinel）。mutable な参照型
+    local のゼロ初期化にも使う。
+  - `RefIsNull(v, out)` / `RefFunc(fidx, out)`。
+  - `TableGet(tidx, ty, index, out)` / `TableSet(tidx, ty, index, val)` /
+    `TableSize(tidx, out)` / `TableGrow(tidx, ty, init, delta, out)` /
+    `TableFill(tidx, ty, dst, val, len)`（`ty` は funcref/externref）。
+  - `TableCopy(dst_tidx, src_tidx, dst, src, len)` / `TableInit(eidx, tidx, dst, src, len)` /
+    `ElemDrop(eidx)`。
+- 効果: `ref.is_null`/`ref.func` は pure。table.get/set は `may_trap` + table 読み書き、
+  table.size は読み取りのみ（DCE 可）、table.grow は読み書き（trap せず失敗 -1、DCE 不可）、
+  table.fill/copy/init は `may_trap` + 書き込み、elem.drop はセグメント状態を変えるため
+  保守的に `writes_table`。すべて `orders_ops=true`。
+- Builder/Verifier/Lower:
+  - `FuncRef`/`ExternRef` は Legacy と同じ `Int`（null=-1、funcref は関数索引）へ lower する。
+    ref.null は -1、ref.func は function index、ref.is_null は `@rt.b2i(v < 0)`。
+  - table.get/set は call_indirect と同じ符号なし明示 bounds check
+    （`wasm trap: out of bounds table access`）の後に `rt.table_get` / `rt.table_set`。
+    table.grow/fill/copy/init/elem_drop は runtime の `rt.table_*` / `rt.elem_drop` を呼ぶ
+    （fill/copy/init の境界検査・abort は runtime 側）。
+  - `ref.is_null`/`ref.func`/`table.size` は pure として未使用 DCE 可。table.get/set/grow/
+    fill/copy/init/elem.drop は効果・trap を保持して常に文を残す。
+- Root 適格性:
+  - imported 関数（`call`）・imported global（`global.get/set`）・imported table（table 命令と
+    `call_indirect`）を SSA 適格にする。imported global は従来どおり `rt.g_N`（初期値ゼロ）で、
+    `register_all` は定義 global のみを初期化する。imported 関数は `rt.fn_sig_sig[slot]` に
+    ホスト関数が登録される既存経路を使う。
+  - 参照型の関数引数・戻り値・local、参照型 global、参照型シグネチャの call/call_indirect を
+    適格にする（multi-value 結果は multi-value PR まで不適格のまま）。
+  - table/ref の範囲・要素型検査: `plan.table_types`（imported + 定義の通し番号）で
+    table 索引と funcref/externref を確認し、範囲外は `<mnemonic>@<idx>`、非参照 table は
+    `table-type:<name>`、call_indirect は `call_indirect-table-type:<name>`。elem/data 索引の
+    範囲外は `table.init@idx` / `elem.drop@idx` / `ref.func@idx` などで不適格。
+- テスト: internal/ssa の ref 型許可に伴う builder/verifier 負例を型不一致・多値・stack 負例へ
+  更新し、参照型の正例を追加。root wbtest は B10/B13/A47/A97/A100/A103 を新仕様へ更新し、
+  未対応命令の代表を Phase 8 の `atomic.fence` へ差し替えた。e2e E65（8 cases:
+  ref.null/ref.is_null、table get/set/size/grow/fill/copy+call_indirect、
+  table.init/elem.drop、elem.drop 後 trap、table.get/set/fill OOB trap、table.grow 失敗 -1）。
+  core spec（table_get/set/fill/init/copy/grow/size、ref_func/ref_is_null/ref_null、table）は
+  strict SSA で 99 module blocks 中 27 skipped（imports/linking）、72/72 runnable modules が
+  Transpile/Compile OK、assert_return 237/237。assert_trap は native `moon test` の
+  `panic` テスト unsupported 問題（S8 調査）があるため件数を合格根拠にしない。
+
 ## 13. 未決事項
 
 Phase 0 で挙がった未決事項は §15 で決定した。残る実装詳細（複数値結果の lower 命名、`CallIndirect` の型情報の持ち方、式復元のコストモデル等）は該当 Phase の設計時に決定し、本契約を変更する場合は独立レビューを受ける。

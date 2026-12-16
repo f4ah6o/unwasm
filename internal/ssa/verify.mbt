@@ -2334,7 +2334,15 @@ fn verify_ref_func(
       "ref.func index \{fidx} is out of range",
     )
   }
-  define_value(ctx, out, Some(FuncRef), TypeMismatch, path, op_index, "ref.func")
+  define_value(
+    ctx,
+    out,
+    Some(FuncRef),
+    TypeMismatch,
+    path,
+    op_index,
+    "ref.func",
+  )
 }
 
 ///|
@@ -2380,8 +2388,28 @@ fn verify_table_get(
 ) -> Unit {
   let what = "table.get \{tidx}"
   let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
-  use_value(ctx, index, Some(I32), TypeMismatch, path, op_index, what + " index")
-  define_value(ctx, out, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what)
+  use_value(
+    ctx,
+    index,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " index",
+  )
+  define_value(
+    ctx,
+    out,
+    if ok {
+      Some(ty)
+    } else {
+      None
+    },
+    TypeMismatch,
+    path,
+    op_index,
+    what,
+  )
 }
 
 ///|
@@ -2396,8 +2424,28 @@ fn verify_table_set(
 ) -> Unit {
   let what = "table.set \{tidx}"
   let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
-  use_value(ctx, index, Some(I32), TypeMismatch, path, op_index, what + " index")
-  use_value(ctx, val, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " value")
+  use_value(
+    ctx,
+    index,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " index",
+  )
+  use_value(
+    ctx,
+    val,
+    if ok {
+      Some(ty)
+    } else {
+      None
+    },
+    TypeMismatch,
+    path,
+    op_index,
+    what + " value",
+  )
 }
 
 ///|
@@ -2432,8 +2480,28 @@ fn verify_table_grow(
 ) -> Unit {
   let what = "table.grow \{tidx}"
   let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
-  use_value(ctx, init_v, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " init")
-  use_value(ctx, delta, Some(I32), TypeMismatch, path, op_index, what + " delta")
+  use_value(
+    ctx,
+    init_v,
+    if ok {
+      Some(ty)
+    } else {
+      None
+    },
+    TypeMismatch,
+    path,
+    op_index,
+    what + " init",
+  )
+  use_value(
+    ctx,
+    delta,
+    Some(I32),
+    TypeMismatch,
+    path,
+    op_index,
+    what + " delta",
+  )
   define_value(ctx, out, Some(I32), TypeMismatch, path, op_index, what)
 }
 
@@ -2451,7 +2519,19 @@ fn verify_table_fill(
   let what = "table.fill \{tidx}"
   let ok = verify_table_access_type(ctx, tidx, ty, what, path, op_index)
   use_value(ctx, dst, Some(I32), TypeMismatch, path, op_index, what + " dst")
-  use_value(ctx, val, if ok { Some(ty) } else { None }, TypeMismatch, path, op_index, what + " val")
+  use_value(
+    ctx,
+    val,
+    if ok {
+      Some(ty)
+    } else {
+      None
+    },
+    TypeMismatch,
+    path,
+    op_index,
+    what + " val",
+  )
   use_value(ctx, len, Some(I32), TypeMismatch, path, op_index, what + " len")
 }
 
