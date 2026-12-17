@@ -1,0 +1,86 @@
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import release
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_main(self):
+        main = 'refs/heads/main'
+        self.assertEqual(release.candidate('0.1.0', main, '0.1.0'), '')
+        self.assertEqual(release.candidate('0.10.0', main, '0.9.0'), 'v0.10.0')
+        with self.assertRaises(ValueError):
+            release.candidate('0.9.0', main, '0.10.0')
+
+    def test_tag(self):
+        self.assertEqual(release.candidate('0.1.0', 'refs/tags/v0.1.0'), 'v0.1.0')
+        for ref in ('refs/tags/latest', 'refs/tags/v1.0.0', 'refs/tags/v0.1.0-rc'):
+            with self.assertRaises(ValueError):
+                release.candidate('0.1.0', ref)
+
+    @patch('release.run')
+    def test_remote_tag(self, run):
+        run.return_value = ''
+        self.assertFalse(release.check_tag('v1', 'sha'))
+        run.return_value = 'obj\trefs/tags/v1\nsha\trefs/tags/v1^{}'
+        self.assertTrue(release.check_tag('v1', 'sha'))
+        with self.assertRaises(ValueError):
+            release.check_tag('v1', 'other')
+
+    @patch('release.urlopen')
+    def test_first_publication(self, fetch):
+        for code, detail in [(404, 'Module not found'), (404, 'Not Found'), (503, 'Unavailable')]:
+            body = io.BytesIO(json.dumps({'detail': detail}).encode())
+            fetch.side_effect = HTTPError('url', code, detail, {}, body)
+            if detail == 'Module not found':
+                self.assertEqual(release.registry('0.1.0'), 'missing')
+            else:
+                with self.assertRaises(HTTPError):
+                    release.registry('0.1.0')
+
+    @patch('release.urlopen')
+    def test_already_published(self, fetch):
+        item = {'version': '0.1.0', 'yanked': False}
+        for yanked in (False, True):
+            item['yanked'] = yanked
+            data = {'module': release.MODULE, 'versions': [item]}
+            fetch.return_value = io.BytesIO(json.dumps(data).encode())
+            if yanked:
+                with self.assertRaises(ValueError):
+                    release.registry('0.1.0')
+            else:
+                self.assertEqual(release.registry('0.1.0'), 'present')
+
+    def test_release_assets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            assets = []
+            data = {'draft': False, 'prerelease': False, 'assets': assets}
+            for name in release.ASSETS:
+                content = name.encode()
+                (directory / name).write_bytes(content)
+                assets.append({'name': name, 'digest': 'sha256:' + hashlib.sha256(content).hexdigest()})
+            release.verify_assets(data, directory)
+            assets[-1]['digest'] = None
+            with self.assertRaises(ValueError):
+                release.verify_assets(data, directory)
+            assets.pop()
+            with self.assertRaises(ValueError):
+                release.verify_assets(data, directory)
+
+    def test_binstall_asset_names(self):
+        manifest = json.loads(Path('moon-binstall.json').read_text())
+        entry, = manifest['packages']
+        self.assertEqual(entry['package'], 'cmd/main')
+        self.assertEqual(entry['pkg-fmt'], 'bin')
+        repo = 'https://github.com/' + release.MODULE
+        for target in ('linux-x86_64', 'linux-aarch64', 'darwin-aarch64'):
+            url = entry['pkg-url'].format(repo=repo, bin=entry['binary'], target=target, version='0.1.0')
+            self.assertEqual(url, f'{repo}/releases/download/v0.1.0/wasm2moon-{target}')
+            self.assertIn(url.split('/')[-1], release.ASSETS)

@@ -1,0 +1,159 @@
+name: Release wasm2moon
+
+on:
+  pull_request:
+    paths: [moon.mod, moon-binstall.json, .moonignore, '.github/workflows/publish-native.yml', '.github/mooncakes.sh', 'tools/*release*.py', 'tools/release-smoke.sh']
+  push:
+    branches: [main]
+    paths: [moon.mod]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -B -m unittest discover -s tools -p 'test_release.py' -v
+      - id: resolve
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          tag=$(python3 tools/release.py prepare)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: github.event_name == 'pull_request' || needs.prepare.outputs.tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: linux-x86_64}
+          - {os: ubuntu-24.04-arm, target: linux-aarch64}
+          - {os: macos-15, target: darwin-aarch64}
+          - {os: windows-2025, target: windows-x86_64.exe}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        if: runner.os != 'Windows'
+      - name: Install MoonBit on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-RestMethod https://cli.moonbitlang.com/install/powershell.ps1 | Invoke-Expression
+          Add-Content -Path $env:GITHUB_PATH -Value "$HOME\.moon\bin"
+      - name: Build CLI and test the release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          moon version | grep -F 'moon 0.1.20261207 '
+          moon update
+          moon build cmd/main --target native --release
+          asset=release/wasm2moon-${{ matrix.target }}
+          mkdir release
+          cp _build/native/release/build/cmd/main/main.exe "$asset"
+          chmod +x "$asset"
+          bash tools/release-smoke.sh "$asset"
+      - name: Validate Mooncakes contents and tests
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          moon fmt --check
+          moon check --target native --deny-warn
+          moon test --target native
+          moon package --list > "$RUNNER_TEMP/files" 2>&1
+          for file in moon-binstall.json cmd/main/ffi.c cmd/main/moon.pkg; do
+            grep -Fx "$file" "$RUNNER_TEMP/files"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    if: github.event_name == 'push' && needs.prepare.outputs.tag != '' && github.repository == 'f4ah6o/wasm2moon'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: wasm2moon-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release
+          merge-multiple: true
+      - uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+      - name: Validate registry publication
+        id: validate
+        env:
+          MOONCAKES_TOKEN: ${{ secrets.MOONCAKES_TOKEN }}
+        run: |
+          moon version | grep -F 'moon 0.1.20261207 '
+          state=$(python3 tools/release.py registry)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [[ $state == missing ]]; then
+            bash .github/mooncakes.sh --dry-run
+          fi
+      - name: Create or verify GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py github
+      - name: Publish to Mooncakes
+        if: steps.validate.outputs.state == 'missing'
+        env:
+          MOONCAKES_TOKEN: ${{ secrets.MOONCAKES_TOKEN }}
+        run: bash .github/mooncakes.sh
+
+  install:
+    needs: [prepare, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+      - name: Test installs outside checkout
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          smoke="$GITHUB_WORKSPACE/tools/release-smoke.sh"
+          cd "$RUNNER_TEMP"
+          version=${TAG#v}
+          moon update
+          moon install f4ah6o/moon-binstall@0.1.8
+          moon binstall f4ah6o/wasm2moon --bin-dir "$PWD/github-bin"
+          bash "$smoke" "$PWD/github-bin/wasm2moon"
+          package="f4ah6o/wasm2moon/cmd/main@$version"
+          for attempt in 1 2 3 4 5; do
+            if moon binstall "$package" --bin-dir "$PWD/registry-bin"; then break; fi
+            if [[ $attempt == 5 ]]; then exit 1; fi
+            sleep 15
+          done
+          bash "$smoke" "$PWD/registry-bin/wasm2moon"
+          moon update
+          moon install "$package" --bin "$PWD/source-bin"
+          bash "$smoke" "$PWD/source-bin/main"

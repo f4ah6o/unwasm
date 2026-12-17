@@ -1,4 +1,51 @@
-# username/wasm2moon
+# f4ah6o/wasm2moon
+
+Translate WebAssembly binaries into MoonBit source packages ahead of time.
+
+## Install the CLI
+
+On Linux (x86_64 or ARM64) and macOS (Apple Silicon), use
+[moon-binstall](https://github.com/f4ah6o/moon-binstall) to install a verified
+binary. Add `$HOME/.local/bin` to `PATH` and choose **one** of these commands:
+
+```sh
+moon binstall f4ah6o/wasm2moon                  # latest GitHub Release
+moon binstall f4ah6o/wasm2moon@v0.1.0           # specific GitHub tag
+moon binstall f4ah6o/wasm2moon/cmd/main@0.1.0  # via Mooncakes metadata
+```
+
+On Windows x86_64, download `wasm2moon-windows-x86_64.exe` from
+[GitHub Releases](https://github.com/f4ah6o/wasm2moon/releases/latest) and
+rename it to `wasm2moon.exe` in a directory on `PATH`.
+
+Alternatively, build from Mooncakes source with the native MoonBit toolchain.
+The package is named `main`, so install to a separate directory first:
+
+```sh
+tmp=$(mktemp -d)
+moon install f4ah6o/wasm2moon/cmd/main@0.1.0 --bin "$tmp"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$tmp/main" "$HOME/.local/bin/wasm2moon"
+```
+
+Try an empty, valid WebAssembly module:
+
+```sh
+printf '\000asm\001\000\000\000' > minimal.wasm
+mkdir generated
+wasm2moon minimal.wasm generated smoke
+```
+
+## Releasing
+
+Configure the `MOONCAKES_TOKEN` Actions secret for the `f4ah6o` namespace.
+For the first release, push `v0.1.0` at the tested commit on `main`.
+For subsequent releases, increase `version` in `moon.mod` on `main`; Actions
+creates the matching `vX.Y.Z` tag and publishes the native binaries before
+publishing to Mooncakes. Pushing a matching version tag also triggers release.
+Do not move an existing tag. Re-run a failed workflow at the original commit
+to resume after a registry failure. No `latest` tag is needed.
+
 ## Proving optimization guards
 
 Run `moon prove` from the module root with Z3 on PATH (Ubuntu: `sudo apt install z3`).

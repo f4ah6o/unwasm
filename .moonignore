@@ -1,0 +1,4 @@
+**/__pycache__/**
+tools/release.py
+tools/release-smoke.sh
+tools/test_release.py
