@@ -1,6 +1,8 @@
 name: Release wasm2moon
 
 on:
+  # Recheck installations of the current version without publishing anything.
+  workflow_dispatch:
   pull_request:
     paths: [moon.mod, moon-binstall.json, .moonignore, '.github/workflows/publish-native.yml', '.github/mooncakes.sh', 'tools/*release*.py', 'tools/release-smoke.sh']
   push:
@@ -13,6 +15,7 @@ permissions:
 
 jobs:
   prepare:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -124,6 +127,7 @@ jobs:
 
   install:
     needs: [prepare, publish]
+    if: always() && !cancelled() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     strategy:
       fail-fast: false
       matrix:
@@ -135,24 +139,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' moon.mod)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test installs outside checkout
         env:
-          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           smoke="$GITHUB_WORKSPACE/tools/release-smoke.sh"
           cd "$RUNNER_TEMP"
-          version=${TAG#v}
           moon update
           moon install f4ah6o/moon-binstall@0.1.8
           moon binstall f4ah6o/wasm2moon --bin-dir "$PWD/github-bin"
-          bash "$smoke" "$PWD/github-bin/wasm2moon"
-          package="f4ah6o/wasm2moon/cmd/main@$version"
+          package="f4ah6o/wasm2moon/cmd/main@$VERSION"
           for attempt in 1 2 3 4 5; do
             if moon binstall "$package" --bin-dir "$PWD/registry-bin"; then break; fi
             if [[ $attempt == 5 ]]; then exit 1; fi
             sleep 15
           done
+          unset GH_TOKEN
+          bash "$smoke" "$PWD/github-bin/wasm2moon"
           bash "$smoke" "$PWD/registry-bin/wasm2moon"
           moon update
           moon install "$package" --bin "$PWD/source-bin"
