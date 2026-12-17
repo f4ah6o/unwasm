@@ -283,25 +283,26 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn mem_addr(base : Int, offset : Int) -> Int {
-    #|  let sum = base.reinterpret_as_uint().to_uint64() + offset.reinterpret_as_uint().to_uint64()
-    #|  if sum > 0x7FFFFFF0UL {
+    #|  let b = base.reinterpret_as_uint()
+    #|  let o = offset.reinterpret_as_uint()
+    #|  if b > 0x7FFFFFF0U || o > 0x7FFFFFF0U - b {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
-    #|  sum.to_int()
+    #|  (b + o).reinterpret_as_int()
     #|}
     #|
     #|///|
     #|pub fn Memory::grow(self : Memory, delta : Int) -> Int {
     #|  let old_pages = self.pages
-    #|  let d = delta.reinterpret_as_uint().to_uint64()
-    #|  let new_pages_u = old_pages.to_uint64() + d
+    #|  let d = delta.reinterpret_as_uint()
     #|  // MoonBit Int は 32-bit のため、32768 pages（2GiB）以上は new_len が
     #|  // オーバーフローする。O1（4GiB 超未対応）の実効上限として grow を失敗
     #|  // （-1）にし、trap させない。
-    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 32767UL {
+    #|  let cap = if self.max_pages < 32767 { self.max_pages } else { 32767 }
+    #|  if d > (cap - old_pages).reinterpret_as_uint() {
     #|    return -1
     #|  }
-    #|  let new_pages = new_pages_u.to_int()
+    #|  let new_pages = old_pages + delta
     #|  if delta == 0 {
     #|    return old_pages
     #|  }
@@ -320,12 +321,13 @@ fn emit_rt_memory() -> String {
     #|///|
     #|pub fn Memory::write_bytes(self : Memory, offset : Int, src : Bytes) -> Unit {
     #|  let n = src.length()
-    #|  let off_u = offset.reinterpret_as_uint().to_uint64()
-    #|  if off_u + n.to_uint64() > self.byte_len.to_uint64() {
+    #|  let off_u = offset.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if off_u > m_u || n.reinterpret_as_uint() > m_u - off_u {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
-    #|  for i = 0; i < n; i = i + 1 {
-    #|    self.data[offset + i] = src[i]
+    #|  if n > 0 {
+    #|    self.data.blit_from_bytes(offset, src, 0, n)
     #|  }
     #|}
     #|
@@ -337,24 +339,26 @@ fn emit_rt_memory() -> String {
     #|  src_off : Int,
     #|  len : Int,
     #|) -> Unit {
-    #|  let d_u = dst_off.reinterpret_as_uint().to_uint64()
-    #|  let s_u = src_off.reinterpret_as_uint().to_uint64()
-    #|  let n_u = len.reinterpret_as_uint().to_uint64()
-    #|  if d_u + n_u > self.byte_len.to_uint64() || s_u + n_u > src.length().to_uint64() {
+    #|  let d_u = dst_off.reinterpret_as_uint()
+    #|  let s_u = src_off.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  let sl_u = src.length().reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u || s_u > sl_u || n_u > sl_u - s_u {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
-    #|  for i = 0; i < len; i = i + 1 {
-    #|    self.data[dst_off + i] = src[src_off + i]
+    #|  if len > 0 {
+    #|    self.data.blit_from_bytes(dst_off, src, src_off, len)
     #|  }
     #|}
     #|
     #|///|
     #|pub fn Memory::copy(self : Memory, dst : Int, src : Int, len : Int) -> Unit {
-    #|  let d_u = dst.reinterpret_as_uint().to_uint64()
-    #|  let s_u = src.reinterpret_as_uint().to_uint64()
-    #|  let n_u = len.reinterpret_as_uint().to_uint64()
-    #|  let m_u = self.byte_len.to_uint64()
-    #|  if d_u + n_u > m_u || s_u + n_u > m_u {
+    #|  let d_u = dst.reinterpret_as_uint()
+    #|  let s_u = src.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u || s_u > m_u || n_u > m_u - s_u {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  if len == 0 {
@@ -365,9 +369,10 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::fill(self : Memory, dst : Int, val : Int, len : Int) -> Unit {
-    #|  let d_u = dst.reinterpret_as_uint().to_uint64()
-    #|  let n_u = len.reinterpret_as_uint().to_uint64()
-    #|  if d_u + n_u > self.byte_len.to_uint64() {
+    #|  let d_u = dst.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  if len == 0 {
@@ -384,8 +389,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i8_s_unchecked(self : Memory, addr : Int) -> Int {
-    #|  let v = self.data.unsafe_get(addr).to_int()
-    #|  if (v & 0x80) != 0 { v | -256 } else { v }
+    #|  (self.data.unsafe_get(addr).to_int() << 24) >> 24
     #|}
     #|
     #|///|
@@ -396,8 +400,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i16_s_unchecked(self : Memory, addr : Int) -> Int {
-    #|  let v = self.load_i16_u_unchecked(addr)
-    #|  if (v & 0x8000) != 0 { v | -65536 } else { v }
+    #|  (self.load_i16_u_unchecked(addr) << 16) >> 16
     #|}
     #|
     #|///|
@@ -411,20 +414,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i64_unchecked(self : Memory, addr : Int) -> Int64 {
-    #|  let d = self.data
-    #|  let lo = (
-    #|    d.unsafe_get(addr).to_int() |
-    #|    (d.unsafe_get(addr + 1).to_int() << 8) |
-    #|    (d.unsafe_get(addr + 2).to_int() << 16) |
-    #|    (d.unsafe_get(addr + 3).to_int() << 24)
-    #|  ).reinterpret_as_uint().to_uint64().reinterpret_as_int64()
-    #|  let hi = (
-    #|    d.unsafe_get(addr + 4).to_int() |
-    #|    (d.unsafe_get(addr + 5).to_int() << 8) |
-    #|    (d.unsafe_get(addr + 6).to_int() << 16) |
-    #|    (d.unsafe_get(addr + 7).to_int() << 24)
-    #|  ).to_int64()
-    #|  lo | (hi << 32)
+    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint64_le(addr).reinterpret_as_int64()
     #|}
     #|
     #|///|
@@ -499,8 +489,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i8_u(self : Memory, addr : Int) -> Int {
-    #|  let limit = self.byte_len - 1
-    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|  if addr.reinterpret_as_uint() >= self.byte_len.reinterpret_as_uint() {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  self.load_i8_u_unchecked(addr)
@@ -508,8 +497,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i8_s(self : Memory, addr : Int) -> Int {
-    #|  let v = self.load_i8_u(addr)
-    #|  if (v & 0x80) != 0 { v | -256 } else { v }
+    #|  (self.load_i8_u(addr) << 24) >> 24
     #|}
     #|
     #|///|
@@ -523,8 +511,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i16_s(self : Memory, addr : Int) -> Int {
-    #|  let v = self.load_i16_u(addr)
-    #|  if (v & 0x8000) != 0 { v | -65536 } else { v }
+    #|  (self.load_i16_u(addr) << 16) >> 16
     #|}
     #|
     #|///|
@@ -587,8 +574,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::store_8(self : Memory, addr : Int, val : Int) -> Unit {
-    #|  let limit = self.byte_len - 1
-    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|  if addr.reinterpret_as_uint() >= self.byte_len.reinterpret_as_uint() {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  self.store_8_unchecked(addr, val)
