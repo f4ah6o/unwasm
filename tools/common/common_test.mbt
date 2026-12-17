@@ -507,7 +507,6 @@ test "bundle_js_chunks deduplicates helpers, devirtualizes static calls, and res
   assert_true(res.code.contains("export{registerAll}"))
 }
 
-
 ///|
 test "minify_js_chunk_fast keeps BigInt.asUintN/asIntN inline for V8 intrinsics" {
   let js =
