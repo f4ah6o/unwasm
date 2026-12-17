@@ -39,12 +39,20 @@ wasm2moon minimal.wasm generated smoke
 ## Releasing
 
 Configure the `MOONCAKES_TOKEN` Actions secret for the `f4ah6o` namespace.
-For the first release, push `v0.1.0` at the tested commit on `main`.
-For subsequent releases, increase `version` in `moon.mod` on `main`; Actions
-creates the matching `vX.Y.Z` tag and publishes the native binaries before
-publishing to Mooncakes. Pushing a matching version tag also triggers release.
-Do not move an existing tag. Re-run a failed workflow at the original commit
-to resume after a registry failure. No `latest` tag is needed.
+Merge a new `version` in `moon.mod` into `main` and wait for CI. Merging
+does not publish. To release the tested commit, move **only** `latest`:
+
+```sh
+git fetch origin main --no-tags
+git tag -f latest origin/main
+git push origin +refs/tags/latest:refs/tags/latest
+```
+
+Replace `origin/main` with the tested commit SHA if the branch has advanced.
+Only a push of `latest` triggers publication. Actions creates an immutable
+`vX.Y.Z` tag from the manifest, publishes native binaries under that version,
+then publishes to Mooncakes. Never move or delete a version tag. To resume a
+failed publication, rerun the workflow before moving `latest` again.
 
 ## Proving optimization guards
 

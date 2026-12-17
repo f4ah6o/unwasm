@@ -6,16 +6,14 @@ on:
   pull_request:
     paths: [moon.mod, moon-binstall.json, .moonignore, '.github/workflows/publish-native.yml', '.github/mooncakes.sh', 'tools/*release*.py', 'tools/release-smoke.sh']
   push:
-    branches: [main]
-    paths: [moon.mod]
-    tags: ['v*']
+    tags: ['latest']
 
 permissions:
   contents: read
 
 jobs:
   prepare:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/tags/latest' && !github.event.deleted)
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -25,8 +23,6 @@ jobs:
           fetch-depth: 0
       - run: python3 -B -m unittest discover -s tools -p 'test_release.py' -v
       - id: resolve
-        env:
-          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           tag=$(python3 tools/release.py prepare)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -86,11 +82,11 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    if: github.event_name == 'push' && needs.prepare.outputs.tag != '' && github.repository == 'f4ah6o/wasm2moon'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/latest' && !github.event.deleted && needs.prepare.outputs.tag != '' && github.repository == 'f4ah6o/wasm2moon'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: wasm2moon-${{ needs.prepare.outputs.tag }}
+      group: wasm2moon-publish
       cancel-in-progress: false
     permissions:
       contents: write

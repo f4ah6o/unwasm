@@ -30,28 +30,27 @@ def version(text):
     return value
 
 
-def candidate(current, ref, previous=None):
-    tag = 'v' + current
-    if ref == 'refs/heads/main':
-        if previous == current:
-            return ''
-        if tuple(map(int, previous.split('.'))) > tuple(map(int, current.split('.'))):
-            raise ValueError('Version downgrade')
-    elif ref != 'refs/tags/' + tag:
-        raise ValueError(f'Expected {tag}, got {ref}')
-    return tag
+def check_latest():
+    if os.environ['GITHUB_EVENT_NAME'] != 'push' or os.environ['GITHUB_REF'] != 'refs/tags/latest':
+        raise ValueError('Only a latest tag push can publish')
+    sha = run('git', 'rev-parse', 'HEAD')
+    if not check_tag('latest', sha):
+        raise ValueError('The latest tag was deleted')
+    return sha
 
 
 def prepare(current):
     if os.environ['GITHUB_EVENT_NAME'] == 'pull_request':
         return ''
-    ref = os.environ['GITHUB_REF']
-    previous = None
-    if ref == 'refs/heads/main':
-        previous = version(run('git', 'show', os.environ['EVENT_BEFORE'] + ':moon.mod'))
-    else:
-        run('git', 'merge-base', '--is-ancestor', 'HEAD', 'origin/main')
-    return candidate(current, ref, previous)
+    sha = check_latest()
+    run('git', 'merge-base', '--is-ancestor', 'HEAD', 'origin/main')
+    tag = 'v' + current
+    check_tag(tag, sha)
+    for other in run('git', 'tag', '--list', 'v*').splitlines():
+        if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', other):
+            if tuple(map(int, other[1:].split('.'))) > tuple(map(int, current.split('.'))):
+                raise ValueError(f'Version downgrade from {other} to {tag}')
+    return tag
 
 
 def registry(current):
@@ -91,12 +90,13 @@ def check_tag(tag, sha):
     if not refs:
         return False
     if refs.get(ref + '^{}', refs[ref]) != sha:
-        raise ValueError('Remote tag points to another commit')
+        raise ValueError(f'Remote {tag} points to another commit; never overwrite a published version')
     return True
 
 
 def github(tag):
-    sha = run('git', 'rev-parse', 'HEAD')
+    # Recheck after builds in case latest moved while this run was queued.
+    sha = check_latest()
     present = check_tag(tag, sha)
     pages = json.loads(run('gh', 'api', '--paginate', '--slurp', f'repos/{MODULE}/releases?per_page=100'))
     existing = [r for page in pages for r in page if r['tag_name'] == tag]
@@ -109,13 +109,14 @@ def github(tag):
             run('gh', 'release', 'download', tag, '--dir', temp)
             verify_assets(existing[0], Path(temp))
         return
-    if not present and os.environ['GITHUB_REF'] != 'refs/heads/main':
-        raise ValueError('Pushed tag is missing')
     directory = Path('release')
     if {p.name for p in directory.iterdir()} != ASSETS:
         raise ValueError('Missing or extra build artifacts')
-    target = ['--verify-tag'] if present else ['--target', sha]
-    run('gh', 'release', 'create', tag, *target, '--generate-notes', '--title', tag,
+    if not present:
+        # Create only: a concurrent attempt to claim this version must fail.
+        run('gh', 'api', '--method', 'POST', f'repos/{MODULE}/git/refs',
+            '-f', f'ref=refs/tags/{tag}', '-f', f'sha={sha}')
+    run('gh', 'release', 'create', tag, '--verify-tag', '--generate-notes', '--title', tag,
         *(str(directory / name) for name in sorted(ASSETS)))
     if not check_tag(tag, sha):
         raise ValueError('Missing release tag')

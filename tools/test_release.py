@@ -11,18 +11,26 @@ import release
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_main(self):
-        main = 'refs/heads/main'
-        self.assertEqual(release.candidate('0.1.0', main, '0.1.0'), '')
-        self.assertEqual(release.candidate('0.10.0', main, '0.9.0'), 'v0.10.0')
-        with self.assertRaises(ValueError):
-            release.candidate('0.9.0', main, '0.10.0')
+    def test_only_latest_push(self):
+        for ref in ('refs/heads/main', 'refs/heads/latest', 'refs/tags/v0.1.0'):
+            with patch.dict('os.environ', GITHUB_EVENT_NAME='push', GITHUB_REF=ref):
+                with self.assertRaises(ValueError):
+                    release.prepare('0.1.0')
+        with patch.dict('os.environ', GITHUB_EVENT_NAME='pull_request'):
+            self.assertEqual(release.prepare('0.1.0'), '')
 
-    def test_tag(self):
-        self.assertEqual(release.candidate('0.1.0', 'refs/tags/v0.1.0'), 'v0.1.0')
-        for ref in ('refs/tags/latest', 'refs/tags/v1.0.0', 'refs/tags/v0.1.0-rc'):
+    @patch.dict('os.environ', GITHUB_EVENT_NAME='push', GITHUB_REF='refs/tags/latest')
+    @patch('release.run')
+    def test_latest(self, run):
+        for existing in ('', 'sha\trefs/tags/v0.10.0'):
+            run.side_effect = ['sha', 'sha\trefs/tags/latest', '', existing, 'v0.9.0']
+            self.assertEqual(release.prepare('0.10.0'), 'v0.10.0')
+        for responses in (['sha', ''], ['sha', 'other\trefs/tags/latest'],
+                          ['sha', 'sha\trefs/tags/latest', '', 'other\trefs/tags/v0.1.0'],
+                          ['sha', 'sha\trefs/tags/latest', '', '', 'v0.2.0']):
+            run.side_effect = responses
             with self.assertRaises(ValueError):
-                release.candidate('0.1.0', ref)
+                release.prepare('0.1.0')
 
     @patch('release.run')
     def test_remote_tag(self, run):
