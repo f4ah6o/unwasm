@@ -1,10 +1,10 @@
-# wasm2moon Structured SSA 移行アーキテクチャ契約（v0.1）
+# unwasm Structured SSA 移行アーキテクチャ契約（v0.1）
 
-本書は wasm2moon の全対応演算を「構造化制御を保持した型付き SSA」へ移行するための共通契約である。
+本書は unwasm の全対応演算を「構造化制御を保持した型付き SSA」へ移行するための共通契約である。
 実装・最適化・検証・レビューは本書の不変条件とインタフェースに従う。変更は Root の承認と独立レビューを要する。
 
 - 基準 SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`（origin/main, PR #25 merge）
-- 対象リポジトリ: `f4ah6o/wasm2moon`（private 共有 checkout とは別の専用 worktree で作業する）
+- 対象リポジトリ: `f4ah6o/unwasm`（private 共有 checkout とは別の専用 worktree で作業する）
 - 目的優先順位: (1) Wasm 意味論・評価順序・トラップ・観測可能副作用・既存命令対応・公開 API・生成パッケージ呼び出し規約の維持
   (2) 全対応演算の型付き SSA 化 (3) 最適化と描画の分離（型付き MoonBit AST + Pretty Printer、文字列による演算隠蔽の全廃）
   (4) 実測に基づく性能改善 (5) 正しさ・移行率・証明範囲・性能を別々に判定する。
@@ -55,7 +55,7 @@ Wasm bytes
 
 | パッケージ | 責務 | 依存 |
 |---|---|---|
-| `f4ah6o/wasm2moon`（Root） | decode/transpile、module plan、chunk、boot、rt 外枠、モード選択、Wasm→SSI 変換、統計、公開 API | internal/ssa, internal/moon_ast, internal/moon_backend |
+| `f4ah6o/unwasm`（Root） | decode/transpile、module plan、chunk、boot、rt 外枠、モード選択、Wasm→SSI 変換、統計、公開 API | internal/ssa, internal/moon_ast, internal/moon_backend |
 | `internal/ssa` | IR 型、Builder、Verifier、決定的 dump、エフェクト表、最適化パス | なし（Root の型を import しない） |
 | `internal/moon_ast` | 型付き MoonBit AST、Pretty Printer、構文検証 | なし |
 | `internal/moon_backend` | SSI→Moon AST lower、命名、並列コピー、領域結果 slot | internal/ssa, internal/moon_ast |

@@ -12,8 +12,8 @@ import tomllib
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-MODULE = 'f4ah6o/wasm2moon'
-ASSETS = {f'wasm2moon-{target}' for target in (
+MODULE = 'f4ah6o/unwasm'
+ASSETS = {f'unwasm-{target}' for target in (
     'linux-x86_64', 'linux-aarch64', 'darwin-aarch64', 'windows-x86_64.exe',
 )}
 
@@ -26,7 +26,7 @@ def version(text):
     manifest = tomllib.loads(text)
     value = manifest['version']
     if manifest['name'] != MODULE or not re.fullmatch(r'(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}', value):
-        raise ValueError('Expected f4ah6o/wasm2moon and a stable X.Y.Z version')
+        raise ValueError('Expected f4ah6o/unwasm and a stable X.Y.Z version')
     return value
 
 

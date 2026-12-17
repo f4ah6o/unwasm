@@ -210,7 +210,7 @@ f64x2 の下位 2 lane のみ変換（上位 2 lane 無視）を検証する。
 trunc_sat の 2 ケースは、MoonBit native --release の `@simd.i32x4_trunc_sat_*`
 定数伝播バグ（既知の toolchain 制約。`docs/simd/constraints.md` 参照）を避けるため、
 i32 引数 0 を `i32x4.splat` + `v128.xor` で入力ベクタに混ぜた実行時入力を用いる
-（値とテスト内容は定数入力と同一で、wasm2moon の lowering 意味論は不変）。生成コードは
+（値とテスト内容は定数入力と同一で、unwasm の lowering 意味論は不変）。生成コードは
 実 API 名・引数個数・呼び出し回数に加え、比較/変換結果を V128 のまま int 化しないこと
 を静的に検査する。
 
@@ -982,7 +982,7 @@ shared memory の生成コードは `rt/runtime.mbt` の `pub const MEM_SHARED :
   （Phase 6 P2-3 時点で 62 + 27×2 = 116 回）。fixtures §7.1.6 の「1 fixture 1 生成パッケージ」を守るため
   ON/OFF 以外の統合はしない。
 - work root の既定は cwd 相対 `.local/ssa_e2e`。worktree から実行する場合は
-  `--work-root /path/to/wasm2moon/.local/ssa_e2e` のようにリポジトリ外
+  `--work-root /path/to/unwasm/.local/ssa_e2e` のようにリポジトリ外
   共有ディレクトリを指定し、`git status` を汚さないこと。
 - 関数結果は Phase 7-multi で多値対応になったが、e2e runner/オラクルの `OK:` 形式は
   export 関数の多値戻り値に未対応のため、E 系では多値 callee を内部で呼ぶ i32 戻り関数で
@@ -1004,6 +1004,6 @@ moon run --target native tools/ssa_e2e --target-dir /path/to/shared/.local/build
   -- --oracle engine --work-root /path/to/shared/.local/ssa_e2e --self-check
 
 # root の fixture A/B/D と golden
-moon test --target native -p f4ah6o/wasm2moon \
+moon test --target native -p f4ah6o/unwasm \
   --target-dir /path/to/shared/.local/build/differential
 ```

@@ -28,10 +28,7 @@ fn make_wasm(sections : Array[(Int32, Array[Int32])]) -> Bytes {
 }
 
 ///|
-fn find_file(
-  files : Array[@wasm2moon.GeneratedFile],
-  suffix : String,
-) -> String? {
+fn find_file(files : Array[@unwasm.GeneratedFile], suffix : String) -> String? {
   for f in files {
     if f.path.has_suffix(suffix) {
       return Some(f.content)
@@ -110,12 +107,12 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     (11, data_sec),
   ])
 
-  let m = @wasm2moon.decode(wasm)
+  let m = @unwasm.decode(wasm)
   assert_eq(m.types.length(), 2)
   assert_eq(m.codes.length(), 3)
   assert_eq(m.exports.length(), 4)
 
-  let cfg : @wasm2moon.TranspileConfig = {
+  let cfg : @unwasm.TranspileConfig = {
     mod_name: "test/demo",
     chunk_size: 1,
     external_data_threshold: 65536,
@@ -124,7 +121,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     drop_overridden_bodies: false,
     fast_memory: false,
   }
-  let out = @wasm2moon.transpile(m, cfg)
+  let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
   assert_eq(out.stats.num_defined_funcs, 3)
   assert_eq(out.stats.num_imports, 1)
@@ -153,11 +150,8 @@ test "dce drops unreachable defined functions" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
-    m,
-    @wasm2moon.TranspileConfig::default("test/dce"),
-  )
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/dce"))
   assert_eq(out.stats.num_defined_funcs, 1)
   assert_eq(out.stats.num_dropped_funcs, 1)
 }
@@ -209,10 +203,10 @@ test "if/else multi-value, i64 unsigned compare, sign-ext, and bulk-memory" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
     m,
-    @wasm2moon.TranspileConfig::default("test/features"),
+    @unwasm.TranspileConfig::default("test/features"),
   )
   assert_eq(out.stats.ssa_functions, 2)
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
@@ -243,9 +237,9 @@ test "external_data_threshold emits data.bin when exceeded" {
     (10, code_sec),
     (11, data_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
+  let m = @unwasm.decode(wasm)
 
-  let cfg_ext : @wasm2moon.TranspileConfig = {
+  let cfg_ext : @unwasm.TranspileConfig = {
     mod_name: "test/extdata",
     chunk_size: 16,
     external_data_threshold: 8,
@@ -254,11 +248,11 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
   }
-  let out_ext = @wasm2moon.transpile(m, cfg_ext)
+  let out_ext = @unwasm.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
   assert_eq(out_ext.stats.total_data_bytes, 16)
 
-  let cfg_inl : @wasm2moon.TranspileConfig = {
+  let cfg_inl : @unwasm.TranspileConfig = {
     mod_name: "test/inldata",
     chunk_size: 16,
     external_data_threshold: 64,
@@ -267,7 +261,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
   }
-  let out_inl = @wasm2moon.transpile(m, cfg_inl)
+  let out_inl = @unwasm.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
 }
 
@@ -294,15 +288,15 @@ test "override_funcs routes intra-chunk calls via fn_sig and emits Overrides" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
+  let m = @unwasm.decode(wasm)
 
   // Keep original body
-  let cfg_keep : @wasm2moon.TranspileConfig = {
-    ..@wasm2moon.TranspileConfig::default("test/ov_keep"),
+  let cfg_keep : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/ov_keep"),
     override_funcs: ["helper"],
     drop_overridden_bodies: false,
   }
-  let out_keep = @wasm2moon.transpile(m, cfg_keep)
+  let out_keep = @unwasm.transpile(m, cfg_keep)
   assert_eq(out_keep.stats.num_overridden_funcs, 1)
   assert_eq(out_keep.stats.num_defined_funcs, 2)
   let rt_mbt = find_file(out_keep.files, "rt/runtime.mbt").unwrap()
@@ -315,12 +309,12 @@ test "override_funcs routes intra-chunk calls via fn_sig and emits Overrides" {
   assert_true(reg.contains("match overrides.helper"))
 
   // Drop overridden body
-  let cfg_drop : @wasm2moon.TranspileConfig = {
-    ..@wasm2moon.TranspileConfig::default("test/ov_drop"),
+  let cfg_drop : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/ov_drop"),
     override_funcs: ["helper"],
     drop_overridden_bodies: true,
   }
-  let out_drop = @wasm2moon.transpile(m, cfg_drop)
+  let out_drop = @unwasm.transpile(m, cfg_drop)
   assert_eq(out_drop.stats.num_overridden_funcs, 1)
   assert_eq(out_drop.stats.num_defined_funcs, 1)
   let reg_drop = find_file(out_drop.files, "boot/register.mbt").unwrap()
@@ -338,9 +332,9 @@ test "phase13: default public API is strict SSA without fallback" {
     (7, [1, 1, 0x66, 0x00, 0x00]),
     (10, [1, 7, 0, 0x20, 0, 0x41, 1, 0x6A, 0x0B]),
   ])
-  let out = @wasm2moon.transpile(
-    @wasm2moon.decode(ok_wasm),
-    @wasm2moon.TranspileConfig::default("test/p13"),
+  let out = @unwasm.transpile(
+    @unwasm.decode(ok_wasm),
+    @unwasm.TranspileConfig::default("test/p13"),
   )
   assert_eq(out.stats.ssa_functions, 1)
   assert_true(out.stats.ssa_simplify_applied.length() > 0)
@@ -352,9 +346,9 @@ test "phase13: default public API is strict SSA without fallback" {
   ])
   let mut caught = false
   try {
-    let _ = @wasm2moon.transpile(
-      @wasm2moon.decode(bad_wasm),
-      @wasm2moon.TranspileConfig::default("test/p13bad"),
+    let _ = @unwasm.transpile(
+      @unwasm.decode(bad_wasm),
+      @unwasm.TranspileConfig::default("test/p13bad"),
     )
     abort("expected strict SSA error")
   } catch {
@@ -389,11 +383,8 @@ test "snapshot and restore APIs are emitted in rt and boot" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
-    m,
-    @wasm2moon.TranspileConfig::default("test/snap"),
-  )
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/snap"))
   let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
   assert_true(rt_mbt.contains("pub(all) struct Snapshot"))
   assert_true(rt_mbt.contains("pub fn Runtime::snapshot("))
@@ -433,10 +424,10 @@ test "spec compliance: keyword escaping, mem_addr, table_maxs, drop eval, f32_co
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile_with_ssa(
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile_with_ssa(
     m,
-    @wasm2moon.TranspileConfig::default("test/spec_fixes"),
+    @unwasm.TranspileConfig::default("test/spec_fixes"),
     { simplify: [], },
   )
   let boot_mod = find_file(out.files, "boot/module.mbt").unwrap()
@@ -542,11 +533,11 @@ test "wasm threads (0xFE) atomics, shared memory, and arbitrary import origin me
     (10, code_sec),
   ])
 
-  let m = @wasm2moon.decode(wasm)
+  let m = @unwasm.decode(wasm)
   assert_eq(m.imports.length(), 2)
-  let out = @wasm2moon.transpile(
+  let out = @unwasm.transpile(
     m,
-    @wasm2moon.TranspileConfig::default("test/atomics"),
+    @unwasm.TranspileConfig::default("test/atomics"),
   )
 
   let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
@@ -594,10 +585,10 @@ test "rt: generated Memory::copy uses blit_to and Memory::fill uses fill" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
     m,
-    @wasm2moon.TranspileConfig::default("test/rt_bulk"),
+    @unwasm.TranspileConfig::default("test/rt_bulk"),
   )
   let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
   assert_true(
@@ -626,10 +617,10 @@ test "rt: 0-page memory bounds check guards against underflow" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let out = @wasm2moon.transpile(
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
     m,
-    @wasm2moon.TranspileConfig::default("test/zero_mem"),
+    @unwasm.TranspileConfig::default("test/zero_mem"),
   )
   let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
   assert_true(mem_mbt.contains("let limit = self.byte_len - 4"))
@@ -666,12 +657,12 @@ test "opt: SCC locality chunk packing co-locates mutually calling funcs and emit
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let cfg : @wasm2moon.TranspileConfig = {
-    ..@wasm2moon.TranspileConfig::default("test/scc_pack"),
+  let m = @unwasm.decode(wasm)
+  let cfg : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/scc_pack"),
     chunk_size: 2,
   }
-  let out = @wasm2moon.transpile(m, cfg)
+  let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 2)
   assert_eq(out.stats.direct_intra_chunk_calls, 4)
   assert_eq(out.stats.indirect_cross_chunk_calls, 0)
@@ -694,10 +685,10 @@ test "table.get preserves imported and defined externref results" {
     }
     sections.push((7, [1, 1, 102, 0, 0]))
     sections.push((10, [1, 6, 0, 0x41, 0, 0x25, 0, 0x0b]))
-    let m = @wasm2moon.decode(make_wasm(sections))
-    let out = @wasm2moon.transpile(
+    let m = @unwasm.decode(make_wasm(sections))
+    let out = @unwasm.transpile(
       m,
-      @wasm2moon.TranspileConfig::default("test/externref"),
+      @unwasm.TranspileConfig::default("test/externref"),
     )
     assert_true(
       find_file(out.files, "chunk_000/funcs.mbt")
@@ -731,23 +722,23 @@ test "fast_memory elides bounds checks and mem_addr for non-negative offsets" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
+  let m = @unwasm.decode(wasm)
 
   // Default (fast_memory: false) keeps checked load/store
-  let out_safe = @wasm2moon.transpile(
+  let out_safe = @unwasm.transpile(
     m,
-    @wasm2moon.TranspileConfig::default("test/safe_mem"),
+    @unwasm.TranspileConfig::default("test/safe_mem"),
   )
   let safe_funcs = find_file(out_safe.files, "chunk_000/funcs.mbt").unwrap()
   assert_true(safe_funcs.contains("rt.mem.load_i32("))
   assert_true(safe_funcs.contains("rt.mem.store_i32("))
 
   // Opt-in fast_memory: true emits unchecked load/store and direct address arithmetic
-  let cfg_fast : @wasm2moon.TranspileConfig = {
-    ..@wasm2moon.TranspileConfig::default("test/fast_mem"),
+  let cfg_fast : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/fast_mem"),
     fast_memory: true,
   }
-  let out_fast = @wasm2moon.transpile(m, cfg_fast)
+  let out_fast = @unwasm.transpile(m, cfg_fast)
   let fast_funcs = find_file(out_fast.files, "chunk_000/funcs.mbt").unwrap()
   assert_true(fast_funcs.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
   assert_true(fast_funcs.contains("rt.mem.store_i32_unchecked(p_0 + 4, 7)"))
@@ -780,13 +771,13 @@ test "override_funcs supports wildcard globs and drops matched bodies" {
     (7, export_sec),
     (10, code_sec),
   ])
-  let m = @wasm2moon.decode(wasm)
-  let cfg : @wasm2moon.TranspileConfig = {
-    ..@wasm2moon.TranspileConfig::default("test/ov_glob"),
+  let m = @unwasm.decode(wasm)
+  let cfg : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/ov_glob"),
     override_funcs: ["jit_*"],
     drop_overridden_bodies: true,
   }
-  let out = @wasm2moon.transpile(m, cfg)
+  let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_overridden_funcs, 2)
   assert_eq(out.stats.num_defined_funcs, 1)
   let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()

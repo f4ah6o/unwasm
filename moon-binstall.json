@@ -1,9 +1,9 @@
 {
-  "repository": "https://github.com/f4ah6o/wasm2moon",
+  "repository": "https://github.com/f4ah6o/unwasm",
   "packages": [
     {
       "package": "cmd/main",
-      "binary": "wasm2moon",
+      "binary": "unwasm",
       "pkg-url": "{repo}/releases/download/v{version}/{bin}-{target}",
       "pkg-fmt": "bin"
     }

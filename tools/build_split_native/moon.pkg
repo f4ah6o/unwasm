@@ -1,6 +1,6 @@
 import {
-  "f4ah6o/wasm2moon/tools/common",
-  "f4ah6o/wasm2moon/tools/sys",
+  "f4ah6o/unwasm/tools/common",
+  "f4ah6o/unwasm/tools/sys",
   "moonbitlang/core/env",
 }
 

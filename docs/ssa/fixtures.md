@@ -4,7 +4,7 @@
 > 本稿の `fallback` / `SsaMode` / `--ssa` の記述は Phase 0〜13 時点の履歴である。
 > 現行仕様は `docs/ssa/design.md` §9 / §12.34 を参照。
 
-- 対象: wasm2moon Structured SSA 移行
+- 対象: unwasm Structured SSA 移行
 - base SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`
 - 契約: 本ディレクトリの [design.md](design.md)（以下 design）§4〜§6, §9, §11, §12, §15
 - **改訂 v2（Phase 0 独立レビュー P1-01〜P1-07 / P2-04・P2-05 対応）**: 分岐ラベル（自己/関数ラベル）、
@@ -26,7 +26,7 @@
 
 ### 1.1 Wasm 入力（セクション配列）
 
-既存 `wasm2moon_test.mbt` の `make_wasm(sections : Array[(Int32, Array[Int32])])` と同形で書く。Phase 1 の新規 wbtest では同ヘルパを新ファイル内に定義する（既存 `_test.mbt` のヘルパは別テストパッケージから見えないため。既存ファイルは改変しない）。
+既存 `unwasm_test.mbt` の `make_wasm(sections : Array[(Int32, Array[Int32])])` と同形で書く。Phase 1 の新規 wbtest では同ヘルパを新ファイル内に定義する（既存 `_test.mbt` のヘルパは別テストパッケージから見えないため。既存ファイルは改変しない）。
 
 ```
 共通形（export "f" = func 0）:
@@ -660,7 +660,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 
 | 用途 | 既存資産（読取のみ） |
 |---|---|
-| Wasm バイト列のセクション配列構築 | `wasm2moon_test.mbt` の `make_wasm`（同形ヘルパを新規 wbtest 内に複製）。`tools/eval_order_regression/main.mbt` の `make_i32_module`、`tools/roundtrip/handwritten_suite.mbt` の `hw_make_i32_module`（global/memory/import の拡張例） |
+| Wasm バイト列のセクション配列構築 | `unwasm_test.mbt` の `make_wasm`（同形ヘルパを新規 wbtest 内に複製）。`tools/eval_order_regression/main.mbt` の `make_i32_module`、`tools/roundtrip/handwritten_suite.mbt` の `hw_make_i32_module`（global/memory/import の拡張例） |
 | 生成関数名・呼び出し規約 | `emitter_func.mbt` の `f_<wasm_idx>` 命名、`emitter_pkg.mbt` の `pub fn` 生成、`tools/common/codegen.mbt` の `parse_chunk_funcs`（`pub fn f_`） |
 | 生成パッケージのビルド・実行 | `tools/roundtrip/main.mbt` の `run_transpiled_single`（gen ディレクトリへ transpile → runner 生成 → `moon build --target <t> --release runner` → node/ネイティブ実行） |
 | Node engine オラクル | `tools/roundtrip/oracles.mbt` の `run_node_engine_single`（値形式 `i32:0x%08x` / `i64:0x%016x` / `void`、trap 分類） |
@@ -687,7 +687,7 @@ Phase 1 では `tools/roundtrip` を変更しない（既存 4140 セル基準�
 ## 12. 実行予定コマンド（Phase 1）
 
 ```bash
-cd <wasm2moon リポジトリ>
+cd <unwasm リポジトリ>
 export PATH="$HOME/.moon/bin:$PATH"
 
 # unit / golden / 負例（A-D）

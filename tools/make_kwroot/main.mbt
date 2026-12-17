@@ -93,7 +93,7 @@ fn main {
   )
   let _ = @sys.write_text(
     @common.path_join(root, "etc/os-release"),
-    "NAME=\"MoonLinux AOT\"\nID=moonlinux\nVERSION_ID=\"0.1\"\nPRETTY_NAME=\"MoonLinux AOT (Pure MoonBit wasm2moon)\"\n",
+    "NAME=\"MoonLinux AOT\"\nID=moonlinux\nVERSION_ID=\"0.1\"\nPRETTY_NAME=\"MoonLinux AOT (Pure MoonBit unwasm)\"\n",
   )
   let _ = @sys.write_text(
     @common.path_join(root, "etc/hostname"),

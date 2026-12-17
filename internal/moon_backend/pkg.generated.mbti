@@ -1,9 +1,9 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/internal/moon_backend"
+package "f4ah6o/unwasm/internal/moon_backend"
 
 import {
-  "f4ah6o/wasm2moon/internal/moon_ast",
-  "f4ah6o/wasm2moon/internal/ssa",
+  "f4ah6o/unwasm/internal/moon_ast",
+  "f4ah6o/unwasm/internal/ssa",
 }
 
 // Values

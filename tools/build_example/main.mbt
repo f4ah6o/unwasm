@@ -6,7 +6,7 @@ fn print_usage() -> Unit {
 }
 
 ///|
-fn build_wasm2moon_cli(repo_root : String) -> String {
+fn build_unwasm_cli(repo_root : String) -> String {
   let _ = @sys.run_cmd_checked(
     ["moon", "build", "--target", "native", "cmd/main"],
     repo_root,
@@ -99,7 +99,7 @@ fn build_quickjs(repo_root : String, out_dir : String) -> Unit {
     "",
   )
 
-  let cli = build_wasm2moon_cli(repo_root)
+  let cli = build_unwasm_cli(repo_root)
   let _ = @sys.run_cmd_checked(
     [
       cli, wasm_out, out_dir, "--inline-data", "--mod-name", "quickjs_pure", "--override",
@@ -133,7 +133,7 @@ fn build_sqlite(repo_root : String, out_dir : String) -> Unit {
     let _ = @sys.run_cmd_checked(["curl", "-fsSL", url, "-o", wasm_path], "")
   }
 
-  let cli = build_wasm2moon_cli(repo_root)
+  let cli = build_unwasm_cli(repo_root)
   let _ = @sys.run_cmd_checked(
     [cli, wasm_path, out_dir, "--inline-data", "--mod-name", "sqlite_pure"],
     "",
@@ -203,7 +203,7 @@ fn build_zstd(repo_root : String, out_dir : String) -> Unit {
   cmd.push(wasm_out)
   let _ = @sys.run_cmd_checked(cmd, "")
 
-  let cli = build_wasm2moon_cli(repo_root)
+  let cli = build_unwasm_cli(repo_root)
   let _ = @sys.run_cmd_checked(
     [cli, wasm_out, out_dir, "--inline-data", "--mod-name", "zstd_pure"],
     "",
@@ -237,9 +237,7 @@ fn main {
 
   let repo_root = @sys.abs_path(".")
   if !@sys.is_file(@common.path_join(repo_root, "moon.mod")) {
-    @sys.die(
-      "error: run tools/build_example from the wasm2moon repository root",
-    )
+    @sys.die("error: run tools/build_example from the unwasm repository root")
   }
   let default_out = "/tmp/\{args.example}_pure"
   let out_dir = match args.out_dir {

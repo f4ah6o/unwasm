@@ -1,17 +1,17 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/tools/verify_override"
+package "f4ah6o/unwasm/tools/verify_override"
 
 import {
-  "f4ah6o/wasm2moon",
+  "f4ah6o/unwasm",
   "moonbitlang/core/debug",
 }
 
 // Values
-pub fn emit_lean4_spec(@wasm2moon.WasmModule, Int32, String) -> FormalResult
+pub fn emit_lean4_spec(@unwasm.WasmModule, Int32, String) -> FormalResult
 
-pub fn emit_smt2_spec(@wasm2moon.WasmModule, Int32, String) -> FormalResult
+pub fn emit_smt2_spec(@unwasm.WasmModule, Int32, String) -> FormalResult
 
-pub fn format_override_signature(@wasm2moon.FuncType, String) -> String
+pub fn format_override_signature(@unwasm.FuncType, String) -> String
 
 pub fn generate_diff_harness(TargetFuncInfo, OverrideSlot, String, Int32, UInt64, Int32, arg_ranges? : Array[ArgRange]) -> String
 
@@ -21,7 +21,7 @@ pub fn parse_arg_range(String) -> ArgRange?
 
 pub fn parse_override_slot(String) -> OverrideSlot?
 
-pub fn resolve_target_func(@wasm2moon.WasmModule, String) -> TargetFuncInfo?
+pub fn resolve_target_func(@unwasm.WasmModule, String) -> TargetFuncInfo?
 
 pub fn run_verify_bytes(Bytes, VerifyConfig, String?) -> VerifyOutcome
 
@@ -51,7 +51,7 @@ pub(all) struct OverrideSlot {
 pub(all) struct TargetFuncInfo {
   wasm_idx : Int32
   def_idx : Int32
-  func_type : @wasm2moon.FuncType
+  func_type : @unwasm.FuncType
   display_name : String
 }
 

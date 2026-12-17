@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon"
+package "f4ah6o/unwasm"
 
 import {
   "moonbitlang/core/debug",

@@ -338,7 +338,7 @@ reps は variant ごとに校正し 1 呼び出しあたりへ正規化。origin
   (2) base SSA-all の bulk ビルド・サイズ比較（変換時間のみ取得）、(3) wasm/wasm-gc/js の
   startup の `__lazy` 分離（wasm は Phase 0 harness の方式があるが今回は full instantiate を
   測定）、(4) wasm-gc/js の K1〜K4 の runtime 自体の差（moonrun / BigInt エミュレーション）と
-  wasm2moon 生成コードの差の分離、(5) 他エージェント・デスクトップ負荷の完全な排除
+  unwasm 生成コードの差の分離、(5) 他エージェント・デスクトップ負荷の完全な排除
   （loadavg 記録と再取得で対応、CPU 圧力は 0〜0.2 を確認）、(6) `moon prove` は 48 goals
   成功（uv で z3-solver 5.5.0.0 を導入。ローカル既定 PATH には Z3 が無かった）。
 - **再現**: `.local/s8/final/README.md` にコマンド、`.local/s8/final/results/` に生データ。

@@ -1,4 +1,4 @@
-name: Release wasm2moon
+name: Release unwasm
 
 on:
   # Recheck installations of the current version without publishing anything.
@@ -59,7 +59,7 @@ jobs:
           moon version | grep -F 'moon 0.1.20261207 '
           moon update
           moon build cmd/main --target native --release
-          asset=release/wasm2moon-${{ matrix.target }}
+          asset=release/unwasm-${{ matrix.target }}
           mkdir release
           cp _build/native/release/build/cmd/main/main.exe "$asset"
           chmod +x "$asset"
@@ -82,11 +82,11 @@ jobs:
 
   publish:
     needs: [prepare, build]
-    if: github.event_name == 'push' && github.ref == 'refs/tags/latest' && !github.event.deleted && needs.prepare.outputs.tag != '' && github.repository == 'f4ah6o/wasm2moon'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/latest' && !github.event.deleted && needs.prepare.outputs.tag != '' && github.repository == 'f4ah6o/unwasm'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: wasm2moon-publish
+      group: unwasm-publish
       cancel-in-progress: false
     permissions:
       contents: write
@@ -150,16 +150,16 @@ jobs:
           cd "$RUNNER_TEMP"
           moon update
           moon install f4ah6o/moon-binstall@0.1.8
-          moon binstall f4ah6o/wasm2moon --bin-dir "$PWD/github-bin"
-          package="f4ah6o/wasm2moon/cmd/main@$VERSION"
+          moon binstall f4ah6o/unwasm --bin-dir "$PWD/github-bin"
+          package="f4ah6o/unwasm/cmd/main@$VERSION"
           for attempt in 1 2 3 4 5; do
             if moon binstall "$package" --bin-dir "$PWD/registry-bin"; then break; fi
             if [[ $attempt == 5 ]]; then exit 1; fi
             sleep 15
           done
           unset GH_TOKEN
-          bash "$smoke" "$PWD/github-bin/wasm2moon"
-          bash "$smoke" "$PWD/registry-bin/wasm2moon"
+          bash "$smoke" "$PWD/github-bin/unwasm"
+          bash "$smoke" "$PWD/registry-bin/unwasm"
           moon update
           moon install "$package" --bin "$PWD/source-bin"
           bash "$smoke" "$PWD/source-bin/main"

@@ -72,7 +72,7 @@ fn push_csv(dst : Array[String], raw : String) -> Unit {
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: wasm2moon <input.wasm> <out_dir> [mod_name] [chunk_size] [options]",
+    "Usage: unwasm <input.wasm> <out_dir> [mod_name] [chunk_size] [options]",
   )
   println("Options:")
   println("  --mod-name <name>         Generated MoonBit module name")
@@ -322,12 +322,7 @@ fn main {
   let out_dir = positional[1]
   let mod_name = match mod_name_opt {
     Some(n) => n
-    None =>
-      if positional.length() >= 3 {
-        positional[2]
-      } else {
-        "wasm2moon/gen"
-      }
+    None => if positional.length() >= 3 { positional[2] } else { "unwasm/gen" }
   }
   let chunk_size = match chunk_size_opt {
     Some(n) => n

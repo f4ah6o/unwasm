@@ -229,14 +229,14 @@ test "sqlite FTS5 and datetime" {
   let db = sqlite.open().unwrap()
   assert_true(
     db.exec(
-      "CREATE VIRTUAL TABLE docs USING fts5(title, body); INSERT INTO docs VALUES ('wasm2moon', 'Pure MoonBit transpiler for WebAssembly'); INSERT INTO docs VALUES ('sqlite', 'Embedded SQL database engine');",
+      "CREATE VIRTUAL TABLE docs USING fts5(title, body); INSERT INTO docs VALUES ('unwasm', 'Pure MoonBit transpiler for WebAssembly'); INSERT INTO docs VALUES ('sqlite', 'Embedded SQL database engine');",
     )
     is Ok(_),
   )
   let res = db
     .query("SELECT title FROM docs WHERE docs MATCH 'MoonBit';")
     .unwrap()
-  assert_eq(res.rows, [[@sqlite.Value::Text("wasm2moon")]])
+  assert_eq(res.rows, [[@sqlite.Value::Text("unwasm")]])
   let dt = db.query("SELECT datetime('now');").unwrap()
   assert_eq(dt.rows.length(), 1)
   db.close()

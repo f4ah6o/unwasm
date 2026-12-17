@@ -1,9 +1,9 @@
 ///|
 test "parse_mod_name" {
   let mod_text =
-    #|name = "f4ah6o/linuxwasm2moon"
+    #|name = "f4ah6o/linuxunwasm"
     #|version = "0.1.0"
-  assert_eq(@common.parse_mod_name(mod_text), Some("f4ah6o/linuxwasm2moon"))
+  assert_eq(@common.parse_mod_name(mod_text), Some("f4ah6o/linuxunwasm"))
   assert_eq(@common.parse_mod_name("  name=\"foo/bar\"\n"), Some("foo/bar"))
   assert_eq(@common.parse_mod_name("version = \"0.1.0\""), None)
 }

@@ -178,7 +178,7 @@ pub fn run_verify_bytes(
       }
   }
 
-  let mod_name = "wasm2moon/verify_gen"
+  let mod_name = "unwasm/verify_gen"
   let tcfg : @w2m.TranspileConfig = {
     ..@w2m.TranspileConfig::default(mod_name),
     enable_dce: false,

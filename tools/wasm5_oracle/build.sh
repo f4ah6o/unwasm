@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds the isolated moonbitlang/wasm5 reference oracle binary at a pinned commit.
-# Product f4ah6o/wasm2moon never depends on wasm5.
+# Product f4ah6o/unwasm never depends on wasm5.
 WASM5_REPO="https://github.com/moonbitlang/wasm5.git"
 WASM5_SHA="1be897d99a4f71c0027eb809883bcf6182076dae" # v0.1.1
 

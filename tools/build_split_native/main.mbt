@@ -19,7 +19,7 @@ fn print_usage() -> Unit {
   )
   println("  --static                  Pass -static to the linker (Linux)")
   println(
-    "  --opt <flag>              C compiler optimization flag (e.g. -Os, -O2; default: WASM2MOON_OPT or -O2)",
+    "  --opt <flag>              C compiler optimization flag (e.g. -Os, -O2; default: UNWASM_OPT or -O2)",
   )
   println(
     "  --hot-chunks <csv>        Comma-separated hot chunks to compile with --hot-opt (e.g. chunk_000,chunk_004)",
@@ -181,7 +181,8 @@ fn main {
   let cc = @sys.get_env_or("CC", "gcc")
   let opt_level = match args.opt_level {
     Some(v) => v
-    None => @sys.get_env_or("WASM2MOON_OPT", "-O2")
+    None =>
+      @sys.get_env_or("UNWASM_OPT", @sys.get_env_or("WASM2MOON_OPT", "-O2"))
   }
   let hot_opt = match args.hot_opt {
     Some(v) => v

@@ -32,7 +32,7 @@
 | 文字列長 `<= 240` に依存する分岐 | 3（`emitter_func.mbt:870,930,3646`） |
 | レガシー runtime テンプレート内の補間 | **0**（`emitter_rt.mbt` の `#|` 1,214 行は完全固定。B の根拠） |
 | 旧 IR の文字列ノード | `EvalStmt::Emit`/`Bind(_, String)`、`PureExpr::Inline`、`EvalCondition::Predicate`、`EvalOperand::Atom`、`RuntimeRead::Load(_, addr: String)` |
-| C 分類: 生成コード文字列を期待値・入力にする箇所 | `wasm2moon_test.mbt` の `contains(...)` **86** 件、`tools/common/codegen.mbt`、`tools/roundtrip/expr_gen.mbt` |
+| C 分類: 生成コード文字列を期待値・入力にする箇所 | `unwasm_test.mbt` の `contains(...)` **86** 件、`tools/common/codegen.mbt`、`tools/roundtrip/expr_gen.mbt` |
 
 ## 3. 主要な A 経路（全 39 経路のうち構造上重要なもの）
 
@@ -113,7 +113,7 @@ Legacy 経路（`emitter_func.mbt` の `push_val_recover` / `push_val_bool` / `r
   である（本稿 §1 / design §2）。ここで 240 を「AST ノード数・深さ」へ置換するには、生成済み
   文字列を字句解析してノード数を推定する必要があり、A-35「生成済みコード文字列の字句走査で
   純粋性を判定」と同じ再解釈を増やすことになる。A 経路の撤去方針と逆方向の変更なので行わない。
-- Legacy の挙動・ゴールデン・既存の `wasm2moon_test` の文字列契約を Phase 11 で変えない。
+- Legacy の挙動・ゴールデン・既存の `unwasm_test` の文字列契約を Phase 11 で変えない。
   240 は文字列式の初期安全策であり、SSA 経路の意味保存・最適化判断には流入しない。
 - 撤去手順: Phase 14 で `eval_ir.mbt` / `recover_expr.mbt` / `loop_store.mbt` / `dce.mbt` と
   ともに Legacy 経路を削除する際、`push_val_recover` / `push_val_bool` / `recover_not` と
@@ -213,14 +213,14 @@ Phase 14 の独立 PR（PR #68 の main マージ後に実施）で以下を撤�
 | B-19 | `emitter_pkg.mbt:1048–1077` | `collect_fn_meta_edges` | 呼び出しグラフ集合（文字列生成なし） | 解析 |
 | B-20 | `emitter_func.mbt:745–760` / `1124–1129` / `eval_ir.mbt:8–10,91–99` | `slot_name` / `next_label` / `ValueId::name` / `physical_slot` | `s_i32_0`, `b0`, `l0`, `ifc0`, `value_0` | 識別子 |
 | B-21 | `emitter_func.mbt:3503–3543` | `emit_defined_function` の**宣言部** | `// wasm func #N: name`（診断）、`///\ | **B** |
-| B-22 | `wasm2moon.mbt:2–15` | `summarize` | CLI 用サマリ文字列 | 診断 |
+| B-22 | `unwasm.mbt:2–15` | `summarize` | CLI 用サマリ文字列 | 診断 |
 | B-23 | `tools/spec_runner/main.mbt` / `tools/verify_override/harness.mbt:322–486` | 検証ハーネス生成 | spec ランナー `.mbt`、diff ハーネス `.mbt`、`verify/moon.pkg` | 検証資材（製品の Wasm 変換ではない）。ただし**MoonBit ソースを生成する**ため AST 再利用候補（§10 疑義 10） |
 
 ## 付録 C. C 経路 全 5 件（判定不能 = テキスト契約）
 
 | # | 箇所 | 内容 | Phase 1 の扱い |
 |---|---|---|---|
-| C-01 | `wasm2moon_test.mbt`（26 test / `contains()` **86** / `assert_true` 90 / `assert_eq` 49） | **生成コードの部分文字列を期待値として固定**（例: `"let value_0 = @rt.i32_div_s("`, `"(l_0 << 3)"`, `"let l_0 : Int = p_0"`, `"if l_1 != 0"`, `"s_i32_0 = (l_0 + (7))"`, `"(rt.fn_sig_0[0])(rt, l_0)"`） | **Phase 1 のゴールデンとして流用**。新描画器はまず**同じ部分文字列を出す**ことを合格条件にする |
+| C-01 | `unwasm_test.mbt`（26 test / `contains()` **86** / `assert_true` 90 / `assert_eq` 49） | **生成コードの部分文字列を期待値として固定**（例: `"let value_0 = @rt.i32_div_s("`, `"(l_0 << 3)"`, `"let l_0 : Int = p_0"`, `"if l_1 != 0"`, `"s_i32_0 = (l_0 + (7))"`, `"(rt.fn_sig_0[0])(rt, l_0)"`） | **Phase 1 のゴールデンとして流用**。新描画器はまず**同じ部分文字列を出す**ことを合格条件にする |
 | C-02 | `eval_ir_wbtest.mbt:1–19` | `render_region` の**完全一致**期待値（`"let _br_0 = s_i32_1\n…"`) | そのまま存置（Phase 14 で削除対象） |
 | C-03 | `tools/common/codegen.mbt:75–126, 193–243, 302–404` | **生成テキストの再パース**：`parse_chunk_funcs`（`"pub fn f_"` 前方一致）、`rewrite_register_mbt`（`@chunk_NNN.f_MMM`）、`gen_register_js`（`rt.fn_sig_N[s] = @chunk_NNN.f_MMM`） | **出力フォーマットを「テキスト契約」として文書化**。Phase 1 では format を変えない |
 | C-04 | `tools/roundtrip/expr_gen.mbt:83–126`（Phase 3 のテストコーパス生成器） | **既に typed AST**（`ExprI32/ExprI64/ExprBool`）を持つが、**演算子が String**（`I32Bin(String, …)`）、`mbt_body: String` を**構築時に確定**、`render() -> String` | **参考実装として読む**。共有するなら `Op`  enum だけ切り出す（§10 疑義 9） |

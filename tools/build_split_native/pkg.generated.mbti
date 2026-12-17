@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/tools/build_split_native"
+package "f4ah6o/unwasm/tools/build_split_native"
 
 // Values
 

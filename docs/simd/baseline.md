@@ -1,4 +1,4 @@
-# wasm2moon SIMD 追加要件: 基準値と再測定手順（S0）
+# unwasm SIMD 追加要件: 基準値と再測定手順（S0）
 
 - 目的: SIMD 実装（S1–S8）で「既存回帰なし」を判定するための基準を固定する。
 - 基準ツリー: `feat/simd` / base **`c7585c2`**（Phase 4 マージ後の main）。

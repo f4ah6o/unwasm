@@ -1,6 +1,6 @@
-# Pure MoonBit SQLite (`wasm2moon` example)
+# Pure MoonBit SQLite (`unwasm` example)
 
-Transpiles the official `@sqlite.org/sqlite-wasm` (`dist/sqlite3.wasm`, 889 KB, 2,742 functions) via `wasm2moon --inline-data` into a 100% Pure MoonBit SQLite engine with **0 C FFI** and **0 Wasm runtime**, supporting:
+Transpiles the official `@sqlite.org/sqlite-wasm` (`dist/sqlite3.wasm`, 889 KB, 2,742 functions) via `unwasm --inline-data` into a 100% Pure MoonBit SQLite engine with **0 C FFI** and **0 Wasm runtime**, supporting:
 
 - **Full SQLite SQL Engine**: CRUD, UTF-8, `BLOB`, transactions (`BEGIN`/`COMMIT`/`ROLLBACK`), CTE (`WITH RECURSIVE`), window functions, JSON1 (`json_extract`), FTS5 full-text search, and `datetime(...)`.
 - **Prepared Statements & Parameter Binding**: `Database::prepare`, `Statement::bind` / `bind_all` / `bind_named` (`:name` / `@name` / `$name`), `reset` / `clear_bindings`, plus one-shot `Database::exec_with` / `query_with`.

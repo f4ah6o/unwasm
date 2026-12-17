@@ -1,4 +1,4 @@
-# f4ah6o/wasm2moon
+# f4ah6o/unwasm
 
 Translate WebAssembly binaries into MoonBit source packages ahead of time.
 
@@ -9,23 +9,23 @@ On Linux (x86_64 or ARM64) and macOS (Apple Silicon), use
 binary. Add `$HOME/.local/bin` to `PATH` and choose **one** of these commands:
 
 ```sh
-moon binstall f4ah6o/wasm2moon                  # latest GitHub Release
-moon binstall f4ah6o/wasm2moon@v0.1.0           # specific GitHub tag
-moon binstall f4ah6o/wasm2moon/cmd/main@0.1.0  # via Mooncakes metadata
+moon binstall f4ah6o/unwasm                  # latest GitHub Release
+moon binstall f4ah6o/unwasm@v0.1.1           # specific GitHub tag
+moon binstall f4ah6o/unwasm/cmd/main@0.1.1  # via Mooncakes metadata
 ```
 
-On Windows x86_64, download `wasm2moon-windows-x86_64.exe` from
-[GitHub Releases](https://github.com/f4ah6o/wasm2moon/releases/latest) and
-rename it to `wasm2moon.exe` in a directory on `PATH`.
+On Windows x86_64, download `unwasm-windows-x86_64.exe` from
+[GitHub Releases](https://github.com/f4ah6o/unwasm/releases/latest) and
+rename it to `unwasm.exe` in a directory on `PATH`.
 
 Alternatively, build from Mooncakes source with the native MoonBit toolchain.
 The package is named `main`, so install to a separate directory first:
 
 ```sh
 tmp=$(mktemp -d)
-moon install f4ah6o/wasm2moon/cmd/main@0.1.0 --bin "$tmp"
+moon install f4ah6o/unwasm/cmd/main@0.1.1 --bin "$tmp"
 mkdir -p "$HOME/.local/bin"
-install -m 755 "$tmp/main" "$HOME/.local/bin/wasm2moon"
+install -m 755 "$tmp/main" "$HOME/.local/bin/unwasm"
 ```
 
 Try an empty, valid WebAssembly module:
@@ -33,7 +33,7 @@ Try an empty, valid WebAssembly module:
 ```sh
 printf '\000asm\001\000\000\000' > minimal.wasm
 mkdir generated
-wasm2moon minimal.wasm generated smoke
+unwasm minimal.wasm generated smoke
 ```
 
 ## Releasing

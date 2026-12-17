@@ -3931,7 +3931,7 @@ fn e2e_e58_i32x4_bytes(bits : Array[Int32]) -> Array[Int32] {
 /// `@simd.i32x4_trunc_sat_*` 定数伝播バグ（別記
 /// `.local/toolchain-issues/moonbit-native-release-trunc-sat.md`）で 2 回目以降の
 /// 飽和変換が誤値（0x80000000）になる。それを回避するための実行時値化で、
-/// wasm2moon の lowering 意味論は不変（引数は常に 0、データ不要・trap なし）。
+/// unwasm の lowering 意味論は不変（引数は常に 0、データ不要・trap なし）。
 fn e2e_e58_opaque_vconst(b : Array[Int32], bytes : Array[Int32]) -> Unit {
   b.append([0x20, 0x00]) // local.get 0（i32 param = 0）
   b.append([0xFD, 0x11]) // i32x4.splat

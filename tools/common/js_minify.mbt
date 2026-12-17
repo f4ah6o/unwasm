@@ -96,7 +96,7 @@ fn is_local_renameable_ident(ident : String, prev_non_ws : Int32) -> Bool {
     }
     return false
   }
-  // wasm2moon SSA / local / param temporaries: `v_<digits>`, `l_<digits>`, `p_<digits>`
+  // unwasm SSA / local / param temporaries: `v_<digits>`, `l_<digits>`, `p_<digits>`
   if (c0 == 118 || c0 == 108 || c0 == 112) && c1 == 95 {
     return is_all_digits(ident, 2, n)
   }

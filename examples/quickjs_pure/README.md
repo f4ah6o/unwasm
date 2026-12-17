@@ -1,6 +1,6 @@
-# Pure MoonBit QuickJS (`wasm2moon` example)
+# Pure MoonBit QuickJS (`unwasm` example)
 
-Transpiles upstream `bellard/quickjs` (`quickjs.c`, `libregexp.c`, `libunicode.c`, `cutils.c`, `dtoa.c`) via `clang --target=wasm32-wasi` + `wasm2moon --inline-data --override memcpy,memmove,memset --drop-overridden` into a 100% Pure MoonBit ES2023 engine demonstrating:
+Transpiles upstream `bellard/quickjs` (`quickjs.c`, `libregexp.c`, `libunicode.c`, `cutils.c`, `dtoa.c`) via `clang --target=wasm32-wasi` + `unwasm --inline-data --override memcpy,memmove,memset --drop-overridden` into a 100% Pure MoonBit ES2023 engine demonstrating:
 
 - **Function Overrides (`@rt.Overrides`)**: C `memcpy`, `memmove`, and `memset` bodies are dropped at transpile time (`--drop-overridden`) and replaced with Pure MoonBit `@rt.Memory::copy` / `@rt.Memory::fill` hooks with call telemetry (`QuickJS::override_stats()`).
 - **Snapshot / Restore & VM Fork (`Runtime::snapshot` / `restore`)**: `QuickJS::snapshot()` / `QuickJS::restore(bytes)` / `QuickJS::from_snapshot(bytes)` serialize the live QuickJS heap into a sparse `W2MS` binary snapshot for instant time-travel rollback or cold-start-free VM cloning.

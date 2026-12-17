@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/internal/moon_ast"
+package "f4ah6o/unwasm/internal/moon_ast"
 
 // Values
 pub fn print_func(MFunc) -> String

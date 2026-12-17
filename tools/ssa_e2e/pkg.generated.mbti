@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/tools/ssa_e2e"
+package "f4ah6o/unwasm/tools/ssa_e2e"
 
 // Values
 

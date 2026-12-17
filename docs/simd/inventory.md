@@ -115,7 +115,7 @@ tools/simd_spec/probe_current_state.sh
 - 各命令がどの spec test ファイルに現れるかは `tools/simd_spec/upstream_simd_tests.tsv`
   （mnemonic のテキスト出現に基づく機械的な対応。ケース ID ではない）。
 - MoonBit API との対応は `tools/simd_spec/moonbit_api.tsv`。これは **MoonBit のライブラリに
-  相当 API がある**ことの記録であり、wasm2moon の実装状況ではない。
+  相当 API がある**ことの記録であり、unwasm の実装状況ではない。
 - 検査: `python3 tools/simd_spec/check_table.py`。総数・重複・欠落・LEB128・即値・
   TSV と Markdown の一致を検査する。
 
@@ -219,7 +219,7 @@ RESULT: PASS (total=236, duplicates=0, missing=0, extra=0)
 | assert_malformed | 510 |
 
 注意: `assert_invalid` / `assert_malformed` は validation / decode の負例であり、
-現在の wasm2moon には Wasm validation 層がない（`docs/ssa/inventory.md` Q16）。
+現在の unwasm には Wasm validation 層がない（`docs/ssa/inventory.md` Q16）。
 S6 では assert_return / assert_trap と、invalid/malformed を別集計する。
 
 ## 5. 命令表

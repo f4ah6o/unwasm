@@ -1,6 +1,6 @@
 import {
-  "f4ah6o/wasm2moon/internal/moon_ast",
-  "f4ah6o/wasm2moon/internal/moon_backend",
-  "f4ah6o/wasm2moon/internal/ssa",
-  "f4ah6o/wasm2moon/internal/ssa_pass",
+  "f4ah6o/unwasm/internal/moon_ast",
+  "f4ah6o/unwasm/internal/moon_backend",
+  "f4ah6o/unwasm/internal/ssa",
+  "f4ah6o/unwasm/internal/ssa_pass",
 }

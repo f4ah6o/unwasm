@@ -529,7 +529,7 @@ opcodes 265 / rows 265 / missingOpcode []
 
 | 体系 | 範囲 | 備考 |
 |---|---|---|
-| `wasm2moon_test.mbt`（26 tests） | 制御・メモリ・atomic・最適化・復元の主要経路 | 生 wasm バイト列 or WasmModule を直接構築 |
+| `unwasm_test.mbt`（26 tests） | 制御・メモリ・atomic・最適化・復元の主要経路 | 生 wasm バイト列 or WasmModule を直接構築 |
 | `eval_ir_wbtest.mbt` (2) / `loop_store_wbtest.mbt` (1) | ParallelCopy / loop store 沈下 | 白箱 |
 | `tools/eval_order_regression`（16 cases） | 評価順・trap 順序・host 呼び出し回数・R01-R05 | Node/wasm5 オラクル + legacy 3 モード |
 | `tools/roundtrip/handwritten_suite.mbt`（12 cases） | trap 順序・メモリ OOB・grow・R01-R05 | engine + wasm5 |
@@ -566,9 +566,9 @@ opcodes 265 / rows 265 / missingOpcode []
 | ID | 重要度 | 内容 | 根拠（file:line） | 影響 Phase |
 |---|---|---|---|---|
 | Q1 | P0 | **SIMD 完全未対応**。decoder は 0xFD を `unsupported opcode` で拒否し、Instr に SIMD variant が無い。V128 値型だけは decode 可能。Phase 8 の「対応済み SIMD」は 0 件で、移行対象は存在しない。 | decoder.mbt:601, decoder.mbt:175, emitter_pkg.mbt:539 | 8 |
-| Q2 | P1 | **float の conformance テストが無い**。CI の CORE_SPEC_FILTER に f32/f64/float_misc が無く、core_baseline にも float モジュールが無い。float の変換系は conversions_m0 で CI 検証されるが、算術・比較・丸め・min/max・const は spec filter 外で単体テストも無い（f32.convert_i64_s の出力文字列検査が唯一）。 | stable_check.yml:102, wasm2moon_test.mbt:445, tools/spec_runner/core_baseline.json | 6 |
+| Q2 | P1 | **float の conformance テストが無い**。CI の CORE_SPEC_FILTER に f32/f64/float_misc が無く、core_baseline にも float モジュールが無い。float の変換系は conversions_m0 で CI 検証されるが、算術・比較・丸め・min/max・const は spec filter 外で単体テストも無い（f32.convert_i64_s の出力文字列検査が唯一）。 | stable_check.yml:102, unwasm_test.mbt:445, tools/spec_runner/core_baseline.json | 6 |
 | Q3 | P1 | **atomic/共有メモリの実行意味論が未実装**。runtime は単一スレッド前提で fence は no-op、notify は 0 固定、wait はブロックしない。整列が証明されると atomic load/store を通常 load/store に置換する。spec threads は CI 対象外。現行の「正しさ」はスレッド無し環境に限られる。 | emitter_rt.mbt:614-646, emitter_func.mbt:1347-1369, stable_check.yml:102 | 8 |
-| Q4 | P1 | **bulk メモリ/テーブルのテスト空白**。memory.init / data.drop は単体・spec とも無し（data は baseline 未収録で ratchet 対象外）。table.set/size/grow/fill/copy/init/elem.drop も直接テストが無く、spec の table_copy/grow は imports/linking で skip。 | core_baseline.json, spec_runner main.mbt:823-850, wasm2moon_test.mbt | 7 |
+| Q4 | P1 | **bulk メモリ/テーブルのテスト空白**。memory.init / data.drop は単体・spec とも無し（data は baseline 未収録で ratchet 対象外）。table.set/size/grow/fill/copy/init/elem.drop も直接テストが無く、spec の table_copy/grow は imports/linking で skip。 | core_baseline.json, spec_runner main.mbt:823-850, unwasm_test.mbt | 7 |
 | Q5 | P1 | **table.get/table.set の OOB trap 表現**。runtime は `self.tables[tidx][idx]` の raw FixedArray index で、明示的な "wasm trap: out of bounds table access" abort ではない。trap 種別・メッセージ・js/native 差の一致が未検証。 | emitter_pkg.mbt:229-236 | 7 |
 | Q6 | P1 | **memory64 / multi-memory の silent 無視**。`Limits.is_memory64` を decode するが plan は使わず、アドレスは i32 前提。複数メモリは先頭 1 個のみ採用し、命令の mem_idx 即値（MemorySize/Grow/Copy/Fill/Init 等）を無視する。memory64 モジュールは誤変換し得る。 | decoder.mbt:212-220, emitter_func.mbt:137-146, 2146-2173 | 7 |
 | Q7 | P2 | **typed select の制約**。`Select(Some(ts))` は `ts != [lt]` のとき TranspileError。参照型 2 種などの multi-type select は未対応。 | emitter_func.mbt:1919-1921 | 7 |

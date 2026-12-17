@@ -210,7 +210,7 @@ fn VsockHost::send(
       if dst_port == 1002 {
         let pages = rt.mem.size()
         let mib = (pages * 64) / 1024
-        let msg = "moon-linux Pure MoonBit AOT (wasm2moon)\nmem_pages=\{pages} (\{mib} MiB)\nservices=1000:echo,1001:moon-crc32,1002:moon-info\n"
+        let msg = "moon-linux Pure MoonBit AOT (unwasm)\nmem_pages=\{pages} (\{mib} MiB)\nservices=1000:echo,1001:moon-crc32,1002:moon-info\n"
         self.enqueue_pkt(
           rt,
           src_port,

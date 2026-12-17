@@ -2,7 +2,7 @@
 /// fixtures E 用の手書き Wasm（docs/ssa/fixtures.md §1.1 のセクション配列記法）。
 ///
 /// 各 fixture は 1 関数のみを持ち、export "f" = func 0。既存
-/// `wasm2moon_test.mbt` の `make_wasm` と同形（別パッケージからは見えないため
+/// `unwasm_test.mbt` の `make_wasm` と同形（別パッケージからは見えないため
 /// ここに局所実装する）。
 
 ///|

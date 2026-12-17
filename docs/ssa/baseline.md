@@ -1,4 +1,4 @@
-# wasm2moon Structured SSA 移行: Phase 0 基準値（実測）
+# unwasm Structured SSA 移行: Phase 0 基準値（実測）
 
 - 基準 SHA: `3f5622bd1a6480040058c26ae583ce73bea1102c`（origin/main、PR #25 merge 2026-12-14T02:42:44Z）
 - 測定日: 2026-12-14 JST

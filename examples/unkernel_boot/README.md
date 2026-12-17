@@ -1,6 +1,6 @@
 # Pure MoonBit Linux Boot Host (`examples/unkernel_boot`)
 
-Native MoonBit host for booting `unkernel` (`unkernel.wasm`, Linux 7.x) transpiled by `wasm2moon`, with:
+Native MoonBit host for booting `unkernel` (`unkernel.wasm`, Linux 7.x) transpiled by `unwasm`, with:
 
 - **Single-Binary Linux mode**: Embed `data.bin`, `initrd.bin`, and optionally `disk.img` / `data.img` directly into the native executable via `.incbin` (`moon run tools/build_split_native -- --single-binary`).
 - **Cooperative OS-thread task switcher** (`ffi.c`): Implements `unkernel_wasm_switch_to` on Linux (`x86_64`/`arm64`) and macOS (`arm64`).
@@ -12,18 +12,18 @@ Native MoonBit host for booting `unkernel` (`unkernel.wasm`, Linux 7.x) transpil
 1. Transpile `unkernel-up.wasm` into a MoonBit project. For compact binaries and fast boot on trusted Linux guests, enable `--fast-memory` and drop the unused Wasm-in-Wasm JIT subsystem via wildcard `--override` + `--drop-overridden`:
 
 ```bash
-moon run cmd/main -- unkernel-up.wasm /tmp/linuxwasm2moon f4ah6o/linuxwasm2moon \
+moon run cmd/main -- unkernel-up.wasm /tmp/linuxunwasm f4ah6o/linuxunwasm \
   --fast-memory \
   --override ".La64.jit.*,.Lemu.jitcore.*" \
   --drop-overridden
 ```
 
-2. Copy `examples/unkernel_boot/*` into `/tmp/linuxwasm2moon/cmd/boot/` (renaming `moon.pkg.template` to `moon.pkg`).
+2. Copy `examples/unkernel_boot/*` into `/tmp/linuxunwasm/cmd/boot/` (renaming `moon.pkg.template` to `moon.pkg`).
 
 3. Link everything—including `data.bin` and `initrd.bin`—into a single standalone executable, compiling cold chunks with `-Os` and the hot interpreter chunk (e.g. `chunk_058` holding `kw_run` / `.La64.decode.exec`) with `-O2`:
 
 ```bash
-moon run tools/build_split_native -- /tmp/linuxwasm2moon ./moon-linux \
+moon run tools/build_split_native -- /tmp/linuxunwasm ./moon-linux \
   --single-binary \
   --embed-initrd /path/to/initrd.bin \
   --opt -Os \

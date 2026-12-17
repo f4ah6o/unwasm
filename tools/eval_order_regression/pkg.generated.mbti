@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/tools/eval_order_regression"
+package "f4ah6o/unwasm/tools/eval_order_regression"
 
 // Values
 

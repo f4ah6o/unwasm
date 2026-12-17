@@ -90,5 +90,5 @@ class ReleaseTests(unittest.TestCase):
         repo = 'https://github.com/' + release.MODULE
         for target in ('linux-x86_64', 'linux-aarch64', 'darwin-aarch64'):
             url = entry['pkg-url'].format(repo=repo, bin=entry['binary'], target=target, version='0.1.0')
-            self.assertEqual(url, f'{repo}/releases/download/v0.1.0/wasm2moon-{target}')
+            self.assertEqual(url, f'{repo}/releases/download/v0.1.0/unwasm-{target}')
             self.assertIn(url.split('/')[-1], release.ASSETS)

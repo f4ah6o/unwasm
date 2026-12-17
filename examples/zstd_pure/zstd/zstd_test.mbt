@@ -7,7 +7,7 @@ test "pure moonbit zstd round-trip and compression ratio" {
   // 1. Repetitive text compresses dramatically
   let buf = Buffer()
   for _i = 0; _i < 200; _i = _i + 1 {
-    buf.write_bytesview(b"Hello Pure MoonBit zstd via wasm2moon! "[:])
+    buf.write_bytesview(b"Hello Pure MoonBit zstd via unwasm! "[:])
   }
   let input = buf.to_bytes()
   let compressed = match z.compress(input, level=3) {

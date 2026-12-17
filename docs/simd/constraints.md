@@ -5,7 +5,7 @@
   / Node.js `v26.15.0` / Linux x86_64
 - 確認日: 2026-12-14
 - **重要**: 以下は MoonBit の *ライブラリ / バックエンド* の能力確認である。
-  wasm2moon の SIMD 実装状況ではない（S0 時点の実装は 0 命令、`inventory.md` 参照）。
+  unwasm の SIMD 実装状況ではない（S0 時点の実装は 0 命令、`inventory.md` 参照）。
 
 ## 1. 結論（要約）
 
@@ -90,7 +90,7 @@ mapped 236 opcodes; missing 0: []
   `i64x2_const` / `f32x4_const` / `f64x2_const` で表現する。
 - 236 命令 → MoonBit API の全対応表: `tools/simd_spec/moonbit_api.tsv`。
 - 262 関数には Relaxed SIMD 用・補助 lane 関数・private helper も含まれる。
-  **標準 236 命令の範囲では 236/236 が表現可能**という意味であり、wasm2moon が対応済みという意味ではない。
+  **標準 236 命令の範囲では 236/236 が表現可能**という意味であり、unwasm が対応済みという意味ではない。
 
 ### 2.3 シグネチャの注意点
 
@@ -281,7 +281,7 @@ S1 の推奨:
   ```
   → debug/js/wasm/wasm-gc は `2147483647` と `2147483647`、native release は `2147483647` と `-2147483648`。
   環境は `moon 0.1.20261207` / `moonc v1.0.0-rc2+ca74ebe6d`。
-- 影響: wasm2moon の lower は 1 命令 = 1 実 API 呼び出しで仕様どおりだが、`v128.const` を直接
+- 影響: unwasm の lower は 1 命令 = 1 実 API 呼び出しで仕様どおりだが、`v128.const` を直接
   `i32x4.trunc_sat_*` へ渡すモジュールを native `--release` で実行すると影響を受け得る。
 - 回避: E58 の trunc_sat 2 ケースは入力に i32 引数 0 を `i32x4.splat` + `v128.xor` で混ぜて実行時値化した
   （意味論・期待値は不変）。生成コード自体は変更しない。
@@ -301,7 +301,7 @@ S1 の推奨:
   - min/max と rounding は結果を quieting ヘルパで包む（NaN lane に quiet bit を OR）。
   - pmin/pmax は `f32x4/f64x2.lt/gt(b, a)` + `v128_bitselect(b, a, m)` のヘルパで実装。
   - neg は符号ビット XOR のヘルパで実装。
-- 影響: 生成コードは全 4 target で仕様一致（プローブと E60 で確認）。core simd 自体の非適合は wasm2moon の範囲外として記録。
+- 影響: 生成コードは全 4 target で仕様一致（プローブと E60 で確認）。core simd 自体の非適合は unwasm の範囲外として記録。
 
 ### 7.3 JS target のスカラー f32 NaN payload 境界（S6 の既知差分 1 件）
 
@@ -309,5 +309,5 @@ S1 の推奨:
   渡す assert_return は、js target で 101/102（1 件不一致）になる。MoonBit の JS バックエンドでは
   Float が JS Number のため、エクスポート関数の f32 引数として sNaN payload を運べない。
   native/wasm/wasm-gc は 102/102。
-- 位置付け: wasm2moon の lowering ではなく JS target のスカラー Float 境界の制約。S6 の native 適合は
+- 位置付け: unwasm の lowering ではなく JS target のスカラー Float 境界の制約。S6 の native 適合は
   24,281/24,281（assert_trap 54/54、assert_invalid 669/669）。js は 24,280/24,281 で、この 1 件を既知差分として記録する。

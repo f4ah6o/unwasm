@@ -140,7 +140,7 @@
 /// 2 ケースは、MoonBit native --release の `@simd.i32x4_trunc_sat_*` 定数伝播バグ
 /// （既知の toolchain 制約、docs/simd/constraints.md 参照）を避けるため、i32 引数 0 を
 /// i32x4.splat + v128.xor で混ぜた実行時入力を用いる（テスト内容は定数入力と同一で、
-/// wasm2moon の lowering 意味論は不変）。生成コードは実 API 名・引数個数・呼び出し
+/// unwasm の lowering 意味論は不変）。生成コードは実 API 名・引数個数・呼び出し
 /// 回数に加え、比較/変換結果を V128 のまま int 化しないことも静的に検査する。
 ///
 /// SIMD S6b の E60 は、f32x4 / f64x2 の min/max と ceil/floor/trunc/nearest

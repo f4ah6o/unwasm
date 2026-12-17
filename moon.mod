@@ -1,10 +1,10 @@
-name = "f4ah6o/wasm2moon"
+name = "f4ah6o/unwasm"
 
-version = "0.1.0"
+version = "0.1.1"
 
 readme = "README.mbt.md"
 
-repository = "https://github.com/f4ah6o/wasm2moon"
+repository = "https://github.com/f4ah6o/unwasm"
 
 license = "MIT"
 

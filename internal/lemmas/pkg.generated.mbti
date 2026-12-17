@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "f4ah6o/wasm2moon/internal/lemmas"
+package "f4ah6o/unwasm/internal/lemmas"
 
 // Values
 pub fn copy_laws(Int64, Int64, Int64, Int64, Int64) -> Bool

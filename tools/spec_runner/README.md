@@ -1,7 +1,7 @@
 # spec_runner
 
 WebAssembly core spec の `wast2json` 出力（`<name>/<name>.json` と `.wasm`）を
-`wasm2moon` で変換し、生成した MoonBit パッケージを `moon test` で実行して
+`unwasm` で変換し、生成した MoonBit パッケージを `moon test` で実行して
 `assert_return` / `assert_trap` を検証するランナー。
 
 ## 実行例
