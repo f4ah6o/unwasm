@@ -506,3 +506,27 @@ test "bundle_js_chunks deduplicates helpers, devirtualizes static calls, and res
   assert_true(res.code.contains("rt.fn_sig_0[12]="))
   assert_true(res.code.contains("export{registerAll}"))
 }
+
+
+///|
+test "minify_js_chunk_fast keeps BigInt.asUintN/asIntN inline for V8 intrinsics" {
+  let js =
+    #|function _M0foo(rt, p_0, p_1) {
+    #|  const v_10 = BigInt.asUintN(64, p_0);
+    #|  const v_11 = BigInt.asUintN(64, p_1);
+    #|  const v_12 = BigInt.asUintN(64, v_10 + v_11);
+    #|  const v_13 = Number(BigInt.asIntN(32, v_10)) | 0;
+    #|  const v_14 = Number(BigInt.asIntN(32, v_11)) | 0;
+    #|  const v_15 = Number(BigInt.asIntN(32, v_12)) | 0;
+    #|  return v_13 + v_14 + v_15;
+    #|}
+    #|export { _M0foo as foo };
+  let min = @common.minify_js_chunk_fast(js)
+  assert_false(min.contains("const $0="))
+  assert_false(min.contains("const $1="))
+  assert_true(min.contains("BigInt.asUintN(64,"))
+  assert_true(min.contains("BigInt.asIntN(32,"))
+  assert_false(min.contains("p_0"))
+  assert_false(min.contains("v_10"))
+  assert_true(min.contains("as foo"))
+}

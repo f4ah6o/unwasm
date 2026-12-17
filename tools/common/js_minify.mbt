@@ -1345,6 +1345,17 @@ pub fn minify_js_chunk(src : String) -> String {
 }
 
 ///|
+/// V8-friendly variant of `minify_js_chunk` that skips Pass 2B (`$0`/`$1`/`$2`
+/// arrow-function wrappers around `BigInt.asUintN`/`BigInt.asIntN`).
+/// Keeping `BigInt.asUintN(64, ...)` and `Number(BigInt.asIntN(32, ...))|0`
+/// inline lets V8 TurboFan lower them to native 64-bit intrinsics without
+/// closure call overhead or BigInt heap boxing in large hot loops, while
+/// gzip/brotli still compresses the repeated literal tokens away.
+pub fn minify_js_chunk_fast(src : String) -> String {
+  minify_js_chunk_impl(src, true, false, true)
+}
+
+///|
 /// Pre-minify a single split chunk for `--bundle` mode: runs whitespace
 /// stripping, function-local variable shortening, and Passes 2D/2A/2F/2E while
 /// preserving canonical `_M0*` / `$oob` global names for cross-chunk

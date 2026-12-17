@@ -46,6 +46,8 @@ pub fn join_strings(Array[String], String) -> String
 
 pub fn minify_js_chunk(String) -> String
 
+pub fn minify_js_chunk_fast(String) -> String
+
 pub fn minify_js_chunk_for_bundle(String) -> String
 
 pub fn normalize_path(String) -> String
