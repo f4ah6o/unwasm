@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify] [--bundle] [--override-slot <sig>:<slot>]",
+    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify] [--bundle] [--lazy] [--override-slot <sig>:<slot>]",
   )
 }
 
@@ -286,6 +286,30 @@ fn main {
     let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
     println(
       "[split-js] SUCCESS! Bundled \{built_chunks.length()} chunks (\{total_funcs} funcs, \{res.deduped_decls} deduped decls, \{res.devirtualized_calls} devirtualized calls, \{res.registered_slots} slots) in \{elapsed} -> \{index_path}",
+    )
+  } else if args.lazy_load {
+    let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")
+    let meta_path = @common.path_join(proj_dir, "w2m_meta.json")
+    let meta_opt : String? = if @sys.is_file(meta_path) {
+      Some(@sys.read_text(meta_path))
+    } else {
+      None
+    }
+    let orig_reg = if @sys.is_file(reg_mbt_path) {
+      @sys.read_text(reg_mbt_path)
+    } else {
+      ""
+    }
+    let (index_js, n_assigns) = @common.gen_lazy_register_js(
+      orig_reg, built_chunks, meta_opt,
+    )
+    let index_path = @common.path_join(split_dir, "index.mjs")
+    if @sys.write_text(index_path, index_js) != 0 {
+      @sys.die("error: failed to write \{index_path}")
+    }
+    let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+    println(
+      "[split-js] SUCCESS! Generated \{built_chunks.length()} lazy ESM chunks (\{total_funcs} funcs, \{n_assigns} lazy entries) in \{elapsed} -> \{index_path}",
     )
   } else {
     let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")

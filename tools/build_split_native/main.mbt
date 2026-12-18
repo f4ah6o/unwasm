@@ -30,6 +30,9 @@ fn print_usage() -> Unit {
   println(
     "  --strip                   Strip symbols from final native executable",
   )
+  println(
+    "  --direct-cross-chunk      Devirtualize cross-chunk calls via direct C symbols",
+  )
 }
 
 ///|
@@ -139,6 +142,7 @@ fn build_embedded_blobs(
 ///|
 struct ChunkJob {
   cname : String
+  pkg_rel : String
   chunk_core : String
   c_path : String
   o_path : String
@@ -194,7 +198,14 @@ fn main {
   }
 
   let proj_dir = @sys.abs_path(args.project_dir)
-  let split_dir = @common.path_join(proj_dir, "_split")
+  let split_dir = @common.path_join(
+    proj_dir,
+    if args.direct_cross_chunk {
+      "_split_direct"
+    } else {
+      "_split"
+    },
+  )
   let _ = @sys.mkdir_p(split_dir)
 
   let out_exe = match args.output_exe {
@@ -222,6 +233,52 @@ fn main {
   }
   println("[split-build] Project: \{mod_name} (\{chunks.length()} chunks)")
 
+  let orig_reg_path = @common.path_join(proj_dir, "boot/register.mbt")
+  let orig_reg_preview = @sys.read_text(orig_reg_path)
+
+  // Step 0.5: Optional direct cross-chunk devirtualization (writes isolated _direct/<chunk> copies)
+  let direct_plan : @common.DirectCrossChunkPlan? = if args.direct_cross_chunk {
+    let chunk_srcs : Map[String, String] = Map([])
+    for c in chunks {
+      chunk_srcs[c] = @sys.read_text(
+        @common.path_join(proj_dir, "\{c}/funcs.mbt"),
+      )
+    }
+    let meta_path = @common.path_join(proj_dir, "w2m_meta.json")
+    let meta_opt : String? = if @sys.is_file(meta_path) {
+      Some(@sys.read_text(meta_path))
+    } else {
+      None
+    }
+    let plan = @common.plan_direct_cross_chunk(
+      chunks, chunk_srcs, orig_reg_preview, meta_opt,
+    )
+    println(
+      "[split-build] Direct cross-chunk: \{plan.devirtualized_calls} calls devirtualized across \{plan.rewritten_chunks.length()} chunks (\{plan.exported_symbols} exported symbols)",
+    )
+    plan.rewritten_chunks.each(fn(c, new_src) {
+      let d_dir = @common.path_join(proj_dir, "_direct/\{c}")
+      let _ = @sys.mkdir_p(d_dir)
+      let dst_pkg = @common.path_join(d_dir, "moon.pkg")
+      let src_pkg = @common.path_join(proj_dir, "\{c}/moon.pkg")
+      if !@sys.is_file(dst_pkg) ||
+        @sys.read_text(dst_pkg) != @sys.read_text(src_pkg) {
+        if @sys.copy_file(src_pkg, dst_pkg) != 0 {
+          @sys.die("error: failed to copy \{src_pkg} to \{dst_pkg}")
+        }
+      }
+      let dst_funcs = @common.path_join(d_dir, "funcs.mbt")
+      if !@sys.is_file(dst_funcs) || @sys.read_text(dst_funcs) != new_src {
+        if @sys.write_text(dst_funcs, new_src) != 0 {
+          @sys.die("error: failed to write \{dst_funcs}")
+        }
+      }
+    })
+    Some(plan)
+  } else {
+    None
+  }
+
   // Step 1: Ensure rt.core and all chunk_NNN.core are built and up-to-date
   let t0 = @sys.now_ms()
   let rt_core = @common.path_join(
@@ -232,13 +289,18 @@ fn main {
     stale_pkgs.push("rt")
   }
   for c in chunks {
+    let is_rewritten = match direct_plan {
+      Some(p) => p.rewritten_chunks.contains(c)
+      None => false
+    }
+    let pkg_rel = if is_rewritten { "_direct/\{c}" } else { c }
     let c_core = @common.path_join(
       proj_dir,
-      "_build/native/release/build/\{c}/\{c}.core",
+      "_build/native/release/build/\{pkg_rel}/\{c}.core",
     )
-    let c_src = @common.path_join(proj_dir, "\{c}/funcs.mbt")
+    let c_src = @common.path_join(proj_dir, "\{pkg_rel}/funcs.mbt")
     if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
-      stale_pkgs.push(c)
+      stale_pkgs.push(pkg_rel)
     }
   }
   if stale_pkgs.length() > 0 {
@@ -260,8 +322,6 @@ fn main {
   println(
     "[split-build] Compiling \{chunks.length()} chunks independently to .o ...",
   )
-  let orig_reg_path = @common.path_join(proj_dir, "boot/register.mbt")
-  let orig_reg_preview = @sys.read_text(orig_reg_path)
   let use_chunk_reg = orig_reg_preview.contains(".register_chunk(rt)")
 
   let chunk_objs : Array[String] = []
@@ -272,11 +332,16 @@ fn main {
   let mut done = 0
 
   for c in chunks {
+    let is_rewritten = match direct_plan {
+      Some(p) => p.rewritten_chunks.contains(c)
+      None => false
+    }
+    let pkg_rel = if is_rewritten { "_direct/\{c}" } else { c }
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     let funcs_src = @sys.read_text(funcs_path)
     let chunk_core = @common.path_join(
       proj_dir,
-      "_build/native/release/build/\{c}/\{c}.core",
+      "_build/native/release/build/\{pkg_rel}/\{c}.core",
     )
     let c_path = @common.path_join(split_dir, "\{c}.c")
     let o_path = @common.path_join(split_dir, "\{c}.o")
@@ -286,7 +351,18 @@ fn main {
         continue
       }
       reg_chunks.push(c)
-      if @sys.is_file(o_path) &&
+      let extra_exps : Array[String] = match direct_plan {
+        Some(p) => p.extra_exports.get(c).unwrap_or([])
+        None => []
+      }
+      let export_arg = if extra_exps.length() > 0 {
+        "register_chunk:w2m_register_\{c}," +
+        @common.join_strings(extra_exps, ",")
+      } else {
+        "register_chunk:w2m_register_\{c}"
+      }
+      if !args.direct_cross_chunk &&
+        @sys.is_file(o_path) &&
         @sys.is_file(chunk_core) &&
         @sys.file_mtime(o_path) >= @sys.file_mtime(chunk_core) {
         chunk_objs.push(o_path)
@@ -299,10 +375,11 @@ fn main {
       }
       pending.push({
         cname: c,
+        pkg_rel,
         chunk_core,
         c_path,
         o_path,
-        export_arg: "register_chunk:w2m_register_\{c}",
+        export_arg,
         stage: 0,
       })
     } else {
@@ -334,6 +411,7 @@ fn main {
       }
       pending.push({
         cname: c,
+        pkg_rel,
         chunk_core,
         c_path,
         o_path,
@@ -375,7 +453,7 @@ fn main {
         a.push(rt_core)
         a.push(job.chunk_core)
         a.push("-main")
-        a.push("\{mod_name}/\{job.cname}")
+        a.push("\{mod_name}/\{job.pkg_rel}")
         a.push("-exported_functions")
         a.push(job.export_arg)
         a.push("-target")

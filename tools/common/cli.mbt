@@ -13,6 +13,7 @@ pub(all) struct NativeBuildArgs {
   hot_chunks : Array[String]
   hot_opt : String?
   strip : Bool
+  direct_cross_chunk : Bool
   show_help : Bool
 }
 
@@ -32,6 +33,7 @@ pub fn parse_native_build_args(
   let hot_chunks : Array[String] = []
   let mut hot_opt : String? = None
   let mut strip = false
+  let mut direct_cross_chunk = false
   let mut show_help = false
 
   let mut i = 0
@@ -75,6 +77,8 @@ pub fn parse_native_build_args(
       is_static = true
     } else if a == "--strip" {
       strip = true
+    } else if a == "--direct-cross-chunk" {
+      direct_cross_chunk = true
     } else if a == "--opt" {
       if i + 1 >= args.length() {
         return Err("error: --opt requires a value")
@@ -120,6 +124,7 @@ pub fn parse_native_build_args(
       hot_chunks,
       hot_opt,
       strip,
+      direct_cross_chunk,
       show_help: true,
     })
   }
@@ -143,6 +148,7 @@ pub fn parse_native_build_args(
     hot_chunks,
     hot_opt,
     strip,
+    direct_cross_chunk,
     show_help: false,
   })
 }
@@ -154,6 +160,7 @@ pub(all) struct JsBuildArgs {
   output_dir : String?
   minify : Bool
   bundle : Bool
+  lazy_load : Bool
   override_slots : Array[String]
   show_help : Bool
 }
@@ -163,6 +170,7 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
   let positional : Array[String] = []
   let mut minify = true
   let mut bundle = false
+  let mut lazy_load = false
   let override_slots : Array[String] = []
   let mut i = 0
   while i < args.length() {
@@ -173,6 +181,7 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
         output_dir: None,
         minify,
         bundle,
+        lazy_load,
         override_slots,
         show_help: true,
       })
@@ -182,6 +191,8 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
       minify = true
     } else if a == "--bundle" {
       bundle = true
+    } else if a == "--lazy" {
+      lazy_load = true
     } else if a == "--override-slot" {
       if i + 1 >= args.length() {
         return Err("error: --override-slot requires a <sig>:<slot> value")
@@ -194,6 +205,9 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
       positional.push(a)
     }
     i += 1
+  }
+  if bundle && lazy_load {
+    return Err("error: --lazy and --bundle cannot be combined")
   }
   if positional.length() < 1 {
     return Err("error: missing <generated_project_dir>")
@@ -208,6 +222,7 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
     output_dir,
     minify,
     bundle,
+    lazy_load,
     override_slots,
     show_help: false,
   })

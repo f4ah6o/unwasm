@@ -8,6 +8,8 @@ import {
 // Values
 pub fn bundle_js_chunks(Array[String], Array[String], Bool) -> JsBundleResult
 
+pub fn collect_override_slots(String, String?) -> Map[String, Bool]
+
 pub fn embed_spec_for(String) -> (String, String)?
 
 pub fn escape_asm_string(String) -> String
@@ -34,11 +36,17 @@ pub fn gen_embedded_blobs_asm(Array[EmbedBlob]) -> String
 
 pub fn gen_embedded_blobs_c(Array[EmbedBlob]) -> String
 
+pub fn gen_lazy_register_js(String, Array[String], String?) -> (String, Int32)
+
 pub fn gen_panic_stub_c() -> String
 
 pub fn gen_register_js(String, Array[String]) -> (String, Int32)
 
 pub fn has_register_chunk(String) -> Bool
+
+pub fn is_c_abi_eligible_func(ChunkFunc) -> Bool
+
+pub fn is_c_abi_scalar_type(String) -> Bool
 
 pub fn is_gzip(Bytes) -> Bool
 
@@ -72,6 +80,8 @@ pub fn path_dirname(String) -> String
 
 pub fn path_join(String, String) -> String
 
+pub fn plan_direct_cross_chunk(Array[String], Map[String, String], String, String?) -> DirectCrossChunkPlan
+
 pub fn rewrite_register_mbt(String, Map[String, ChunkFunc]) -> String
 
 pub fn rewrite_register_mbt_chunks(String) -> String
@@ -98,6 +108,14 @@ pub(all) struct ChunkFunc {
   ret_type : String
 }
 
+#derive(@debug.Debug)
+pub(all) struct DirectCrossChunkPlan {
+  rewritten_chunks : Map[String, String]
+  extra_exports : Map[String, Array[String]]
+  devirtualized_calls : Int32
+  exported_symbols : Int32
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct EmbedBlob {
   key : String
@@ -119,6 +137,7 @@ pub(all) struct JsBuildArgs {
   output_dir : String?
   minify : Bool
   bundle : Bool
+  lazy_load : Bool
   override_slots : Array[String]
   show_help : Bool
 }
@@ -153,6 +172,7 @@ pub(all) struct NativeBuildArgs {
   hot_chunks : Array[String]
   hot_opt : String?
   strip : Bool
+  direct_cross_chunk : Bool
   show_help : Bool
 }
 
