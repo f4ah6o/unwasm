@@ -521,6 +521,35 @@ fn e2e_simplify_rejected_totals(
 }
 
 ///|
+fn e2e_addr_offset_case(
+  id : String,
+  title : String,
+  arg : String,
+  status : String,
+  value : String,
+) -> SimplifyCase {
+  {
+    id,
+    fixture: "S10",
+    title,
+    bytes: e2e_module_mem(
+      [0x7F],
+      [0x7F],
+      [0],
+      [
+        0x20, 0x00, 0x28, 0x02, 0x04, // local.get 0; i32.load align=2 offset=4
+      ],
+      1,
+      None,
+      [],
+    ),
+    rules: ["addr"],
+    expected_applied: [("addr", 0)],
+    variants: [{ args: [arg], expected_status: status, expected_value: value, }],
+  }
+}
+
+///|
 /// Phase 5 の簡約ケース定義（境界入力つき）。
 ///
 /// 入力境界は 0, 1, 31, 32, 63, 64, 65, -1, i32.min と負の左辺を含む。
@@ -2114,31 +2143,22 @@ fn e2e_simplify_cases() -> Array[SimplifyCase] {
     },
     // S-ADDR-wrap: param addr + offset 4 は u32 wrap と mem_addr trap を保存し
     // 即値化しない（addr=0）。0xfffffffc + 4 を u32 加算で 0 に折ると誤って成功する。
-    {
-      id: "S-ADDR-wrap",
-      fixture: "S10",
-      title: "addr keeps mem_addr for unknown addr + offset (u32 wrap trap preserved)",
-      bytes: e2e_module_mem(
-        [0x7F],
-        [0x7F],
-        [0],
-        [
-          0x20, 0x00, 0x28, 0x02, 0x04, // local.get 0; i32.load align=2 offset=4
-        ],
-        1,
-        None,
-        [],
-      ),
-      rules: ["addr"],
-      expected_applied: [("addr", 0)],
-      variants: [
-        {
-          args: ["i32:0xfffffffc"],
-          expected_status: "trap",
-          expected_value: "trap:out_of_bounds",
-        },
-      ],
-    },
+    e2e_addr_offset_case(
+      "S-ADDR-wrap", "addr keeps mem_addr for unknown addr + offset (u32 wrap trap preserved)",
+      "i32:0xfffffffc", "trap", "trap:out_of_bounds",
+    ),
+    e2e_addr_offset_case(
+      "S-ADDR-offset-edge", "i32.load offset=4 at 64 KiB boundary succeeds", "i32:0x0000fff8",
+      "ok", "i32:0x00000000",
+    ),
+    e2e_addr_offset_case(
+      "S-ADDR-offset-oob", "i32.load offset=4 one byte past 64 KiB traps", "i32:0x0000fff9",
+      "trap", "trap:out_of_bounds",
+    ),
+    e2e_addr_offset_case(
+      "S-ADDR-offset-ceiling", "i32.load offset=4 past 0x7FFFFFF0 ceiling traps",
+      "i32:0x7fffffed", "trap", "trap:out_of_bounds",
+    ),
     // S-BCE-pos: const 0 への 4B load は min 1 page で BCE 証明でき checked を
     // 省略する（bce=1）。
     {
