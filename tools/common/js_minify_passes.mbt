@@ -743,5 +743,98 @@ fn hoist_rt_mem(src : String) -> String {
     }
     i += 1
   }
+  strip_single_jump_braces(out.to_string())
+}
+
+///|
+/// Pass 2G: Strips redundant braces around single-statement `continue`, `break`,
+/// and bare `return;` inside `if(...)` blocks:
+///   `if(c){continue;}\n` -> `if(c)continue;`
+///   `if(c){break L;}\n`  -> `if(c)break L;`
+///   `if(c){return;}\n`   -> `if(c)return;`
+/// Safe even before `else` because none of these statements can contain an `if`.
+fn strip_single_jump_braces(src : String) -> String {
+  let n = src.length()
+  let out = StringBuilder(capacity=n)
+  let mut i = 0
+  let mut prev_non_ws = 0
+  while i < n {
+    let c = src.code_unit_at(i).to_int()
+    if c == 34 || c == 39 || c == 96 {
+      let end = skip_js_string(src, i)
+      out.write_string(slice_str(src, i, end))
+      prev_non_ws = c
+      i = end
+      continue
+    }
+    if prev_non_ws != 46 &&
+      !is_js_ident_part(prev_non_ws) &&
+      starts_with_at(src, i, "if(") {
+      let mut p = i + 3
+      let mut pdepth = 1
+      while p < n && pdepth > 0 {
+        let ch = src.code_unit_at(p).to_int()
+        if ch == 34 || ch == 39 || ch == 96 {
+          p = skip_js_string(src, p)
+          continue
+        }
+        if ch == 40 {
+          pdepth += 1
+        } else if ch == 41 {
+          pdepth -= 1
+        }
+        p += 1
+      }
+      if pdepth == 0 && p < n && src.code_unit_at(p).to_int() == 123 {
+        let stmt_s = p + 1
+        let mut q = -1
+        if starts_with_at(src, stmt_s, "continue;") {
+          q = stmt_s + 9
+        } else if starts_with_at(src, stmt_s, "break;") {
+          q = stmt_s + 6
+        } else if starts_with_at(src, stmt_s, "return;") {
+          q = stmt_s + 7
+        } else if starts_with_at(src, stmt_s, "continue ") {
+          let mut r = stmt_s + 9
+          if r < n && is_js_ident_start(src.code_unit_at(r).to_int()) {
+            r += 1
+            while r < n && is_js_ident_part(src.code_unit_at(r).to_int()) {
+              r += 1
+            }
+            if r < n && src.code_unit_at(r).to_int() == 59 {
+              q = r + 1
+            }
+          }
+        } else if starts_with_at(src, stmt_s, "break ") {
+          let mut r = stmt_s + 6
+          if r < n && is_js_ident_start(src.code_unit_at(r).to_int()) {
+            r += 1
+            while r < n && is_js_ident_part(src.code_unit_at(r).to_int()) {
+              r += 1
+            }
+            if r < n && src.code_unit_at(r).to_int() == 59 {
+              q = r + 1
+            }
+          }
+        }
+        if q != -1 && q < n && src.code_unit_at(q).to_int() == 125 {
+          out.write_string(slice_str(src, i, p))
+          out.write_string(slice_str(src, stmt_s, q))
+          let mut next_i = q + 1
+          if next_i < n && src.code_unit_at(next_i).to_int() == 10 {
+            next_i += 1
+          }
+          prev_non_ws = 59
+          i = next_i
+          continue
+        }
+      }
+    }
+    out.write_char(Int32::unsafe_to_char(c))
+    if !is_ascii_space_code(c) && c != 10 {
+      prev_non_ws = c
+    }
+    i += 1
+  }
   out.to_string()
 }

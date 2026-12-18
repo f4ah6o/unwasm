@@ -529,3 +529,30 @@ test "minify_js_chunk_fast keeps BigInt.asUintN/asIntN inline for V8 intrinsics"
   assert_false(min.contains("v_10"))
   assert_true(min.contains("as foo"))
 }
+
+///|
+test "minify_js_chunk strips redundant braces on single jump statements" {
+  let js =
+    #|function _M0loop(rt, p_0) {
+    #|  let l_0 = p_0;
+    #|  _L: while (true) {
+    #|    if (l_0 === 0) {
+    #|      break _L;
+    #|    }
+    #|    if (l_0 === 1) {
+    #|      return;
+    #|    }
+    #|    l_0 = l_0 - 1 | 0;
+    #|    if (l_0 !== 0) {
+    #|      continue;
+    #|    }
+    #|    break;
+    #|  }
+    #|}
+  let out = @common.minify_js_chunk(js)
+  assert_false(out.contains("{continue;}"))
+  assert_false(out.contains("{return;}"))
+  assert_true(out.contains("continue;"))
+  assert_true(out.contains("return;"))
+  assert_true(out.contains("break "))
+}

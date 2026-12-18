@@ -785,3 +785,37 @@ test "override_funcs supports wildcard globs and drops matched bodies" {
   assert_false(funcs.contains("pub fn f_1("))
   assert_false(funcs.contains("pub fn f_2("))
 }
+
+///|
+test "perf: rt/memory.mbt uses 32-bit mem_addr, intrinsic i64 load, blit_from_bytes, and branchless sign-ext" {
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 2, 0x66, 0x30, 0x00, 0]
+  let f0 = [0, 0x41, 0, 0x28, 2, 0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/perf_rt"),
+  )
+  let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
+  // Pure 32-bit mem_addr (no UInt64 / BigInt on JS)
+  assert_true(mem_mbt.contains("if b > 0x7FFFFFF0U || o > 0x7FFFFFF0U - b"))
+  // Intrinsic-backed i64 load
+  assert_true(mem_mbt.contains("unsafe_read_uint64_le(addr)"))
+  // Bulk blit_from_bytes for write_bytes / write_slice
+  assert_true(mem_mbt.contains("self.data.blit_from_bytes("))
+  // Branchless sign-extension for i8_s / i16_s
+  assert_true(mem_mbt.contains("(self.load_i8_u(addr) << 24) >> 24"))
+}
