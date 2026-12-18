@@ -556,3 +556,160 @@ test "minify_js_chunk strips redundant braces on single jump statements" {
   assert_true(out.contains("return;"))
   assert_true(out.contains("break "))
 }
+
+///|
+test "parse_js_build_args handles --lazy and rejects --lazy --bundle" {
+  match @common.parse_js_build_args(["proj", "out", "--lazy"]) {
+    Ok(a) => {
+      assert_eq(a.project_dir, "proj")
+      assert_eq(a.output_dir, Some("out"))
+      assert_true(a.lazy_load)
+      assert_false(a.bundle)
+    }
+    Err(e) => fail("unexpected error: \{e}")
+  }
+  match @common.parse_js_build_args(["proj", "--lazy", "--bundle"]) {
+    Ok(_) => fail("expected mutual exclusion error for --lazy and --bundle")
+    Err(e) => assert_true(e.contains("--lazy"))
+  }
+}
+
+///|
+test "parse_native_build_args handles --direct-cross-chunk" {
+  match
+    @common.parse_native_build_args(["proj", "out.exe", "--direct-cross-chunk"]) {
+    Ok(a) => {
+      assert_eq(a.project_dir, "proj")
+      assert_eq(a.output_exe, Some("out.exe"))
+      assert_true(a.direct_cross_chunk)
+    }
+    Err(e) => fail("unexpected error: \{e}")
+  }
+}
+
+///|
+test "gen_lazy_register_js computes exact per-export function closure" {
+  let reg_mbt =
+    #|pub fn register(rt : @rt.Runtime) -> Unit {
+    #|  @chunk_000.register_chunk(rt)
+    #|  @chunk_001.register_chunk(rt)
+    #|  @chunk_002.register_chunk(rt)
+    #|}
+  let meta =
+    #|{
+    #|  "chunkAssigns": [
+    #|    ["fn_sig_0", 0, "chunk_000", "f_0", 0, false],
+    #|    ["fn_sig_0", 1, "chunk_000", "f_1", 1, false],
+    #|    ["fn_sig_0", 2, "chunk_001", "f_2", 2, false],
+    #|    ["fn_sig_0", 3, "chunk_002", "f_3", 3, false]
+    #|  ],
+    #|  "addressTakenBySig": { "fn_sig_0": ["f_3"] },
+    #|  "callGraph": {
+    #|    "f_0": { "chunk": "chunk_000", "sig": "fn_sig_0", "slot": 0, "direct": [], "indirectSigs": [] },
+    #|    "f_1": { "chunk": "chunk_000", "sig": "fn_sig_0", "slot": 1, "direct": ["f_2"], "indirectSigs": [] },
+    #|    "f_2": { "chunk": "chunk_001", "sig": "fn_sig_0", "slot": 2, "direct": [], "indirectSigs": ["fn_sig_0"] },
+    #|    "f_3": { "chunk": "chunk_002", "sig": "fn_sig_0", "slot": 3, "direct": [], "indirectSigs": [] }
+    #|  },
+    #|  "exportsFn": {
+    #|    "hot": ["fn_sig_0", 0, 0],
+    #|    "chain": ["fn_sig_0", 1, 1]
+    #|  },
+    #|  "startCall": null
+    #|}
+  let (js, count) = @common.gen_lazy_register_js(
+    reg_mbt,
+    ["chunk_000", "chunk_001", "chunk_002"],
+    Some(meta),
+  )
+  assert_eq(count, 3)
+  // No eager static chunk imports
+  assert_false(js.contains("import * as chunk_"))
+  // hot only touches chunk_000 even though f_1 in chunk_000 calls chunk_001
+  assert_true(js.contains("\"hot\": [\"chunk_000\"]"))
+  // chain reaches chunk_000 -> chunk_001 -> (indirect fn_sig_0) chunk_002
+  assert_true(
+    js.contains("\"chain\": [\"chunk_000\", \"chunk_001\", \"chunk_002\"]"),
+  )
+  assert_true(
+    js.contains("export async function loadForExport(rt, exportName)"),
+  )
+  assert_true(js.contains("export async function registerAll(rt)"))
+}
+
+///|
+test "plan_direct_cross_chunk devirtualizes eligible calls and respects exclusions" {
+  let c0 =
+    #|///|
+    #|pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {
+    #|  // (rt.fn_sig_0[1])(rt, p_0)
+    #|  let a = (rt.fn_sig_0[0])(rt, p_0)
+    #|  let b = (rt.fn_sig_0[1])(rt, a)
+    #|  let c = (rt.fn_sig_0[2])(rt, b)
+    #|  let (d, _) = (rt.fn_sig_1[0])(rt, c)
+    #|  d
+    #|}
+    #|///|
+    #|pub fn register_chunk(rt : @rt.Runtime) -> Unit {
+    #|  rt.fn_sig_0[0] = f_0
+    #|}
+  let c1 =
+    #|///|
+    #|pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {
+    #|  p_0 + 1
+    #|}
+    #|///|
+    #|pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int {
+    #|  p_0 + 2
+    #|}
+    #|///|
+    #|pub fn f_3(rt : @rt.Runtime, p_0 : Int) -> (Int, Int64) {
+    #|  (p_0, 0L)
+    #|}
+    #|///|
+    #|pub fn register_chunk(rt : @rt.Runtime) -> Unit {
+    #|  rt.fn_sig_0[1] = f_1
+    #|  rt.fn_sig_0[2] = f_2
+    #|  rt.fn_sig_1[0] = f_3
+    #|}
+  let reg =
+    #|  @chunk_000.register_chunk(rt)
+    #|  @chunk_001.register_chunk(rt)
+    #|  match overrides.f2 {
+    #|    Some(f) => rt.fn_sig_0[2] = f
+    #|    None => ()
+    #|  }
+  let srcs : Map[String, String] = Map([])
+  srcs["chunk_000"] = c0
+  srcs["chunk_001"] = c1
+  let plan = @common.plan_direct_cross_chunk(
+    ["chunk_000", "chunk_001"],
+    srcs,
+    reg,
+    None,
+  )
+  assert_eq(plan.devirtualized_calls, 1)
+  assert_eq(plan.exported_symbols, 1)
+  match plan.rewritten_chunks.get("chunk_000") {
+    Some(out) => {
+      assert_true(out.contains("#borrow(rt)"))
+      assert_true(
+        out.contains(
+          "extern \"C\" fn w2m_f_1(rt : @rt.Runtime, p_0 : Int) -> Int = \"w2m_f_1\"",
+        ),
+      )
+      // Cross-chunk eligible f_1 rewritten
+      assert_true(out.contains("let b = w2m_f_1(rt, a)"))
+      // Comment line untouched
+      assert_true(out.contains("// (rt.fn_sig_0[1])(rt, p_0)"))
+      // Same-chunk f_0 untouched
+      assert_true(out.contains("let a = (rt.fn_sig_0[0])(rt, p_0)"))
+      // Overridden f_2 untouched
+      assert_true(out.contains("let c = (rt.fn_sig_0[2])(rt, b)"))
+      // Multi-value tuple return f_3 untouched
+      assert_true(out.contains("let (d, _) = (rt.fn_sig_1[0])(rt, c)"))
+    }
+    None => fail("expected chunk_000 to be rewritten")
+  }
+  assert_false(plan.rewritten_chunks.contains("chunk_001"))
+  assert_eq(plan.extra_exports.get("chunk_001"), Some(["f_1:w2m_f_1"]))
+}
