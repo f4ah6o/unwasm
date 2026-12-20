@@ -17,6 +17,9 @@ The split host supplies `rt.mem.w2m_memory` (the imported shared
 for instance-local state and memory initialization. The JS target uses
 little-endian typed arrays, a browser/Node shared memory, and a worker
 for blocking waits. Generated shared-memory allocation and growth are
-limited to the existing runtime's 31-bit address range. The non-JS target
-rejects shared memory rather than pretending to support concurrent atomics.
+limited to the existing runtime's 31-bit address range. Non-JS targets
+(native / wasm) do not have `SharedArrayBuffer` and fall back to the
+single-threaded scalar memory and atomics implementation (`atomic_notify`
+returns `0`; `atomic_wait` returns `2` / timed-out on match) rather than
+concurrent multi-worker synchronization.
 This test is not a DuckDB pthread or browser integration test.

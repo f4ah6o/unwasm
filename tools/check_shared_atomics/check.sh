@@ -31,11 +31,13 @@ fn main {
   if mem.grow(1) != 0 { abort("expected shared memory.grow to succeed") }
   mem.store_i32(0, 42)
   if mem.atomic_load_i32(0) != 42 { abort("expected shared value 42") }
-  println("owned shared JS memory PASS")
+  println("owned shared memory probe PASS")
 }
 MBT
 (
   cd "$tmp/gen"
+  echo "[js] running owned shared-memory probe (SharedArrayBuffer + Atomics)"
   moon run --target js probe
+  echo "[native] running single-threaded scalar fallback probe"
   moon run --target native probe
 )
