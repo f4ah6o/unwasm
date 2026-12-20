@@ -217,7 +217,8 @@ pub fn resolve_core_deps(target : String) -> Array[String] {
     "lib/core/_build/\{target}/release/bundle",
   )
   let pkgs = [
-    "builtin", "int", "int64", "uint", "uint64", "float", "double", "ref",
+    "builtin", "byte", "int16", "uint16", "int", "int64", "uint", "uint64", "float",
+    "double", "ref", "array", "bytes", "math", "v128", "simd",
   ]
   let deps : Array[String] = []
   for pkg in pkgs {
