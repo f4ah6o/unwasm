@@ -713,3 +713,44 @@ test "plan_direct_cross_chunk devirtualizes eligible calls and respects exclusio
   assert_false(plan.rewritten_chunks.contains("chunk_001"))
   assert_eq(plan.extra_exports.get("chunk_001"), Some(["f_1:w2m_f_1"]))
 }
+
+///|
+test "gen_lazy_register_js releases _chunkInFlight in finally for failed import retry" {
+  let reg =
+    #|pub fn register_all(rt : @rt.Runtime) -> Unit {
+    #|  rt.fn_sig_0[0] = @chunk_000.f_0
+    #|}
+  let (js, n) = @common.gen_lazy_register_js(reg, ["chunk_000"], None)
+  assert_eq(n, 1)
+  assert_true(js.contains(".finally(() => {"))
+  assert_true(js.contains("if (_chunkInFlight.get(cname) === p)"))
+  assert_true(js.contains("_chunkInFlight.delete(cname);"))
+}
+
+///|
+test "bundle_js_chunks registers small (<64) direct-export modules and honors normalized override slots" {
+  let chunk0 =
+    #|function _M0_f_0(rt){return 11;}
+    #|function _M0_f_1(rt){return rt.fn_sig_0[0](rt)+rt.fn_sig_0[1](rt);}
+    #|export{_M0_f_0 as f_0,_M0_f_1 as f_1};
+  let orig_reg =
+    #|pub fn register_all(rt : @rt.Runtime) -> Unit {
+    #|  rt.fn_sig_0[0] = @chunk_000.f_0
+    #|  rt.fn_sig_0[1] = @chunk_000.f_1
+    #|}
+  // Override slot 1 using Native-style "fn_sig_0:1" key: slot 0 devirtualizes, slot 1 stays virtual.
+  let res = @common.bundle_js_chunks(
+    [chunk0],
+    ["fn_sig_0:1"],
+    false,
+    chunk_names=["chunk_000"],
+    orig_reg_mbt=orig_reg,
+  )
+  assert_eq(res.registered_slots, 2)
+  assert_eq(res.devirtualized_calls, 1)
+  assert_true(res.code.contains("rt.fn_sig_0[0]=_M0_f_0;"))
+  assert_true(res.code.contains("rt.fn_sig_0[1]=_M0_f_1;"))
+  assert_true(res.code.contains("_M0_f_0(rt)+rt.fn_sig_0[1](rt)"))
+  assert_eq(@common.normalize_override_slot_key("fn_sig_0:3"), "0:3")
+  assert_eq(@common.normalize_override_slot_key("0:3"), "0:3")
+}
