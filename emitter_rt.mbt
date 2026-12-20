@@ -260,7 +260,7 @@ fn sanitize_ident(s : String) -> String {
 }
 
 ///|
-fn emit_rt_memory() -> String {
+fn emit_rt_memory_common() -> String {
   (
     #|///|
     #|pub(all) struct Memory {
@@ -268,12 +268,6 @@ fn emit_rt_memory() -> String {
     #|  mut pages : Int
     #|  mut byte_len : Int
     #|  max_pages : Int
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::new(min_pages : Int, max_pages : Int) -> Memory {
-    #|  let size = min_pages * 65536
-    #|  { data: FixedArray::make(size, b'\x00'), pages: min_pages, byte_len: size, max_pages }
     #|}
     #|
     #|///|
@@ -289,33 +283,6 @@ fn emit_rt_memory() -> String {
     #|    abort("wasm trap: out of bounds memory access")
     #|  }
     #|  (b + o).reinterpret_as_int()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::grow(self : Memory, delta : Int) -> Int {
-    #|  let old_pages = self.pages
-    #|  let d = delta.reinterpret_as_uint()
-    #|  // MoonBit Int は 32-bit のため、32768 pages（2GiB）以上は new_len が
-    #|  // オーバーフローする。O1（4GiB 超未対応）の実効上限として grow を失敗
-    #|  // （-1）にし、trap させない。
-    #|  let cap = if self.max_pages < 32767 { self.max_pages } else { 32767 }
-    #|  if d > (cap - old_pages).reinterpret_as_uint() {
-    #|    return -1
-    #|  }
-    #|  let new_pages = old_pages + delta
-    #|  if delta == 0 {
-    #|    return old_pages
-    #|  }
-    #|  let new_len = new_pages * 65536
-    #|  let new_data = FixedArray::make(new_len, b'\x00')
-    #|  let old_len = self.byte_len
-    #|  if old_len > 0 {
-    #|    self.data.blit_to(new_data, len=old_len)
-    #|  }
-    #|  self.data = new_data
-    #|  self.pages = new_pages
-    #|  self.byte_len = new_len
-    #|  old_pages
     #|}
     #|
     #|///|
@@ -642,6 +609,51 @@ fn emit_rt_memory() -> String {
     #|  addr
     #|}
     #|
+  )
+}
+
+///|
+fn emit_rt_memory_alloc() -> String {
+  (
+    #|///|
+    #|pub fn Memory::new(min_pages : Int, max_pages : Int) -> Memory {
+    #|  let size = min_pages * 65536
+    #|  { data: FixedArray::make(size, b'\x00'), pages: min_pages, byte_len: size, max_pages }
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::grow(self : Memory, delta : Int) -> Int {
+    #|  let old_pages = self.pages
+    #|  let d = delta.reinterpret_as_uint().to_uint64()
+    #|  let new_pages_u = old_pages.to_uint64() + d
+    #|  // MoonBit Int は 32-bit のため、32768 pages（2GiB）以上は new_len が
+    #|  // オーバーフローする。O1（4GiB 超未対応）の実効上限として grow を失敗
+    #|  // （-1）にし、trap させない。
+    #|  if new_pages_u > self.max_pages.to_uint64() || new_pages_u > 32767UL {
+    #|    return -1
+    #|  }
+    #|  let new_pages = new_pages_u.to_int()
+    #|  if delta == 0 {
+    #|    return old_pages
+    #|  }
+    #|  let new_len = new_pages * 65536
+    #|  let new_data = FixedArray::make(new_len, b'\x00')
+    #|  let old_len = self.byte_len
+    #|  if old_len > 0 {
+    #|    self.data.blit_to(new_data, len=old_len)
+    #|  }
+    #|  self.data = new_data
+    #|  self.pages = new_pages
+    #|  self.byte_len = new_len
+    #|  old_pages
+    #|}
+    #|
+  )
+}
+
+///|
+fn emit_rt_memory_atomics_scalar() -> String {
+  (
     #|///|
     #|fn check_atomic_align(addr : Int, mask : Int) -> Unit {
     #|  if (addr & mask) != 0 {
@@ -1055,6 +1067,13 @@ fn emit_rt_memory() -> String {
     #|}
     #|
   )
+}
+
+///|
+fn emit_rt_memory() -> String {
+  emit_rt_memory_common() +
+  emit_rt_memory_alloc() +
+  emit_rt_memory_atomics_scalar()
 }
 
 ///|

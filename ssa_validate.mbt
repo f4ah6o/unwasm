@@ -87,7 +87,7 @@ fn ssa_validate_eligible_func(
     )
     // 統計は出力に使わないため検証用に捨てる。
     let stats = SsaBuildStats::new()
-    ssa_build_instrs(m, plan, b, fb.body, stats)
+    ssa_build_instrs(m, plan, b, fb.body, stats, preserve_try=true)
     let mut remaining = 0
     if !b.is_terminated() {
       // 関数本体の暗黙 end。`fallthrough` は結果値を pop して残余スタックを
@@ -198,6 +198,12 @@ fn ssa_validate_alignment(
         ssa_validate_alignment(then_b, fidx)
         ssa_validate_alignment(else_b, fidx)
       }
+      LegacyTry(_, body, catches, _) => {
+        ssa_validate_alignment(body, fidx)
+        for c in catches {
+          ssa_validate_alignment(c.body, fidx)
+        }
+      }
       _ =>
         match SsaLeaf::of(instr) {
           Some(Load(kind, ma)) =>
@@ -288,6 +294,12 @@ fn ssa_validate_local_indices(
       If(_, then_b, else_b) => {
         ssa_validate_local_indices(then_b, num_locals, fidx)
         ssa_validate_local_indices(else_b, num_locals, fidx)
+      }
+      LegacyTry(_, body, catches, _) => {
+        ssa_validate_local_indices(body, num_locals, fidx)
+        for c in catches {
+          ssa_validate_local_indices(c.body, num_locals, fidx)
+        }
       }
       LocalGet(idx) | LocalSet(idx) | LocalTee(idx) =>
         if idx < 0 || idx >= num_locals {
