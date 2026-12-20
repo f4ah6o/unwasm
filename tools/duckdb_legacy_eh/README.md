@@ -23,7 +23,9 @@ The first command compares generated MoonBit→JS and MoonBit→Native
 with V8's original Wasm, including typed payloads, tag mismatch across
 instances, rethrow, delegate, and a noncatchable trap. The second command
 authenticates the registry archive and Wasm by pinned hashes, emits sources
-without optional optimizations, and exits nonzero if generation fails.
+using the current CLI's default SSA pipeline (which enables all default
+`--ssa-simplify` rules unless explicitly overridden), and exits nonzero if
+generation fails.
 The outputs contain DuckDB's data segments in data.bin, not a Wasm loader.
 
 ## Emscripten SQL smoke test (Node)
@@ -84,9 +86,10 @@ sets and reads a thread limit of two, and asserts an eight-million-row
 aggregate as well as the same four basic SQL gates. A passing result here
 only verifies the upstream binary and browser environment.
 
-### Verified results
+### Verified results (historical pre-SSA baseline)
 
-Baseline: wasm2moon `00932a3225d35f21746129e43e4852315c3ab4fa`,
+Baseline: legacy PR #71 / wasm2moon `00932a3225d35f21746129e43e4852315c3ab4fa`
+(prior to the SSA-backend port),
 DuckDB-Wasm npm `1.33.1-dev128.0`, MoonBit `1.0.0-rc2+ca74ebe6d`,
 Chrome for Testing headless `143.0.7499.4`. The converted browser base
 passed all four SQL checks; 220 generated chunks plus their ESM index
@@ -123,8 +126,9 @@ byte offset.
 The JS shared-memory target performs actual load/store/RMW/wait/notify via
 `Atomics` on a shared `WebAssembly.Memory`. The standalone fixture exercises
 original, generated and mixed pairs of real Workers, and checks memory
-growth and traps. The Native target refuses shared execution instead of
-emulating synchronization.
+growth and traps. Non-JS targets (native / wasm) fall back to the
+single-threaded scalar memory and atomics implementation rather than
+concurrent multi-worker synchronization.
 
 ### Compress the browser build and load chunks on demand
 
