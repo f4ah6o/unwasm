@@ -78,7 +78,23 @@ fn main {
     proj_dir, "_build/js/release/build/rt/rt.core",
   )
   let stale_pkgs : Array[String] = []
-  if !@sys.is_file(rt_core) {
+  let mut rt_stale = !@sys.is_file(rt_core)
+  if !rt_stale {
+    let rt_core_mtime = @sys.file_mtime(rt_core)
+    let rt_dir = @common.path_join(proj_dir, "rt")
+    if @sys.is_dir(rt_dir) {
+      for rf in @sys.list_dir(rt_dir) {
+        if rf.has_suffix(".mbt") {
+          let rpath = @common.path_join(rt_dir, rf)
+          if @sys.file_mtime(rpath) > rt_core_mtime {
+            rt_stale = true
+            break
+          }
+        }
+      }
+    }
+  }
+  if rt_stale {
     stale_pkgs.push("rt")
   }
   for c in chunks {
@@ -113,6 +129,22 @@ fn main {
   let reg_mbt_path_early = @common.path_join(proj_dir, "boot/register.mbt")
   let use_chunk_reg = @sys.is_file(reg_mbt_path_early) &&
     @sys.read_text(reg_mbt_path_early).contains(".register_chunk(rt)")
+  let rt_core_mtime_now = if @sys.is_file(rt_core) {
+    @sys.file_mtime(rt_core)
+  } else {
+    0L
+  }
+  let mode_tag = if args.bundle {
+    "bundle"
+  } else if args.lazy_load {
+    "lazy"
+  } else {
+    "split"
+  }
+  let cur_stamp = "mode=\{mode_tag};minify=\{args.minify};use_chunk_reg=\{use_chunk_reg};chunks=\{chunks.length()}\n"
+  let stamp_path = @common.path_join(split_dir, ".unwasm_split_stamp")
+  let stamp_changed = !@sys.is_file(stamp_path) ||
+    @sys.read_text(stamp_path) != cur_stamp
 
   let built_chunks : Array[String] = []
   let mut total_funcs = 0
@@ -134,9 +166,11 @@ fn main {
     )
     let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
     if !args.bundle &&
+      !stamp_changed &&
       @sys.is_file(mjs_path) &&
       @sys.is_file(chunk_core) &&
-      @sys.file_mtime(mjs_path) >= @sys.file_mtime(chunk_core) {
+      @sys.file_mtime(mjs_path) >= @sys.file_mtime(chunk_core) &&
+      @sys.file_mtime(mjs_path) >= rt_core_mtime_now {
       built_chunks.push(c)
       total_funcs += funcs.length()
       done += 1
@@ -256,6 +290,7 @@ fn main {
     }
   }
   let _ = @sys.remove_dir_all(log_dir)
+  let _ = @sys.write_text(stamp_path, cur_stamp)
   built_chunks.sort_by(fn(a, b) { a.compare(b) })
 
   // Step 3: Either bundle all chunks into a single devirtualized ESM module,
@@ -274,10 +309,27 @@ fn main {
         let _ = @sys.remove_file(dts_path)
       }
     }
+    let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")
+    let orig_reg = if @sys.is_file(reg_mbt_path) {
+      @sys.read_text(reg_mbt_path)
+    } else {
+      ""
+    }
+    let meta_path = @common.path_join(proj_dir, "w2m_meta.json")
+    let meta_opt : String? = if @sys.is_file(meta_path) {
+      Some(@sys.read_text(meta_path))
+    } else {
+      None
+    }
+    let merged_override_slots : Array[String] = args.override_slots.copy()
+    let auto_overrides = @common.collect_override_slots(orig_reg, meta_opt)
+    auto_overrides.each(fn(k, _v) { merged_override_slots.push(k) })
     let res = @common.bundle_js_chunks(
       preminified,
-      args.override_slots,
+      merged_override_slots,
       args.minify,
+      chunk_names=built_chunks,
+      orig_reg_mbt=orig_reg,
     )
     let index_path = @common.path_join(split_dir, "index.mjs")
     if @sys.write_text(index_path, res.code) != 0 {
