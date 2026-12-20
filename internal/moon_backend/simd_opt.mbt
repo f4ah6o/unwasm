@@ -1,11 +1,12 @@
 ///|
-/// SIMD 性能改善のための MFunc 後段最適化パス。
+/// SIMD およびループ内スカラーメモリアクセス性能改善のための MFunc 後段最適化パス。
 ///
 /// 1. `opts.enable_bce` 有効時、静的 BCE で除去できなかった checked な SIMD メモリ
 ///    アクセス（`v128.load*` / `v128.store` / `v128.load*_lane` / `v128.store*_lane`）
-///    に対して、`rt.mem.byte_len` と `byte_len - (offset + width)` を関数先頭へ
-///    ホイストし、`rt.mem.check_v128` / `check_bytes` / `@rt.mem_addr` の跨ぎ呼び出しを
-///    単一符号なし比較のインライン境界検査へ置換する。
+///    およびループ内の checked なスカラーメモリアクセスに対して、
+///    `rt.mem.byte_len` と `byte_len - (offset + width)` を関数先頭へホイストし、
+///    `rt.mem.check_v128` / `check_bytes` / checked `load_*`・`store_*` 呼び出しを
+///    単一符号なし比較のインライン境界検査＋`*_unchecked` へ置換する。
 /// 2. `opts.enable_expr` 有効時、`if @rt.b2i(b) != 0` の不要な `Bool -> Int -> Bool`
 ///    往復を省き `b` を直接使う。
 
@@ -80,6 +81,188 @@ fn simd_expr_span(expr : @moon_ast.MExpr) -> Int32? {
 }
 
 ///|
+fn scalar_load_width(kind : @moon_ast.MMemLoadKind) -> Int32? {
+  match kind {
+    @moon_ast.I32S8 | @moon_ast.I32U8 | @moon_ast.I64S8 | @moon_ast.I64U8 =>
+      Some(1)
+    @moon_ast.I32S16 | @moon_ast.I32U16 | @moon_ast.I64S16 | @moon_ast.I64U16 =>
+      Some(2)
+    @moon_ast.MMemLoadKind::I32
+    | @moon_ast.MMemLoadKind::F32
+    | @moon_ast.I64S32
+    | @moon_ast.I64U32 => Some(4)
+    @moon_ast.MMemLoadKind::I64 | @moon_ast.MMemLoadKind::F64 => Some(8)
+    _ => None
+  }
+}
+
+///|
+fn scalar_store_width(kind : @moon_ast.MMemStoreKind) -> Int32? {
+  match kind {
+    @moon_ast.I32_8 | @moon_ast.I64_8 => Some(1)
+    @moon_ast.I32_16 | @moon_ast.I64_16 => Some(2)
+    @moon_ast.MMemStoreKind::I32
+    | @moon_ast.MMemStoreKind::F32
+    | @moon_ast.I64_32 => Some(4)
+    @moon_ast.MMemStoreKind::I64 | @moon_ast.MMemStoreKind::F64 => Some(8)
+    _ => None
+  }
+}
+
+///|
+fn scalar_expr_span(expr : @moon_ast.MExpr) -> Int32? {
+  match expr {
+    @moon_ast.MemLoad(kind, arg, _) =>
+      match scalar_load_width(kind) {
+        Some(w) => simd_checked_span(arg, w)
+        None => None
+      }
+    @moon_ast.MemStore(kind, arg, _, _) =>
+      match scalar_store_width(kind) {
+        Some(w) => simd_checked_span(arg, w)
+        None => None
+      }
+    _ => None
+  }
+}
+
+///|
+fn collect_loop_scalar_spans(
+  stmts : Array[@moon_ast.MStmt],
+  in_loop : Bool,
+  spans : Map[Int32, Bool],
+) -> Unit {
+  for stmt in stmts {
+    match stmt {
+      @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
+        if in_loop {
+          match scalar_expr_span(e) {
+            Some(c) => spans[c] = true
+            None => ()
+          }
+        }
+      @moon_ast.If(_, then_s, else_s) => {
+        collect_loop_scalar_spans(then_s, in_loop, spans)
+        collect_loop_scalar_spans(else_s, in_loop, spans)
+      }
+      @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
+        collect_loop_scalar_spans(body, true, spans)
+      @moon_ast.LabeledBlock(_, body) =>
+        collect_loop_scalar_spans(body, in_loop, spans)
+      _ => ()
+    }
+  }
+}
+
+///|
+fn expr_may_grow_memory(expr : @moon_ast.MExpr) -> Bool {
+  match expr {
+    @moon_ast.Call(@moon_ast.Var(name), args) => {
+      if !(name.has_prefix("@rt.") || name.has_prefix("@simd.")) {
+        return true
+      }
+      for a in args {
+        if expr_may_grow_memory(a) {
+          return true
+        }
+      }
+      false
+    }
+    @moon_ast.Call(_, _) => true
+    @moon_ast.MethodCall(recv, name, args) => {
+      let safe = match name {
+        "reinterpret_as_uint"
+        | "reinterpret_as_int"
+        | "reinterpret_as_int64"
+        | "reinterpret_as_uint64"
+        | "reinterpret_as_float"
+        | "reinterpret_as_double"
+        | "to_int"
+        | "to_int64"
+        | "to_uint"
+        | "to_uint64"
+        | "to_byte"
+        | "to_double"
+        | "to_float"
+        | "size"
+        | "length" => true
+        _ => false
+      }
+      if !safe {
+        return true
+      }
+      if expr_may_grow_memory(recv) {
+        return true
+      }
+      for a in args {
+        if expr_may_grow_memory(a) {
+          return true
+        }
+      }
+      false
+    }
+    @moon_ast.Bin(_, l, r) | @moon_ast.Cmp(_, l, r) =>
+      expr_may_grow_memory(l) || expr_may_grow_memory(r)
+    @moon_ast.Un(_, x) | @moon_ast.Field(x, _) => expr_may_grow_memory(x)
+    @moon_ast.If(c, t, e) =>
+      expr_may_grow_memory(c) ||
+      expr_may_grow_memory(t) ||
+      expr_may_grow_memory(e)
+    @moon_ast.Tuple(xs) => {
+      for x in xs {
+        if expr_may_grow_memory(x) {
+          return true
+        }
+      }
+      false
+    }
+    @moon_ast.MemLoad(_, _, a) => expr_may_grow_memory(a)
+    @moon_ast.MemStore(_, _, a, v) =>
+      expr_may_grow_memory(a) || expr_may_grow_memory(v)
+    @moon_ast.MemLoadLane(_, _, _, a, v)
+    | @moon_ast.MemStoreLane(_, _, _, a, v) =>
+      expr_may_grow_memory(a) || expr_may_grow_memory(v)
+    _ => false
+  }
+}
+
+///|
+fn stmts_may_grow_memory(stmts : Array[@moon_ast.MStmt]) -> Bool {
+  for stmt in stmts {
+    match stmt {
+      @moon_ast.Let(_, e) | @moon_ast.Expr(e) | @moon_ast.GlobalSet(_, _, e) =>
+        if expr_may_grow_memory(e) {
+          return true
+        }
+      @moon_ast.LetMut(binds) =>
+        for b in binds {
+          if expr_may_grow_memory(b.expr) {
+            return true
+          }
+        }
+      @moon_ast.Assign(_, rhs) => if expr_may_grow_memory(rhs) { return true }
+      @moon_ast.If(c, t, e) =>
+        if expr_may_grow_memory(c) ||
+          stmts_may_grow_memory(t) ||
+          stmts_may_grow_memory(e) {
+          return true
+        }
+      @moon_ast.While(c, b) =>
+        if expr_may_grow_memory(c) || stmts_may_grow_memory(b) {
+          return true
+        }
+      @moon_ast.LabeledWhile(_, b) | @moon_ast.LabeledBlock(_, b) =>
+        if stmts_may_grow_memory(b) {
+          return true
+        }
+      @moon_ast.Return(Some(e)) => if expr_may_grow_memory(e) { return true }
+      @moon_ast.Return(None) => ()
+    }
+  }
+  false
+}
+
+///|
 fn collect_simd_spans(
   stmts : Array[@moon_ast.MStmt],
   spans : Map[Int32, Bool],
@@ -150,9 +333,12 @@ fn rewrite_b2i_expr(expr : @moon_ast.MExpr) -> @moon_ast.MExpr {
 ///|
 priv struct SimdOptCtx {
   inline_bounds : Bool
+  scalar_loop_bounds : Bool
+  reload_len_on_call : Bool
   unwrap_b2i : Bool
   mem_min_bytes : Int64
   hoisted_limits : Map[Int32, String]
+  mutable_limit_spans : Array[Int32]
   mut next_id : Int32
 }
 
@@ -220,15 +406,31 @@ fn emit_inline_bounds_stmts(
 fn rewrite_simd_mem_expr(
   ctx : SimdOptCtx,
   expr : @moon_ast.MExpr,
+  in_loop : Bool,
   out : Array[@moon_ast.MStmt],
 ) -> @moon_ast.MExpr {
   let e = if ctx.unwrap_b2i { rewrite_b2i_expr(expr) } else { expr }
-  if !ctx.inline_bounds {
+  if !ctx.inline_bounds && !(in_loop && ctx.scalar_loop_bounds) {
     return e
   }
   match e {
-    @moon_ast.MemLoad(kind, arg, addr) =>
-      match simd_load_width(kind) {
+    @moon_ast.MemLoad(kind, arg, addr) => {
+      let width_opt = if ctx.inline_bounds {
+        match simd_load_width(kind) {
+          Some(w) => Some(w)
+          None =>
+            if in_loop && ctx.scalar_loop_bounds {
+              scalar_load_width(kind)
+            } else {
+              None
+            }
+        }
+      } else if in_loop && ctx.scalar_loop_bounds {
+        scalar_load_width(kind)
+      } else {
+        None
+      }
+      match width_opt {
         Some(w) =>
           match simd_checked_span(arg, w) {
             Some(span) => {
@@ -241,20 +443,55 @@ fn rewrite_simd_mem_expr(
           }
         None => e
       }
-    @moon_ast.MemStore(kind, arg, addr, val) =>
-      match simd_store_width(kind) {
+    }
+    @moon_ast.MemStore(kind, arg, addr, val) => {
+      let is_simd = ctx.inline_bounds && simd_store_width(kind) is Some(_)
+      let width_opt = if is_simd {
+        simd_store_width(kind)
+      } else if in_loop && ctx.scalar_loop_bounds {
+        scalar_store_width(kind)
+      } else {
+        None
+      }
+      match width_opt {
         Some(w) =>
           match simd_checked_span(arg, w) {
-            Some(span) => {
-              let (new_addr, new_arg) = emit_inline_bounds_stmts(
-                ctx, arg, span, addr, out,
-              )
-              @moon_ast.MemStore(kind, new_arg, new_addr, val)
-            }
+            Some(span) =>
+              if is_simd {
+                let (new_addr, new_arg) = emit_inline_bounds_stmts(
+                  ctx, arg, span, addr, out,
+                )
+                @moon_ast.MemStore(kind, new_arg, new_addr, val)
+              } else {
+                // Evaluate addr, then val (preserving Wasm trap eval order), then bounds check.
+                let id = ctx.next_id
+                ctx.next_id = id + 1
+                let a_expr : @moon_ast.MExpr = match addr {
+                  @moon_ast.Var(_) | @moon_ast.Lit(_) => addr
+                  _ => {
+                    let tmp = "_w2m_a_\{id}"
+                    out.push(@moon_ast.Let(tmp, addr))
+                    @moon_ast.Var(tmp)
+                  }
+                }
+                let v_expr : @moon_ast.MExpr = match val {
+                  @moon_ast.Var(_) | @moon_ast.Lit(_) => val
+                  _ => {
+                    let tmp = "_w2m_v_\{id}"
+                    out.push(@moon_ast.Let(tmp, val))
+                    @moon_ast.Var(tmp)
+                  }
+                }
+                let (checked_addr, new_arg) = emit_inline_bounds_stmts(
+                  ctx, arg, span, a_expr, out,
+                )
+                @moon_ast.MemStore(kind, new_arg, checked_addr, v_expr)
+              }
             None => e
           }
         None => e
       }
+    }
     @moon_ast.MemLoadLane(kind, arg, lane, addr, vec) =>
       match simd_checked_span(arg, simd_lane_width(kind)) {
         Some(span) => {
@@ -291,9 +528,35 @@ fn is_mem_data_reload(stmt : @moon_ast.MStmt) -> Bool {
 }
 
 ///|
+fn emit_mem_len_reload(
+  ctx : SimdOptCtx,
+  mem_len_expr : @moon_ast.MExpr,
+  out : Array[@moon_ast.MStmt],
+) -> Unit {
+  out.push(@moon_ast.Assign(@moon_ast.Var("_w2m_mem_len"), mem_len_expr))
+  for c in ctx.mutable_limit_spans {
+    match ctx.hoisted_limits.get(c) {
+      Some(lim_name) =>
+        out.push(
+          @moon_ast.Assign(
+            @moon_ast.Var(lim_name),
+            @moon_ast.Bin(
+              @moon_ast.Sub,
+              @moon_ast.Var("_w2m_mem_len"),
+              @moon_ast.Lit(@moon_ast.MI32(c)),
+            ),
+          ),
+        )
+      None => ()
+    }
+  }
+}
+
+///|
 fn rewrite_stmts(
   ctx : SimdOptCtx,
   stmts : Array[@moon_ast.MStmt],
+  in_loop : Bool,
 ) -> Array[@moon_ast.MStmt] {
   let out : Array[@moon_ast.MStmt] = []
   let mem_len_expr : @moon_ast.MExpr = @moon_ast.Field(
@@ -303,8 +566,11 @@ fn rewrite_stmts(
   for stmt in stmts {
     match stmt {
       @moon_ast.Let(name, e) => {
-        let new_e = rewrite_simd_mem_expr(ctx, e, out)
+        let new_e = rewrite_simd_mem_expr(ctx, e, in_loop, out)
         out.push(@moon_ast.Let(name, new_e))
+        if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
+          emit_mem_len_reload(ctx, mem_len_expr, out)
+        }
       }
       @moon_ast.LetMut(binds) =>
         if ctx.unwrap_b2i {
@@ -323,15 +589,19 @@ fn rewrite_stmts(
       @moon_ast.Assign(lhs, rhs) => {
         let new_rhs = if ctx.unwrap_b2i { rewrite_b2i_expr(rhs) } else { rhs }
         out.push(@moon_ast.Assign(lhs, new_rhs))
-        if ctx.inline_bounds && is_mem_data_reload(stmt) {
-          out.push(
-            @moon_ast.Assign(@moon_ast.Var("_w2m_mem_len"), mem_len_expr),
-          )
+        if (ctx.inline_bounds || ctx.scalar_loop_bounds) &&
+          is_mem_data_reload(stmt) {
+          emit_mem_len_reload(ctx, mem_len_expr, out)
+        } else if ctx.reload_len_on_call && expr_may_grow_memory(new_rhs) {
+          emit_mem_len_reload(ctx, mem_len_expr, out)
         }
       }
       @moon_ast.Expr(e) => {
-        let new_e = rewrite_simd_mem_expr(ctx, e, out)
+        let new_e = rewrite_simd_mem_expr(ctx, e, in_loop, out)
         out.push(@moon_ast.Expr(new_e))
+        if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
+          emit_mem_len_reload(ctx, mem_len_expr, out)
+        }
       }
       @moon_ast.If(cond, then_s, else_s) => {
         let new_cond = if ctx.unwrap_b2i {
@@ -342,8 +612,8 @@ fn rewrite_stmts(
         out.push(
           @moon_ast.If(
             new_cond,
-            rewrite_stmts(ctx, then_s),
-            rewrite_stmts(ctx, else_s),
+            rewrite_stmts(ctx, then_s, in_loop),
+            rewrite_stmts(ctx, else_s, in_loop),
           ),
         )
       }
@@ -353,12 +623,12 @@ fn rewrite_stmts(
         } else {
           cond
         }
-        out.push(@moon_ast.While(new_cond, rewrite_stmts(ctx, body)))
+        out.push(@moon_ast.While(new_cond, rewrite_stmts(ctx, body, true)))
       }
       @moon_ast.LabeledWhile(lbl, body) =>
-        out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body)))
+        out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body, true)))
       @moon_ast.LabeledBlock(lbl, body) =>
-        out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body)))
+        out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body, in_loop)))
       @moon_ast.Return(Some(e)) =>
         if ctx.unwrap_b2i {
           out.push(@moon_ast.Return(Some(rewrite_b2i_expr(e))))
@@ -366,19 +636,20 @@ fn rewrite_stmts(
           out.push(stmt)
         }
       @moon_ast.Return(None) => out.push(stmt)
-      @moon_ast.GlobalSet(idx, ty, e) =>
-        if ctx.unwrap_b2i {
-          out.push(@moon_ast.GlobalSet(idx, ty, rewrite_b2i_expr(e)))
-        } else {
-          out.push(stmt)
+      @moon_ast.GlobalSet(idx, ty, e) => {
+        let new_e = if ctx.unwrap_b2i { rewrite_b2i_expr(e) } else { e }
+        out.push(@moon_ast.GlobalSet(idx, ty, new_e))
+        if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
+          emit_mem_len_reload(ctx, mem_len_expr, out)
         }
+      }
     }
   }
   out
 }
 
 ///|
-/// `lower_func_with_opts` の出力 `MFunc` に対し、SIMD インライン境界検査と
+/// `lower_func_with_opts` の出力 `MFunc` に対し、SIMD・ループ内スカラーインライン境界検査と
 /// `@rt.b2i(b) != 0` の展開を行う。どちらも該当する最適化フラグが OFF のときは
 /// 無変更で返す。
 fn optimize_simd_mfunc(
@@ -405,15 +676,24 @@ fn optimize_simd_mfunc(
       }
     }
   }
-  let spans : Map[Int32, Bool] = Map([])
+  let simd_spans : Map[Int32, Bool] = Map([])
   if mem_data_mode > 0 {
-    collect_simd_spans(mf.body, spans)
+    collect_simd_spans(mf.body, simd_spans)
   }
-  let inline_bounds = spans.length() > 0
-  if !inline_bounds && !opts.enable_expr {
+  let scalar_spans : Map[Int32, Bool] = Map([])
+  if opts.enable_bce && opts.has_memory {
+    collect_loop_scalar_spans(mf.body, false, scalar_spans)
+  }
+  let inline_bounds = simd_spans.length() > 0
+  let scalar_loop_bounds = scalar_spans.length() > 0
+  if !inline_bounds && !scalar_loop_bounds && !opts.enable_expr {
     return mf
   }
+  let all_spans : Map[Int32, Bool] = Map([])
+  simd_spans.each(fn(c, _) { all_spans[c] = true })
+  scalar_spans.each(fn(c, _) { all_spans[c] = true })
   let hoisted_limits : Map[Int32, String] = Map([])
+  let mutable_limit_spans : Array[Int32] = []
   let mem_min_bytes : Int64 = if opts.has_memory &&
     opts.mem_min_pages > 0 &&
     opts.mem_min_pages <= 32767 {
@@ -426,48 +706,97 @@ fn optimize_simd_mfunc(
     "byte_len",
   )
   let body_with_hoist : Array[@moon_ast.MStmt] = []
-  if inline_bounds {
-    for i = 0; i < mf.body.length(); i = i + 1 {
-      if i == mem_data_idx {
-        if mem_data_mode == 1 {
-          body_with_hoist.push(mf.body[i])
-          body_with_hoist.push(@moon_ast.Let("_w2m_mem_len", mem_len_expr))
-          let span_list : Array[Int32] = []
-          spans.each(fn(c, _) { span_list.push(c) })
-          span_list.sort()
-          for c in span_list {
-            let lim_name = "_w2m_mem_lim_\{c}"
-            body_with_hoist.push(
-              @moon_ast.Let(
-                lim_name,
-                @moon_ast.Bin(
-                  @moon_ast.Sub,
-                  @moon_ast.Var("_w2m_mem_len"),
-                  @moon_ast.Lit(@moon_ast.MI32(c)),
+  let mut reload_len_on_call = false
+  if inline_bounds || scalar_loop_bounds {
+    if mem_data_mode > 0 {
+      for i = 0; i < mf.body.length(); i = i + 1 {
+        if i == mem_data_idx {
+          if mem_data_mode == 1 {
+            body_with_hoist.push(mf.body[i])
+            body_with_hoist.push(@moon_ast.Let("_w2m_mem_len", mem_len_expr))
+            let span_list : Array[Int32] = []
+            all_spans.each(fn(c, _) { span_list.push(c) })
+            span_list.sort()
+            for c in span_list {
+              let lim_name = "_w2m_mem_lim_\{c}"
+              body_with_hoist.push(
+                @moon_ast.Let(
+                  lim_name,
+                  @moon_ast.Bin(
+                    @moon_ast.Sub,
+                    @moon_ast.Var("_w2m_mem_len"),
+                    @moon_ast.Lit(@moon_ast.MI32(c)),
+                  ),
                 ),
-              ),
-            )
-            hoisted_limits[c] = lim_name
+              )
+              hoisted_limits[c] = lim_name
+            }
+          } else {
+            match mf.body[i] {
+              @moon_ast.LetMut(binds) => {
+                let new_binds : Array[@moon_ast.MBind] = []
+                for b in binds {
+                  new_binds.push(b)
+                }
+                new_binds.push({
+                  name: "_w2m_mem_len",
+                  ty: @moon_ast.Int,
+                  expr: mem_len_expr,
+                })
+                body_with_hoist.push(@moon_ast.LetMut(new_binds))
+              }
+              other => body_with_hoist.push(other)
+            }
           }
         } else {
-          match mf.body[i] {
-            @moon_ast.LetMut(binds) => {
-              let new_binds : Array[@moon_ast.MBind] = []
-              for b in binds {
-                new_binds.push(b)
-              }
-              new_binds.push({
-                name: "_w2m_mem_len",
-                ty: @moon_ast.Int,
-                expr: mem_len_expr,
-              })
-              body_with_hoist.push(@moon_ast.LetMut(new_binds))
-            }
-            other => body_with_hoist.push(other)
-          }
+          body_with_hoist.push(mf.body[i])
+        }
+      }
+    } else {
+      // Pure scalar function with loop-nested checked memory accesses.
+      let may_grow = stmts_may_grow_memory(mf.body)
+      let span_list : Array[Int32] = []
+      all_spans.each(fn(c, _) { span_list.push(c) })
+      span_list.sort()
+      if !may_grow {
+        body_with_hoist.push(@moon_ast.Let("_w2m_mem_len", mem_len_expr))
+        for c in span_list {
+          let lim_name = "_w2m_mem_lim_\{c}"
+          body_with_hoist.push(
+            @moon_ast.Let(
+              lim_name,
+              @moon_ast.Bin(
+                @moon_ast.Sub,
+                @moon_ast.Var("_w2m_mem_len"),
+                @moon_ast.Lit(@moon_ast.MI32(c)),
+              ),
+            ),
+          )
+          hoisted_limits[c] = lim_name
         }
       } else {
-        body_with_hoist.push(mf.body[i])
+        reload_len_on_call = true
+        let binds : Array[@moon_ast.MBind] = [
+          { name: "_w2m_mem_len", ty: @moon_ast.Int, expr: mem_len_expr, },
+        ]
+        for c in span_list {
+          let lim_name = "_w2m_mem_lim_\{c}"
+          binds.push({
+            name: lim_name,
+            ty: @moon_ast.Int,
+            expr: @moon_ast.Bin(
+              @moon_ast.Sub,
+              @moon_ast.Var("_w2m_mem_len"),
+              @moon_ast.Lit(@moon_ast.MI32(c)),
+            ),
+          })
+          hoisted_limits[c] = lim_name
+          mutable_limit_spans.push(c)
+        }
+        body_with_hoist.push(@moon_ast.LetMut(binds))
+      }
+      for s in mf.body {
+        body_with_hoist.push(s)
       }
     }
   } else {
@@ -477,12 +806,15 @@ fn optimize_simd_mfunc(
   }
   let ctx : SimdOptCtx = {
     inline_bounds,
+    scalar_loop_bounds,
+    reload_len_on_call,
     unwrap_b2i: opts.enable_expr,
     mem_min_bytes,
     hoisted_limits,
+    mutable_limit_spans,
     next_id: 0,
   }
-  let new_body = rewrite_stmts(ctx, body_with_hoist)
+  let new_body = rewrite_stmts(ctx, body_with_hoist, false)
   {
     doc: mf.doc,
     name: mf.name,
