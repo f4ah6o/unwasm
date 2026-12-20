@@ -77,7 +77,7 @@ pub(all) struct TranspileStats {
   ssa_simplify_applied : Array[(String, Int32)]
   /// (不適用理由キー, 件数) を `String::compare`（shortlex）昇順で保持する。
   /// 簡約 OFF では空。
-  /// キーの書式はパス実装の契約に従う（例 `"r05:upper32-not-proven"`、
+  /// キーの書式はパス実装の契約に従う（例 `"r05:upper32-not-proven"`,
   /// `"constprop:trap-preserved"`、`"cse:trap-op"`、`"dce:kept-trap"`、
   /// `"range:unsupported-op"`、`"licm:not-invariant"`、`"expr:multi-use"`）。
   ssa_simplify_rejected : Array[(String, Int32)]
@@ -394,8 +394,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i16_u_unchecked(self : Memory, addr : Int) -> Int {
-    #|  let d = self.data
-    #|  d.unsafe_get(addr).to_int() | (d.unsafe_get(addr + 1).to_int() << 8)
+    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint16_le(addr).to_int()
     #|}
     #|
     #|///|
@@ -405,11 +404,7 @@ fn emit_rt_memory() -> String {
     #|
     #|///|
     #|pub fn Memory::load_i32_unchecked(self : Memory, addr : Int) -> Int {
-    #|  let d = self.data
-    #|  d.unsafe_get(addr).to_int() |
-    #|  (d.unsafe_get(addr + 1).to_int() << 8) |
-    #|  (d.unsafe_get(addr + 2).to_int() << 16) |
-    #|  (d.unsafe_get(addr + 3).to_int() << 24)
+    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint32_le(addr).reinterpret_as_int()
     #|}
     #|
     #|///|

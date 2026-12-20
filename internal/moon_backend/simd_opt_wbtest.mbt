@@ -108,3 +108,67 @@ test "simd_opt: enable_expr unwraps @rt.b2i in select condition" {
   assert_true(on.contains("if p_0 < p_1 { p_0 } else { p_1 }"))
   assert_false(on.contains("@rt.b2i"))
 }
+
+///|
+test "simd_opt: loop scalar load/store hoists limit and preserves eval order" {
+  let loop_body : @ssa.Region = {
+    label: Some({ index: 0, }),
+    params: [],
+    param_values: [],
+    results: [],
+    value_param_count: 0,
+    value_result_count: 0,
+    ops: [
+      p10_op(0, @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Const(@ssa.I32(1), p10_v(2))),
+      p10_op(2, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(3))),
+      p10_op(3, @ssa.Store(@ssa.I32Store, p10_ma(2, 0), p10_v(0), p10_v(3))),
+    ],
+    term: @ssa.Br({ index: 0, }, []),
+  }
+  let vf = p10_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [p10_op(4, @ssa.Loop([], loop_body, []))],
+    @ssa.Yield([]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("let _w2m_mem_len = rt.mem.byte_len"))
+  assert_true(on.contains("let _w2m_mem_lim_4 = _w2m_mem_len - 4"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked("))
+  assert_true(on.contains("rt.mem.store_i32_unchecked("))
+  assert_false(on.contains("rt.mem.load_i32("))
+  assert_false(on.contains("rt.mem.store_i32("))
+  assert_false(on.contains("_w2m_mem_lim_4 < 0"))
+}
+
+///|
+test "simd_opt: loop scalar bounds reloads limit after memory.grow" {
+  let loop_body : @ssa.Region = {
+    label: Some({ index: 0, }),
+    params: [],
+    param_values: [],
+    results: [],
+    value_param_count: 0,
+    value_result_count: 0,
+    ops: [
+      p10_op(0, @ssa.Const(@ssa.I32(1), p10_v(1))),
+      p10_op(1, @ssa.MemoryGrow(0, p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(0), p10_v(3))),
+    ],
+    term: @ssa.Br({ index: 0, }, []),
+  }
+  let vf = p10_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [p10_op(3, @ssa.Loop([], loop_body, []))],
+    @ssa.Yield([]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("mut _w2m_mem_len : Int = rt.mem.byte_len"))
+  assert_true(on.contains("_w2m_mem_len = rt.mem.byte_len"))
+  assert_true(on.contains("_w2m_mem_lim_4 = _w2m_mem_len - 4"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked("))
+}
