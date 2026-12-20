@@ -112,7 +112,7 @@ test "simd_opt: enable_expr unwraps @rt.b2i in select condition" {
 ///|
 test "simd_opt: loop scalar load/store hoists limit and preserves eval order" {
   let loop_body : @ssa.Region = {
-    label: Some({ index: 0 }),
+    label: Some({ index: 0, }),
     params: [],
     param_values: [],
     results: [],
@@ -124,7 +124,7 @@ test "simd_opt: loop scalar load/store hoists limit and preserves eval order" {
       p10_op(2, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(3))),
       p10_op(3, @ssa.Store(@ssa.I32Store, p10_ma(2, 0), p10_v(0), p10_v(3))),
     ],
-    term: @ssa.Br({ index: 0 }, []),
+    term: @ssa.Br({ index: 0, }, []),
   }
   let vf = p10_func(
     [@ssa.I32],
@@ -146,7 +146,7 @@ test "simd_opt: loop scalar load/store hoists limit and preserves eval order" {
 ///|
 test "simd_opt: loop scalar bounds reloads limit after memory.grow" {
   let loop_body : @ssa.Region = {
-    label: Some({ index: 0 }),
+    label: Some({ index: 0, }),
     params: [],
     param_values: [],
     results: [],
@@ -157,7 +157,7 @@ test "simd_opt: loop scalar bounds reloads limit after memory.grow" {
       p10_op(1, @ssa.MemoryGrow(0, p10_v(1), p10_v(2))),
       p10_op(2, @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(0), p10_v(3))),
     ],
-    term: @ssa.Br({ index: 0 }, []),
+    term: @ssa.Br({ index: 0, }, []),
   }
   let vf = p10_func(
     [@ssa.I32],
