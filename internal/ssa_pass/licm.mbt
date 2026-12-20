@@ -94,7 +94,8 @@ fn licm_mark_outputs(defined : Map[Int32, Bool], kind : @ssa.OpKind) -> Unit {
       }
     @ssa.Block(_, _, outs)
     | @ssa.Loop(_, _, outs)
-    | @ssa.If(_, _, _, _, outs) =>
+    | @ssa.If(_, _, _, _, outs)
+    | @ssa.LegacyTry(_, _, _, _, outs) =>
       for v in outs {
         defined[v.index] = true
       }
@@ -185,6 +186,13 @@ fn licm_plan_loop(
         licm_walk_region(ctx, child_defined, else_region)
         licm_mark_outputs(child_defined, op.kind)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        licm_walk_region(ctx, child_defined, body)
+        for c in catches {
+          licm_walk_region(ctx, child_defined, c.region)
+        }
+        licm_mark_outputs(child_defined, op.kind)
+      }
       _ => licm_mark_outputs(child_defined, op.kind)
     }
   }
@@ -216,6 +224,13 @@ fn licm_walk_region(
       @ssa.If(_, _, then_region, else_region, _) => {
         licm_walk_region(ctx, defined, then_region)
         licm_walk_region(ctx, defined, else_region)
+        licm_mark_outputs(defined, op.kind)
+      }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        licm_walk_region(ctx, defined, body)
+        for c in catches {
+          licm_walk_region(ctx, defined, c.region)
+        }
         licm_mark_outputs(defined, op.kind)
       }
       @ssa.Loop(_, child, _) => {

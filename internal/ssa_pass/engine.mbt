@@ -205,7 +205,9 @@ fn op_inputs(kind : @ssa.OpKind) -> Array[@ssa.ValueId] {
       }
       out
     }
-    @ssa.Block(entry, _, _) | @ssa.Loop(entry, _, _) => entry
+    @ssa.Block(entry, _, _)
+    | @ssa.Loop(entry, _, _)
+    | @ssa.LegacyTry(entry, _, _, _, _) => entry
     @ssa.If(cond, entry, _, _, _) => {
       let out : Array[@ssa.ValueId] = [cond]
       for v in entry {
@@ -385,6 +387,12 @@ fn collect_defs(region : @ssa.Region, defs : Map[Int32, @ssa.Op]) -> Unit {
         collect_defs(then_region, defs)
         collect_defs(else_region, defs)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        collect_defs(body, defs)
+        for c in catches {
+          collect_defs(c.region, defs)
+        }
+      }
       _ => ()
     }
   }
@@ -517,6 +525,12 @@ fn scan_rule_region(ctx : RuleCtx, rule : Rule, region : @ssa.Region) -> Unit {
       @ssa.If(_, _, then_region, else_region, _) => {
         scan_rule_region(ctx, rule, then_region)
         scan_rule_region(ctx, rule, else_region)
+      }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        scan_rule_region(ctx, rule, body)
+        for c in catches {
+          scan_rule_region(ctx, rule, c.region)
+        }
       }
       _ => ()
     }
@@ -860,6 +874,23 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
         self.rebuild_region(else_region),
         out,
       )
+    @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
+      let new_catches : Array[@ssa.LegacyCatchRegion] = []
+      for c in catches {
+        new_catches.push({
+          tag: c.tag,
+          payload_types: c.payload_types,
+          region: self.rebuild_region(c.region),
+        })
+      }
+      @ssa.LegacyTry(
+        self.resolve_array(entry),
+        self.rebuild_region(body),
+        new_catches,
+        delegate_skip,
+        out,
+      )
+    }
     @ssa.BrIf(cond, target, args) =>
       @ssa.BrIf(self.resolve(cond), target, self.resolve_array(args))
   }
@@ -876,6 +907,9 @@ fn RuleCtx::rebuild_term(
     @ssa.BrTable(index, targets, args) =>
       @ssa.BrTable(self.resolve(index), targets, self.resolve_array(args))
     @ssa.Return(args) => @ssa.Return(self.resolve_array(args))
+    @ssa.Throw(tag, payload_types, args) =>
+      @ssa.Throw(tag, payload_types, self.resolve_array(args))
+    @ssa.Rethrow(label) => @ssa.Rethrow(label)
     @ssa.Unreachable => @ssa.Unreachable
   }
 }
@@ -895,11 +929,20 @@ fn count_uses_region(region : @ssa.Region, counts : Map[Int32, Int32]) -> Unit {
         count_uses_region(then_region, counts)
         count_uses_region(else_region, counts)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        count_uses_region(body, counts)
+        for c in catches {
+          count_uses_region(c.region, counts)
+        }
+      }
       _ => ()
     }
   }
   match region.term {
-    @ssa.Yield(args) | @ssa.Br(_, args) | @ssa.Return(args) =>
+    @ssa.Yield(args)
+    | @ssa.Br(_, args)
+    | @ssa.Return(args)
+    | @ssa.Throw(_, _, args) =>
       for v in args {
         bump_use(counts, v)
       }
@@ -909,7 +952,7 @@ fn count_uses_region(region : @ssa.Region, counts : Map[Int32, Int32]) -> Unit {
         bump_use(counts, v)
       }
     }
-    @ssa.Unreachable => ()
+    @ssa.Rethrow(_) | @ssa.Unreachable => ()
   }
 }
 
@@ -1036,6 +1079,23 @@ fn filter_removed(
             filter_removed(else_region, removed),
             out,
           )
+        @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
+          let new_catches : Array[@ssa.LegacyCatchRegion] = []
+          for c in catches {
+            new_catches.push({
+              tag: c.tag,
+              payload_types: c.payload_types,
+              region: filter_removed(c.region, removed),
+            })
+          }
+          @ssa.LegacyTry(
+            entry,
+            filter_removed(body, removed),
+            new_catches,
+            delegate_skip,
+            out,
+          )
+        }
         other => other
       }
       ops.push({ pos: op.pos, kind, })

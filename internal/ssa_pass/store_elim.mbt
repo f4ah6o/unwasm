@@ -104,6 +104,13 @@ fn store_elim_region(
         store_elim_region(ctx, then_region, ranges, info)
         store_elim_region(ctx, else_region, ranges, info)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        store_elim_flush(ctx, pending, "barrier")
+        store_elim_region(ctx, body, ranges, info)
+        for c in catches {
+          store_elim_region(ctx, c.region, ranges, info)
+        }
+      }
       @ssa.Store(kind, memarg, addr, _) => {
         let width = kind.width()
         let safe = store_elim_trap_safe(
