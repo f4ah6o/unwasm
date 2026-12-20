@@ -3332,22 +3332,41 @@ fn e2e_e63_generated_ok(id : String, src : String) -> Bool {
 fn e2e_e67_generated_ok(id : String, files : Array[@w2m.GeneratedFile]) -> Bool {
   let funcs = e2e_generated_or_empty(files, "chunk_000/funcs.mbt")
   let rt = e2e_generated_or_empty(files, "rt/runtime.mbt")
+  let rt_pkg = e2e_generated_or_empty(files, "rt/moon.pkg")
   let mem = e2e_generated_or_empty(files, "rt/memory.mbt")
+  let mem_js = e2e_generated_or_empty(files, "rt/memory_shared_js.mbt")
+  let mem_nonjs = e2e_generated_or_empty(
+    files, "rt/memory_shared_unsupported.mbt",
+  )
+  let is_shared = id != "E67-atomic-unshared"
   if !funcs.contains("rt.mem.atomic_") {
     return false
   }
   if funcs.contains("_w2m_mem_data") {
     return false
   }
-  if id == "E67-atomic-unshared" {
+  if !is_shared {
     if !rt.contains("pub const MEM_SHARED : Bool = false") {
       return false
     }
-  } else if !rt.contains("pub const MEM_SHARED : Bool = true") {
-    return false
-  }
-  if !mem.contains("wasm trap: unaligned atomic") {
-    return false
+    if !mem.contains("wasm trap: unaligned atomic") {
+      return false
+    }
+  } else {
+    if !rt.contains("pub const MEM_SHARED : Bool = true") {
+      return false
+    }
+    if !rt_pkg.contains("\"memory_shared_js.mbt\": [\"js\"]") ||
+      !rt_pkg.contains("\"memory_shared_unsupported.mbt\": [\"not\", \"js\"]") {
+      return false
+    }
+    if !mem.contains("pub(all) struct Memory") {
+      return false
+    }
+    if !mem_js.contains("wasm trap: unaligned atomic") ||
+      !mem_nonjs.contains("wasm trap: unaligned atomic") {
+      return false
+    }
   }
   if id == "E67-atomic-load-store" {
     for
@@ -3398,7 +3417,12 @@ fn e2e_e67_generated_ok(id : String, files : Array[@w2m.GeneratedFile]) -> Bool 
     if !funcs.contains("rt.mem.atomic_load_i32(@rt.mem_addr(") {
       return false
     }
-    if !mem.contains("pub fn Memory::atomic_load_i32(") {
+    if is_shared {
+      if !mem_js.contains("pub fn Memory::atomic_load_i32(") ||
+        !mem_nonjs.contains("pub fn Memory::atomic_load_i32(") {
+        return false
+      }
+    } else if !mem.contains("pub fn Memory::atomic_load_i32(") {
       return false
     }
   }

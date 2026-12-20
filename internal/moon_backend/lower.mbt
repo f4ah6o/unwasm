@@ -467,6 +467,7 @@ priv struct LowerCtx {
   // Phase 12 (P10-6): ループ内 store 末尾化の計画と、本体から省く store の pos。
   loop_store_sink_plan : @ssa_pass.LoopStoreSinkPlan
   sink_skip : Map[Int32, Bool]
+  mem_shared : Bool
   fast_memory : Bool
 }
 
@@ -731,6 +732,7 @@ fn make_ctx(
     indirect_calls: 0,
     loop_store_sink_plan,
     sink_skip,
+    mem_shared: opts.mem_shared,
     fast_memory: opts.fast_memory,
   }
 }

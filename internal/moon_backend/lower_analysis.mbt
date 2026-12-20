@@ -64,18 +64,32 @@ fn type_lists_equal(a : Array[@ssa.SType], b : Array[@ssa.SType]) -> Bool {
 /// 深い入れ子（block.wast の巨大な if/block 連鎖）で再帰が指数爆発しないよう、
 /// 領域完了性・自己ラベル脱出をラベルキーでメモ化する。
 fn op_falls_through(op : @ssa.Op) -> Bool {
-  let cache : Map[Int32, Bool] = Map([])
+  let cache : Map[(Int32, Int32), Bool] = Map([])
   op_falls_through_cached(op, cache)
 }
 
 ///|
-fn op_falls_through_cached(op : @ssa.Op, cache : Map[Int32, Bool]) -> Bool {
+fn op_falls_through_cached(
+  op : @ssa.Op,
+  cache : Map[(Int32, Int32), Bool],
+) -> Bool {
   match op.kind {
     @ssa.Block(_, child, _) => region_completes_cached(child, false, 0, cache)
     @ssa.Loop(_, child, _) => region_completes_cached(child, true, 0, cache)
     @ssa.If(_, _, then_region, else_region, _) =>
       region_completes_cached(then_region, false, 0, cache) ||
       region_completes_cached(else_region, false, 1, cache)
+    @ssa.LegacyTry(_, body, catches, _, _) => {
+      if region_completes_cached(body, false, 0, cache) {
+        return true
+      }
+      for i, c in catches {
+        if region_completes_cached(c.region, false, i + 1, cache) {
+          return true
+        }
+      }
+      false
+    }
     _ => true
   }
 }
@@ -94,7 +108,7 @@ fn target_is_label(target : @ssa.BranchTarget, label : Int32) -> Bool {
 fn op_targets_label_cached(
   op : @ssa.Op,
   label : Int32,
-  cache : Map[Int32, Bool],
+  cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
   match op.kind {
     @ssa.BrIf(_, target, _) => target_is_label(target, label)
@@ -105,6 +119,17 @@ fn op_targets_label_cached(
     @ssa.If(_, _, then_region, else_region, _) =>
       region_targets_label_cached(then_region, 0, label, cache) ||
       region_targets_label_cached(else_region, 1, label, cache)
+    @ssa.LegacyTry(_, body, catches, _, _) => {
+      if region_targets_label_cached(body, 0, label, cache) {
+        return true
+      }
+      for i, c in catches {
+        if region_targets_label_cached(c.region, i + 1, label, cache) {
+          return true
+        }
+      }
+      false
+    }
     _ => false
   }
 }
@@ -116,7 +141,7 @@ fn region_targets_label_cached(
   region : @ssa.Region,
   _tag : Int32,
   label : Int32,
-  cache : Map[Int32, Bool],
+  cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
   let mut all_complete = true
   for op in region.ops {
@@ -153,7 +178,7 @@ fn region_targets_label_cached(
 fn region_ops_target_label_cached(
   region : @ssa.Region,
   label : Int32,
-  cache : Map[Int32, Bool],
+  cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
   for op in region.ops {
     if op_targets_label_cached(op, label, cache) {
@@ -175,21 +200,21 @@ fn region_ops_target_label_cached(
 /// - Loop: 正常終了（Yield）経路のみ。自己ラベルへの分岐は continue であり、
 ///   外側ラベル・関数ラベル・return は後続へ伝播しない。
 fn region_completes(region : @ssa.Region, is_loop : Bool) -> Bool {
-  let cache : Map[Int32, Bool] = Map([])
+  let cache : Map[(Int32, Int32), Bool] = Map([])
   region_completes_cached(region, is_loop, 0, cache)
 }
 
 ///|
-/// メモ化付き領域完了性。`tag` は If の then/else が同じ LabelId を共有する
-/// ため、`(label.index, tag)` をキーにする（0: Block/Loop/then/body、1: else）。
+/// メモ化付き領域完了性。`tag` は If の then/else や LegacyTry の body / 各 catch が
+/// 同じ LabelId を共有するため、`(label.index, tag)` の組をそのままキーにする。
 fn region_completes_cached(
   region : @ssa.Region,
   is_loop : Bool,
   tag : Int32,
-  cache : Map[Int32, Bool],
+  cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
   let key = match region.label {
-    Some(l) => Some(l.index * 2 + tag)
+    Some(l) => Some((l.index, tag))
     None => None
   }
   match key {
@@ -1318,6 +1343,15 @@ fn validate_op(
       validate_region(ctx, child, LLoop, stack, false)
       check_out_types(ctx, outs, child.results, "loop")
     }
+    @ssa.LegacyTry(entry_args, body, catches, _, outs) => {
+      register_struct_pos(ctx, op.pos)
+      check_values_match(ctx, entry_args, body.params, "legacy_try entry")
+      validate_region(ctx, body, LBlock, stack, false)
+      for c in catches {
+        validate_region(ctx, c.region, LBlock, stack, true)
+      }
+      check_out_types(ctx, outs, body.results, "legacy_try")
+    }
     @ssa.If(cond, entry_args, then_region, else_region, outs) => {
       register_struct_pos(ctx, op.pos)
       check_value_id(cond, ctx.n_values, "if cond in \{ctx.fname}")
@@ -1359,6 +1393,9 @@ fn validate_terminator(
   match region.term {
     @ssa.Yield(args) => check_values_match(ctx, args, region.results, "yield")
     @ssa.Return(args) => check_values_match(ctx, args, ctx.f.results, "return")
+    @ssa.Throw(_, payload_types, args) =>
+      check_values_match(ctx, args, payload_types, "throw payload")
+    @ssa.Rethrow(_) => ()
     @ssa.Unreachable => ()
     @ssa.Br(label, args) => {
       let expected = resolve_target(ctx, stack, @ssa.Label(label), "br")
@@ -1435,6 +1472,12 @@ fn scan_labels_region(
       @ssa.If(_, _, then_region, else_region, _) => {
         scan_labels_region(ctx, then_region, labels2)
         scan_labels_region(ctx, else_region, labels2)
+      }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        scan_labels_region(ctx, body, labels2)
+        for c in catches {
+          scan_labels_region(ctx, c.region, labels2)
+        }
       }
       _ => ()
     }
@@ -1529,7 +1572,11 @@ fn analyze_body(ctx : LowerCtx) -> Unit raise LowerError {
       for arg in args {
         ctx.mark_needed(arg, "function-body br")
       }
-    @ssa.Unreachable => ()
+    @ssa.Throw(_, _, args) =>
+      for arg in args {
+        ctx.mark_needed(arg, "throw payload")
+      }
+    @ssa.Rethrow(_) | @ssa.Unreachable => ()
   }
 }
 
@@ -1618,7 +1665,11 @@ fn analyze_region(
       for arg in args {
         ctx.mark_needed(arg, "return value")
       }
-    @ssa.Unreachable => ()
+    @ssa.Throw(_, _, args) =>
+      for arg in args {
+        ctx.mark_needed(arg, "throw payload")
+      }
+    @ssa.Rethrow(_) | @ssa.Unreachable => ()
   }
 }
 
@@ -2014,6 +2065,49 @@ fn analyze_op(
       for i, pv in else_region.param_values {
         if ctx.needed[pv.index] {
           ctx.mark_needed(entry_args[i], "if entry argument")
+        }
+      }
+      analyze_structural_out(ctx, outs, vrc)
+    }
+    @ssa.LegacyTry(entry_args, body, catches, _, outs) => {
+      let vrc = body.value_result_count
+      let consume : Array[@ssa.ValueId] = []
+      for i = 0; i < vrc; i = i + 1 {
+        consume.push(outs[i])
+      }
+      let self_target : AnTarget = {
+        label: match body.label {
+          Some(label) => label.index
+          None => -1
+        },
+        branch_count: vrc,
+        branch_consume: consume,
+        yield_count: vrc,
+        yield_consume: consume,
+      }
+      analyze_region(ctx, body, stack, Some(self_target))
+      for c in catches {
+        let c_target : AnTarget = {
+          label: match c.region.label {
+            Some(label) => label.index
+            None => -1
+          },
+          branch_count: vrc,
+          branch_consume: consume,
+          yield_count: vrc,
+          yield_consume: consume,
+        }
+        analyze_region(ctx, c.region, stack, Some(c_target))
+        for j = 0; j < ctx.state_types.length(); j = j + 1 {
+          let pv = c.region.param_values[c.region.value_param_count + j]
+          if ctx.needed[pv.index] {
+            ctx.mark_slot_read(ctx.state_local(j))
+          }
+        }
+      }
+      for i, pv in body.param_values {
+        if ctx.needed[pv.index] {
+          ctx.mark_needed(entry_args[i], "legacy_try entry argument")
         }
       }
       analyze_structural_out(ctx, outs, vrc)
