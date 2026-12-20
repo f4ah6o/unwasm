@@ -20,21 +20,14 @@ test "parse_chunk_funcs and rewrite_register_mbt" {
     #|pub fn f_42(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> Int {
     #|  p_0
     #|}
-    #|
-    #|///|
-    #|pub fn f_7(rt : @rt.Runtime, p_0 : Int, p_1 : Int64) -> (Int, Int64) {
-    #|  (p_0, p_1)
-    #|}
   let funcs = @common.parse_chunk_funcs(src)
-  assert_eq(funcs.length(), 3)
+  assert_eq(funcs.length(), 2)
   assert_eq(funcs[0].name, "f_0")
   assert_eq(funcs[0].params, "rt : @rt.Runtime")
   assert_eq(funcs[0].ret_type, "Unit")
   assert_eq(funcs[1].name, "f_42")
   assert_eq(funcs[1].params, "rt : @rt.Runtime, p_0 : Int, p_1 : Int64")
   assert_eq(funcs[1].ret_type, "Int")
-  assert_eq(funcs[2].name, "f_7")
-  assert_eq(funcs[2].ret_type, "(Int, Int64)")
 
   let map : Map[String, @common.ChunkFunc] = Map([])
   for f in funcs {
@@ -753,4 +746,35 @@ test "bundle_js_chunks registers small (<64) direct-export modules and honors no
   assert_true(res.code.contains("_M0_f_0(rt)+rt.fn_sig_0[1](rt)"))
   assert_eq(@common.normalize_override_slot_key("fn_sig_0:3"), "0:3")
   assert_eq(@common.normalize_override_slot_key("0:3"), "0:3")
+}
+
+///|
+test "split parser retains raising single and tuple functions" {
+  let funcs = @common.parse_chunk_funcs(
+    (
+      #|pub fn f_17(rt : @rt.Runtime) -> Int raise @rt.WasmException {
+      #|}
+      #|pub fn f_18(rt : @rt.Runtime, a : Int) -> (Int, Int64) raise @rt.WasmException {
+      #|}
+      #|pub fn f_19(rt : @rt.Runtime) -> (Int, Int64) {
+      #|}
+    ),
+  )
+  assert_eq(funcs.length(), 3)
+  assert_eq(funcs[0].ret_type, "Int")
+  assert_true(funcs[0].raises)
+  assert_eq(funcs[1].ret_type, "(Int, Int64)")
+  assert_true(funcs[1].raises)
+  assert_eq(funcs[2].ret_type, "(Int, Int64)")
+  assert_false(funcs[2].raises)
+}
+
+///|
+test "split header preserves vector arguments represented by tuples" {
+  let header = "pub fn f_55101(rt : @rt.Runtime, p_0 : (Int64, Int64), p_1 : Int) -> (Int64, (Int64, Int64)) raise @rt.WasmException {"
+  let f = @common.parse_chunk_funcs(header)[0]
+  assert_eq(f.name, "f_55101")
+  assert_eq(f.ret_type, "(Int64, (Int64, Int64))")
+  assert_eq(f.raises, true)
+  assert_eq(@common.extract_param_names(f.params), ["rt", "p_0", "p_1"])
 }

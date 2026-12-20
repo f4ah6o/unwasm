@@ -155,6 +155,18 @@ fn main {
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     let funcs_src = @sys.read_text(funcs_path)
     let funcs = @common.parse_chunk_funcs(funcs_src)
+    let expected = @common.split_lines(funcs_src).fold(init=0, fn(count, line) {
+      if line.has_prefix("pub fn f_") {
+        count + 1
+      } else {
+        count
+      }
+    })
+    if funcs.length() != expected {
+      @sys.die(
+        "error: only parsed \{funcs.length()} of \{expected} generated functions in \{c}",
+      )
+    }
     let has_reg = use_chunk_reg && @common.has_register_chunk(funcs_src)
     if funcs.length() == 0 && !has_reg {
       done += 1
