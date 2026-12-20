@@ -6,7 +6,7 @@ import {
 }
 
 // Values
-pub fn bundle_js_chunks(Array[String], Array[String], Bool) -> JsBundleResult
+pub fn bundle_js_chunks(Array[String], Array[String], Bool, chunk_names? : Array[String], orig_reg_mbt? : String) -> JsBundleResult
 
 pub fn collect_override_slots(String, String?) -> Map[String, Bool]
 
@@ -57,6 +57,8 @@ pub fn minify_js_chunk(String) -> String
 pub fn minify_js_chunk_fast(String) -> String
 
 pub fn minify_js_chunk_for_bundle(String) -> String
+
+pub fn normalize_override_slot_key(String) -> String
 
 pub fn normalize_path(String) -> String
 

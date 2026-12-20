@@ -115,60 +115,6 @@ fn split_js_top_level_stmts(src : String) -> Array[String] {
 }
 
 ///|
-/// Parse `export{<fn> as register_chunk}` (with optional whitespace and `;`)
-/// and return `Some(<fn>)` if matched.
-fn parse_register_chunk_export(stmt : String) -> String? {
-  let n = stmt.length()
-  if !stmt.has_prefix("export") {
-    return None
-  }
-  let mut i = 6
-  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  if i >= n || stmt.code_unit_at(i).to_int() != 123 {
-    return None
-  }
-  i += 1
-  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  if i >= n || !is_js_ident_start(stmt.code_unit_at(i).to_int()) {
-    return None
-  }
-  let fn_start = i
-  i += 1
-  while i < n && is_js_ident_part(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  let fn_name = slice_str(stmt, fn_start, i)
-  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  if !substr_eq(stmt, i, "as") {
-    return None
-  }
-  i += 2
-  if i >= n || !is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    return None
-  }
-  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  if !substr_eq(stmt, i, "register_chunk") {
-    return None
-  }
-  i += 14
-  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
-    i += 1
-  }
-  if i >= n || stmt.code_unit_at(i).to_int() != 125 {
-    return None
-  }
-  Some(fn_name)
-}
-
-///|
 /// Extract the declared identifier name from a top-level
 /// `function`/`class`/`const`/`let`/`var` declaration.
 fn parse_top_level_decl_name(stmt : String) -> String? {
@@ -215,6 +161,85 @@ fn parse_top_level_decl_name(stmt : String) -> String? {
 /// Collect `rt.fn_sig_<S>[<slot>]=<fn>;` registrations into `slot_map`
 /// (`"<S>:<slot>" -> "<fn>"`), marking overridden or multiply-registered slots
 /// in `blocked`.
+
+///|
+/// Normalize override slot keys so both `"fn_sig_0:3"` (from `collect_override_slots`)
+/// and `"0:3"` (from `--override-slot`) map to the same canonical `"0:3"` key.
+pub fn normalize_override_slot_key(raw : String) -> String {
+  let trimmed = trim_ascii(raw)
+  if trimmed.has_prefix("fn_sig_") {
+    slice_str(trimmed, 7, trimmed.length())
+  } else {
+    trimmed
+  }
+}
+
+///|
+/// Parse all `local as exported` (or bare `ident`) bindings from an
+/// `export{...}` statement.
+fn parse_export_bindings(stmt : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let n = stmt.length()
+  if !stmt.has_prefix("export") {
+    return out
+  }
+  let mut i = 6
+  while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
+    i += 1
+  }
+  if i >= n || stmt.code_unit_at(i).to_int() != 123 {
+    return out
+  }
+  i += 1
+  while i < n {
+    while i < n &&
+          (
+            is_bundle_ws(stmt.code_unit_at(i).to_int()) ||
+            stmt.code_unit_at(i).to_int() == 44
+          ) {
+      i += 1
+    }
+    if i >= n || stmt.code_unit_at(i).to_int() == 125 {
+      break
+    }
+    if !is_js_ident_start(stmt.code_unit_at(i).to_int()) {
+      break
+    }
+    let lstart = i
+    i += 1
+    while i < n && is_js_ident_part(stmt.code_unit_at(i).to_int()) {
+      i += 1
+    }
+    let local_name = slice_str(stmt, lstart, i)
+    while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
+      i += 1
+    }
+    if substr_eq(stmt, i, "as") &&
+      i + 2 < n &&
+      is_bundle_ws(stmt.code_unit_at(i + 2).to_int()) {
+      i += 2
+      while i < n && is_bundle_ws(stmt.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      if i < n && is_js_ident_start(stmt.code_unit_at(i).to_int()) {
+        let estart = i
+        i += 1
+        while i < n && is_js_ident_part(stmt.code_unit_at(i).to_int()) {
+          i += 1
+        }
+        let exported_name = slice_str(stmt, estart, i)
+        out.push((local_name, exported_name))
+      } else {
+        break
+      }
+    } else {
+      out.push((local_name, local_name))
+    }
+  }
+  out
+}
+
+///|
 fn collect_fn_sig_registrations(
   src : String,
   override_slots : Array[String],
@@ -222,7 +247,10 @@ fn collect_fn_sig_registrations(
   let slot_map : Map[String, String] = Map([])
   let blocked : Map[String, Bool] = Map([])
   for s in override_slots {
-    blocked[s] = true
+    let norm = normalize_override_slot_key(s)
+    if norm.length() > 0 {
+      blocked[norm] = true
+    }
   }
   let n = src.length()
   let mut i = 0
@@ -410,24 +438,31 @@ pub fn bundle_js_chunks(
   preminified_chunks : Array[String],
   override_slots : Array[String],
   minify : Bool,
+  chunk_names~ : Array[String] = [],
+  orig_reg_mbt~ : String = "",
 ) -> JsBundleResult {
   let seen_decls : Map[String, String] = Map([])
   let seen_other : Map[String, Bool] = Map([])
   let merged = StringBuilder(capacity=65536)
   let reg_fns : Array[String] = []
+  let exported_locals : Map[String, String] = Map([])
   let mut deduped_decls = 0
 
-  for chunk in preminified_chunks {
+  for ci = 0; ci < preminified_chunks.length(); ci = ci + 1 {
+    let chunk = preminified_chunks[ci]
+    let cname = if ci < chunk_names.length() { chunk_names[ci] } else { "" }
     let stmts = split_js_top_level_stmts(chunk)
     for stmt in stmts {
-      match parse_register_chunk_export(stmt) {
-        Some(reg_fn) => {
-          reg_fns.push(reg_fn)
-          continue
-        }
-        None => ()
-      }
       if stmt.has_prefix("export") {
+        let bindings = parse_export_bindings(stmt)
+        for pair in bindings {
+          let (local_name, exported_name) = pair
+          if exported_name == "register_chunk" {
+            reg_fns.push(local_name)
+          } else if cname.length() > 0 {
+            exported_locals["\{cname}:\{exported_name}"] = local_name
+          }
+        }
         continue
       }
       match parse_top_level_decl_name(stmt) {
@@ -462,9 +497,20 @@ pub fn bundle_js_chunks(
 
   // Emit registerAll(rt) entrypoint
   merged.write_string("function registerAll(rt){")
-  for reg_fn in reg_fns {
-    merged.write_string(reg_fn)
-    merged.write_string("(rt);")
+  if reg_fns.length() > 0 {
+    for reg_fn in reg_fns {
+      merged.write_string(reg_fn)
+      merged.write_string("(rt);")
+    }
+  } else if orig_reg_mbt.length() > 0 {
+    let direct_assigns = parse_register_assigns(orig_reg_mbt)
+    for a in direct_assigns {
+      let (sig, slot, cname, fn_name) = a
+      match exported_locals.get("\{cname}:\{fn_name}") {
+        Some(local_fn) => merged.write_string("rt.\{sig}[\{slot}]=\{local_fn};")
+        None => ()
+      }
+    }
   }
   merged.write_string("}\nexport{registerAll};\n")
 
