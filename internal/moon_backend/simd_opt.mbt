@@ -307,33 +307,219 @@ fn unwrap_b2i_cond(cond : @moon_ast.MExpr) -> @moon_ast.MExpr {
 }
 
 ///|
-fn rewrite_b2i_expr(expr : @moon_ast.MExpr) -> @moon_ast.MExpr {
+fn collect_immutable_consts(
+  stmts : Array[@moon_ast.MStmt],
+  i32_map : Map[String, Int32],
+  i64_map : Map[String, Int64],
+  mutated : Map[String, Bool],
+) -> Unit {
+  for stmt in stmts {
+    match stmt {
+      @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI32(k))) => i32_map[name] = k
+      @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI64(k))) => i64_map[name] = k
+      @moon_ast.LetMut(binds) =>
+        for b in binds {
+          mutated[b.name] = true
+        }
+      @moon_ast.Assign(@moon_ast.Var(name), _) => mutated[name] = true
+      @moon_ast.If(_, t, e) => {
+        collect_immutable_consts(t, i32_map, i64_map, mutated)
+        collect_immutable_consts(e, i32_map, i64_map, mutated)
+      }
+      @moon_ast.While(_, b)
+      | @moon_ast.LabeledWhile(_, b)
+      | @moon_ast.LabeledBlock(_, b) =>
+        collect_immutable_consts(b, i32_map, i64_map, mutated)
+      _ => ()
+    }
+  }
+}
+
+///|
+fn const_i32_arg(ctx : SimdOptCtx, expr : @moon_ast.MExpr) -> Int32? {
+  match expr {
+    @moon_ast.Lit(@moon_ast.MI32(k)) => Some(k)
+    @moon_ast.Var(name) =>
+      if ctx.mutated_vars.contains(name) {
+        None
+      } else {
+        ctx.const_i32.get(name)
+      }
+    _ => None
+  }
+}
+
+///|
+fn const_i64_arg(ctx : SimdOptCtx, expr : @moon_ast.MExpr) -> Int64? {
+  match expr {
+    @moon_ast.Lit(@moon_ast.MI64(k)) => Some(k)
+    @moon_ast.Var(name) =>
+      if ctx.mutated_vars.contains(name) {
+        None
+      } else {
+        ctx.const_i64.get(name)
+      }
+    _ => None
+  }
+}
+
+///|
+fn rewrite_b2i_expr(
+  ctx : SimdOptCtx,
+  expr : @moon_ast.MExpr,
+) -> @moon_ast.MExpr {
   match expr {
     @moon_ast.If(cond, then_e, else_e) =>
       @moon_ast.If(
-        unwrap_b2i_cond(rewrite_b2i_expr(cond)),
-        rewrite_b2i_expr(then_e),
-        rewrite_b2i_expr(else_e),
+        unwrap_b2i_cond(rewrite_b2i_expr(ctx, cond)),
+        rewrite_b2i_expr(ctx, then_e),
+        rewrite_b2i_expr(ctx, else_e),
       )
     @moon_ast.Bin(op, l, r) =>
-      @moon_ast.Bin(op, rewrite_b2i_expr(l), rewrite_b2i_expr(r))
-    @moon_ast.Un(op, x) => @moon_ast.Un(op, rewrite_b2i_expr(x))
+      @moon_ast.Bin(op, rewrite_b2i_expr(ctx, l), rewrite_b2i_expr(ctx, r))
+    @moon_ast.Un(op, x) => @moon_ast.Un(op, rewrite_b2i_expr(ctx, x))
     @moon_ast.Cmp(op, l, r) =>
-      @moon_ast.Cmp(op, rewrite_b2i_expr(l), rewrite_b2i_expr(r))
+      @moon_ast.Cmp(op, rewrite_b2i_expr(ctx, l), rewrite_b2i_expr(ctx, r))
     @moon_ast.Call(callee, args) => {
       let new_args : Array[@moon_ast.MExpr] = []
       for a in args {
-        new_args.push(rewrite_b2i_expr(a))
+        new_args.push(rewrite_b2i_expr(ctx, a))
+      }
+      if new_args.length() == 2 {
+        match callee {
+          @moon_ast.Var("@rt.i32_shl") =>
+            match const_i32_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = k & 31
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.Shl,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI32(amt)),
+                  )
+                }
+              }
+              None => ()
+            }
+          @moon_ast.Var("@rt.i32_shr_s") =>
+            match const_i32_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = k & 31
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.ShrS,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI32(amt)),
+                  )
+                }
+              }
+              None => ()
+            }
+          @moon_ast.Var("@rt.i32_shr_u") =>
+            match const_i32_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = k & 31
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.ShrU32,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI32(amt)),
+                  )
+                }
+              }
+              None => ()
+            }
+          @moon_ast.Var("@rt.i64_shl") =>
+            match const_i64_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = (k & 63L).to_int()
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.Shl,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI32(amt)),
+                  )
+                }
+              }
+              None => ()
+            }
+          @moon_ast.Var("@rt.i64_shr_s") =>
+            match const_i64_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = (k & 63L).to_int()
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.ShrS,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI32(amt)),
+                  )
+                }
+              }
+              None => ()
+            }
+          @moon_ast.Var("@rt.i64_shr_u") =>
+            match const_i64_arg(ctx, new_args[1]) {
+              Some(k) => {
+                let amt = (k & 63L).to_int()
+                return if amt == 0 {
+                  new_args[0]
+                } else {
+                  @moon_ast.Bin(
+                    @moon_ast.ShrU64,
+                    new_args[0],
+                    @moon_ast.Lit(@moon_ast.MI64(amt.to_int64())),
+                  )
+                }
+              }
+              None => ()
+            }
+          _ => ()
+        }
       }
       @moon_ast.Call(callee, new_args)
     }
     @moon_ast.Tuple(xs) => {
       let new_xs : Array[@moon_ast.MExpr] = []
       for x in xs {
-        new_xs.push(rewrite_b2i_expr(x))
+        new_xs.push(rewrite_b2i_expr(ctx, x))
       }
       @moon_ast.Tuple(new_xs)
     }
+    @moon_ast.MemLoad(kind, arg, addr) =>
+      @moon_ast.MemLoad(kind, arg, rewrite_b2i_expr(ctx, addr))
+    @moon_ast.MemStore(kind, arg, addr, val) =>
+      @moon_ast.MemStore(
+        kind,
+        arg,
+        rewrite_b2i_expr(ctx, addr),
+        rewrite_b2i_expr(ctx, val),
+      )
+    @moon_ast.MemLoadLane(kind, arg, lane, addr, vec) =>
+      @moon_ast.MemLoadLane(
+        kind,
+        arg,
+        lane,
+        rewrite_b2i_expr(ctx, addr),
+        rewrite_b2i_expr(ctx, vec),
+      )
+    @moon_ast.MemStoreLane(kind, arg, lane, addr, vec) =>
+      @moon_ast.MemStoreLane(
+        kind,
+        arg,
+        lane,
+        rewrite_b2i_expr(ctx, addr),
+        rewrite_b2i_expr(ctx, vec),
+      )
     _ => expr
   }
 }
@@ -347,6 +533,9 @@ priv struct SimdOptCtx {
   mem_min_bytes : Int64
   hoisted_limits : Map[Int32, String]
   mutable_limit_spans : Array[Int32]
+  const_i32 : Map[String, Int32]
+  const_i64 : Map[String, Int64]
+  mutated_vars : Map[String, Bool]
   mut next_id : Int32
 }
 
@@ -417,7 +606,7 @@ fn rewrite_simd_mem_expr(
   in_loop : Bool,
   out : Array[@moon_ast.MStmt],
 ) -> @moon_ast.MExpr {
-  let e = if ctx.unwrap_b2i { rewrite_b2i_expr(expr) } else { expr }
+  let e = if ctx.unwrap_b2i { rewrite_b2i_expr(ctx, expr) } else { expr }
   if !ctx.inline_bounds && !(in_loop && ctx.scalar_loop_bounds) {
     return e
   }
@@ -587,7 +776,7 @@ fn rewrite_stmts(
             new_binds.push({
               name: b.name,
               ty: b.ty,
-              expr: rewrite_b2i_expr(b.expr),
+              expr: rewrite_b2i_expr(ctx, b.expr),
             })
           }
           out.push(@moon_ast.LetMut(new_binds))
@@ -595,7 +784,11 @@ fn rewrite_stmts(
           out.push(stmt)
         }
       @moon_ast.Assign(lhs, rhs) => {
-        let new_rhs = if ctx.unwrap_b2i { rewrite_b2i_expr(rhs) } else { rhs }
+        let new_rhs = if ctx.unwrap_b2i {
+          rewrite_b2i_expr(ctx, rhs)
+        } else {
+          rhs
+        }
         out.push(@moon_ast.Assign(lhs, new_rhs))
         if (ctx.inline_bounds || ctx.scalar_loop_bounds) &&
           is_mem_data_reload(stmt) {
@@ -613,7 +806,7 @@ fn rewrite_stmts(
       }
       @moon_ast.If(cond, then_s, else_s) => {
         let new_cond = if ctx.unwrap_b2i {
-          unwrap_b2i_cond(rewrite_b2i_expr(cond))
+          unwrap_b2i_cond(rewrite_b2i_expr(ctx, cond))
         } else {
           cond
         }
@@ -627,7 +820,7 @@ fn rewrite_stmts(
       }
       @moon_ast.While(cond, body) => {
         let new_cond = if ctx.unwrap_b2i {
-          unwrap_b2i_cond(rewrite_b2i_expr(cond))
+          unwrap_b2i_cond(rewrite_b2i_expr(ctx, cond))
         } else {
           cond
         }
@@ -654,13 +847,13 @@ fn rewrite_stmts(
       }
       @moon_ast.Return(Some(e)) =>
         if ctx.unwrap_b2i {
-          out.push(@moon_ast.Return(Some(rewrite_b2i_expr(e))))
+          out.push(@moon_ast.Return(Some(rewrite_b2i_expr(ctx, e))))
         } else {
           out.push(stmt)
         }
       @moon_ast.Return(None) | @moon_ast.Raise(_) => out.push(stmt)
       @moon_ast.GlobalSet(idx, ty, e) => {
-        let new_e = if ctx.unwrap_b2i { rewrite_b2i_expr(e) } else { e }
+        let new_e = if ctx.unwrap_b2i { rewrite_b2i_expr(ctx, e) } else { e }
         out.push(@moon_ast.GlobalSet(idx, ty, new_e))
         if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
           emit_mem_len_reload(ctx, mem_len_expr, out)
@@ -827,6 +1020,14 @@ fn optimize_simd_mfunc(
       body_with_hoist.push(s)
     }
   }
+  let const_i32 : Map[String, Int32] = Map([])
+  let const_i64 : Map[String, Int64] = Map([])
+  let mutated_vars : Map[String, Bool] = Map([])
+  if opts.enable_expr {
+    collect_immutable_consts(
+      body_with_hoist, const_i32, const_i64, mutated_vars,
+    )
+  }
   let ctx : SimdOptCtx = {
     inline_bounds,
     scalar_loop_bounds,
@@ -835,6 +1036,9 @@ fn optimize_simd_mfunc(
     mem_min_bytes,
     hoisted_limits,
     mutable_limit_spans,
+    const_i32,
+    const_i64,
+    mutated_vars,
     next_id: 0,
   }
   let new_body = rewrite_stmts(ctx, body_with_hoist, false)

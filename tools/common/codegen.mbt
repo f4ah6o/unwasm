@@ -4,6 +4,7 @@ pub(all) struct ChunkFunc {
   name : String
   params : String
   ret_type : String
+  raises : Bool
 }
 
 ///|
@@ -29,11 +30,6 @@ pub fn embed_spec_for(key : String) -> (String, String)? {
 ///|
 fn is_digit(c : Char) -> Bool {
   c >= '0' && c <= '9'
-}
-
-///|
-fn is_non_ws(c : Char) -> Bool {
-  c != ' ' && c != '\t' && c != '\r' && c != '\n'
 }
 
 ///|
@@ -71,7 +67,7 @@ pub fn parse_mod_name(moon_mod : String) -> String? {
 }
 
 ///|
-/// Extract every `pub fn f_<digits>(<params>) -> <ret_type> {` from `funcs.mbt`.
+/// Extract generated function headers, including multi-value returns and typed raises.
 pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
   let out : Array[ChunkFunc] = []
   let lines = split_lines(funcs_mbt)
@@ -93,10 +89,19 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     let name = slice_chars(chars, name_start, i)
     let params_start = i + 1
     i += 1
-    while i < n && chars[i] != ')' {
+    let mut depth = 0
+    while i < n {
+      if chars[i] == ')' {
+        if depth == 0 {
+          break
+        }
+        depth -= 1
+      } else if chars[i] == '(' {
+        depth += 1
+      }
       i += 1
     }
-    if i >= n || chars[i] != ')' {
+    if i >= n {
       continue
     }
     let params = slice_chars(chars, params_start, i)
@@ -111,31 +116,20 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     }
     i += 4
     let ret_start = i
-    if i < n && chars[i] == '(' {
-      // 多値結果のタプル戻り型 `(Int, Int64)` は空白を含むため括弧の対応を数える。
-      let mut depth = 0
-      while i < n {
-        if chars[i] == '(' {
-          depth += 1
-        } else if chars[i] == ')' {
-          depth -= 1
-        }
-        i += 1
-        if depth == 0 {
-          break
-        }
+    let mut raise_at = -1
+    while i < n && chars[i] != '{' {
+      if i + 7 <= n && slice_chars(chars, i, i + 7) == " raise " {
+        raise_at = i
       }
-    } else {
-      while i < n && is_non_ws(chars[i]) {
-        i += 1
-      }
+      i += 1
     }
-    if i == ret_start {
+    if i >= n {
       continue
     }
-    let ret_type = slice_chars(chars, ret_start, i)
-    if i + 2 <= n && chars[i] == ' ' && chars[i + 1] == '{' {
-      out.push({ name, params, ret_type, })
+    let ret_end = if raise_at >= 0 { raise_at } else { i }
+    let ret_type = trim_ascii(slice_chars(chars, ret_start, ret_end))
+    if ret_type.length() > 0 {
+      out.push({ name, params, ret_type, raises: raise_at >= 0, })
     }
   }
   out
@@ -150,7 +144,18 @@ pub fn extract_param_names(params : String) -> Array[String] {
   let mut i = 0
   while i < n {
     let start = i
-    while i < n && chars[i] != ',' {
+    let mut depth = 0
+    while i < n {
+      let ch = chars[i]
+      if ch == ',' && depth == 0 {
+        break
+      }
+      if ch == '(' {
+        depth += 1
+      }
+      if ch == ')' {
+        depth -= 1
+      }
       i += 1
     }
     let seg = trim_ascii(slice_chars(chars, start, i))
