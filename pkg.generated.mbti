@@ -14,6 +14,8 @@ pub fn transpile(WasmModule, TranspileConfig) -> TranspileOutput raise Transpile
 
 pub fn transpile_with_ssa(WasmModule, TranspileConfig, SsaOptions) -> TranspileOutput raise TranspileError
 
+pub fn transpile_with_ssa_stream(WasmModule, TranspileConfig, SsaOptions, (GeneratedFile) -> Unit raise TranspileError, (Bytes) -> Unit raise TranspileError, emit_ssa_dump? : ((String) -> Unit raise TranspileError)?) -> TranspileStats raise TranspileError
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror DecodeError {
@@ -79,6 +81,7 @@ pub(all) enum ExportKind {
   Table
   Memory
   Global
+  Tag
 }
 
 #derive(Eq, @debug.Debug)
@@ -251,6 +254,9 @@ pub(all) enum Instr {
   Return
   Call(Int32)
   CallIndirect(Int32, Int32)
+  LegacyTry(BlockType, Array[Instr], Array[LegacyCatch], Int32?)
+  Throw(Int32)
+  Rethrow(Int32)
   RefNull(ValType)
   RefIsNull
   RefFunc(Int32)
@@ -572,6 +578,12 @@ pub(all) enum LaneWidth {
   W64
 }
 
+#derive(@debug.Debug)
+pub(all) struct LegacyCatch {
+  tag : Int32?
+  body : Array[Instr]
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Limits {
   min : Int32
@@ -764,6 +776,7 @@ pub(all) struct WasmModule {
   tables : Array[TableDef]
   memories : Array[Limits]
   globals : Array[GlobalDef]
+  tags : Array[Int32]
   exports : Array[Export]
   start : Int32?
   elems : Array[ElemSeg]

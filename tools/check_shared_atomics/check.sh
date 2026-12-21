@@ -31,6 +31,9 @@ fn main {
   if mem.grow(1) != 0 { abort("expected shared memory.grow to succeed") }
   mem.store_i32(0, 42)
   if mem.atomic_load_i32(0) != 42 { abort("expected shared value 42") }
+  let capped = @rt.Memory::new(1, 65536)
+  if capped.grow(32767) != -1 { abort("expected grow past 32767 cap to fail") }
+  if capped.pages != 1 { abort("expected failed grow to leave pages unchanged") }
   println("owned shared memory probe PASS")
 }
 MBT

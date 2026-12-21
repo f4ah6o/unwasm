@@ -164,7 +164,10 @@ fn analyze_loop_store_sink(
       | @ssa.MemoryFill(_, _, _, _)
       | @ssa.DataDrop(_) => bad_key = Some("loop-store:other-memory")
       @ssa.MemorySize(_, _) => bad_key = Some("loop-store:memory-op")
-      @ssa.Block(_, _, _) | @ssa.Loop(_, _, _) | @ssa.If(_, _, _, _, _) =>
+      @ssa.Block(_, _, _)
+      | @ssa.Loop(_, _, _)
+      | @ssa.If(_, _, _, _, _)
+      | @ssa.LegacyTry(_, _, _, _, _) =>
         bad_key = Some("loop-store:nested-control")
       @ssa.BrIf(_, target, _) =>
         if !seen_store {
@@ -285,6 +288,19 @@ fn walk_region_loop_store_sink(
         walk_region_loop_store_sink(
           f, ranges, info, else_region, entries, rejected,
         )
+      }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        walk_region_loop_store_sink(f, ranges, info, body, entries, rejected)
+        for c in catches {
+          walk_region_loop_store_sink(
+            f,
+            ranges,
+            info,
+            c.region,
+            entries,
+            rejected,
+          )
+        }
       }
       _ => ()
     }

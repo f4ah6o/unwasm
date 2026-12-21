@@ -15,9 +15,13 @@ input="$work/node_modules/@duckdb/duckdb-wasm/dist/duckdb-base.wasm"
 printf '%s  %s\n' '76be1121c0115a2fc5b383541c037d4d5ac379c1564e0d0ddc2b9d6fabe89119' "$input" | sha256sum -c -
 (
   cd "$root"
-  moon build --target native cmd/main
-  ulimit -s 65536
-  _build/native/debug/build/cmd/main/main.exe "$input" "$work/generated" audit/duckdb
-  moon run --target native tools/build_split_js -- "$work/generated" "$work/split"
+  moon build --target native --release cmd/main
+  echo "Effective ulimit -s: $(ulimit -s)"
+  if command -v stdbuf >/dev/null 2>&1; then
+    stdbuf -oL -eL _build/native/release/build/cmd/main/main.exe "$input" "$work/generated" audit/duckdb
+  else
+    _build/native/release/build/cmd/main/main.exe "$input" "$work/generated" audit/duckdb
+  fi
+  moon run --target native --release tools/build_split_js -- "$work/generated" "$work/split"
 )
 timeout 180s node --max-old-space-size=4096 "$root/tools/duckdb_legacy_eh/sql-smoke.mjs" "$input" "$work/generated" "$work/split"

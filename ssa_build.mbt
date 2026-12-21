@@ -195,6 +195,13 @@
 /// （Block は self Br も正常出口、Loop は Yield のみ、If は両枝のいずれか）。
 
 ///|
+/// MoonBit native runtime `moonbit_unsafe_val_array_blit` は `len * elem_size` を
+/// 符号付き int32 で計算する。`StringBuilder` は UTF-16 (`elem_size = 2`) 配列のため、
+/// `len >= 2^30` (1,073,741,824) で `len * 2` がオーバーフローし SIGSEGV する。
+/// 余裕を持って 2^29 (536,870,912 UTF-16 code units = 1 GiB) を上限とする。
+const MAX_IN_MEMORY_SSA_DUMP_UTF16 : Int64 = 536870912L
+
+///|
 priv struct SsaBuildStats {
   mut functions : Int32
   // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
@@ -203,11 +210,19 @@ priv struct SsaBuildStats {
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
+  emit_dump : Bool
+  dump_sink : ((String) -> Unit raise TranspileError)?
+  dump_limit : Int64
+  mut dump_len : Int64
   dump : StringBuilder
 }
 
 ///|
-fn SsaBuildStats::new() -> SsaBuildStats {
+fn SsaBuildStats::new(
+  emit_dump~ : Bool = true,
+  dump_sink~ : ((String) -> Unit raise TranspileError)? = None,
+  dump_limit~ : Int64 = MAX_IN_MEMORY_SSA_DUMP_UTF16,
+) -> SsaBuildStats {
   {
     functions: 0,
     direct_intra_chunk_calls: 0,
@@ -215,7 +230,41 @@ fn SsaBuildStats::new() -> SsaBuildStats {
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
-    dump: StringBuilder(),
+    emit_dump,
+    dump_sink,
+    dump_limit,
+    dump_len: 0L,
+    dump: if emit_dump && dump_sink is None {
+      StringBuilder()
+    } else {
+      StringBuilder(capacity=0)
+    },
+  }
+}
+
+///|
+fn SsaBuildStats::write_dump_str(
+  self : SsaBuildStats,
+  s : String,
+) -> Unit raise TranspileError {
+  if !self.emit_dump {
+    return
+  }
+  let add = s.length().to_int64()
+  match self.dump_sink {
+    Some(sink) => {
+      sink(s)
+      self.dump_len += add
+    }
+    None => {
+      if self.dump_len + add > self.dump_limit {
+        raise TranspileError(
+          "SSA dump exceeds safe in-memory StringBuilder limit (\{self.dump_limit} UTF-16 units); use streaming --dump-ssa output",
+        )
+      }
+      self.dump.write_string(s)
+      self.dump_len += add
+    }
   }
 }
 
@@ -2081,6 +2130,59 @@ fn SsaScan::close_region(self : SsaScan) -> Bool {
 }
 
 ///|
+fn SsaScan::scan_legacy_try(
+  self : SsaScan,
+  m : WasmModule,
+  plan : ModulePlan,
+  bt : BlockType,
+  body : Array[Instr],
+  catches : Array[LegacyCatch],
+  _delegate : Int32?,
+  num_locals : Int32,
+  idx : Int32,
+) -> Bool {
+  match ssa_blocktype_shape(m, bt) {
+    Err(r) => {
+      self.set_reason(r)
+      return false
+    }
+    Ok(shape) =>
+      match ssa_blocktype_reason(shape) {
+        Some(r) => {
+          self.set_reason(r)
+          return false
+        }
+        None => ()
+      }
+  }
+  self.kinds.push(SsaScanBlock)
+  self.exits.push(false)
+  let mut any_fall = self.scan_instrs(m, plan, body, num_locals)
+  for c in catches {
+    match c.tag {
+      Some(tag) =>
+        if tag < 0 || tag >= m.tags.length() {
+          self.set_reason("catch-invalid-tag@\{idx}")
+        } else {
+          let tidx = m.tags[tag]
+          for vt in m.types[tidx].params {
+            match vt {
+              I32 | I64 | F32 | F64 => ()
+              _ => self.set_reason("catch-nonnumeric-payload@\{idx}")
+            }
+          }
+        }
+      None => ()
+    }
+    if self.scan_instrs(m, plan, c.body, num_locals) {
+      any_fall = true
+    }
+  }
+  let exited = self.close_region()
+  any_fall || exited
+}
+
+///|
 /// 命令列を深さ優先で走査し、終端まで到達可能（fallthrough する）なら true。
 /// 到達不能になった時点で残りは走査しない（設計 §5.5）。構造命令は
 /// 子領域の走査結果と分岐先フラグから親の後続への到達性を決める:
@@ -2124,6 +2226,25 @@ fn SsaScan::scan_instrs(
         )
       If(bt, then_b, else_b) =>
         reachable = self.scan_if(m, plan, bt, then_b, else_b, num_locals, idx)
+      LegacyTry(bt, body, catches, delegate) =>
+        reachable = self.scan_legacy_try(
+          m, plan, bt, body, catches, delegate, num_locals, idx,
+        )
+      Throw(tag) => {
+        if tag < 0 || tag >= m.tags.length() {
+          self.set_reason("throw-invalid-tag@\{idx}")
+        } else {
+          let tidx = m.tags[tag]
+          for vt in m.types[tidx].params {
+            match vt {
+              I32 | I64 | F32 | F64 => ()
+              _ => self.set_reason("throw-nonnumeric-payload@\{idx}")
+            }
+          }
+        }
+        reachable = false
+      }
+      Rethrow(_) => reachable = false
       Br(depth) => {
         self.mark_branch_exit(depth)
         reachable = false
@@ -2724,6 +2845,7 @@ fn ssa_build_instrs(
   b : @ssa.Builder,
   instrs : Array[Instr],
   stats : SsaBuildStats,
+  preserve_try~ : Bool = false,
 ) -> Unit raise @ssa.BuildError {
   for instr in instrs {
     if b.is_terminated() {
@@ -2735,24 +2857,56 @@ fn ssa_build_instrs(
           let (params, results) = ssa_blocktype_build(m, bt)
           b.block(params, results)
           stats.record_op("block")
-          ssa_build_instrs(m, plan, b, body, stats)
+          ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
           b.end_block()
         }
         Loop(bt, body) => {
           let (params, results) = ssa_blocktype_build(m, bt)
           b.loop_(params, results)
           stats.record_op("loop")
-          ssa_build_instrs(m, plan, b, body, stats)
+          ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
           b.end_loop()
         }
         If(bt, then_b, else_b) => {
           let (params, results) = ssa_blocktype_build(m, bt)
           b.if_(params, results)
           stats.record_op("if")
-          ssa_build_instrs(m, plan, b, then_b, stats)
+          ssa_build_instrs(m, plan, b, then_b, stats, preserve_try~)
           b.else_()
-          ssa_build_instrs(m, plan, b, else_b, stats)
+          ssa_build_instrs(m, plan, b, else_b, stats, preserve_try~)
           b.end_if()
+        }
+        LegacyTry(bt, body, catches, delegate) => {
+          let (params, results) = ssa_blocktype_build(m, bt)
+          if (catches.is_empty() && delegate is None) ||
+            (!preserve_try && !can_raise_wasm(body)) {
+            b.block(params, results)
+            stats.record_op("block")
+            ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
+            b.end_block()
+          } else {
+            b.try_(params, results)
+            stats.record_op("try")
+            ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
+            for c in catches {
+              let payload_types = match c.tag {
+                Some(tag) => eh_tag_param_stypes(m, tag)
+                None => []
+              }
+              b.catch_(c.tag, payload_types)
+              ssa_build_instrs(m, plan, b, c.body, stats, preserve_try~)
+            }
+            b.end_try(delegate)
+          }
+        }
+        Throw(tag) => {
+          let payload_types = eh_tag_param_stypes(m, tag)
+          b.throw_op(tag, payload_types)
+          stats.record_op("throw")
+        }
+        Rethrow(depth) => {
+          b.rethrow_op(depth)
+          stats.record_op("rethrow")
         }
         Br(depth) => {
           b.br(depth)
@@ -3037,9 +3191,11 @@ fn emit_ssa_function(
   }
   let f = build_ssa_func(m, plan, ft, fb, simplify, stats)
   stats.functions += 1
-  stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
-  stats.dump.write_string(@ssa.dump(f))
-  stats.dump.write_string("\n")
+  if stats.emit_dump {
+    stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
+    stats.write_dump_str(@ssa.dump(f))
+    stats.write_dump_str("\n")
+  }
   let mem_opts = ssa_lower_mem_opts(simplify, plan, fast_memory)
   // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
   // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
@@ -3061,7 +3217,56 @@ fn emit_ssa_function(
   stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
     lstats.indirect_calls
   stats.add_simplify_applied("store-elim", lstats.store_sink_applied)
-  @moon_ast.print_func(mf)
+  let raise_ty : String? = if plan.eh {
+    Some("@rt.WasmException")
+  } else {
+    None
+  }
+  @moon_ast.print_func_with_raise(mf, raise_ty)
+}
+
+///|
+fn can_raise_wasm(instrs : Array[Instr]) -> Bool {
+  for instr in instrs {
+    match instr {
+      Throw(_) | Rethrow(_) | Call(_) | CallIndirect(_, _) => return true
+      Block(_, body) | Loop(_, body) => if can_raise_wasm(body) { return true }
+      If(_, lhs, rhs) =>
+        if can_raise_wasm(lhs) || can_raise_wasm(rhs) {
+          return true
+        }
+      LegacyTry(_, body, catches, _) => {
+        if can_raise_wasm(body) {
+          return true
+        }
+        for c in catches {
+          if can_raise_wasm(c.body) {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn eh_tag_param_stypes(m : WasmModule, tag : Int32) -> Array[@ssa.SType] {
+  if tag < 0 || tag >= m.tags.length() {
+    return []
+  }
+  let out : Array[@ssa.SType] = []
+  for vt in m.types[m.tags[tag]].params {
+    match vt {
+      I32 => out.push(@ssa.I32)
+      I64 => out.push(@ssa.I64)
+      F32 => out.push(@ssa.F32)
+      F64 => out.push(@ssa.F64)
+      _ => ()
+    }
+  }
+  out
 }
 
 ///|
@@ -3070,7 +3275,7 @@ fn emit_function(
   m : WasmModule,
   plan : ModulePlan,
   def_idx : Int32,
-  ssa : SsaOptions,
+  simplify : Array[String],
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
@@ -3092,13 +3297,7 @@ fn emit_function(
       }
     None =>
       emit_ssa_function(
-        m,
-        plan,
-        def_idx,
-        ssa_simplify_rules(ssa),
-        stats,
-        direct_callees,
-        fast_memory,
+        m, plan, def_idx, simplify, stats, direct_callees, fast_memory,
       )
   }
 }

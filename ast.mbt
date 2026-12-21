@@ -58,6 +58,7 @@ pub(all) enum ExportKind {
   Table
   Memory
   Global
+  Tag
 }
 
 ///|
@@ -482,6 +483,9 @@ pub(all) enum Instr {
   Return
   Call(Int32)
   CallIndirect(Int32, Int32) // type_idx, table_idx
+  LegacyTry(BlockType, Array[Instr], Array[LegacyCatch], Int32?)
+  Throw(Int32)
+  Rethrow(Int32)
 
   // Reference
   RefNull(ValType)
@@ -909,6 +913,13 @@ pub(all) struct CustomSection {
 }
 
 ///|
+#derive(Debug)
+pub(all) struct LegacyCatch {
+  tag : Int32?
+  body : Array[Instr]
+}
+
+///|
 pub(all) struct WasmModule {
   types : Array[FuncType]
   imports : Array[Import]
@@ -916,6 +927,7 @@ pub(all) struct WasmModule {
   tables : Array[TableDef]
   memories : Array[Limits]
   globals : Array[GlobalDef]
+  tags : Array[Int32] // defined exception tag type indices
   exports : Array[Export]
   start : Int32?
   elems : Array[ElemSeg]

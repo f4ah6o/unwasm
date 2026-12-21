@@ -171,7 +171,10 @@ fn phase10_op_hoistable(kind : @ssa.OpKind) -> Bool {
 fn phase10_licm_exclusion_reason(kind : @ssa.OpKind) -> String? {
   match kind {
     @ssa.Const(_, _) | @ssa.Drop(_) => None
-    @ssa.Block(_, _, _) | @ssa.Loop(_, _, _) | @ssa.If(_, _, _, _, _) => None
+    @ssa.Block(_, _, _)
+    | @ssa.Loop(_, _, _)
+    | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _) => None
     @ssa.BrIf(_, _, _) => None
     @ssa.Bin(op, _, _, _) =>
       if op.may_trap() {

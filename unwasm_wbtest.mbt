@@ -75,6 +75,7 @@ test "emitter: scalar globals keep rt/boot packages and runtime unchanged" {
       { val_type: F32, is_mut: true, init: [F32Const(1.5)], },
       { val_type: F64, is_mut: false, init: [F64Const(-2.25)], },
     ],
+    tags: [],
     exports: [],
     start: None,
     elems: [],
@@ -134,6 +135,7 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
         init: [V128Const(0x0123456789ABCDEFL, -1L)],
       },
     ],
+    tags: [],
     exports: [],
     start: None,
     elems: [],
@@ -221,6 +223,7 @@ fn emitter_wb_simd_module(
     tables: [],
     memories: [],
     globals: [],
+    tags: [],
     exports,
     start: None,
     elems: [],
@@ -650,4 +653,23 @@ test "emitter: helper detection ignores custom function name comments" {
   let pkg = emitter_wb_get(out.files, "chunk_000/moon.pkg")
   assert_eq(pkg, chunk_pkg_template("emitter/quiet_comment", false))
   assert_true(!pkg.contains("@simd"))
+}
+
+///|
+test "ssa dump: emit_dump=false skips writes and overflow guard raises TranspileError" {
+  let off = SsaBuildStats::new(emit_dump=false)
+  off.write_dump_str("// ignored dump payload\n")
+  assert_eq(off.dump_len, 0L)
+  assert_eq(off.dump.to_string(), "")
+
+  let guarded = SsaBuildStats::new(emit_dump=true, dump_limit=16L)
+  guarded.write_dump_str("0123456789")
+  assert_eq(guarded.dump_len, 10L)
+  let mut overflowed = false
+  guarded.write_dump_str("abcdefg") catch {
+    TranspileError(msg) =>
+      overflowed = msg.contains("safe in-memory StringBuilder limit")
+  }
+  assert_true(overflowed)
+  assert_eq(guarded.dump_len, 10L)
 }

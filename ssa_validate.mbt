@@ -24,8 +24,9 @@ fn ssa_validate_module(
   for def_idx = 0; def_idx < m.codes.length(); def_idx = def_idx + 1 {
     let fidx = plan.num_imported_funcs + def_idx
     let fb = m.codes[def_idx]
-    // (1) alignment は適格性に関係なく全定義関数で検査する。
+    // (1) alignment と legacy EH 構造・索引は適格性・到達性に関係なく全定義関数で検査する。
     ssa_validate_alignment(fb.body, fidx)
+    ssa_validate_eh(m, fb.body, [], fidx)
     let fp = plan.funcs[fidx]
     let ft = plan.canonical_sigs[fp.sig_id]
     match ssa_eligibility_reason(m, plan, ft, fb, fp.chunk_id < 0) {
@@ -86,8 +87,8 @@ fn ssa_validate_eligible_func(
       params, results, locals, mutable_locals,
     )
     // 統計は出力に使わないため検証用に捨てる。
-    let stats = SsaBuildStats::new()
-    ssa_build_instrs(m, plan, b, fb.body, stats)
+    let stats = SsaBuildStats::new(emit_dump=false)
+    ssa_build_instrs(m, plan, b, fb.body, stats, preserve_try=true)
     let mut remaining = 0
     if !b.is_terminated() {
       // 関数本体の暗黙 end。`fallthrough` は結果値を pop して残余スタックを
@@ -198,6 +199,12 @@ fn ssa_validate_alignment(
         ssa_validate_alignment(then_b, fidx)
         ssa_validate_alignment(else_b, fidx)
       }
+      LegacyTry(_, body, catches, _) => {
+        ssa_validate_alignment(body, fidx)
+        for c in catches {
+          ssa_validate_alignment(c.body, fidx)
+        }
+      }
       _ =>
         match SsaLeaf::of(instr) {
           Some(Load(kind, ma)) =>
@@ -289,6 +296,12 @@ fn ssa_validate_local_indices(
         ssa_validate_local_indices(then_b, num_locals, fidx)
         ssa_validate_local_indices(else_b, num_locals, fidx)
       }
+      LegacyTry(_, body, catches, _) => {
+        ssa_validate_local_indices(body, num_locals, fidx)
+        for c in catches {
+          ssa_validate_local_indices(c.body, num_locals, fidx)
+        }
+      }
       LocalGet(idx) | LocalSet(idx) | LocalTee(idx) =>
         if idx < 0 || idx >= num_locals {
           raise TranspileError(
@@ -296,6 +309,104 @@ fn ssa_validate_local_indices(
             "(function #\{fidx})",
           )
         }
+      _ => ()
+    }
+  }
+}
+
+///|
+priv enum EhFrameKind {
+  EhOther
+  EhTryBody
+  EhCatch
+}
+
+///|
+/// 到達不能コードを含む全命令列の legacy EH 構造・索引を静的に検査する。
+/// Builder は終端命令以降を走査しないため、到達不能領域に現れる
+/// `throw` の tag 範囲、`rethrow` の catch 深さ、`try ... delegate` の深さ・
+/// `catch` の tag 範囲・ブロック型をここで網羅的に検証する。
+fn ssa_validate_eh(
+  m : WasmModule,
+  instrs : Array[Instr],
+  eh_frames : Array[EhFrameKind],
+  fidx : Int32,
+) -> Unit raise TranspileError {
+  for instr in instrs {
+    match instr {
+      Block(_, body) | Loop(_, body) => {
+        eh_frames.push(EhOther)
+        ssa_validate_eh(m, body, eh_frames, fidx)
+        let _ = eh_frames.pop()
+      }
+      If(_, then_b, else_b) => {
+        eh_frames.push(EhOther)
+        ssa_validate_eh(m, then_b, eh_frames, fidx)
+        ssa_validate_eh(m, else_b, eh_frames, fidx)
+        let _ = eh_frames.pop()
+      }
+      LegacyTry(bt, body, catches, delegate) => {
+        match ssa_blocktype_shape(m, bt) {
+          Err(key) =>
+            raise TranspileError(
+              "invalid wasm: invalid try block type: \{key} (function #\{fidx})",
+            )
+          Ok(_) => ()
+        }
+        match delegate {
+          Some(depth) => {
+            if !catches.is_empty() {
+              raise TranspileError(
+                "invalid wasm: legacy try cannot have both catch and delegate (function #\{fidx})",
+              )
+            }
+            if depth < 0 || depth > eh_frames.length() {
+              raise TranspileError(
+                "invalid wasm: invalid legacy delegate depth \{depth} (enclosing blocks = \{eh_frames.length()}) (function #\{fidx})",
+              )
+            }
+          }
+          None => ()
+        }
+        eh_frames.push(EhTryBody)
+        ssa_validate_eh(m, body, eh_frames, fidx)
+        let top = eh_frames.length() - 1
+        eh_frames[top] = EhCatch
+        for c in catches {
+          match c.tag {
+            Some(tag) =>
+              if tag < 0 || tag >= m.tags.length() {
+                raise TranspileError(
+                  "invalid wasm: unknown tag \{tag} in catch (tags = \{m.tags.length()}) (function #\{fidx})",
+                )
+              }
+            None => ()
+          }
+          ssa_validate_eh(m, c.body, eh_frames, fidx)
+        }
+        let _ = eh_frames.pop()
+      }
+      Throw(tag) =>
+        if tag < 0 || tag >= m.tags.length() {
+          raise TranspileError(
+            "invalid wasm: unknown tag \{tag} in throw (tags = \{m.tags.length()}) (function #\{fidx})",
+          )
+        }
+      Rethrow(depth) => {
+        let n = eh_frames.length()
+        if depth < 0 || depth >= n {
+          raise TranspileError(
+            "invalid wasm: rethrow depth \{depth} out of range (enclosing blocks = \{n}) (function #\{fidx})",
+          )
+        }
+        match eh_frames[n - 1 - depth] {
+          EhCatch => ()
+          EhOther | EhTryBody =>
+            raise TranspileError(
+              "invalid wasm: rethrow depth \{depth} does not target an active catch block (function #\{fidx})",
+            )
+        }
+      }
       _ => ()
     }
   }

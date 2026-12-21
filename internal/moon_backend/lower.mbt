@@ -448,6 +448,7 @@ priv struct LowerCtx {
   defined : FixedArray[Bool]
   seen_labels : Map[Int32, Bool]
   struct_pos : Map[Int32, Bool]
+  completes_cache : Map[(Int32, Int32), Bool]
   mut changed : Bool
   // SIMD S7b: v128 メモリ式用の `_w2m_mem_data` 束縛のモード。
   // 0 = 束縛なし、1 = immutable `let`、2 = mutable `let mut`（call 後に再読込）。
@@ -467,6 +468,7 @@ priv struct LowerCtx {
   // Phase 12 (P10-6): ループ内 store 末尾化の計画と、本体から省く store の pos。
   loop_store_sink_plan : @ssa_pass.LoopStoreSinkPlan
   sink_skip : Map[Int32, Bool]
+  mem_shared : Bool
   fast_memory : Bool
 }
 
@@ -719,6 +721,7 @@ fn make_ctx(
     defined: FixedArray::make(n_values, false),
     seen_labels: Map([]),
     struct_pos: Map([]),
+    completes_cache: Map([]),
     changed: false,
     mem_data_mode: 0,
     memory_plan,
@@ -731,6 +734,7 @@ fn make_ctx(
     indirect_calls: 0,
     loop_store_sink_plan,
     sink_skip,
+    mem_shared: opts.mem_shared,
     fast_memory: opts.fast_memory,
   }
 }

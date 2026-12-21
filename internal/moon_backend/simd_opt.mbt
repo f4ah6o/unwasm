@@ -255,8 +255,12 @@ fn stmts_may_grow_memory(stmts : Array[@moon_ast.MStmt]) -> Bool {
         if stmts_may_grow_memory(b) {
           return true
         }
+      @moon_ast.TryThrown(body, _, _, _, handler) =>
+        if stmts_may_grow_memory(body) || stmts_may_grow_memory(handler) {
+          return true
+        }
       @moon_ast.Return(Some(e)) => if expr_may_grow_memory(e) { return true }
-      @moon_ast.Return(None) => ()
+      @moon_ast.Return(None) | @moon_ast.Raise(_) => ()
     }
   }
   false
@@ -281,6 +285,10 @@ fn collect_simd_spans(
       @moon_ast.While(_, body)
       | @moon_ast.LabeledWhile(_, body)
       | @moon_ast.LabeledBlock(_, body) => collect_simd_spans(body, spans)
+      @moon_ast.TryThrown(body, _, _, _, handler) => {
+        collect_simd_spans(body, spans)
+        collect_simd_spans(handler, spans)
+      }
       _ => ()
     }
   }
@@ -822,13 +830,28 @@ fn rewrite_stmts(
         out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body, true)))
       @moon_ast.LabeledBlock(lbl, body) =>
         out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body, in_loop)))
+      @moon_ast.TryThrown(body, tv, av, sv, handler) => {
+        let new_body = rewrite_stmts(ctx, body, in_loop)
+        let rewritten_handler = rewrite_stmts(ctx, handler, in_loop)
+        let new_handler = if ctx.reload_len_on_call {
+          let h : Array[@moon_ast.MStmt] = []
+          emit_mem_len_reload(ctx, mem_len_expr, h)
+          for s in rewritten_handler {
+            h.push(s)
+          }
+          h
+        } else {
+          rewritten_handler
+        }
+        out.push(@moon_ast.TryThrown(new_body, tv, av, sv, new_handler))
+      }
       @moon_ast.Return(Some(e)) =>
         if ctx.unwrap_b2i {
           out.push(@moon_ast.Return(Some(rewrite_b2i_expr(ctx, e))))
         } else {
           out.push(stmt)
         }
-      @moon_ast.Return(None) => out.push(stmt)
+      @moon_ast.Return(None) | @moon_ast.Raise(_) => out.push(stmt)
       @moon_ast.GlobalSet(idx, ty, e) => {
         let new_e = if ctx.unwrap_b2i { rewrite_b2i_expr(ctx, e) } else { e }
         out.push(@moon_ast.GlobalSet(idx, ty, new_e))
@@ -851,7 +874,7 @@ fn optimize_simd_mfunc(
 ) -> @moon_ast.MFunc {
   let mut mem_data_idx : Int32 = -1
   let mut mem_data_mode : Int32 = 0
-  if opts.enable_bce {
+  if opts.enable_bce && !opts.mem_shared {
     for i = 0; i < mf.body.length(); i = i + 1 {
       match mf.body[i] {
         @moon_ast.Let("_w2m_mem_data", _) => {
@@ -874,7 +897,7 @@ fn optimize_simd_mfunc(
     collect_simd_spans(mf.body, simd_spans)
   }
   let scalar_spans : Map[Int32, Bool] = Map([])
-  if opts.enable_bce && opts.has_memory {
+  if opts.enable_bce && opts.has_memory && !opts.mem_shared {
     collect_loop_scalar_spans(mf.body, false, scalar_spans)
   }
   let inline_bounds = simd_spans.length() > 0

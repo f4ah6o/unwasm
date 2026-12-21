@@ -32,6 +32,7 @@ priv struct ModulePlan {
   mem_min : Int32
   mem_max : Int32
   mem_shared : Bool
+  eh : Bool
   has_memory : Bool
   table_types : Array[ValType]
   table_mins : Array[Int32]
@@ -317,7 +318,7 @@ fn build_module_plan(
   let num_chunks = if num_live == 0 {
     0
   } else {
-    (num_live + chunk_size - 1) / chunk_size
+    ((num_live.to_int64() + chunk_size.to_int64() - 1L) / chunk_size.to_int64()).to_int()
   }
 
   // Deterministic Tarjan SCC + weighted call-graph locality chunk packing
@@ -329,10 +330,14 @@ fn build_module_plan(
     reachable_def_indices
   }
 
-  let mut total_data_bytes = 0
+  let mut total_data_bytes_64 = 0L
   for d in m.datas {
-    total_data_bytes += d.data.length()
+    total_data_bytes_64 += d.data.length().to_int64()
+    if total_data_bytes_64 > 2147483647L {
+      raise TranspileError("total data segment size exceeds Int32 limit")
+    }
   }
+  let total_data_bytes = total_data_bytes_64.to_int()
   let use_external_data = total_data_bytes > cfg.external_data_threshold
 
   {
@@ -352,6 +357,7 @@ fn build_module_plan(
     mem_min,
     mem_max,
     mem_shared,
+    eh: module_has_legacy_eh(m),
     has_memory,
     table_types,
     table_mins,
@@ -370,6 +376,12 @@ fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
       If(_, then_b, else_b) => {
         collect_instr_refs(then_b, out)
         collect_instr_refs(else_b, out)
+      }
+      LegacyTry(_, body, catches, _) => {
+        collect_instr_refs(body, out)
+        for c in catches {
+          collect_instr_refs(c.body, out)
+        }
       }
       _ => ()
     }
@@ -451,6 +463,12 @@ fn collect_modified_locals(
         collect_modified_locals(then_b, modified)
         collect_modified_locals(else_b, modified)
       }
+      LegacyTry(_, body, catches, _) => {
+        collect_modified_locals(body, modified)
+        for c in catches {
+          collect_modified_locals(c.body, modified)
+        }
+      }
       _ => ()
     }
   }
@@ -510,6 +528,21 @@ fn collect_call_weights(
         collect_call_weights(
           else_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
         )
+      }
+      LegacyTry(_, body, catches, _) => {
+        collect_call_weights(
+          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
+        )
+        for c in catches {
+          collect_call_weights(
+            c.body,
+            loop_depth,
+            num_imported_funcs,
+            def_to_live,
+            src_u,
+            out_edges,
+          )
+        }
       }
       _ => ()
     }
@@ -793,4 +826,36 @@ fn match_override_glob(name : String, pattern : String) -> Bool {
     pi += 1
   }
   pi == p_len
+}
+
+///|
+fn has_legacy_eh_instrs(instrs : Array[Instr]) -> Bool {
+  for instr in instrs {
+    match instr {
+      LegacyTry(_, _, _, _) | Throw(_) | Rethrow(_) => return true
+      Block(_, body) | Loop(_, body) =>
+        if has_legacy_eh_instrs(body) {
+          return true
+        }
+      If(_, lhs, rhs) =>
+        if has_legacy_eh_instrs(lhs) || has_legacy_eh_instrs(rhs) {
+          return true
+        }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn module_has_legacy_eh(m : WasmModule) -> Bool {
+  if !m.tags.is_empty() {
+    return true
+  }
+  for code in m.codes {
+    if has_legacy_eh_instrs(code.body) {
+      return true
+    }
+  }
+  false
 }

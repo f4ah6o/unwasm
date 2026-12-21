@@ -543,7 +543,9 @@ test "wasm threads (0xFE) atomics, shared memory, and arbitrary import origin me
   let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
   assert_true(rt_mbt.contains("pub const MEM_SHARED : Bool = true"))
   assert_true(rt_mbt.contains("// import: \"wbg\".\"__wbindgen_throw\""))
-  let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
+  let mem_mbt = find_file(out.files, "rt/memory_shared_js.mbt").unwrap()
+  assert_true(mem_mbt.contains("Atomics.wait("))
+  assert_true(mem_mbt.contains("Atomics.compareExchange("))
   assert_true(mem_mbt.contains("pub fn Memory::atomic_load_i32("))
   assert_true(mem_mbt.contains("pub fn Memory::atomic_rmw_add_i32("))
   assert_true(mem_mbt.contains("pub fn Memory::atomic_rmw_cmpxchg_i32("))
@@ -818,4 +820,439 @@ test "perf: rt/memory.mbt uses 32-bit mem_addr, intrinsic i64 load, blit_from_by
   assert_true(mem_mbt.contains("self.data.blit_from_bytes("))
   // Branchless sign-extension for i8_s / i16_s
   assert_true(mem_mbt.contains("(self.load_i8_u(addr) << 24) >> 24"))
+}
+
+///|
+test "legacy exception handling (tag section, try/catch/catch_all/delegate/throw/rethrow)" {
+  // Types:
+  // 0: (i32) -> ()
+  // 1: (i32) -> (i32)
+  // 2: () -> (i32)
+  let type_sec = [3, 0x60, 1, 0x7F, 0, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 0, 1, 0x7F]
+  // Functions:
+  // 0: throw_a (type 0)
+  // 1: try_catch (type 1)
+  // 2: try_delegate (type 2)
+  // 3: try_rethrow (type 2)
+  let func_sec = [4, 0, 1, 2, 2]
+  // Tag section (13): 1 tag with attr 0, type 0
+  let tag_sec = [1, 0, 0]
+  // Export section: tag_a (kind=4, idx=0), try_catch (kind=0, idx=1), try_delegate (kind=0, idx=2), try_rethrow (kind=0, idx=3)
+  let exp_sec = [
+    4, 5, 116, 97, 103, 95, 97, 4, 0, // "tag_a"
+     9, 116, 114, 121, 95, 99, 97, 116, 99, 104, 0, 1, // "try_catch"
+     12, 116, 114, 121, 95, 100, 101, 108, 101, 103, 97, 116, 101, 0, 2, // "try_delegate"
+     11, 116, 114, 121, 95, 114, 101, 116, 104, 114, 111, 119, 0, 3, // "try_rethrow"
+  ]
+  // Body 0: local.get 0; throw 0; end
+  let b0 = [0, 0x20, 0, 0x08, 0, 0x0B]
+  // Body 1: try (i32) local.get 0; call 0; i32.const 0; catch 0; i32.const 1; i32.add; end; end
+  let b1 = [
+    0, 0x06, 0x7F, 0x20, 0, 0x10, 0, 0x41, 0, 0x07, 0, 0x41, 1, 0x6A, 0x0B, 0x0B,
+  ]
+  // Body 2: try (i32) try (i32) try (i32) i32.const 41; call 0; i32.const 0; delegate 1; catch 0; drop; i32.const 0; end; catch 0; i32.const 1; i32.add; end; end
+  let b2 = [
+    0, 0x06, 0x7F, 0x06, 0x7F, 0x06, 0x7F, 0x41, 41, 0x10, 0, 0x41, 0, 0x18, 1, 0x07,
+    0, 0x1A, 0x41, 0, 0x0B, 0x07, 0, 0x41, 1, 0x6A, 0x0B, 0x0B,
+  ]
+  // Body 3: try (i32) try (i32) i32.const 37; call 0; i32.const 0; catch_all; rethrow 0; end; catch 0; i32.const 5; i32.add; end; end
+  let b3 = [
+    0, 0x06, 0x7F, 0x06, 0x7F, 0x41, 37, 0x10, 0, 0x41, 0, 0x19, 0x09, 0, 0x0B, 0x07,
+    0, 0x41, 5, 0x6A, 0x0B, 0x0B,
+  ]
+  let code_sec : Array[Int32] = [4]
+  for b in [b0, b1, b2, b3] {
+    code_sec.push(b.length())
+    for byte in b {
+      code_sec.push(byte)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (13, tag_sec),
+    (7, exp_sec),
+    (10, code_sec),
+  ])
+  let m = @unwasm.decode(wasm)
+  assert_eq(m.tags.length(), 1)
+  assert_eq(m.tags[0], 0)
+  let out = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/eh"))
+  let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
+  assert_true(rt_mbt.contains("pub(all) suberror WasmException"))
+  assert_true(rt_mbt.contains("eh_tags : FixedArray[WasmTag]"))
+  let mod_mbt = find_file(out.files, "boot/module.mbt").unwrap()
+  assert_true(
+    mod_mbt.contains("pub fn Module::tag_a(self : Module) -> @rt.WasmTag"),
+  )
+  assert_true(mod_mbt.contains("raise @rt.WasmException"))
+  let meta = find_file(out.files, "w2m_meta.json").unwrap()
+  assert_true(meta.contains("\"legacyExceptions\": true"))
+  let chunk_pkg = find_file(out.files, "chunk_000/moon.pkg").unwrap()
+  assert_true(chunk_pkg.contains("-24"))
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("try {"))
+  assert_true(funcs.contains("raise @rt.Thrown("))
+  assert_true(funcs.contains("physical_equal("))
+}
+
+///|
+test "phase18 P1-1: second catch completion does not collide in cache" {
+  let wasm = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x01',
+    b'\x0d', b'\x05', b'\x02', b'\x00', b'\x00', b'\x00', b'\x00', b'\x07', b'\x09',
+    b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65', b'\x00', b'\x00',
+    b'\x0a', b'\x17', b'\x01', b'\x15', b'\x00', b'\x06', b'\x7f', b'\x02', b'\x40',
+    b'\x08', b'\x01', b'\x0b', b'\x00', b'\x07', b'\x00', b'\x00', b'\x07', b'\x01',
+    b'\x41', b'\x29', b'\x0b', b'\x41', b'\x01', b'\x6a', b'\x0b',
+  ])
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/p1_1"))
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("+ 1"))
+}
+
+///|
+test "phase18 P1-2 & P1-4: shared memory SIMD reloads view and restore avoids getter assignment" {
+  let wasm = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x02', b'\x10', b'\x01', b'\x03',
+    b'\x65', b'\x6e', b'\x76', b'\x06', b'\x6d', b'\x65', b'\x6d', b'\x6f', b'\x72',
+    b'\x79', b'\x02', b'\x03', b'\x01', b'\x02', b'\x03', b'\x02', b'\x01', b'\x01',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x26', b'\x01', b'\x24', b'\x00', b'\x41', b'\x04',
+    b'\x41', b'\x01', b'\xfe', b'\x17', b'\x02', b'\x00', b'\x41', b'\x00', b'\x41',
+    b'\x00', b'\x42', b'\x80', b'\xe4', b'\x97', b'\xd0', b'\x12', b'\xfe', b'\x01',
+    b'\x02', b'\x00', b'\x1a', b'\x41', b'\x80', b'\x80', b'\x04', b'\xfd', b'\x00',
+    b'\x04', b'\x00', b'\xfd', b'\x1b', b'\x00', b'\x0b',
+  ])
+  let m = @unwasm.decode(wasm)
+  let ssa_opts : @unwasm.SsaOptions = {
+    simplify: [
+      "addr", "bce", "licm", "expr", "constprop", "cse", "dce", "load-fwd", "store-elim",
+      "range",
+    ],
+  }
+  let out = @unwasm.transpile_with_ssa(
+    m,
+    @unwasm.TranspileConfig::default("test/p1_2"),
+    ssa_opts,
+  )
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  let rt = find_file(out.files, "rt/runtime.mbt").unwrap()
+  assert_true(funcs.contains("_w2m_mem_data = rt.mem.data"))
+  assert_false(funcs.contains("_w2m_mem_len"))
+  assert_true(rt.contains("cannot restore shared memory with different size"))
+  assert_false(rt.contains("self.mem.data ="))
+  assert_false(rt.contains("self.mem.pages ="))
+  assert_false(rt.contains("self.mem.byte_len ="))
+}
+
+///|
+test "phase18 P1-3: scalar BCE reloads mem_len at catch handler entry" {
+  let wasm = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x03', b'\x02', b'\x00',
+    b'\x02', b'\x05', b'\x04', b'\x01', b'\x01', b'\x01', b'\x02', b'\x0d', b'\x03',
+    b'\x01', b'\x00', b'\x00', b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72',
+    b'\x6f', b'\x62', b'\x65', b'\x00', b'\x01', b'\x0a', b'\x31', b'\x02', b'\x12',
+    b'\x00', b'\x41', b'\x01', b'\x40', b'\x00', b'\x1a', b'\x41', b'\x80', b'\x80',
+    b'\x04', b'\x41', b'\x2a', b'\x36', b'\x02', b'\x00', b'\x08', b'\x00', b'\x0b',
+    b'\x1c', b'\x00', b'\x06', b'\x40', b'\x10', b'\x00', b'\x19', b'\x01', b'\x0b',
+    b'\x03', b'\x7f', b'\x20', b'\x00', b'\x28', b'\x02', b'\x00', b'\x20', b'\x00',
+    b'\x45', b'\x41', b'\x80', b'\x80', b'\x04', b'\x21', b'\x00', b'\x0d', b'\x00',
+    b'\x0b', b'\x0b',
+  ])
+  let m = @unwasm.decode(wasm)
+  let ssa_opts : @unwasm.SsaOptions = { simplify: ["bce"], }
+  let out = @unwasm.transpile_with_ssa(
+    m,
+    @unwasm.TranspileConfig::default("test/p1_3"),
+    ssa_opts,
+  )
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("_w2m_mem_len = rt.mem.byte_len"))
+}
+
+///|
+test "phase18 P1-5: invalid legacy EH modules rejected at validation before dead-catch collapse" {
+  let bad_delegate = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x00',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x09', b'\x01', b'\x07', b'\x00', b'\x06', b'\x40',
+    b'\x01', b'\x18', b'\x01', b'\x0b',
+  ])
+  let bad_catch_result = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x01',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x0a', b'\x01', b'\x08', b'\x00', b'\x06', b'\x7f',
+    b'\x41', b'\x07', b'\x19', b'\x0b', b'\x0b',
+  ])
+  let bad_rethrow = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x00',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x0b', b'\x01', b'\x09', b'\x00', b'\x06', b'\x40',
+    b'\x01', b'\x19', b'\x09', b'\x01', b'\x0b', b'\x0b',
+  ])
+  let bad_local = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x00',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x0d', b'\x01', b'\x0b', b'\x00', b'\x06', b'\x40',
+    b'\x00', b'\x20', b'\x00', b'\x1a', b'\x19', b'\x01', b'\x0b', b'\x0b',
+  ])
+  for bad in [bad_delegate, bad_catch_result, bad_rethrow, bad_local] {
+    let m = @unwasm.decode(bad)
+    let mut rejected = false
+    try {
+      let _ = @unwasm.transpile(
+        m,
+        @unwasm.TranspileConfig::default("test/bad_eh"),
+      )
+    } catch {
+      @unwasm.TranspileError(msg) => rejected = msg.contains("invalid wasm:")
+    }
+    assert_true(rejected)
+  }
+  let ok_delegate = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x00',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x09', b'\x01', b'\x07', b'\x00', b'\x06', b'\x40',
+    b'\x01', b'\x18', b'\x00', b'\x0b',
+  ])
+  let ok_catch = Bytes::from_array([
+    b'\x00', b'\x61', b'\x73', b'\x6d', b'\x01', b'\x00', b'\x00', b'\x00', b'\x01',
+    b'\x0d', b'\x03', b'\x60', b'\x00', b'\x00', b'\x60', b'\x00', b'\x01', b'\x7f',
+    b'\x60', b'\x01', b'\x7f', b'\x01', b'\x7f', b'\x03', b'\x02', b'\x01', b'\x01',
+    b'\x07', b'\x09', b'\x01', b'\x05', b'\x70', b'\x72', b'\x6f', b'\x62', b'\x65',
+    b'\x00', b'\x00', b'\x0a', b'\x0c', b'\x01', b'\x0a', b'\x00', b'\x06', b'\x7f',
+    b'\x41', b'\x07', b'\x19', b'\x41', b'\x00', b'\x0b', b'\x0b',
+  ])
+  for ok in [ok_delegate, ok_catch] {
+    let m = @unwasm.decode(ok)
+    let _ = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/ok_eh"))
+  }
+}
+
+///|
+test "phase18 P1-6: shared memory clamps maximum to 32767 and guards concurrent grow" {
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x03, 1, 4] // shared memory min=1, max=4
+  let export_sec = [1, 1, 0x66, 0x00, 0]
+  let f0 = [0, 0x41, 1, 0x40, 0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/shared_grow_cap"),
+  )
+  let mem_js = find_file(out.files, "rt/memory_shared_js.mbt").unwrap()
+  assert_true(mem_js.contains("const cappedMax = Math.min(max, 32767);"))
+  assert_true(
+    mem_js.contains(
+      "new WebAssembly.Memory({initial: init, maximum: cappedMax, shared: true})",
+    ),
+  )
+  assert_true(mem_js.contains("max_pages: cappedMax,"))
+  assert_true(
+    mem_js.contains(
+      "if (prev + d > 32767 || memory.buffer.byteLength > 32767 * 65536)",
+    ),
+  )
+}
+
+///|
+test "phase18 P1-7: reject extra stack in catch and invalid unreachable EH instructions" {
+  let type_sec = [2, 0x60, 0, 0, 0x60, 0, 1, 0x7F]
+  let tag_sec = [1, 0, 0]
+  let export_sec = [1, 1, 0x66, 0x00, 0]
+  let mk = fn(sig : Int32, body : Array[Int32]) -> Bytes {
+    let code_sec : Array[Int32] = [1, body.length()]
+    for b in body {
+      code_sec.push(b)
+    }
+    make_wasm([
+      (1, type_sec),
+      (3, [1, sig]),
+      (13, tag_sec),
+      (7, export_sec),
+      (10, code_sec),
+    ])
+  }
+  let cases : Array[Bytes] = [
+    // catch leaves extra value on stack
+    mk(1, [0, 0x06, 0x7F, 0x41, 1, 0x07, 0, 0x41, 2, 0x41, 3, 0x0B, 0x0B]),
+    // catch_all leaves extra value on stack
+    mk(0, [0, 0x06, 0x40, 0x41, 1, 0x1A, 0x19, 0x41, 9, 0x0B, 0x0B]),
+    // unreachable throw with out-of-range tag
+    mk(0, [0, 0x00, 0x08, 9, 0x0B]),
+    // unreachable rethrow outside catch
+    mk(0, [0, 0x00, 0x09, 0, 0x0B]),
+    // unreachable delegate with out-of-range depth
+    mk(0, [0, 0x00, 0x06, 0x40, 0x01, 0x18, 1, 0x0B]),
+    // unreachable catch with out-of-range tag
+    mk(0, [0, 0x00, 0x06, 0x40, 0x01, 0x07, 9, 0x01, 0x0B, 0x0B]),
+  ]
+  for bad in cases {
+    let m = @unwasm.decode(bad)
+    let mut rejected = false
+    try {
+      let _ = @unwasm.transpile(
+        m,
+        @unwasm.TranspileConfig::default("test/bad_eh_p1_7"),
+      )
+    } catch {
+      @unwasm.TranspileError(msg) => rejected = msg.contains("invalid wasm:")
+    }
+    assert_true(rejected)
+  }
+  // valid unreachable rethrow inside catch_all must still transpile
+  let ok = mk(0, [0, 0x06, 0x40, 0x01, 0x19, 0x00, 0x09, 0, 0x0B, 0x0B])
+  let _ = @unwasm.transpile(
+    @unwasm.decode(ok),
+    @unwasm.TranspileConfig::default("test/ok_eh_p1_7"),
+  )
+}
+
+///|
+test "large-input regression: stream omits SSA dump and matches transpile_with_ssa" {
+  let num_funcs = 600
+  let ft : @unwasm.FuncType = { params: [@unwasm.I64], results: [@unwasm.I64], }
+  let func_type_indices : Array[Int32] = []
+  let codes : Array[@unwasm.FuncBody] = []
+  for i = 0; i < num_funcs; i = i + 1 {
+    func_type_indices.push(0)
+    let body : Array[@unwasm.Instr] = if i + 1 < num_funcs {
+      [
+        @unwasm.LocalGet(0),
+        @unwasm.I64Const(i.to_int64() + 1L),
+        @unwasm.I64Add,
+        @unwasm.Call(i + 1),
+      ]
+    } else {
+      [@unwasm.LocalGet(0), @unwasm.I64Const(9007199254740993L), @unwasm.I64Add]
+    }
+    codes.push({ locals: [], body, })
+  }
+  let m : @unwasm.WasmModule = {
+    types: [ft],
+    imports: [],
+    func_type_indices,
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "entry", kind: @unwasm.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes,
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let cfg = @unwasm.TranspileConfig::default("test/large_stream")
+  let ssa = @unwasm.SsaOptions::default()
+  let full = @unwasm.transpile_with_ssa(m, cfg, ssa)
+  let no_dump_files : Array[@unwasm.GeneratedFile] = []
+  let mut no_dump_data : Bytes? = None
+  let no_dump_stats = @unwasm.transpile_with_ssa_stream(
+    m,
+    cfg,
+    ssa,
+    fn(f) { no_dump_files.push(f) },
+    fn(db) { no_dump_data = Some(db) },
+    emit_ssa_dump=None,
+  )
+  assert_eq(no_dump_stats.num_chunks, 3)
+  assert_eq(no_dump_stats.num_defined_funcs, num_funcs)
+  assert_eq(no_dump_stats.ssa_functions, num_funcs)
+  assert_eq(no_dump_stats.ssa_functions, full.stats.ssa_functions)
+  assert_eq(no_dump_stats.num_chunks, full.stats.num_chunks)
+  assert_eq(no_dump_data, full.data_bin)
+  assert_eq(no_dump_files.length(), full.files.length())
+  for i = 0; i < full.files.length(); i = i + 1 {
+    assert_eq(no_dump_files[i].path, full.files[i].path)
+    assert_eq(no_dump_files[i].content, full.files[i].content)
+  }
+  let stream_files : Array[@unwasm.GeneratedFile] = []
+  let dump_buf = StringBuilder()
+  let mut dump_chunks = 0
+  let stream_stats = @unwasm.transpile_with_ssa_stream(
+    m,
+    cfg,
+    ssa,
+    fn(f) { stream_files.push(f) },
+    fn(_db) { () },
+    emit_ssa_dump=Some(fn(chunk) {
+      dump_chunks += 1
+      dump_buf.write_string(chunk)
+    }),
+  )
+  assert_true(dump_chunks >= num_funcs)
+  assert_eq(stream_stats.ssa_functions, num_funcs)
+  assert_eq(stream_files.length(), full.files.length())
+  assert_eq(dump_buf.to_string(), full.ssa_dump)
+}
+
+///|
+test "large-input regression: deeply nested blocks and ifs complete cleanly" {
+  let depth = 64
+  let mut body : Array[@unwasm.Instr] = [@unwasm.LocalGet(0)]
+  for i = 0; i < depth; i = i + 1 {
+    let next : Array[@unwasm.Instr] = if i % 2 == 0 {
+      [@unwasm.Block(@unwasm.Val(@unwasm.I32), body)]
+    } else {
+      [
+        @unwasm.LocalGet(0),
+        @unwasm.If(@unwasm.Val(@unwasm.I32), body, [@unwasm.I32Const(i)]),
+      ]
+    }
+    body = next
+  }
+  let m : @unwasm.WasmModule = {
+    types: [{ params: [@unwasm.I32], results: [@unwasm.I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "deep", kind: @unwasm.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [{ locals: [], body, }],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let out = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/deep_nest"),
+  )
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_true(out.ssa_dump.contains("func params=[i32] results=[i32]"))
 }

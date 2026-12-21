@@ -130,6 +130,14 @@ fn load_fwd_region(
         load_fwd_region(ctx, then_region, ranges)
         load_fwd_region(ctx, else_region, ranges)
       }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        loads.clear()
+        stores.clear()
+        load_fwd_region(ctx, body, ranges)
+        for c in catches {
+          load_fwd_region(ctx, c.region, ranges)
+        }
+      }
       kind =>
         if !phase10_op_transparent(kind) {
           loads.clear()

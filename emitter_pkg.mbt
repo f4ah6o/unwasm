@@ -116,6 +116,34 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   let shared_lit = if plan.mem_shared { "true" } else { "false" }
   sb.write_string("///|\npub const MEM_SHARED : Bool = \{shared_lit}\n\n")
 
+  let raises = if plan.eh { " raise WasmException" } else { "" }
+  if plan.eh {
+    sb.write_string(
+      (
+        #|///|
+        #|pub(all) enum WasmPayload {
+        #|  PayloadI32(Int)
+        #|  PayloadI64(Int64)
+        #|  PayloadF32(Float)
+        #|  PayloadF64(Double)
+        #|}
+        #|
+        #|///|
+        #|pub(all) struct WasmTag {
+        #|  index : Int
+        #|  identity : Ref[Unit]
+        #|}
+        #|
+        #|///|
+        #|pub(all) suberror WasmException {
+        #|  Thrown(WasmTag, Array[WasmPayload], Int)
+        #|}
+        #|
+      ),
+    )
+    sb.write_string("\n")
+  }
+
   // Host struct
   sb.write_string("///|\npub(all) struct Host {\n")
   let mut has_imports = false
@@ -124,7 +152,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       Some(field) => {
         has_imports = true
         let ft = plan.canonical_sigs[fp.sig_id]
-        let fty = fn_type_to_mbt(ft, "")
+        let fty = fn_type_to_mbt(ft, "") + raises
         match fp.import_origin {
           Some((orig_mod, orig_name)) =>
             sb.write_string("  // import: \"\{orig_mod}\".\"\{orig_name}\"\n")
@@ -169,7 +197,7 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       Some(field) => {
         has_overrides = true
         let ft = plan.canonical_sigs[fp.sig_id]
-        let fty = fn_type_to_mbt(ft, "")
+        let fty = fn_type_to_mbt(ft, "") + raises
         sb.write_string("  \{field} : (\{fty})?\n")
       }
       None => ()
@@ -203,12 +231,15 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  data_segs : FixedArray[Bytes]\n")
   sb.write_string("  elem_segs : FixedArray[FixedArray[Int]]\n")
   sb.write_string("  func_packed : FixedArray[Int]\n")
+  if plan.eh {
+    sb.write_string("  eh_tags : FixedArray[WasmTag]\n")
+  }
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     sb.write_string("  mut g_\{i} : \{valtype_to_mbt(plan.global_types[i])}\n")
   }
   for sid = 0; sid < plan.canonical_sigs.length(); sid = sid + 1 {
     let ft = plan.canonical_sigs[sid]
-    let fty = fn_type_to_mbt(ft, "")
+    let fty = fn_type_to_mbt(ft, "") + raises
     sb.write_string("  fn_sig_\{sid} : FixedArray[\{fty}]\n")
   }
   sb.write_string("}\n\n")
@@ -242,6 +273,11 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("    data_segs,\n")
   sb.write_string("    elem_segs,\n")
   sb.write_string("    func_packed: FixedArray::make(\{num_funcs}, -1),\n")
+  if plan.eh {
+    sb.write_string(
+      "    eh_tags: FixedArray::makei(\{m.tags.length()}, fn(index) { { index, identity: Ref(()) } }),\n",
+    )
+  }
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     sb.write_string("    g_\{i}: \{valtype_zero(plan.global_types[i])},\n")
   }
@@ -441,14 +477,28 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
     "///|\npub fn Runtime::restore(self : Runtime, snap : Snapshot) -> Unit {\n",
   )
   sb.write_string("  let n = snap.mem_data.length()\n")
-  sb.write_string("  if self.mem.data.length() != n {\n")
-  sb.write_string("    self.mem.data = FixedArray::make(n, b'\\x00')\n")
-  sb.write_string("  }\n")
-  sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
-  sb.write_string("    self.mem.data[i] = snap.mem_data[i]\n")
-  sb.write_string("  }\n")
-  sb.write_string("  self.mem.pages = snap.mem_pages\n")
-  sb.write_string("  self.mem.byte_len = n\n")
+  if plan.mem_shared {
+    sb.write_string(
+      "  if self.mem.byte_len != n || self.mem.pages != snap.mem_pages {\n",
+    )
+    sb.write_string(
+      "    abort(\"wasm trap: cannot restore shared memory with different size\")\n",
+    )
+    sb.write_string("  }\n")
+    sb.write_string("  let data = self.mem.data\n")
+    sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
+    sb.write_string("    data[i] = snap.mem_data[i]\n")
+    sb.write_string("  }\n")
+  } else {
+    sb.write_string("  if self.mem.data.length() != n {\n")
+    sb.write_string("    self.mem.data = FixedArray::make(n, b'\\x00')\n")
+    sb.write_string("  }\n")
+    sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
+    sb.write_string("    self.mem.data[i] = snap.mem_data[i]\n")
+    sb.write_string("  }\n")
+    sb.write_string("  self.mem.pages = snap.mem_pages\n")
+    sb.write_string("  self.mem.byte_len = n\n")
+  }
   sb.write_string(
     "  let nt = if self.tables.length() < snap.tables.length() { self.tables.length() } else { snap.tables.length() }\n",
   )
@@ -962,8 +1012,13 @@ fn emit_boot_files(
   }
   reg.write_string("}\n\n")
 
+  let raises = if plan.eh && m.start is Some(_) {
+    " raise @rt.WasmException"
+  } else {
+    ""
+  }
   reg.write_string(
-    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit {\n",
+    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit\{raises} {\n",
   )
   reg.write_string("  ignore(data_bin)\n")
   if use_compact_reg {
@@ -1138,7 +1193,7 @@ fn emit_boot_files(
       #|  host? : @rt.Host = @rt.Host::stub(),
       #|  overrides? : @rt.Overrides = @rt.Overrides::none(),
       #|  data_bin? : Bytes = b"",
-      #|) -> Module {
+      #|) -> Module__EH_NEW_RAISES__ {
       #|  let rt = @rt.Runtime::new(host)
       #|  register_all(rt, data_bin, overrides)
       #|  { rt, }
@@ -1154,7 +1209,7 @@ fn emit_boot_files(
       #|  self.rt.restore(snap)
       #|}
       #|
-    ),
+    ).replace(old="__EH_NEW_RAISES__", new=raises),
   )
 
   let used_export_names : Map[String, Int32] = Map([])
@@ -1181,7 +1236,10 @@ fn emit_boot_files(
         for i = 0; i < ft.params.length(); i = i + 1 {
           mod_sb.write_string(", p_\{i} : \{valtype_to_mbt(ft.params[i])}")
         }
-        mod_sb.write_string(") -> \{results_to_mbt(ft.results)} {\n")
+        let exp_raises = if plan.eh { " raise @rt.WasmException" } else { "" }
+        mod_sb.write_string(
+          ") -> \{results_to_mbt(ft.results)}\{exp_raises} {\n",
+        )
         mod_sb.write_string(
           "  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt",
         )
@@ -1202,6 +1260,12 @@ fn emit_boot_files(
           "\n///|\npub fn Module::\{mname}(self : Module) -> @rt.Memory {\n",
         )
         mod_sb.write_string("  self.rt.mem\n}\n")
+      }
+      Tag => {
+        mod_sb.write_string(
+          "\n///|\npub fn Module::\{mname}(self : Module) -> @rt.WasmTag {\n",
+        )
+        mod_sb.write_string("  self.rt.eh_tags[\{exp.index}]\n}\n")
       }
       Table => ()
     }
@@ -1290,6 +1354,12 @@ fn collect_fn_meta_edges(
           indirect_sigs[plan.type_to_sig[tidx]] = true
         }
       RefFunc(fidx) => ref_funcs[fidx] = true
+      LegacyTry(_, body, catches, _) => {
+        collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
+        for c in catches {
+          collect_fn_meta_edges(c.body, plan, direct, indirect_sigs, ref_funcs)
+        }
+      }
       Block(_, body) | Loop(_, body) =>
         collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
       If(_, then_b, else_b) => {
@@ -1313,6 +1383,10 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
   sb.write_string("  \"memMax\": \{max_pages},\n")
   let shared_s = if plan.mem_shared { "true" } else { "false" }
   sb.write_string("  \"memShared\": \{shared_s},\n")
+
+  if plan.eh {
+    sb.write_string("  \"legacyExceptions\": true,\n")
+  }
 
   // sigLengths
   sb.write_string("  \"sigLengths\": {")
@@ -1693,7 +1767,11 @@ fn chunk_without_line_comments(src : String) -> String {
 /// 生成 chunk パッケージの `moon.pkg`。SIMD（`@simd` 呼び出し）を含む chunk
 /// だけ `moonbitlang/core/simd` の import と実験的パッケージの許可を追加する。
 /// `has_simd = false` のときは従来とバイト単位で同一（既存 golden を変えない）。
-fn chunk_pkg_template(mod_name : String, has_simd : Bool) -> String {
+fn chunk_pkg_template(
+  mod_name : String,
+  has_simd : Bool,
+  has_eh~ : Bool = false,
+) -> String {
   let sb = StringBuilder()
   sb.write_string("import {\n  \"\{mod_name}/rt\" @rt,\n")
   if has_simd {
@@ -1707,7 +1785,11 @@ fn chunk_pkg_template(mod_name : String, has_simd : Bool) -> String {
       "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n",
     )
   }
-  sb.write_string("warnings = \"-1-2-10-14-15-37\"\n")
+  if has_eh {
+    sb.write_string("warnings = \"-1-2-10-14-15-24-37\"\n")
+  } else {
+    sb.write_string("warnings = \"-1-2-10-14-15-37\"\n")
+  }
   sb.to_string()
 }
 
@@ -1890,13 +1972,65 @@ pub fn transpile(
 
 ///|
 /// Structured SSA 経路の設定を明示して変換する。
+/// 既存の公開 API 互換のため `ssa_dump` を生成・返却する（ネイティブ
+/// StringBuilder の int32 オーバーフロー上限を超える場合は明示エラー）。
 pub fn transpile_with_ssa(
   m : WasmModule,
   cfg : TranspileConfig,
   ssa : SsaOptions,
 ) -> TranspileOutput raise TranspileError {
+  let files : Array[GeneratedFile] = []
+  let mut data_bin : Bytes? = None
+  let (stats, ssa_dump) = transpile_core(
+    m,
+    cfg,
+    ssa,
+    fn(f) { files.push(f) },
+    fn(db) { data_bin = Some(db) },
+    emit_dump=true,
+    dump_sink=None,
+  )
+  { files, data_bin, stats, ssa_dump, }
+}
+
+///|
+/// チャンク単位で生成ファイルとデータバイナリを逐次出力する。
+/// `emit_ssa_dump` が `None` の場合は SSA ダンプ文字列の生成自体を省略し、
+/// `Some(sink)` の場合は関数単位で逐次書き出す（大規模モジュールでも
+/// 単一 StringBuilder に蓄積しない）。
+pub fn transpile_with_ssa_stream(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+  emit_file : (GeneratedFile) -> Unit raise TranspileError,
+  emit_data_bin : (Bytes) -> Unit raise TranspileError,
+  emit_ssa_dump~ : ((String) -> Unit raise TranspileError)? = None,
+) -> TranspileStats raise TranspileError {
+  let emit_dump = emit_ssa_dump is Some(_)
+  let (stats, _) = transpile_core(
+    m,
+    cfg,
+    ssa,
+    emit_file,
+    emit_data_bin,
+    emit_dump~,
+    dump_sink=emit_ssa_dump,
+  )
+  stats
+}
+
+///|
+fn transpile_core(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+  emit_file : (GeneratedFile) -> Unit raise TranspileError,
+  emit_data_bin : (Bytes) -> Unit raise TranspileError,
+  emit_dump~ : Bool,
+  dump_sink~ : ((String) -> Unit raise TranspileError)?,
+) -> (TranspileStats, String) raise TranspileError {
   // 簡約設定の検証（未知の規則名は明示エラー）。
-  let _ = ssa_simplify_rules(ssa)
+  let simplify_rules = ssa_simplify_rules(ssa)
   let plan = build_module_plan(m, cfg)
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
@@ -1917,23 +2051,38 @@ pub fn transpile_with_ssa(
   }
   // Phase 7-validation: DCE・emission の前に全定義関数を検証する。
   ssa_validate_module(m, plan)
-  let files : Array[GeneratedFile] = []
 
   // Root moon.mod
   let moon_mod = "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
-  files.push({ path: "moon.mod", content: moon_mod, })
+  emit_file({ path: "moon.mod", content: moon_mod, })
 
   // rt/ package
-  files.push({
-    path: "rt/moon.pkg",
-    content: rt_pkg_template(plan_has_v128_global(plan)),
-  })
-  files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
-  files.push({ path: "rt/ops.mbt", content: emit_rt_ops(), })
-  files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
+  if plan.mem_shared {
+    emit_file({
+      path: "rt/moon.pkg",
+      content: emit_rt_shared_memory_pkg(plan_has_v128_global(plan)),
+    })
+    emit_file({ path: "rt/memory.mbt", content: emit_rt_memory_common(), })
+    emit_file({
+      path: "rt/memory_shared_js.mbt",
+      content: emit_rt_shared_memory_js(),
+    })
+    emit_file({
+      path: "rt/memory_shared_unsupported.mbt",
+      content: emit_rt_shared_memory_unsupported(),
+    })
+  } else {
+    emit_file({
+      path: "rt/moon.pkg",
+      content: rt_pkg_template(plan_has_v128_global(plan)),
+    })
+    emit_file({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+  }
+  emit_file({ path: "rt/ops.mbt", content: emit_rt_ops(), })
+  emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
-  let ssa_stats = SsaBuildStats::new()
+  let ssa_stats = SsaBuildStats::new(emit_dump~, dump_sink~)
   let num_live = plan.reachable_def_indices.length()
   // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
   // 含むかで決める。lower 前の統計だと lower の DCE で消えた dead SIMD
@@ -1950,12 +2099,14 @@ pub fn transpile_with_ssa(
       num_live
     }
     // Phase 12 (P10-5): 直接 call 対象（同一 chunk・非 override 定義関数）を
-    // chunk ごとに 1 回だけ構築する。関数ごとに全 plan.funcs を走査すると
-    // 大規模入力で O(F^2) になり、call のない bulk でも変換時間を押し上げる。
+    // chunk の担当範囲から O(chunk_size) で構築する。
     let direct_callees : Map[Int32, Bool] = Map([])
-    for i, pfp in plan.funcs {
+    for k = start_i; k < end_i; k = k + 1 {
+      let def_i = plan.reachable_def_indices[k]
+      let fidx = plan.num_imported_funcs + def_i
+      let pfp = plan.funcs[fidx]
       if pfp.chunk_id == c && pfp.override_field is None {
-        direct_callees[i] = true
+        direct_callees[fidx] = true
       }
     }
     let sb = StringBuilder(capacity=4096)
@@ -1966,7 +2117,7 @@ pub fn transpile_with_ssa(
           m,
           plan,
           def_i,
-          ssa,
+          simplify_rules,
           ssa_stats,
           direct_callees,
           cfg.fast_memory,
@@ -2041,38 +2192,43 @@ pub fn transpile_with_ssa(
     // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
     let chunk_has_simd = chunk_src.contains("@simd.") &&
       chunk_without_line_comments(chunk_src).contains("@simd.")
-    files.push({
+    emit_file({
       path: "\{cname}/moon.pkg",
-      content: chunk_pkg_template(cfg.mod_name, chunk_has_simd),
+      content: chunk_pkg_template(cfg.mod_name, chunk_has_simd, has_eh=plan.eh),
     })
-    files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
+    emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
   // boot/ package
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
-  files.push({ path: "boot/moon.pkg", content: boot_pkg, })
-  files.push({ path: "boot/register.mbt", content: boot_reg, })
-  files.push({ path: "boot/module.mbt", content: boot_mod, })
-  files.push({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
-
-  {
-    files,
-    data_bin,
-    ssa_dump: ssa_stats.dump.to_string(),
-    stats: {
-      num_imports: plan.num_imported_funcs,
-      num_defined_funcs: num_live,
-      num_dropped_funcs: plan.num_dropped_funcs,
-      num_overridden_funcs: plan.num_overridden_funcs,
-      num_chunks: plan.num_chunks,
-      num_canonical_sigs: plan.canonical_sigs.length(),
-      total_data_bytes: plan.total_data_bytes,
-      direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
-      indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
-      ssa_functions: ssa_stats.functions,
-      ssa_op_counts: ssa_stats.op_count_list(),
-      ssa_simplify_applied: ssa_stats.simplify_applied_list(),
-      ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
-    },
+  emit_file({ path: "boot/moon.pkg", content: boot_pkg, })
+  emit_file({ path: "boot/register.mbt", content: boot_reg, })
+  emit_file({ path: "boot/module.mbt", content: boot_mod, })
+  match data_bin {
+    Some(db) => emit_data_bin(db)
+    None => ()
   }
+  emit_file({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
+
+  let ssa_dump = if emit_dump && dump_sink is None {
+    ssa_stats.dump.to_string()
+  } else {
+    ""
+  }
+  let stats : TranspileStats = {
+    num_imports: plan.num_imported_funcs,
+    num_defined_funcs: num_live,
+    num_dropped_funcs: plan.num_dropped_funcs,
+    num_overridden_funcs: plan.num_overridden_funcs,
+    num_chunks: plan.num_chunks,
+    num_canonical_sigs: plan.canonical_sigs.length(),
+    total_data_bytes: plan.total_data_bytes,
+    direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
+    indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
+    ssa_functions: ssa_stats.functions,
+    ssa_op_counts: ssa_stats.op_count_list(),
+    ssa_simplify_applied: ssa_stats.simplify_applied_list(),
+    ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
+  }
+  (stats, ssa_dump)
 }

@@ -35,6 +35,7 @@ pub(all) enum BuilderRegionKind {
   BlockRegion
   LoopRegion
   IfRegion
+  TryRegion
 }
 
 ///|
@@ -62,6 +63,16 @@ pub(all) struct BuilderFrame {
   mut then_region : Region?
   mut then_reachable : Bool
   mut else_started : Bool
+  mut eh_active : Bool
+  mut eh_in_catch : Bool
+  mut try_region : Region?
+  mut try_reachable : Bool
+  try_catches : Array[LegacyCatchRegion]
+  mut try_catch_tag : Int32?
+  mut try_catch_payload : Array[SType]
+  mut try_catch_params : Array[SType]
+  mut try_catch_param_values : Array[ValueId]
+  mut try_catch_started : Bool
 }
 
 ///|
@@ -251,7 +262,7 @@ fn Builder::frame_for_label(self : Builder, label : LabelId) -> BuilderFrame? {
 fn frame_wasm_types(frame : BuilderFrame) -> Array[SType] {
   match frame.kind {
     LoopRegion => slice_types(frame.params, frame.value_param_count)
-    BlockRegion | IfRegion =>
+    BlockRegion | IfRegion | TryRegion =>
       slice_types(frame.results, frame.value_result_count)
   }
 }
@@ -288,7 +299,7 @@ fn region_term_reaches_parent(
     _ =>
       match kind {
         LoopRegion => false
-        BlockRegion | IfRegion => escaped
+        BlockRegion | IfRegion | TryRegion => escaped
       }
   }
 }
@@ -362,6 +373,16 @@ fn Builder::start_region(
     then_region: None,
     then_reachable: false,
     else_started: false,
+    eh_active: kind == TryRegion,
+    eh_in_catch: false,
+    try_region: None,
+    try_reachable: false,
+    try_catches: [],
+    try_catch_tag: None,
+    try_catch_payload: [],
+    try_catch_params: [],
+    try_catch_param_values: [],
+    try_catch_started: false,
   }
   self.frames.push(frame)
   self.escaped.push(false)
@@ -442,6 +463,12 @@ fn Builder::finalize_region(
       } else {
         let wasm_results = slice_types(frame.results, frame.value_result_count)
         let vals = self.pop_typed_list(wasm_results)
+        if frame.kind == TryRegion && self.stack.length() > 0 {
+          raise build_err(
+            TypeMismatch,
+            "type mismatch: values remaining on stack at end of try (expected \{wasm_results.length()} result(s), found \{wasm_results.length() + self.stack.length()})",
+          )
+        }
         Yield(self.append_current_state(vals))
       }
   }
@@ -719,4 +746,192 @@ pub fn Builder::br_table(
   }
   let vals = self.pop_typed_list(common)
   self.term = Some(BrTable(index, targets, self.append_current_state(vals)))
+}
+
+///|
+/// Legacy EH の `try` 領域を開始する。
+pub fn Builder::try_(
+  self : Builder,
+  params : Array[SType],
+  results : Array[SType],
+) -> Unit raise BuildError {
+  self.check_open()
+  let pos = self.advance()
+  self.start_region(TryRegion, pos, None, params, results)
+}
+
+///|
+fn Builder::finalize_catch_region(
+  self : Builder,
+  frame : BuilderFrame,
+) -> (Region, Bool) raise BuildError {
+  let term = match self.term {
+    Some(t) => t
+    None =>
+      if self.rest_unreachable {
+        Unreachable
+      } else {
+        let wasm_results = slice_types(frame.results, frame.value_result_count)
+        let vals = self.pop_typed_list(wasm_results)
+        if self.stack.length() > 0 {
+          raise build_err(
+            TypeMismatch,
+            "type mismatch: values remaining on stack at end of catch (expected \{wasm_results.length()} result(s), found \{wasm_results.length() + self.stack.length()})",
+          )
+        }
+        Yield(self.append_current_state(vals))
+      }
+  }
+  let escaped = self.escaped[self.escaped.length() - 1]
+  let reachable = region_term_reaches_parent(frame.kind, escaped, term)
+  let region : Region = {
+    label: Some(frame.label),
+    params: frame.try_catch_params,
+    param_values: frame.try_catch_param_values,
+    results: frame.results,
+    value_param_count: frame.try_catch_payload.length(),
+    value_result_count: frame.value_result_count,
+    ops: self.ops,
+    term,
+  }
+  (region, reachable)
+}
+
+///|
+/// Legacy EH の `catch` / `catch_all` 節を開始する。
+pub fn Builder::catch_(
+  self : Builder,
+  tag : Int32?,
+  payload_types : Array[SType],
+) -> Unit raise BuildError {
+  let frame = self.checked_frame(TryRegion, "catch")
+  if !frame.try_catch_started {
+    let (try_region, try_reachable) = self.finalize_region(frame)
+    frame.try_region = Some(try_region)
+    frame.try_reachable = try_reachable
+    frame.eh_active = false
+    frame.eh_in_catch = true
+    frame.try_catch_started = true
+  } else {
+    let (catch_region, catch_reachable) = self.finalize_catch_region(frame)
+    frame.try_catches.push({
+      tag: frame.try_catch_tag,
+      payload_types: frame.try_catch_payload,
+      region: catch_region,
+    })
+    frame.try_reachable = frame.try_reachable || catch_reachable
+  }
+  let (c_params, c_param_values) = self.make_region_params(payload_types)
+  let (child_stack, child_state) = self.make_child_stack_state(
+    c_param_values,
+    payload_types.length(),
+  )
+  frame.try_catch_tag = tag
+  frame.try_catch_payload = payload_types
+  frame.try_catch_params = c_params
+  frame.try_catch_param_values = c_param_values
+  self.stack = child_stack
+  self.ops = []
+  self.term = None
+  self.rest_unreachable = false
+  self.state = child_state
+}
+
+///|
+/// Legacy EH の `try` 領域を閉じ、`OpKind::LegacyTry` を親へ追加する。
+/// `delegate_depth` が `Some(d)` のとき、外側 `d` 個の制御フレームのうち
+/// 有効な EH ハンドラ数を `delegate_skip` として記録する。
+pub fn Builder::end_try(
+  self : Builder,
+  delegate_depth : Int32?,
+) -> Unit raise BuildError {
+  let frame = self.checked_frame(TryRegion, "end_try")
+  let delegate_skip : Int32? = match delegate_depth {
+    None => None
+    Some(depth) => {
+      if frame.try_catch_started {
+        raise build_err(BadRegion, "end_try: delegate after catch")
+      }
+      let outer_count = self.frames.length() - 1
+      if depth < 0 || depth > outer_count {
+        raise build_err(
+          BadBranch,
+          "invalid legacy delegate depth \{depth} (enclosing blocks = \{outer_count})",
+        )
+      }
+      let mut skip = 0
+      for j = 0; j < depth; j = j + 1 {
+        if self.frames[outer_count - 1 - j].eh_active {
+          skip += 1
+        }
+      }
+      Some(skip)
+    }
+  }
+  let (try_region, reachable) = if frame.try_catch_started {
+    let (catch_region, catch_reachable) = self.finalize_catch_region(frame)
+    frame.try_catches.push({
+      tag: frame.try_catch_tag,
+      payload_types: frame.try_catch_payload,
+      region: catch_region,
+    })
+    let tr = match frame.try_region {
+      Some(r) => r
+      None => raise build_err(BadRegion, "end_try: missing try region")
+    }
+    (tr, frame.try_reachable || catch_reachable)
+  } else {
+    self.finalize_region(frame)
+  }
+  self.restore_parent(frame)
+  let out = self.fresh_values(frame.results)
+  self.ops.push({
+    pos: frame.pos,
+    kind: LegacyTry(
+      frame.entry,
+      try_region,
+      frame.try_catches,
+      delegate_skip,
+      out,
+    ),
+  })
+  self.apply_region_out(frame, out, reachable)
+}
+
+///|
+/// Legacy EH の `throw <tag>`。ペイロード値をスタックから pop して終端する。
+pub fn Builder::throw_op(
+  self : Builder,
+  tag : Int32,
+  payload_types : Array[SType],
+) -> Unit raise BuildError {
+  self.check_open()
+  let _ = self.advance()
+  let vals = self.pop_typed_list(payload_types)
+  self.term = Some(Throw(tag, payload_types, vals))
+}
+
+///|
+/// Legacy EH の `rethrow <depth>`。`depth` 番目の外側 `catch` 領域の例外を再送出する。
+pub fn Builder::rethrow_op(
+  self : Builder,
+  depth : Int32,
+) -> Unit raise BuildError {
+  self.check_open()
+  let _ = self.advance()
+  let n = self.frames.length()
+  if depth < 0 || depth >= n {
+    raise build_err(
+      BadBranch,
+      "rethrow depth \{depth} out of range (enclosing blocks = \{n})",
+    )
+  }
+  let target = self.frames[n - 1 - depth]
+  if target.kind != TryRegion || !target.eh_in_catch {
+    raise build_err(
+      BadBranch,
+      "rethrow depth \{depth} does not target an active catch block",
+    )
+  }
+  self.term = Some(Rethrow(target.label))
 }
