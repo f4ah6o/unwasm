@@ -1972,14 +1972,137 @@ pub fn transpile(
 
 ///|
 /// Structured SSA 経路の設定を明示して変換する。
+/// 既存の公開 API 互換のため `ssa_dump` を生成・返却する（ネイティブ
+/// StringBuilder の int32 オーバーフロー上限を超える場合は明示エラー）。
 pub fn transpile_with_ssa(
   m : WasmModule,
   cfg : TranspileConfig,
   ssa : SsaOptions,
 ) -> TranspileOutput raise TranspileError {
+  let files : Array[GeneratedFile] = []
+  let mut data_bin : Bytes? = None
+  let (stats, ssa_dump) = transpile_core(
+    m,
+    cfg,
+    ssa,
+    fn(f) { files.push(f) },
+    fn(db) { data_bin = Some(db) },
+    emit_dump=true,
+    dump_sink=None,
+    diag=None,
+  )
+  { files, data_bin, stats, ssa_dump, }
+}
+
+///|
+/// チャンク単位で生成ファイルとデータバイナリを逐次出力する。
+/// `emit_ssa_dump` が `None` の場合は SSA ダンプ文字列の生成自体を省略し、
+/// `Some(sink)` の場合は関数単位で逐次書き出す（大規模モジュールでも
+/// 単一 StringBuilder に蓄積しない）。
+pub fn transpile_with_ssa_stream(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+  emit_file : (GeneratedFile) -> Unit raise TranspileError,
+  emit_data_bin : (Bytes) -> Unit raise TranspileError,
+  emit_ssa_dump~ : ((String) -> Unit raise TranspileError)? = None,
+) -> TranspileStats raise TranspileError {
+  let emit_dump = emit_ssa_dump is Some(_)
+  let (stats, _) = transpile_core(
+    m,
+    cfg,
+    ssa,
+    emit_file,
+    emit_data_bin,
+    emit_dump~,
+    dump_sink=emit_ssa_dump,
+    diag=None,
+  )
+  stats
+}
+
+///|
+/// 一時診断用: フェーズ別時間・RSS・関数/チャンク番号を記録しつつ変換する。
+/// `unguarded_legacy_dump=true` のときは旧挙動（上限検査なしの一括 StringBuilder）
+/// を再現して比較実験 A に用いる。原因解消後に整理予定。
+pub fn transpile_with_ssa_diag(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+  emit_file : (GeneratedFile) -> Unit raise TranspileError,
+  emit_data_bin : (Bytes) -> Unit raise TranspileError,
+  now_ms : () -> Int64,
+  rss_kb : () -> Int64,
+  on_event : (String, Int64, Int64, Int32, Int32) -> Unit,
+  emit_ssa_dump~ : ((String) -> Unit raise TranspileError)? = None,
+  unguarded_legacy_dump~ : Bool = false,
+) -> TranspileStats raise TranspileError {
+  let diag : DiagHooks = {
+    now_ms,
+    rss_kb,
+    on_event,
+    ssa_build_ms: 0L,
+    ssa_verify_ms: 0L,
+    ssa_simplify_ms: 0L,
+    ssa_dump_ms: 0L,
+    lower_ms: 0L,
+    print_ms: 0L,
+    cur_fidx: -1,
+    dump_utf16_total: 0L,
+    unguarded_legacy_dump,
+  }
+  let emit_dump = unguarded_legacy_dump || emit_ssa_dump is Some(_)
+  let dump_sink = if unguarded_legacy_dump { None } else { emit_ssa_dump }
+  let (stats, _) = transpile_core(
+    m,
+    cfg,
+    ssa,
+    emit_file,
+    emit_data_bin,
+    emit_dump~,
+    dump_sink~,
+    diag=Some(diag),
+  )
+  stats
+}
+
+///|
+fn diag_emit(
+  diag : DiagHooks?,
+  phase : String,
+  start_ms : Int64,
+  chunk_id : Int32,
+  fidx : Int32,
+) -> Unit {
+  match diag {
+    Some(d) => {
+      let elapsed = (d.now_ms)() - start_ms
+      let rss = (d.rss_kb)()
+      (d.on_event)(phase, elapsed, rss, chunk_id, fidx)
+    }
+    None => ()
+  }
+}
+
+///|
+fn transpile_core(
+  m : WasmModule,
+  cfg : TranspileConfig,
+  ssa : SsaOptions,
+  emit_file : (GeneratedFile) -> Unit raise TranspileError,
+  emit_data_bin : (Bytes) -> Unit raise TranspileError,
+  emit_dump~ : Bool,
+  dump_sink~ : ((String) -> Unit raise TranspileError)?,
+  diag~ : DiagHooks?,
+) -> (TranspileStats, String) raise TranspileError {
   // 簡約設定の検証（未知の規則名は明示エラー）。
-  let _ = ssa_simplify_rules(ssa)
+  let simplify_rules = ssa_simplify_rules(ssa)
+  let t_plan = match diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
   let plan = build_module_plan(m, cfg)
+  diag_emit(diag, "build_module_plan", t_plan, -1, -1)
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
   // 明示エラーにする。
@@ -1998,41 +2121,49 @@ pub fn transpile_with_ssa(
     }
   }
   // Phase 7-validation: DCE・emission の前に全定義関数を検証する。
+  let t_val = match diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
   ssa_validate_module(m, plan)
-  let files : Array[GeneratedFile] = []
+  diag_emit(diag, "ssa_validate_module", t_val, -1, -1)
 
   // Root moon.mod
   let moon_mod = "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
-  files.push({ path: "moon.mod", content: moon_mod, })
+  emit_file({ path: "moon.mod", content: moon_mod, })
 
   // rt/ package
   if plan.mem_shared {
-    files.push({
+    emit_file({
       path: "rt/moon.pkg",
       content: emit_rt_shared_memory_pkg(plan_has_v128_global(plan)),
     })
-    files.push({ path: "rt/memory.mbt", content: emit_rt_memory_common(), })
-    files.push({
+    emit_file({ path: "rt/memory.mbt", content: emit_rt_memory_common(), })
+    emit_file({
       path: "rt/memory_shared_js.mbt",
       content: emit_rt_shared_memory_js(),
     })
-    files.push({
+    emit_file({
       path: "rt/memory_shared_unsupported.mbt",
       content: emit_rt_shared_memory_unsupported(),
     })
   } else {
-    files.push({
+    emit_file({
       path: "rt/moon.pkg",
       content: rt_pkg_template(plan_has_v128_global(plan)),
     })
-    files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+    emit_file({ path: "rt/memory.mbt", content: emit_rt_memory(), })
   }
-  files.push({ path: "rt/ops.mbt", content: emit_rt_ops(), })
-  files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
+  emit_file({ path: "rt/ops.mbt", content: emit_rt_ops(), })
+  emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
-  let ssa_stats = SsaBuildStats::new()
+  let ssa_stats = SsaBuildStats::new(emit_dump~, dump_sink~, diag~)
   let num_live = plan.reachable_def_indices.length()
+  let t_chunks = match diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
   // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
   // 含むかで決める。lower 前の統計だと lower の DCE で消えた dead SIMD
   // （`v128.const; drop` 等）にも import が付き、未使用 import で生成パッケージの
@@ -2048,12 +2179,14 @@ pub fn transpile_with_ssa(
       num_live
     }
     // Phase 12 (P10-5): 直接 call 対象（同一 chunk・非 override 定義関数）を
-    // chunk ごとに 1 回だけ構築する。関数ごとに全 plan.funcs を走査すると
-    // 大規模入力で O(F^2) になり、call のない bulk でも変換時間を押し上げる。
+    // chunk の担当範囲から O(chunk_size) で構築する。
     let direct_callees : Map[Int32, Bool] = Map([])
-    for i, pfp in plan.funcs {
+    for k = start_i; k < end_i; k = k + 1 {
+      let def_i = plan.reachable_def_indices[k]
+      let fidx = plan.num_imported_funcs + def_i
+      let pfp = plan.funcs[fidx]
       if pfp.chunk_id == c && pfp.override_field is None {
-        direct_callees[i] = true
+        direct_callees[fidx] = true
       }
     }
     let sb = StringBuilder(capacity=4096)
@@ -2064,7 +2197,7 @@ pub fn transpile_with_ssa(
           m,
           plan,
           def_i,
-          ssa,
+          simplify_rules,
           ssa_stats,
           direct_callees,
           cfg.fast_memory,
@@ -2139,38 +2272,97 @@ pub fn transpile_with_ssa(
     // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
     let chunk_has_simd = chunk_src.contains("@simd.") &&
       chunk_without_line_comments(chunk_src).contains("@simd.")
-    files.push({
+    emit_file({
       path: "\{cname}/moon.pkg",
       content: chunk_pkg_template(cfg.mod_name, chunk_has_simd, has_eh=plan.eh),
     })
-    files.push({ path: "\{cname}/funcs.mbt", content: chunk_src, })
+    emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
+    match diag {
+      Some(d) =>
+        if (c + 1) % 20 == 0 || c + 1 == plan.num_chunks {
+          (d.on_event)(
+            "chunk_progress",
+            (d.now_ms)() - t_chunks,
+            (d.rss_kb)(),
+            c,
+            d.cur_fidx,
+          )
+        }
+      None => ()
+    }
+  }
+  match diag {
+    Some(d) => {
+      (d.on_event)("ssa_build_total", d.ssa_build_ms, (d.rss_kb)(), -1, -1)
+      (d.on_event)("ssa_verify_total", d.ssa_verify_ms, (d.rss_kb)(), -1, -1)
+      (d.on_event)(
+        "ssa_simplify_total",
+        d.ssa_simplify_ms,
+        (d.rss_kb)(),
+        -1,
+        -1,
+      )
+      (d.on_event)(
+        "ssa_dump_total(utf16=\{d.dump_utf16_total})",
+        d.ssa_dump_ms,
+        (d.rss_kb)(),
+        -1,
+        -1,
+      )
+      (d.on_event)("lower_total", d.lower_ms, (d.rss_kb)(), -1, -1)
+      (d.on_event)("print_total", d.print_ms, (d.rss_kb)(), -1, -1)
+      (d.on_event)(
+        "chunk_emission",
+        (d.now_ms)() - t_chunks,
+        (d.rss_kb)(),
+        plan.num_chunks - 1,
+        d.cur_fidx,
+      )
+    }
+    None => ()
   }
 
   // boot/ package
-  let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
-  files.push({ path: "boot/moon.pkg", content: boot_pkg, })
-  files.push({ path: "boot/register.mbt", content: boot_reg, })
-  files.push({ path: "boot/module.mbt", content: boot_mod, })
-  files.push({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
-
-  {
-    files,
-    data_bin,
-    ssa_dump: ssa_stats.dump.to_string(),
-    stats: {
-      num_imports: plan.num_imported_funcs,
-      num_defined_funcs: num_live,
-      num_dropped_funcs: plan.num_dropped_funcs,
-      num_overridden_funcs: plan.num_overridden_funcs,
-      num_chunks: plan.num_chunks,
-      num_canonical_sigs: plan.canonical_sigs.length(),
-      total_data_bytes: plan.total_data_bytes,
-      direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
-      indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
-      ssa_functions: ssa_stats.functions,
-      ssa_op_counts: ssa_stats.op_count_list(),
-      ssa_simplify_applied: ssa_stats.simplify_applied_list(),
-      ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
-    },
+  let t_boot = match diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
   }
+  let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
+  emit_file({ path: "boot/moon.pkg", content: boot_pkg, })
+  emit_file({ path: "boot/register.mbt", content: boot_reg, })
+  emit_file({ path: "boot/module.mbt", content: boot_mod, })
+  match data_bin {
+    Some(db) => emit_data_bin(db)
+    None => ()
+  }
+  diag_emit(diag, "boot_emission", t_boot, -1, -1)
+
+  let t_meta = match diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
+  emit_file({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
+  diag_emit(diag, "metadata_generation", t_meta, -1, -1)
+
+  let ssa_dump = if emit_dump && dump_sink is None {
+    ssa_stats.dump.to_string()
+  } else {
+    ""
+  }
+  let stats : TranspileStats = {
+    num_imports: plan.num_imported_funcs,
+    num_defined_funcs: num_live,
+    num_dropped_funcs: plan.num_dropped_funcs,
+    num_overridden_funcs: plan.num_overridden_funcs,
+    num_chunks: plan.num_chunks,
+    num_canonical_sigs: plan.canonical_sigs.length(),
+    total_data_bytes: plan.total_data_bytes,
+    direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
+    indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
+    ssa_functions: ssa_stats.functions,
+    ssa_op_counts: ssa_stats.op_count_list(),
+    ssa_simplify_applied: ssa_stats.simplify_applied_list(),
+    ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
+  }
+  (stats, ssa_dump)
 }

@@ -14,6 +14,10 @@ pub fn transpile(WasmModule, TranspileConfig) -> TranspileOutput raise Transpile
 
 pub fn transpile_with_ssa(WasmModule, TranspileConfig, SsaOptions) -> TranspileOutput raise TranspileError
 
+pub fn transpile_with_ssa_diag(WasmModule, TranspileConfig, SsaOptions, (GeneratedFile) -> Unit raise TranspileError, (Bytes) -> Unit raise TranspileError, () -> Int64, () -> Int64, (String, Int64, Int64, Int32, Int32) -> Unit, emit_ssa_dump? : ((String) -> Unit raise TranspileError)?, unguarded_legacy_dump? : Bool) -> TranspileStats raise TranspileError
+
+pub fn transpile_with_ssa_stream(WasmModule, TranspileConfig, SsaOptions, (GeneratedFile) -> Unit raise TranspileError, (Bytes) -> Unit raise TranspileError, emit_ssa_dump? : ((String) -> Unit raise TranspileError)?) -> TranspileStats raise TranspileError
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror DecodeError {

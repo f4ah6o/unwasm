@@ -7,6 +7,30 @@ extern "C" fn w2m_read_file(path : Bytes) -> Bytes = "w2m_read_file"
 extern "C" fn w2m_write_file(path : Bytes, data : Bytes) -> Int32 = "w2m_write_file"
 
 ///|
+#borrow(path)
+extern "C" fn w2m_file_open(path : Bytes) -> Int64 = "w2m_file_open"
+
+///|
+#borrow(data)
+extern "C" fn w2m_file_write(
+  handle : Int64,
+  data : Bytes,
+  len : Int32,
+) -> Int32 = "w2m_file_write"
+
+///|
+extern "C" fn w2m_file_close(handle : Int64) -> Int32 = "w2m_file_close"
+
+///|
+extern "C" fn w2m_now_ms() -> Int64 = "w2m_now_ms"
+
+///|
+extern "C" fn w2m_rss_kb() -> Int64 = "w2m_rss_kb"
+
+///|
+extern "C" fn w2m_max_rss_kb() -> Int64 = "w2m_max_rss_kb"
+
+///|
 fn str_to_utf8(s : String) -> Bytes {
   let out : Array[Byte] = Array(capacity=s.length())
   for ch in s {
@@ -28,6 +52,60 @@ fn str_to_utf8(s : String) -> Bytes {
     }
   }
   Bytes::from_array(out)
+}
+
+///|
+fn write_str_utf8_stream(handle : Int64, s : String) -> Int32 {
+  let buf_cap = 65536
+  let buf = FixedArray::make(buf_cap, b'\x00')
+  let mut pos = 0
+  for ch in s {
+    let cp = ch.to_int()
+    if pos + 4 > buf_cap {
+      let rc = w2m_file_write(handle, Bytes::from_array(buf), pos)
+      if rc != 0 {
+        return rc
+      }
+      pos = 0
+    }
+    if cp < 0x80 {
+      buf[pos] = cp.to_byte()
+      pos += 1
+    } else if cp < 0x800 {
+      buf[pos] = (0xC0 | (cp >> 6)).to_byte()
+      buf[pos + 1] = (0x80 | (cp & 0x3F)).to_byte()
+      pos += 2
+    } else if cp < 0x10000 {
+      buf[pos] = (0xE0 | (cp >> 12)).to_byte()
+      buf[pos + 1] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
+      buf[pos + 2] = (0x80 | (cp & 0x3F)).to_byte()
+      pos += 3
+    } else {
+      buf[pos] = (0xF0 | (cp >> 18)).to_byte()
+      buf[pos + 1] = (0x80 | ((cp >> 12) & 0x3F)).to_byte()
+      buf[pos + 2] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
+      buf[pos + 3] = (0x80 | (cp & 0x3F)).to_byte()
+      pos += 4
+    }
+  }
+  if pos > 0 {
+    return w2m_file_write(handle, Bytes::from_array(buf), pos)
+  }
+  0
+}
+
+///|
+fn write_text_file_stream(path : String, s : String) -> Int32 {
+  let handle = w2m_file_open(str_to_utf8(path))
+  if handle == 0L {
+    return -1
+  }
+  let rc = write_str_utf8_stream(handle, s)
+  let crc = w2m_file_close(handle)
+  if rc != 0 {
+    return rc
+  }
+  crc
 }
 
 ///|
@@ -98,6 +176,12 @@ fn print_usage() -> Unit {
   )
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
+  )
+  println(
+    "  --diag-phases             Print phase-by-phase timing and RSS diagnostics",
+  )
+  println(
+    "  --diag-legacy-dump        [temporary] Reproduce unguarded in-memory SSA dump",
   )
 }
 
@@ -218,6 +302,8 @@ fn main {
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
+  let mut diag_phases = false
+  let mut diag_legacy_dump = false
 
   let mut i = 1
   while i < args.length() {
@@ -288,6 +374,10 @@ fn main {
         i += 1
         dump_ssa_path = Some(args[i])
       }
+    } else if a == "--diag-phases" {
+      diag_phases = true
+    } else if a == "--diag-legacy-dump" {
+      diag_legacy_dump = true
     } else if a.has_prefix("--") {
       println("error: unknown option \{a}")
       cli_parse_error = true
@@ -341,8 +431,15 @@ fn main {
   }
   println("Read \{in_path} (\{raw.length()} bytes)")
 
+  let dump_handle : Ref[Int64] = { val: 0L, }
   try {
+    let t_decode = w2m_now_ms()
     let m = @w2m.decode(raw)
+    if diag_phases {
+      println(
+        "[diag] phase=decode elapsed_ms=\{w2m_now_ms() - t_decode} rss_kb=\{w2m_rss_kb()} max_rss_kb=\{w2m_max_rss_kb()} chunk=-1 fidx=-1",
+      )
+    }
     println("Decoded: \{@w2m.summarize(m)}")
     let cfg : @w2m.TranspileConfig = {
       mod_name,
@@ -354,43 +451,103 @@ fn main {
       fast_memory,
     }
     let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
-    let out = @w2m.transpile_with_ssa(m, cfg, ssa_opts)
+    let mut file_count = 0
+    let mut file_write_ms = 0L
+    let mut data_bin_bytes = 0
     match dump_ssa_path {
-      Some(path) =>
-        if out.ssa_dump.length() > 0 {
-          let rc = w2m_write_file(str_to_utf8(path), str_to_utf8(out.ssa_dump))
-          if rc != 0 {
-            println("error: failed to write SSA dump to \{path}")
-            @env.exit(1)
-          }
+      Some(path) => {
+        let h = w2m_file_open(str_to_utf8(path))
+        if h == 0L {
+          println("error: failed to open SSA dump \{path}")
+          @env.exit(1)
         }
+        dump_handle.val = h
+      }
       None => ()
     }
-    for f in out.files {
-      let full = out_dir + "/" + f.path
-      let rc = w2m_write_file(str_to_utf8(full), str_to_utf8(f.content))
-      if rc != 0 {
-        println("error: failed to write \{full} (rc=\{rc})")
-        return
-      }
-    }
-    match out.data_bin {
-      Some(db) => {
-        let full = out_dir + "/data.bin"
-        let rc = w2m_write_file(str_to_utf8(full), db)
+    let emit_ssa_dump : ((String) -> Unit raise @w2m.TranspileError)? = if dump_handle.val !=
+      0L {
+      Some(fn(chunk) raise @w2m.TranspileError {
+        let rc = write_str_utf8_stream(dump_handle.val, chunk)
         if rc != 0 {
-          println("error: failed to write \{full} (rc=\{rc})")
-          return
+          raise @w2m.TranspileError("failed to write SSA dump chunk (rc=\{rc})")
         }
-        println("Wrote data.bin (\{db.length()} bytes)")
+      })
+    } else {
+      None
+    }
+    let emit_file = fn(f : @w2m.GeneratedFile) raise @w2m.TranspileError {
+      let tw0 = w2m_now_ms()
+      let full = out_dir + "/" + f.path
+      let rc = write_text_file_stream(full, f.content)
+      file_write_ms += w2m_now_ms() - tw0
+      if rc != 0 {
+        raise @w2m.TranspileError("failed to write \{full} (rc=\{rc})")
       }
-      None => ()
+      file_count += 1
+    }
+    let emit_data_bin = fn(db : Bytes) raise @w2m.TranspileError {
+      let tw0 = w2m_now_ms()
+      let full = out_dir + "/data.bin"
+      let rc = w2m_write_file(str_to_utf8(full), db)
+      file_write_ms += w2m_now_ms() - tw0
+      if rc != 0 {
+        raise @w2m.TranspileError("failed to write \{full} (rc=\{rc})")
+      }
+      data_bin_bytes = db.length()
+    }
+    let stats = if diag_phases || diag_legacy_dump {
+      @w2m.transpile_with_ssa_diag(
+        m,
+        cfg,
+        ssa_opts,
+        emit_file,
+        emit_data_bin,
+        fn() { w2m_now_ms() },
+        fn() { w2m_rss_kb() },
+        fn(phase, elapsed_ms, rss, chunk_id, fidx) {
+          println(
+            "[diag] phase=\{phase} elapsed_ms=\{elapsed_ms} rss_kb=\{rss} max_rss_kb=\{w2m_max_rss_kb()} chunk=\{chunk_id} fidx=\{fidx}",
+          )
+        },
+        emit_ssa_dump~,
+        unguarded_legacy_dump=diag_legacy_dump,
+      )
+    } else {
+      @w2m.transpile_with_ssa_stream(
+        m,
+        cfg,
+        ssa_opts,
+        emit_file,
+        emit_data_bin,
+        emit_ssa_dump~,
+      )
+    }
+    if dump_handle.val != 0L {
+      let crc = w2m_file_close(dump_handle.val)
+      dump_handle.val = 0L
+      if crc != 0 {
+        println("error: failed to close SSA dump (rc=\{crc})")
+        @env.exit(1)
+      }
+    }
+    if diag_phases {
+      println(
+        "[diag] phase=file_writing elapsed_ms=\{file_write_ms} rss_kb=\{w2m_rss_kb()} max_rss_kb=\{w2m_max_rss_kb()} chunk=-1 fidx=-1 files=\{file_count}",
+      )
+    }
+    if data_bin_bytes > 0 {
+      println("Wrote data.bin (\{data_bin_bytes} bytes)")
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs}, direct_calls=\{out.stats.direct_intra_chunk_calls}, indirect_calls=\{out.stats.indirect_cross_chunk_calls}, ssa_funcs=\{out.stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(out.stats.ssa_simplify_applied)}])",
+      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}])",
     )
   } catch {
     e => {
+      if dump_handle.val != 0L {
+        let _ = w2m_file_close(dump_handle.val)
+        dump_handle.val = 0L
+      }
       println("error: \{e}")
       @env.exit(1)
     }

@@ -318,7 +318,7 @@ fn build_module_plan(
   let num_chunks = if num_live == 0 {
     0
   } else {
-    (num_live + chunk_size - 1) / chunk_size
+    ((num_live.to_int64() + chunk_size.to_int64() - 1L) / chunk_size.to_int64()).to_int()
   }
 
   // Deterministic Tarjan SCC + weighted call-graph locality chunk packing
@@ -330,10 +330,14 @@ fn build_module_plan(
     reachable_def_indices
   }
 
-  let mut total_data_bytes = 0
+  let mut total_data_bytes_64 = 0L
   for d in m.datas {
-    total_data_bytes += d.data.length()
+    total_data_bytes_64 += d.data.length().to_int64()
+    if total_data_bytes_64 > 2147483647L {
+      raise TranspileError("total data segment size exceeds Int32 limit")
+    }
   }
+  let total_data_bytes = total_data_bytes_64.to_int()
   let use_external_data = total_data_bytes > cfg.external_data_threshold
 
   {

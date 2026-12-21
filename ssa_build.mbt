@@ -195,6 +195,29 @@
 /// （Block は self Br も正常出口、Loop は Yield のみ、If は両枝のいずれか）。
 
 ///|
+/// MoonBit native runtime `moonbit_unsafe_val_array_blit` は `len * elem_size` を
+/// 符号付き int32 で計算する。`StringBuilder` は UTF-16 (`elem_size = 2`) 配列のため、
+/// `len >= 2^30` (1,073,741,824) で `len * 2` がオーバーフローし SIGSEGV する。
+/// 余裕を持って 2^29 (536,870,912 UTF-16 code units = 1 GiB) を上限とする。
+const MAX_IN_MEMORY_SSA_DUMP_UTF16 : Int64 = 536870912L
+
+///|
+priv struct DiagHooks {
+  now_ms : () -> Int64
+  rss_kb : () -> Int64
+  on_event : (String, Int64, Int64, Int32, Int32) -> Unit
+  mut ssa_build_ms : Int64
+  mut ssa_verify_ms : Int64
+  mut ssa_simplify_ms : Int64
+  mut ssa_dump_ms : Int64
+  mut lower_ms : Int64
+  mut print_ms : Int64
+  mut cur_fidx : Int32
+  mut dump_utf16_total : Int64
+  unguarded_legacy_dump : Bool
+}
+
+///|
 priv struct SsaBuildStats {
   mut functions : Int32
   // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
@@ -203,11 +226,19 @@ priv struct SsaBuildStats {
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
+  emit_dump : Bool
+  dump_sink : ((String) -> Unit raise TranspileError)?
+  mut dump_len : Int64
   dump : StringBuilder
+  diag : DiagHooks?
 }
 
 ///|
-fn SsaBuildStats::new() -> SsaBuildStats {
+fn SsaBuildStats::new(
+  emit_dump~ : Bool = true,
+  dump_sink~ : ((String) -> Unit raise TranspileError)? = None,
+  diag~ : DiagHooks? = None,
+) -> SsaBuildStats {
   {
     functions: 0,
     direct_intra_chunk_calls: 0,
@@ -215,7 +246,49 @@ fn SsaBuildStats::new() -> SsaBuildStats {
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
-    dump: StringBuilder(),
+    emit_dump,
+    dump_sink,
+    dump_len: 0L,
+    dump: if emit_dump && dump_sink is None {
+      StringBuilder()
+    } else {
+      StringBuilder(capacity=0)
+    },
+    diag,
+  }
+}
+
+///|
+fn SsaBuildStats::write_dump_str(
+  self : SsaBuildStats,
+  s : String,
+) -> Unit raise TranspileError {
+  if !self.emit_dump {
+    return
+  }
+  let add = s.length().to_int64()
+  match self.diag {
+    Some(d) => d.dump_utf16_total += add
+    None => ()
+  }
+  match self.dump_sink {
+    Some(sink) => {
+      sink(s)
+      self.dump_len += add
+    }
+    None => {
+      let unguarded = match self.diag {
+        Some(d) => d.unguarded_legacy_dump
+        None => false
+      }
+      if !unguarded && self.dump_len + add > MAX_IN_MEMORY_SSA_DUMP_UTF16 {
+        raise TranspileError(
+          "SSA dump exceeds safe in-memory StringBuilder limit (\{MAX_IN_MEMORY_SSA_DUMP_UTF16} UTF-16 units); use streaming --dump-ssa output",
+        )
+      }
+      self.dump.write_string(s)
+      self.dump_len += add
+    }
   }
 }
 
@@ -2976,6 +3049,10 @@ fn build_ssa_func(
   simplify : Array[String],
   stats : SsaBuildStats,
 ) -> @ssa.Func raise TranspileError {
+  let t0 = match stats.diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
   let f = try {
     let params : Array[@ssa.SType] = []
     for p in ft.params {
@@ -3002,7 +3079,23 @@ fn build_ssa_func(
   } catch {
     e => raise TranspileError("SSA build failed: \{e}")
   }
+  let t1 = match stats.diag {
+    Some(d) => {
+      let now = (d.now_ms)()
+      d.ssa_build_ms += now - t0
+      now
+    }
+    None => 0L
+  }
   let errors = @ssa.verify(f)
+  let t2 = match stats.diag {
+    Some(d) => {
+      let now = (d.now_ms)()
+      d.ssa_verify_ms += now - t1
+      now
+    }
+    None => 0L
+  }
   if errors.length() > 0 {
     raise TranspileError("internal error: SSA verifier failed: \{errors[0]}")
   }
@@ -3016,7 +3109,19 @@ fn build_ssa_func(
     plan.has_memory,
     plan.mem_min,
   )
+  let t3 = match stats.diag {
+    Some(d) => {
+      let now = (d.now_ms)()
+      d.ssa_simplify_ms += now - t2
+      now
+    }
+    None => 0L
+  }
   let errors_after = @ssa.verify(simplified)
+  match stats.diag {
+    Some(d) => d.ssa_verify_ms += (d.now_ms)() - t3
+    None => ()
+  }
   if errors_after.length() > 0 {
     raise TranspileError(
       "internal error: SSA verifier failed after simplify: \{errors_after[0]}",
@@ -3132,6 +3237,10 @@ fn emit_ssa_function(
   fast_memory : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
+  match stats.diag {
+    Some(d) => d.cur_fidx = fidx
+    None => ()
+  }
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
   let fb = m.codes[def_idx]
@@ -3142,9 +3251,23 @@ fn emit_ssa_function(
   }
   let f = build_ssa_func(m, plan, ft, fb, simplify, stats)
   stats.functions += 1
-  stats.dump.write_string("// func #\{fidx} \{fp.mbt_name}\n")
-  stats.dump.write_string(@ssa.dump(f))
-  stats.dump.write_string("\n")
+  if stats.emit_dump {
+    let td0 = match stats.diag {
+      Some(d) => (d.now_ms)()
+      None => 0L
+    }
+    stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
+    stats.write_dump_str(@ssa.dump(f))
+    stats.write_dump_str("\n")
+    match stats.diag {
+      Some(d) => d.ssa_dump_ms += (d.now_ms)() - td0
+      None => ()
+    }
+  }
+  let tl0 = match stats.diag {
+    Some(d) => (d.now_ms)()
+    None => 0L
+  }
   let mem_opts = ssa_lower_mem_opts(simplify, plan, fast_memory)
   // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
   // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
@@ -3161,6 +3284,14 @@ fn emit_ssa_function(
         "internal error: SSA lower failed in func #\{fidx}: \{e}",
       )
   }
+  let tl1 = match stats.diag {
+    Some(d) => {
+      let now = (d.now_ms)()
+      d.lower_ms += now - tl0
+      now
+    }
+    None => 0L
+  }
   stats.direct_intra_chunk_calls = stats.direct_intra_chunk_calls +
     lstats.direct_calls
   stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
@@ -3171,7 +3302,12 @@ fn emit_ssa_function(
   } else {
     None
   }
-  @moon_ast.print_func_with_raise(mf, raise_ty)
+  let out = @moon_ast.print_func_with_raise(mf, raise_ty)
+  match stats.diag {
+    Some(d) => d.print_ms += (d.now_ms)() - tl1
+    None => ()
+  }
+  out
 }
 
 ///|
@@ -3224,7 +3360,7 @@ fn emit_function(
   m : WasmModule,
   plan : ModulePlan,
   def_idx : Int32,
-  ssa : SsaOptions,
+  simplify : Array[String],
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
@@ -3246,13 +3382,7 @@ fn emit_function(
       }
     None =>
       emit_ssa_function(
-        m,
-        plan,
-        def_idx,
-        ssa_simplify_rules(ssa),
-        stats,
-        direct_callees,
-        fast_memory,
+        m, plan, def_idx, simplify, stats, direct_callees, fast_memory,
       )
   }
 }

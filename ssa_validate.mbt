@@ -87,7 +87,7 @@ fn ssa_validate_eligible_func(
       params, results, locals, mutable_locals,
     )
     // 統計は出力に使わないため検証用に捨てる。
-    let stats = SsaBuildStats::new()
+    let stats = SsaBuildStats::new(emit_dump=false)
     ssa_build_instrs(m, plan, b, fb.body, stats, preserve_try=true)
     let mut remaining = 0
     if !b.is_terminated() {
