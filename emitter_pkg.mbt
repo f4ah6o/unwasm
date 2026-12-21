@@ -1989,7 +1989,6 @@ pub fn transpile_with_ssa(
     fn(db) { data_bin = Some(db) },
     emit_dump=true,
     dump_sink=None,
-    diag=None,
   )
   { files, data_bin, stats, ssa_dump, }
 }
@@ -2016,72 +2015,8 @@ pub fn transpile_with_ssa_stream(
     emit_data_bin,
     emit_dump~,
     dump_sink=emit_ssa_dump,
-    diag=None,
   )
   stats
-}
-
-///|
-/// 一時診断用: フェーズ別時間・RSS・関数/チャンク番号を記録しつつ変換する。
-/// `unguarded_legacy_dump=true` のときは旧挙動（上限検査なしの一括 StringBuilder）
-/// を再現して比較実験 A に用いる。原因解消後に整理予定。
-pub fn transpile_with_ssa_diag(
-  m : WasmModule,
-  cfg : TranspileConfig,
-  ssa : SsaOptions,
-  emit_file : (GeneratedFile) -> Unit raise TranspileError,
-  emit_data_bin : (Bytes) -> Unit raise TranspileError,
-  now_ms : () -> Int64,
-  rss_kb : () -> Int64,
-  on_event : (String, Int64, Int64, Int32, Int32) -> Unit,
-  emit_ssa_dump~ : ((String) -> Unit raise TranspileError)? = None,
-  unguarded_legacy_dump~ : Bool = false,
-) -> TranspileStats raise TranspileError {
-  let diag : DiagHooks = {
-    now_ms,
-    rss_kb,
-    on_event,
-    ssa_build_ms: 0L,
-    ssa_verify_ms: 0L,
-    ssa_simplify_ms: 0L,
-    ssa_dump_ms: 0L,
-    lower_ms: 0L,
-    print_ms: 0L,
-    cur_fidx: -1,
-    dump_utf16_total: 0L,
-    unguarded_legacy_dump,
-  }
-  let emit_dump = unguarded_legacy_dump || emit_ssa_dump is Some(_)
-  let dump_sink = if unguarded_legacy_dump { None } else { emit_ssa_dump }
-  let (stats, _) = transpile_core(
-    m,
-    cfg,
-    ssa,
-    emit_file,
-    emit_data_bin,
-    emit_dump~,
-    dump_sink~,
-    diag=Some(diag),
-  )
-  stats
-}
-
-///|
-fn diag_emit(
-  diag : DiagHooks?,
-  phase : String,
-  start_ms : Int64,
-  chunk_id : Int32,
-  fidx : Int32,
-) -> Unit {
-  match diag {
-    Some(d) => {
-      let elapsed = (d.now_ms)() - start_ms
-      let rss = (d.rss_kb)()
-      (d.on_event)(phase, elapsed, rss, chunk_id, fidx)
-    }
-    None => ()
-  }
 }
 
 ///|
@@ -2093,16 +2028,10 @@ fn transpile_core(
   emit_data_bin : (Bytes) -> Unit raise TranspileError,
   emit_dump~ : Bool,
   dump_sink~ : ((String) -> Unit raise TranspileError)?,
-  diag~ : DiagHooks?,
 ) -> (TranspileStats, String) raise TranspileError {
   // 簡約設定の検証（未知の規則名は明示エラー）。
   let simplify_rules = ssa_simplify_rules(ssa)
-  let t_plan = match diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   let plan = build_module_plan(m, cfg)
-  diag_emit(diag, "build_module_plan", t_plan, -1, -1)
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
   // 明示エラーにする。
@@ -2121,12 +2050,7 @@ fn transpile_core(
     }
   }
   // Phase 7-validation: DCE・emission の前に全定義関数を検証する。
-  let t_val = match diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   ssa_validate_module(m, plan)
-  diag_emit(diag, "ssa_validate_module", t_val, -1, -1)
 
   // Root moon.mod
   let moon_mod = "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
@@ -2158,12 +2082,8 @@ fn transpile_core(
   emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
-  let ssa_stats = SsaBuildStats::new(emit_dump~, dump_sink~, diag~)
+  let ssa_stats = SsaBuildStats::new(emit_dump~, dump_sink~)
   let num_live = plan.reachable_def_indices.length()
-  let t_chunks = match diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   // chunk の `@simd` 要否は、実際に生成した funcs の文字列が `@simd.` 呼び出しを
   // 含むかで決める。lower 前の統計だと lower の DCE で消えた dead SIMD
   // （`v128.const; drop` 等）にも import が付き、未使用 import で生成パッケージの
@@ -2277,56 +2197,9 @@ fn transpile_core(
       content: chunk_pkg_template(cfg.mod_name, chunk_has_simd, has_eh=plan.eh),
     })
     emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
-    match diag {
-      Some(d) =>
-        if (c + 1) % 20 == 0 || c + 1 == plan.num_chunks {
-          (d.on_event)(
-            "chunk_progress",
-            (d.now_ms)() - t_chunks,
-            (d.rss_kb)(),
-            c,
-            d.cur_fidx,
-          )
-        }
-      None => ()
-    }
-  }
-  match diag {
-    Some(d) => {
-      (d.on_event)("ssa_build_total", d.ssa_build_ms, (d.rss_kb)(), -1, -1)
-      (d.on_event)("ssa_verify_total", d.ssa_verify_ms, (d.rss_kb)(), -1, -1)
-      (d.on_event)(
-        "ssa_simplify_total",
-        d.ssa_simplify_ms,
-        (d.rss_kb)(),
-        -1,
-        -1,
-      )
-      (d.on_event)(
-        "ssa_dump_total(utf16=\{d.dump_utf16_total})",
-        d.ssa_dump_ms,
-        (d.rss_kb)(),
-        -1,
-        -1,
-      )
-      (d.on_event)("lower_total", d.lower_ms, (d.rss_kb)(), -1, -1)
-      (d.on_event)("print_total", d.print_ms, (d.rss_kb)(), -1, -1)
-      (d.on_event)(
-        "chunk_emission",
-        (d.now_ms)() - t_chunks,
-        (d.rss_kb)(),
-        plan.num_chunks - 1,
-        d.cur_fidx,
-      )
-    }
-    None => ()
   }
 
   // boot/ package
-  let t_boot = match diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
   emit_file({ path: "boot/moon.pkg", content: boot_pkg, })
   emit_file({ path: "boot/register.mbt", content: boot_reg, })
@@ -2335,14 +2208,7 @@ fn transpile_core(
     Some(db) => emit_data_bin(db)
     None => ()
   }
-  diag_emit(diag, "boot_emission", t_boot, -1, -1)
-
-  let t_meta = match diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   emit_file({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
-  diag_emit(diag, "metadata_generation", t_meta, -1, -1)
 
   let ssa_dump = if emit_dump && dump_sink is None {
     ssa_stats.dump.to_string()

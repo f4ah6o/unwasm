@@ -4,9 +4,6 @@
 #include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/resource.h>
-#include <time.h>
-#include <unistd.h>
 #include <errno.h>
 #include "moonbit.h"
 
@@ -146,40 +143,5 @@ int32_t w2m_file_close(int64_t handle) {
     return -2;
   }
   return 0;
-}
-
-int64_t w2m_now_ms(void) {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-    return 0;
-  }
-  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
-}
-
-int64_t w2m_rss_kb(void) {
-  FILE *f = fopen("/proc/self/statm", "r");
-  if (!f) {
-    return -1;
-  }
-  unsigned long long size_pages = 0;
-  unsigned long long resident_pages = 0;
-  int ok = fscanf(f, "%llu %llu", &size_pages, &resident_pages);
-  fclose(f);
-  if (ok != 2) {
-    return -1;
-  }
-  long page_size = sysconf(_SC_PAGESIZE);
-  if (page_size <= 0) {
-    page_size = 4096;
-  }
-  return (int64_t)((resident_pages * (unsigned long long)page_size) / 1024ULL);
-}
-
-int64_t w2m_max_rss_kb(void) {
-  struct rusage ru;
-  if (getrusage(RUSAGE_SELF, &ru) != 0) {
-    return -1;
-  }
-  return (int64_t)ru.ru_maxrss;
 }
 

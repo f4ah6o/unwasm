@@ -1137,3 +1137,122 @@ test "phase18 P1-7: reject extra stack in catch and invalid unreachable EH instr
     @unwasm.TranspileConfig::default("test/ok_eh_p1_7"),
   )
 }
+
+///|
+test "large-input regression: stream omits SSA dump and matches transpile_with_ssa" {
+  let num_funcs = 600
+  let ft : @unwasm.FuncType = { params: [@unwasm.I64], results: [@unwasm.I64], }
+  let func_type_indices : Array[Int32] = []
+  let codes : Array[@unwasm.FuncBody] = []
+  for i = 0; i < num_funcs; i = i + 1 {
+    func_type_indices.push(0)
+    let body : Array[@unwasm.Instr] = if i + 1 < num_funcs {
+      [
+        @unwasm.LocalGet(0),
+        @unwasm.I64Const(i.to_int64() + 1L),
+        @unwasm.I64Add,
+        @unwasm.Call(i + 1),
+      ]
+    } else {
+      [@unwasm.LocalGet(0), @unwasm.I64Const(9007199254740993L), @unwasm.I64Add]
+    }
+    codes.push({ locals: [], body, })
+  }
+  let m : @unwasm.WasmModule = {
+    types: [ft],
+    imports: [],
+    func_type_indices,
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "entry", kind: @unwasm.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes,
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let cfg = @unwasm.TranspileConfig::default("test/large_stream")
+  let ssa = @unwasm.SsaOptions::default()
+  let full = @unwasm.transpile_with_ssa(m, cfg, ssa)
+  let no_dump_files : Array[@unwasm.GeneratedFile] = []
+  let mut no_dump_data : Bytes? = None
+  let no_dump_stats = @unwasm.transpile_with_ssa_stream(
+    m,
+    cfg,
+    ssa,
+    fn(f) { no_dump_files.push(f) },
+    fn(db) { no_dump_data = Some(db) },
+    emit_ssa_dump=None,
+  )
+  assert_eq(no_dump_stats.num_chunks, 3)
+  assert_eq(no_dump_stats.num_defined_funcs, num_funcs)
+  assert_eq(no_dump_stats.ssa_functions, num_funcs)
+  assert_eq(no_dump_stats.ssa_functions, full.stats.ssa_functions)
+  assert_eq(no_dump_stats.num_chunks, full.stats.num_chunks)
+  assert_eq(no_dump_data, full.data_bin)
+  assert_eq(no_dump_files.length(), full.files.length())
+  for i = 0; i < full.files.length(); i = i + 1 {
+    assert_eq(no_dump_files[i].path, full.files[i].path)
+    assert_eq(no_dump_files[i].content, full.files[i].content)
+  }
+  let stream_files : Array[@unwasm.GeneratedFile] = []
+  let dump_buf = StringBuilder()
+  let mut dump_chunks = 0
+  let stream_stats = @unwasm.transpile_with_ssa_stream(
+    m,
+    cfg,
+    ssa,
+    fn(f) { stream_files.push(f) },
+    fn(_db) { () },
+    emit_ssa_dump=Some(fn(chunk) {
+      dump_chunks += 1
+      dump_buf.write_string(chunk)
+    }),
+  )
+  assert_true(dump_chunks >= num_funcs)
+  assert_eq(stream_stats.ssa_functions, num_funcs)
+  assert_eq(stream_files.length(), full.files.length())
+  assert_eq(dump_buf.to_string(), full.ssa_dump)
+}
+
+///|
+test "large-input regression: deeply nested blocks and ifs complete cleanly" {
+  let depth = 64
+  let mut body : Array[@unwasm.Instr] = [@unwasm.LocalGet(0)]
+  for i = 0; i < depth; i = i + 1 {
+    let next : Array[@unwasm.Instr] = if i % 2 == 0 {
+      [@unwasm.Block(@unwasm.Val(@unwasm.I32), body)]
+    } else {
+      [
+        @unwasm.LocalGet(0),
+        @unwasm.If(@unwasm.Val(@unwasm.I32), body, [@unwasm.I32Const(i)]),
+      ]
+    }
+    body = next
+  }
+  let m : @unwasm.WasmModule = {
+    types: [{ params: [@unwasm.I32], results: [@unwasm.I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "deep", kind: @unwasm.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [{ locals: [], body, }],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let out = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/deep_nest"),
+  )
+  assert_eq(out.stats.ssa_functions, 1)
+  assert_true(out.ssa_dump.contains("func params=[i32] results=[i32]"))
+}

@@ -202,22 +202,6 @@
 const MAX_IN_MEMORY_SSA_DUMP_UTF16 : Int64 = 536870912L
 
 ///|
-priv struct DiagHooks {
-  now_ms : () -> Int64
-  rss_kb : () -> Int64
-  on_event : (String, Int64, Int64, Int32, Int32) -> Unit
-  mut ssa_build_ms : Int64
-  mut ssa_verify_ms : Int64
-  mut ssa_simplify_ms : Int64
-  mut ssa_dump_ms : Int64
-  mut lower_ms : Int64
-  mut print_ms : Int64
-  mut cur_fidx : Int32
-  mut dump_utf16_total : Int64
-  unguarded_legacy_dump : Bool
-}
-
-///|
 priv struct SsaBuildStats {
   mut functions : Int32
   // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
@@ -228,16 +212,16 @@ priv struct SsaBuildStats {
   simplify_rejected : Map[String, Int32]
   emit_dump : Bool
   dump_sink : ((String) -> Unit raise TranspileError)?
+  dump_limit : Int64
   mut dump_len : Int64
   dump : StringBuilder
-  diag : DiagHooks?
 }
 
 ///|
 fn SsaBuildStats::new(
   emit_dump~ : Bool = true,
   dump_sink~ : ((String) -> Unit raise TranspileError)? = None,
-  diag~ : DiagHooks? = None,
+  dump_limit~ : Int64 = MAX_IN_MEMORY_SSA_DUMP_UTF16,
 ) -> SsaBuildStats {
   {
     functions: 0,
@@ -248,13 +232,13 @@ fn SsaBuildStats::new(
     simplify_rejected: Map([]),
     emit_dump,
     dump_sink,
+    dump_limit,
     dump_len: 0L,
     dump: if emit_dump && dump_sink is None {
       StringBuilder()
     } else {
       StringBuilder(capacity=0)
     },
-    diag,
   }
 }
 
@@ -267,23 +251,15 @@ fn SsaBuildStats::write_dump_str(
     return
   }
   let add = s.length().to_int64()
-  match self.diag {
-    Some(d) => d.dump_utf16_total += add
-    None => ()
-  }
   match self.dump_sink {
     Some(sink) => {
       sink(s)
       self.dump_len += add
     }
     None => {
-      let unguarded = match self.diag {
-        Some(d) => d.unguarded_legacy_dump
-        None => false
-      }
-      if !unguarded && self.dump_len + add > MAX_IN_MEMORY_SSA_DUMP_UTF16 {
+      if self.dump_len + add > self.dump_limit {
         raise TranspileError(
-          "SSA dump exceeds safe in-memory StringBuilder limit (\{MAX_IN_MEMORY_SSA_DUMP_UTF16} UTF-16 units); use streaming --dump-ssa output",
+          "SSA dump exceeds safe in-memory StringBuilder limit (\{self.dump_limit} UTF-16 units); use streaming --dump-ssa output",
         )
       }
       self.dump.write_string(s)
@@ -3049,10 +3025,6 @@ fn build_ssa_func(
   simplify : Array[String],
   stats : SsaBuildStats,
 ) -> @ssa.Func raise TranspileError {
-  let t0 = match stats.diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
-  }
   let f = try {
     let params : Array[@ssa.SType] = []
     for p in ft.params {
@@ -3079,23 +3051,7 @@ fn build_ssa_func(
   } catch {
     e => raise TranspileError("SSA build failed: \{e}")
   }
-  let t1 = match stats.diag {
-    Some(d) => {
-      let now = (d.now_ms)()
-      d.ssa_build_ms += now - t0
-      now
-    }
-    None => 0L
-  }
   let errors = @ssa.verify(f)
-  let t2 = match stats.diag {
-    Some(d) => {
-      let now = (d.now_ms)()
-      d.ssa_verify_ms += now - t1
-      now
-    }
-    None => 0L
-  }
   if errors.length() > 0 {
     raise TranspileError("internal error: SSA verifier failed: \{errors[0]}")
   }
@@ -3109,19 +3065,7 @@ fn build_ssa_func(
     plan.has_memory,
     plan.mem_min,
   )
-  let t3 = match stats.diag {
-    Some(d) => {
-      let now = (d.now_ms)()
-      d.ssa_simplify_ms += now - t2
-      now
-    }
-    None => 0L
-  }
   let errors_after = @ssa.verify(simplified)
-  match stats.diag {
-    Some(d) => d.ssa_verify_ms += (d.now_ms)() - t3
-    None => ()
-  }
   if errors_after.length() > 0 {
     raise TranspileError(
       "internal error: SSA verifier failed after simplify: \{errors_after[0]}",
@@ -3237,10 +3181,6 @@ fn emit_ssa_function(
   fast_memory : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
-  match stats.diag {
-    Some(d) => d.cur_fidx = fidx
-    None => ()
-  }
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
   let fb = m.codes[def_idx]
@@ -3252,21 +3192,9 @@ fn emit_ssa_function(
   let f = build_ssa_func(m, plan, ft, fb, simplify, stats)
   stats.functions += 1
   if stats.emit_dump {
-    let td0 = match stats.diag {
-      Some(d) => (d.now_ms)()
-      None => 0L
-    }
     stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
     stats.write_dump_str(@ssa.dump(f))
     stats.write_dump_str("\n")
-    match stats.diag {
-      Some(d) => d.ssa_dump_ms += (d.now_ms)() - td0
-      None => ()
-    }
-  }
-  let tl0 = match stats.diag {
-    Some(d) => (d.now_ms)()
-    None => 0L
   }
   let mem_opts = ssa_lower_mem_opts(simplify, plan, fast_memory)
   // Phase 12 (P10-5): direct_callees は chunk ごとに呼び出し元が 1 回だけ構築する
@@ -3284,14 +3212,6 @@ fn emit_ssa_function(
         "internal error: SSA lower failed in func #\{fidx}: \{e}",
       )
   }
-  let tl1 = match stats.diag {
-    Some(d) => {
-      let now = (d.now_ms)()
-      d.lower_ms += now - tl0
-      now
-    }
-    None => 0L
-  }
   stats.direct_intra_chunk_calls = stats.direct_intra_chunk_calls +
     lstats.direct_calls
   stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
@@ -3302,12 +3222,7 @@ fn emit_ssa_function(
   } else {
     None
   }
-  let out = @moon_ast.print_func_with_raise(mf, raise_ty)
-  match stats.diag {
-    Some(d) => d.print_ms += (d.now_ms)() - tl1
-    None => ()
-  }
-  out
+  @moon_ast.print_func_with_raise(mf, raise_ty)
 }
 
 ///|

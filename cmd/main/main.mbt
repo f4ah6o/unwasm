@@ -22,15 +22,6 @@ extern "C" fn w2m_file_write(
 extern "C" fn w2m_file_close(handle : Int64) -> Int32 = "w2m_file_close"
 
 ///|
-extern "C" fn w2m_now_ms() -> Int64 = "w2m_now_ms"
-
-///|
-extern "C" fn w2m_rss_kb() -> Int64 = "w2m_rss_kb"
-
-///|
-extern "C" fn w2m_max_rss_kb() -> Int64 = "w2m_max_rss_kb"
-
-///|
 fn str_to_utf8(s : String) -> Bytes {
   let out : Array[Byte] = Array(capacity=s.length())
   for ch in s {
@@ -177,12 +168,6 @@ fn print_usage() -> Unit {
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
   )
-  println(
-    "  --diag-phases             Print phase-by-phase timing and RSS diagnostics",
-  )
-  println(
-    "  --diag-legacy-dump        [temporary] Reproduce unguarded in-memory SSA dump",
-  )
 }
 
 ///|
@@ -302,8 +287,6 @@ fn main {
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
-  let mut diag_phases = false
-  let mut diag_legacy_dump = false
 
   let mut i = 1
   while i < args.length() {
@@ -374,10 +357,6 @@ fn main {
         i += 1
         dump_ssa_path = Some(args[i])
       }
-    } else if a == "--diag-phases" {
-      diag_phases = true
-    } else if a == "--diag-legacy-dump" {
-      diag_legacy_dump = true
     } else if a.has_prefix("--") {
       println("error: unknown option \{a}")
       cli_parse_error = true
@@ -433,13 +412,7 @@ fn main {
 
   let dump_handle : Ref[Int64] = { val: 0L, }
   try {
-    let t_decode = w2m_now_ms()
     let m = @w2m.decode(raw)
-    if diag_phases {
-      println(
-        "[diag] phase=decode elapsed_ms=\{w2m_now_ms() - t_decode} rss_kb=\{w2m_rss_kb()} max_rss_kb=\{w2m_max_rss_kb()} chunk=-1 fidx=-1",
-      )
-    }
     println("Decoded: \{@w2m.summarize(m)}")
     let cfg : @w2m.TranspileConfig = {
       mod_name,
@@ -452,7 +425,6 @@ fn main {
     }
     let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
     let mut file_count = 0
-    let mut file_write_ms = 0L
     let mut data_bin_bytes = 0
     match dump_ssa_path {
       Some(path) => {
@@ -477,52 +449,29 @@ fn main {
       None
     }
     let emit_file = fn(f : @w2m.GeneratedFile) raise @w2m.TranspileError {
-      let tw0 = w2m_now_ms()
       let full = out_dir + "/" + f.path
       let rc = write_text_file_stream(full, f.content)
-      file_write_ms += w2m_now_ms() - tw0
       if rc != 0 {
         raise @w2m.TranspileError("failed to write \{full} (rc=\{rc})")
       }
       file_count += 1
     }
     let emit_data_bin = fn(db : Bytes) raise @w2m.TranspileError {
-      let tw0 = w2m_now_ms()
       let full = out_dir + "/data.bin"
       let rc = w2m_write_file(str_to_utf8(full), db)
-      file_write_ms += w2m_now_ms() - tw0
       if rc != 0 {
         raise @w2m.TranspileError("failed to write \{full} (rc=\{rc})")
       }
       data_bin_bytes = db.length()
     }
-    let stats = if diag_phases || diag_legacy_dump {
-      @w2m.transpile_with_ssa_diag(
-        m,
-        cfg,
-        ssa_opts,
-        emit_file,
-        emit_data_bin,
-        fn() { w2m_now_ms() },
-        fn() { w2m_rss_kb() },
-        fn(phase, elapsed_ms, rss, chunk_id, fidx) {
-          println(
-            "[diag] phase=\{phase} elapsed_ms=\{elapsed_ms} rss_kb=\{rss} max_rss_kb=\{w2m_max_rss_kb()} chunk=\{chunk_id} fidx=\{fidx}",
-          )
-        },
-        emit_ssa_dump~,
-        unguarded_legacy_dump=diag_legacy_dump,
-      )
-    } else {
-      @w2m.transpile_with_ssa_stream(
-        m,
-        cfg,
-        ssa_opts,
-        emit_file,
-        emit_data_bin,
-        emit_ssa_dump~,
-      )
-    }
+    let stats = @w2m.transpile_with_ssa_stream(
+      m,
+      cfg,
+      ssa_opts,
+      emit_file,
+      emit_data_bin,
+      emit_ssa_dump~,
+    )
     if dump_handle.val != 0L {
       let crc = w2m_file_close(dump_handle.val)
       dump_handle.val = 0L
@@ -530,11 +479,6 @@ fn main {
         println("error: failed to close SSA dump (rc=\{crc})")
         @env.exit(1)
       }
-    }
-    if diag_phases {
-      println(
-        "[diag] phase=file_writing elapsed_ms=\{file_write_ms} rss_kb=\{w2m_rss_kb()} max_rss_kb=\{w2m_max_rss_kb()} chunk=-1 fidx=-1 files=\{file_count}",
-      )
     }
     if data_bin_bytes > 0 {
       println("Wrote data.bin (\{data_bin_bytes} bytes)")

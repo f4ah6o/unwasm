@@ -16,7 +16,7 @@ printf '%s  %s\n' '76be1121c0115a2fc5b383541c037d4d5ac379c1564e0d0ddc2b9d6fabe89
 (
   cd "$root"
   moon build --target native --release cmd/main
-  ulimit -s 262144 2>/dev/null || ulimit -s 65536
+  echo "Effective ulimit -s: $(ulimit -s)"
   if command -v stdbuf >/dev/null 2>&1; then
     stdbuf -oL -eL _build/native/release/build/cmd/main/main.exe "$input" "$work/generated" audit/duckdb
   else

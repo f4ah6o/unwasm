@@ -462,7 +462,7 @@ fn lower_block(
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
   let vrc = child.value_result_count
-  let completes = region_completes(child, false)
+  let completes = region_completes_cached(child, false, 0, ctx.completes_cache)
   check_completion_outputs(ctx, completes, outs, "block")
   let value_slots = make_value_slots(ctx, outs, vrc, pos)
   let binds = result_slot_binds(ctx, child.results, value_slots)
@@ -535,7 +535,7 @@ fn lower_loop(
 ) -> Bool raise LowerError {
   let vpc = child.value_param_count
   let vrc = child.value_result_count
-  let completes = region_completes(child, true)
+  let completes = region_completes_cached(child, true, 0, ctx.completes_cache)
   check_completion_outputs(ctx, completes, outs, "loop")
   // Phase 10 LICM: ループ不変の純粋・非 trap 演算を Loop op の直前で 1 回だけ
   // lower し、ループ本体からは省く（lower_ops が hoist_skip を見る）。
@@ -700,8 +700,18 @@ fn lower_if(
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
   let vrc = then_region.value_result_count
-  let then_completes = region_completes(then_region, false)
-  let else_completes = region_completes(else_region, false)
+  let then_completes = region_completes_cached(
+    then_region,
+    false,
+    0,
+    ctx.completes_cache,
+  )
+  let else_completes = region_completes_cached(
+    else_region,
+    false,
+    1,
+    ctx.completes_cache,
+  )
   let completes = then_completes || else_completes
   check_completion_outputs(ctx, completes, outs, "if")
   let value_slots = make_value_slots(ctx, outs, vrc, pos)
@@ -2420,7 +2430,7 @@ fn lower_legacy_try(
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
   let vrc = body.value_result_count
-  let completes = op_falls_through(op)
+  let completes = op_falls_through_cached(op, ctx.completes_cache)
   check_completion_outputs(ctx, completes, outs, "legacy_try")
   let value_slots = make_value_slots(ctx, outs, vrc, op.pos)
   let binds = result_slot_binds(ctx, body.results, value_slots)
