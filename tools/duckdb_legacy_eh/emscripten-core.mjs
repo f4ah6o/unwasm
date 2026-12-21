@@ -2,7 +2,36 @@
 import { splitOk, unwrapSplit, wrapWasmException, unwrapWasmException } from './split-effects.mjs';
 
 const pg = 65536;
+const MAX_SHARED_PAGES = 32767;
 const mask = (1 << 20) - 1;
+// (module (import "" "" (memory 0 32767 shared)))
+// Uses Wasm's native import type check to enforce maximum <= 32767 on external
+// shared memories (SharedArrayBuffer.maxByteLength is not usable for Wasm memories).
+const sharedMemoryMaxCheckModule = new WebAssembly.Module(new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x02, 0x09, 0x01, 0x00, 0x00, 0x02, 0x03, 0x00, 0xff, 0xff, 0x01,
+]));
+export function assertSharedMemoryMaxPages(memory) {
+  if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
+    throw new TypeError('expected a shared WebAssembly.Memory');
+  }
+  if (memory.buffer.byteLength > MAX_SHARED_PAGES * pg) {
+    throw new WebAssembly.RuntimeError(
+      `shared memory exceeds generated 31-bit address range (${MAX_SHARED_PAGES} pages)`,
+    );
+  }
+  try {
+    new WebAssembly.Instance(sharedMemoryMaxCheckModule, { '': { '': memory } });
+  } catch (error) {
+    if (error instanceof WebAssembly.LinkError) {
+      throw new WebAssembly.RuntimeError(
+        `shared memory maximum exceeds generated 31-bit address range (${MAX_SHARED_PAGES} pages)`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
 const signed = (v) => typeof v === 'bigint' ? BigInt.asIntN(64, v) : v;
 const internal = (v) => typeof v === 'bigint' ? BigInt.asUintN(64, v) : v;
 const convertResult = (v, f) => Array.isArray(v) ? v.map(f) : f(v);
@@ -109,6 +138,9 @@ export function makeDuckDbEngine({
         (shared && !(memory.buffer instanceof SharedArrayBuffer))) {
       throw new Error('threads needs Emscripten’s imported shared env.memory');
     }
+    if (shared) {
+      assertSharedMemoryMaxPages(memory);
+    }
     let view = new Uint8Array(memory.buffer);
     const mem = {
       w2m_memory: memory,
@@ -126,7 +158,7 @@ export function makeDuckDbEngine({
       set pages(p) { if (p !== this.pages) throw new Error('inconsistent pages'); },
       get byte_len() { return memory.buffer.byteLength; },
       set byte_len(n) { if (n !== this.byte_len) throw new Error('inconsistent byte_len'); },
-      max_pages: meta.memMax,
+      max_pages: shared ? Math.min(meta.memMax, MAX_SHARED_PAGES) : meta.memMax,
     };
     const rt = {
       mem,

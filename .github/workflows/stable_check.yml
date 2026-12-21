@@ -229,3 +229,49 @@ jobs:
             --batch-size 16 \
             --external-data-threshold 0 \
             --fail-on-target-diff
+
+  phase18-integration:
+    name: phase18 integration (shared atomics, legacy EH, DuckDB SQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      WASM_TOOLS_VERSION: "1.264.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Verify MoonBit toolchain version
+        run: |
+          moon version --all
+          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
+            echo "error: expected moon 0.1.20261207 (experimental SIMD API); update the pin deliberately"
+            exit 1
+          fi
+
+      - name: Install wasm-tools
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux.tar.gz" \
+            | tar -xz -C /tmp
+          echo "/tmp/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux" >> "$GITHUB_PATH"
+          "/tmp/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux/wasm-tools" --version
+
+      - name: moon update
+        run: moon update
+
+      - name: Shared memory atomics, concurrent grow race & external cap regression
+        run: bash tools/check_shared_atomics/check.sh
+
+      - name: Legacy EH fixture (V8 oracle differential, js + native + split ESM)
+        run: bash tools/duckdb_legacy_eh/check.sh
+
+      - name: DuckDB-Wasm base SQL integration smoke test (Node 24)
+        run: bash tools/duckdb_legacy_eh/run-sql.sh /tmp/duckdb-sql-proof
+

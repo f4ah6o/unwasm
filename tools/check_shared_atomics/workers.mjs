@@ -14,6 +14,34 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 
 const unsigned = x => typeof x === 'bigint' ? BigInt.asUintN(64, x) : x;
 const signed = x => typeof x === 'bigint' ? BigInt.asIntN(64, x) : x;
+const MAX_SHARED_PAGES = 32767;
+// (module (import "" "" (memory 0 32767 shared)))
+const sharedMemoryMaxCheckModule = new WebAssembly.Module(new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x02, 0x09, 0x01, 0x00, 0x00, 0x02, 0x03, 0x00, 0xff, 0xff, 0x01,
+]));
+
+function assertSharedMemoryMaxPages(memory) {
+  if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
+    throw new TypeError('expected a shared WebAssembly.Memory');
+  }
+  if (memory.buffer.byteLength > MAX_SHARED_PAGES * 65536) {
+    throw new WebAssembly.RuntimeError(
+      `shared memory exceeds generated 31-bit address range (${MAX_SHARED_PAGES} pages)`,
+    );
+  }
+  try {
+    new WebAssembly.Instance(sharedMemoryMaxCheckModule, { '': { '': memory } });
+  } catch (error) {
+    if (error instanceof WebAssembly.LinkError) {
+      throw new WebAssembly.RuntimeError(
+        `shared memory maximum exceeds generated 31-bit address range (${MAX_SHARED_PAGES} pages)`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
 
 async function makeInstance(root, mode, memory) {
   if (mode === 'wasm') {
@@ -21,6 +49,7 @@ async function makeInstance(root, mode, memory) {
     return (await WebAssembly.instantiate(input, { env: { memory } })).instance.exports;
   }
   assert.equal(mode, 'moonbit');
+  assertSharedMemoryMaxPages(memory);
   const metadata = JSON.parse(await readFile(resolve(root, 'gen/w2m_meta.json'), 'utf8'));
   const { registerAll } = await import(pathToFileURL(resolve(root, 'split/index.mjs')));
   assert.equal(metadata.memShared, true);
@@ -35,7 +64,7 @@ async function makeInstance(root, mode, memory) {
       },
       get pages() { return memory.buffer.byteLength / 65536; },
       get byte_len() { return memory.buffer.byteLength; },
-      max_pages: metadata.memMax,
+      max_pages: Math.min(metadata.memMax, MAX_SHARED_PAGES),
     },
   };
   for (const [name, count] of Object.entries(metadata.sigLengths)) rt[name] = Array(count);
@@ -48,7 +77,7 @@ async function makeInstance(root, mode, memory) {
 }
 
 if (!isMainThread) {
-  const { root, mode, memory, job } = workerData;
+  const { root, mode, memory, job, barrier } = workerData;
   const engine = await makeInstance(root, mode, memory);
   parentPort.postMessage({ phase: 'ready' });
   let result;
@@ -78,6 +107,15 @@ if (!isMainThread) {
       result = engine.grow(1);
       engine.add32(65536, 99);
       break;
+    case 'race-grow': {
+      const gate = new Int32Array(barrier);
+      Atomics.add(gate, 0, 1);
+      while (Atomics.load(gate, 0) < 2) {
+        // Spin briefly so both workers invoke grow(1) concurrently.
+      }
+      result = engine.grow(1);
+      break;
+    }
     default:
       throw new Error('unexpected worker job ' + job);
   }
@@ -85,8 +123,10 @@ if (!isMainThread) {
 } else {
   const root = resolve(process.argv[2]);
   const active = new Set();
-  function spawn(mode, memory, job) {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { root, mode, memory, job } });
+  function spawn(mode, memory, job, extra = {}) {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { root, mode, memory, job, ...extra },
+    });
     active.add(worker);
     const ready = withResolvers();
     const done = withResolvers();
@@ -166,6 +206,43 @@ if (!isMainThread) {
     assert.equal(engine.grow(1), -1);
     assert.equal(engine.size(), 4);
   }
+  async function testSharedMemoryBoundsAndRace() {
+    // 1. External shared memory with maximum > 32767 must be rejected at instantiation.
+    for (const badMax of [32768, 65536]) {
+      const overMem = new WebAssembly.Memory({ initial: 1, maximum: badMax, shared: true });
+      await assert.rejects(
+        () => makeInstance(root, 'moonbit', overMem),
+        /31-bit address range/,
+        `expected external shared memory with maximum=${badMax} to be rejected`,
+      );
+    }
+    // 2. External shared memory with maximum == 32767 must be accepted.
+    const maxAllowedMem = new WebAssembly.Memory({ initial: 1, maximum: 32767, shared: true });
+    const maxEngine = await makeInstance(root, 'moonbit', maxAllowedMem);
+    assert.equal(maxEngine.size(), 1);
+    assert.equal(maxEngine.grow(32767), -1);
+    assert.equal(maxEngine.size(), 1);
+
+    // 3. Two workers racing grow(1) with 1 page remaining: exactly one wins,
+    //    the other returns -1, and final page count never exceeds maximum.
+    const raceMem = new WebAssembly.Memory({ initial: 3, maximum: 4, shared: true });
+    const raceEngine = await makeInstance(root, 'moonbit', raceMem);
+    const barrier = new SharedArrayBuffer(4);
+    const results = await Promise.all([
+      spawn('moonbit', raceMem, 'race-grow', { barrier }).done,
+      spawn('moonbit', raceMem, 'race-grow', { barrier }).done,
+    ]);
+    results.sort((a, b) => a - b);
+    assert.deepEqual(results, [-1, 3], 'concurrent grow at cap must have exactly one winner and one -1');
+    assert.equal(raceEngine.size(), 4);
+    // 4. Subsequent grow at limit returns -1 and leaves page count unchanged.
+    assert.equal(raceEngine.grow(1), -1);
+    assert.equal(raceEngine.size(), 4);
+    assert.equal(raceEngine.grow(-1), -1);
+    assert.equal(raceEngine.size(), 4);
+    assert.equal(raceEngine.grow(0), 4);
+    assert.equal(raceEngine.size(), 4);
+  }
   let deadline;
   try {
     await Promise.race([
@@ -174,6 +251,7 @@ if (!isMainThread) {
         await run('moonbit', 'moonbit');
         await run('wasm', 'moonbit');
         await run('moonbit', 'wasm');
+        await testSharedMemoryBoundsAndRace();
       })(),
       new Promise((_, reject) => {
         deadline = setTimeout(() => reject(new Error('worker test deadline exceeded')), 30_000);
