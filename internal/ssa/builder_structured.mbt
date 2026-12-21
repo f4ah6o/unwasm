@@ -463,6 +463,12 @@ fn Builder::finalize_region(
       } else {
         let wasm_results = slice_types(frame.results, frame.value_result_count)
         let vals = self.pop_typed_list(wasm_results)
+        if frame.kind == TryRegion && self.stack.length() > 0 {
+          raise build_err(
+            TypeMismatch,
+            "type mismatch: values remaining on stack at end of try (expected \{wasm_results.length()} result(s), found \{wasm_results.length() + self.stack.length()})",
+          )
+        }
         Yield(self.append_current_state(vals))
       }
   }
@@ -767,6 +773,12 @@ fn Builder::finalize_catch_region(
       } else {
         let wasm_results = slice_types(frame.results, frame.value_result_count)
         let vals = self.pop_typed_list(wasm_results)
+        if self.stack.length() > 0 {
+          raise build_err(
+            TypeMismatch,
+            "type mismatch: values remaining on stack at end of catch (expected \{wasm_results.length()} result(s), found \{wasm_results.length() + self.stack.length()})",
+          )
+        }
         Yield(self.append_current_state(vals))
       }
   }

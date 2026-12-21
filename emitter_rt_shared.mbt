@@ -175,8 +175,11 @@ fn emit_rt_shared_memory_js() -> String {
     #|///|
     #|pub extern "js" fn Memory::new(min_pages : Int, max_pages : Int) -> Memory =
     #|  #| (initial, maximum) => {
-    #|  #|   if (initial > 32767) throw new WebAssembly.RuntimeError("shared memory exceeds generated 31-bit address range");
-    #|  #|   const memory = new WebAssembly.Memory({initial, maximum, shared: true});
+    #|  #|   const init = initial >>> 0;
+    #|  #|   const max = maximum >>> 0;
+    #|  #|   if (init > 32767) throw new WebAssembly.RuntimeError("shared memory exceeds generated 31-bit address range");
+    #|  #|   const cappedMax = Math.min(max, 32767);
+    #|  #|   const memory = new WebAssembly.Memory({initial: init, maximum: cappedMax, shared: true});
     #|  #|   let bytes;
     #|  #|   return {
     #|  #|     w2m_memory: memory,
@@ -187,7 +190,7 @@ fn emit_rt_shared_memory_js() -> String {
     #|  #|     },
     #|  #|     get pages() { return memory.buffer.byteLength / 65536; },
     #|  #|     get byte_len() { return memory.buffer.byteLength; },
-    #|  #|     max_pages: maximum,
+    #|  #|     max_pages: cappedMax,
     #|  #|   };
     #|  #| }
     #|
@@ -200,8 +203,15 @@ fn emit_rt_shared_memory_js() -> String {
     #|  #|       typeof SharedArrayBuffer === "undefined" || !(memory.buffer instanceof SharedArrayBuffer)) {
     #|  #|     throw new WebAssembly.RuntimeError("shared memory.grow requires a shared WebAssembly.Memory");
     #|  #|   }
-    #|  #|   if (d + mem.pages > Math.min(mem.max_pages, 32767)) return -1;
-    #|  #|   try { return memory.grow(d); } catch (e) {
+    #|  #|   const cap = mem.max_pages === undefined ? 32767 : Math.min(mem.max_pages >>> 0, 32767);
+    #|  #|   if (d + mem.pages > cap) return -1;
+    #|  #|   try {
+    #|  #|     const prev = memory.grow(d);
+    #|  #|     if (prev + d > 32767 || memory.buffer.byteLength > 32767 * 65536) {
+    #|  #|       throw new WebAssembly.RuntimeError("shared memory exceeds generated 31-bit address range");
+    #|  #|     }
+    #|  #|     return prev;
+    #|  #|   } catch (e) {
     #|  #|     if (e instanceof RangeError) return -1;
     #|  #|     throw e;
     #|  #|   }

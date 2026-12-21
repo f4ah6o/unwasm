@@ -1046,3 +1046,94 @@ test "phase18 P1-5: invalid legacy EH modules rejected at validation before dead
     let _ = @unwasm.transpile(m, @unwasm.TranspileConfig::default("test/ok_eh"))
   }
 }
+
+///|
+test "phase18 P1-6: shared memory clamps maximum to 32767 and guards concurrent grow" {
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x03, 1, 4] // shared memory min=1, max=4
+  let export_sec = [1, 1, 0x66, 0x00, 0]
+  let f0 = [0, 0x41, 1, 0x40, 0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @unwasm.decode(wasm)
+  let out = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/shared_grow_cap"),
+  )
+  let mem_js = find_file(out.files, "rt/memory_shared_js.mbt").unwrap()
+  assert_true(mem_js.contains("const cappedMax = Math.min(max, 32767);"))
+  assert_true(
+    mem_js.contains(
+      "new WebAssembly.Memory({initial: init, maximum: cappedMax, shared: true})",
+    ),
+  )
+  assert_true(mem_js.contains("max_pages: cappedMax,"))
+  assert_true(
+    mem_js.contains(
+      "if (prev + d > 32767 || memory.buffer.byteLength > 32767 * 65536)",
+    ),
+  )
+}
+
+///|
+test "phase18 P1-7: reject extra stack in catch and invalid unreachable EH instructions" {
+  let type_sec = [2, 0x60, 0, 0, 0x60, 0, 1, 0x7F]
+  let tag_sec = [1, 0, 0]
+  let export_sec = [1, 1, 0x66, 0x00, 0]
+  let mk = fn(sig : Int32, body : Array[Int32]) -> Bytes {
+    let code_sec : Array[Int32] = [1, body.length()]
+    for b in body {
+      code_sec.push(b)
+    }
+    make_wasm([
+      (1, type_sec),
+      (3, [1, sig]),
+      (13, tag_sec),
+      (7, export_sec),
+      (10, code_sec),
+    ])
+  }
+  let cases : Array[Bytes] = [
+    // catch leaves extra value on stack
+    mk(1, [0, 0x06, 0x7F, 0x41, 1, 0x07, 0, 0x41, 2, 0x41, 3, 0x0B, 0x0B]),
+    // catch_all leaves extra value on stack
+    mk(0, [0, 0x06, 0x40, 0x41, 1, 0x1A, 0x19, 0x41, 9, 0x0B, 0x0B]),
+    // unreachable throw with out-of-range tag
+    mk(0, [0, 0x00, 0x08, 9, 0x0B]),
+    // unreachable rethrow outside catch
+    mk(0, [0, 0x00, 0x09, 0, 0x0B]),
+    // unreachable delegate with out-of-range depth
+    mk(0, [0, 0x00, 0x06, 0x40, 0x01, 0x18, 1, 0x0B]),
+    // unreachable catch with out-of-range tag
+    mk(0, [0, 0x00, 0x06, 0x40, 0x01, 0x07, 9, 0x01, 0x0B, 0x0B]),
+  ]
+  for bad in cases {
+    let m = @unwasm.decode(bad)
+    let mut rejected = false
+    try {
+      let _ = @unwasm.transpile(
+        m,
+        @unwasm.TranspileConfig::default("test/bad_eh_p1_7"),
+      )
+    } catch {
+      @unwasm.TranspileError(msg) => rejected = msg.contains("invalid wasm:")
+    }
+    assert_true(rejected)
+  }
+  // valid unreachable rethrow inside catch_all must still transpile
+  let ok = mk(0, [0, 0x06, 0x40, 0x01, 0x19, 0x00, 0x09, 0, 0x0B, 0x0B])
+  let _ = @unwasm.transpile(
+    @unwasm.decode(ok),
+    @unwasm.TranspileConfig::default("test/ok_eh_p1_7"),
+  )
+}
