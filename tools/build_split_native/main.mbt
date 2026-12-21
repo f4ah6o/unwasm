@@ -339,6 +339,12 @@ fn main {
     let pkg_rel = if is_rewritten { "_direct/\{c}" } else { c }
     let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
     let funcs_src = @sys.read_text(funcs_path)
+    let parsed_funcs = @common.parse_chunk_funcs(funcs_src)
+    if parsed_funcs.any(fn(f) { f.raises }) {
+      @sys.die(
+        "error: split native C ABI does not yet support raising MoonBit functions",
+      )
+    }
     let chunk_core = @common.path_join(
       proj_dir,
       "_build/native/release/build/\{pkg_rel}/\{c}.core",
