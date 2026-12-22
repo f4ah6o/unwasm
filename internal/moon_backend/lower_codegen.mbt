@@ -275,13 +275,19 @@ fn emit_branch(
 }
 
 ///|
-/// `br_table` を平坦な「一致時のみ分岐する if 文の列 + default」へ lower する。
+fn branch_target_eq(a : @ssa.BranchTarget, b : @ssa.BranchTarget) -> Bool {
+  match (a, b) {
+    (@ssa.Function, @ssa.Function) => true
+    (@ssa.Label(x), @ssa.Label(y)) => x.index == y.index
+    _ => false
+  }
+}
+
+///|
+/// `br_table` を lower する。
+/// - `ctx.enable_expr` が有効なときは重複ターゲットを束ねた `match` 文へ lower する。
+/// - それ以外は平坦な `if (idx != k) {} else { branch }` 列 + default へ lower する。
 /// IR の targets は「先頭が default、以降 index 0..n-2」。
-///
-/// 旧実装は if/else を深く入れ子にしていたため、1000 分岐の `br_table` test で
-/// インデントが O(n^2) に膨れて 1GB の生成ソースになっていた。各分岐は
-/// break/continue/return で必ず脱出するため、`if (idx != k) {} else { branch }`
-/// を平坦に並べ、最後に default を置いても同じ意味になる。
 fn emit_br_table(
   ctx : LowerCtx,
   dests : Array[BranchDest],
@@ -292,6 +298,53 @@ fn emit_br_table(
 ) -> Unit raise LowerError {
   if targets.length() == 0 {
     raise LowerError("br_table requires at least one target (in \{ctx.fname})")
+  }
+  if ctx.enable_expr {
+    let default_target = targets[0]
+    let groups : Array[(@ssa.BranchTarget, Array[Int32])] = []
+    let mut k = 1
+    while k < targets.length() {
+      let t = targets[k]
+      if !branch_target_eq(t, default_target) {
+        let mut found = false
+        for g in groups {
+          if branch_target_eq(g.0, t) {
+            g.1.push(k - 1)
+            found = true
+            break
+          }
+        }
+        if !found {
+          groups.push((t, [k - 1]))
+        }
+      }
+      k = k + 1
+    }
+    if groups.length() == 0 {
+      if targets.length() > 1 {
+        out_stmts.push(
+          @moon_ast.Let("_", use_expr(ctx, index, "br_table index")),
+        )
+      }
+      emit_branch(ctx, dests, default_target, args, out_stmts)
+      return
+    }
+    let arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
+    for g in groups {
+      let arm_stmts : Array[@moon_ast.MStmt] = []
+      emit_branch(ctx, dests, g.0, args, arm_stmts)
+      arms.push((g.1, arm_stmts))
+    }
+    let default_stmts : Array[@moon_ast.MStmt] = []
+    emit_branch(ctx, dests, default_target, args, default_stmts)
+    out_stmts.push(
+      @moon_ast.Match(
+        use_expr(ctx, index, "br_table index"),
+        arms,
+        default_stmts,
+      ),
+    )
+    return
   }
   let mut k = 1
   while k < targets.length() {
@@ -714,11 +767,6 @@ fn lower_if(
   )
   let completes = then_completes || else_completes
   check_completion_outputs(ctx, completes, outs, "if")
-  let value_slots = make_value_slots(ctx, outs, vrc, pos)
-  let rbinds = result_slot_binds(ctx, then_region.results, value_slots)
-  if rbinds.length() > 0 {
-    out_stmts.push(@moon_ast.LetMut(rbinds))
-  }
   let then_used = match then_region.label {
     Some(label) => label_is_used(ctx, label)
     None => false
@@ -726,6 +774,66 @@ fn lower_if(
   let else_used = match else_region.label {
     Some(label) => label_is_used(ctx, label)
     None => false
+  }
+  if ctx.enable_expr &&
+    vrc == 1 &&
+    completes &&
+    !then_used &&
+    !else_used &&
+    ctx.needed[outs[0].index] &&
+    then_region.ops.length() == 0 &&
+    else_region.ops.length() == 0 {
+    let mut param_needed = false
+    for pv in then_region.param_values {
+      if ctx.needed[pv.index] {
+        param_needed = true
+        break
+      }
+    }
+    if !param_needed {
+      for pv in else_region.param_values {
+        if ctx.needed[pv.index] {
+          param_needed = true
+          break
+        }
+      }
+    }
+    if !param_needed {
+      match (then_region.term, else_region.term) {
+        (@ssa.Yield(t_args), @ssa.Yield(e_args)) => {
+          let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
+            @moon_ast.Ne,
+            use_expr(ctx, cond, "if cond"),
+            @moon_ast.Lit(@moon_ast.MI32(0)),
+          )
+          let if_expr : @moon_ast.MExpr = @moon_ast.If(
+            cond_expr,
+            use_expr(ctx, t_args[0], "if then value"),
+            use_expr(ctx, e_args[0], "if else value"),
+          )
+          define_value(ctx, out_stmts, outs[0], if_expr)
+          let n_state = ctx.state_types.length()
+          for j = 0; j < n_state; j = j + 1 {
+            let id = outs[vrc + j]
+            if ctx.needed[id.index] {
+              emit_let(
+                ctx,
+                out_stmts,
+                id,
+                @moon_ast.Var(local_name(ctx.state_local(j))),
+              )
+            }
+          }
+          return true
+        }
+        _ => ()
+      }
+    }
+  }
+  let value_slots = make_value_slots(ctx, outs, vrc, pos)
+  let rbinds = result_slot_binds(ctx, then_region.results, value_slots)
+  if rbinds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(rbinds))
   }
   let wrapper_used = then_used || else_used
   let wrapper_label : String = if then_used {

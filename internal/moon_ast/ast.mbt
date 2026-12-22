@@ -1065,6 +1065,7 @@ pub(all) enum MStmt {
   Assign(MExpr, MExpr) // 代入先（変数・Index）, 値
   Expr(MExpr) // 式文（Unit 型の式のみ: abort / break / continue 等）
   If(MExpr, Array[MStmt], Array[MStmt]) // 文 if（cond, then, else）
+  Match(MExpr, Array[(Array[Int32], Array[MStmt])], Array[MStmt]) // 整数 match（br_table 用）
   While(MExpr, Array[MStmt]) // 通常 while（ラベルなし）
   LabeledWhile(String, Array[MStmt]) // <lbl>~: while true { ... }
   LabeledBlock(String, Array[MStmt]) // <lbl>~: { ... }
@@ -3466,6 +3467,27 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
       stmt_lines_block(sb, then_stmts, indent + 2)
       sb.write_string(pad + "} else {\n")
       stmt_lines_block(sb, else_stmts, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
+    Match(scrut, arms, default_stmts) => {
+      sb.write_string(pad + "match " + expr_str(scrut, 0, false) + " {\n")
+      let arm_pad = indent_str(indent + 2)
+      for arm in arms {
+        let (cases, body) = arm
+        sb.write_string(arm_pad)
+        for i, c in cases {
+          if i > 0 {
+            sb.write_string(" | ")
+          }
+          sb.write_string(c.to_string())
+        }
+        sb.write_string(" => {\n")
+        stmt_lines_block(sb, body, indent + 4)
+        sb.write_string(arm_pad + "}\n")
+      }
+      sb.write_string(arm_pad + "_ => {\n")
+      stmt_lines_block(sb, default_stmts, indent + 4)
+      sb.write_string(arm_pad + "}\n")
       sb.write_string(pad + "}\n")
     }
     While(cond, body) => {

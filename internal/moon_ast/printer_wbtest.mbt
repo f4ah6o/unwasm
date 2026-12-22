@@ -3640,3 +3640,27 @@ test "printer: phase10 memory access modes render direct/unchecked forms" {
     "  rt.mem.load_f32_unchecked(@rt.mem_addr(v_0, 0))",
   )
 }
+
+///|
+test "printer: match statement renders grouped arms and default" {
+  let f : MFunc = {
+    doc: [],
+    name: "dispatch",
+    params: [("p_0", Int)],
+    result: Int,
+    body: [
+      Match(
+        Var("p_0"),
+        [
+          ([0, 2], [Return(Some(Lit(MI32(10))))]),
+          ([1], [Return(Some(Lit(MI32(20))))]),
+        ],
+        [Return(Some(Lit(MI32(-1))))],
+      ),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn dispatch(rt : @rt.Runtime, p_0 : Int) -> Int {\n  match p_0 {\n    0 | 2 => {\n      return 10\n    }\n    1 => {\n      return 20\n    }\n    _ => {\n      return -1\n    }\n  }\n}\n",
+  )
+}

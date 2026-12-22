@@ -213,3 +213,319 @@ test "simd_opt: basic-block span coalescing merges sequential loads on same base
   // Only a single bounds-check abort for the coalesced max span (16).
   assert_eq(p11_count(on, "wasm trap: out of bounds memory access"), 1)
 }
+
+///|
+test "wave2: br_table emits grouped match when enable_expr is true" {
+  let b1_label : @ssa.LabelId = { index: 1 }
+  let b0_label : @ssa.LabelId = { index: 0 }
+  let body : @ssa.Region = {
+    label: None,
+    params: [@ssa.I32],
+    param_values: [{ index: 0 }],
+    value_param_count: 1,
+    results: [@ssa.I32],
+    value_result_count: 1,
+    ops: [
+      {
+        pos: 1,
+        kind: @ssa.Block(
+          [],
+          {
+            label: Some(b0_label),
+            params: [],
+            param_values: [],
+            value_param_count: 0,
+            results: [],
+            value_result_count: 0,
+            ops: [
+              {
+                pos: 2,
+                kind: @ssa.Block(
+                  [],
+                  {
+                    label: Some(b1_label),
+                    params: [],
+                    param_values: [],
+                    value_param_count: 0,
+                    results: [],
+                    value_result_count: 0,
+                    ops: [],
+                    term: @ssa.BrTable(
+                      { index: 0 },
+                      [
+                        @ssa.Label(b0_label),
+                        @ssa.Label(b1_label),
+                        @ssa.Label(b0_label),
+                        @ssa.Label(b1_label),
+                      ],
+                      [],
+                    ),
+                  },
+                  [],
+                ),
+              },
+            ],
+            term: @ssa.Yield([]),
+          },
+          [],
+        ),
+      },
+      { pos: 3, kind: @ssa.Const(@ssa.I32(42), { index: 1 }) },
+    ],
+    term: @ssa.Return([{ index: 1 }]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32],
+    results: [@ssa.I32],
+    extra_locals: [],
+    mutable_locals: [],
+    value_types: [@ssa.I32, @ssa.I32],
+    body,
+  }
+  let opts : LowerMemOpts = {
+    ..LowerMemOpts::none(),
+    enable_expr: true,
+  }
+  let (mf, _) = lower_func_with_opts("br_table_match", [], f, opts)
+  let rendered = @moon_ast.print_func(mf)
+  assert_true(rendered.contains("match p_0 {"))
+  assert_true(rendered.contains("0 | 2 => {"))
+  assert_true(rendered.contains("_ => {"))
+}
+
+///|
+test "wave2: simple value-returning if lowers directly to expression if without rs_ slot" {
+  let body : @ssa.Region = {
+    label: None,
+    params: [@ssa.I32, @ssa.I32, @ssa.I32],
+    param_values: [{ index: 0 }, { index: 1 }, { index: 2 }],
+    value_param_count: 3,
+    results: [@ssa.I32],
+    value_result_count: 1,
+    ops: [
+      {
+        pos: 1,
+        kind: @ssa.If(
+          { index: 0 },
+          [],
+          {
+            label: None,
+            params: [],
+            param_values: [],
+            value_param_count: 0,
+            results: [@ssa.I32],
+            value_result_count: 1,
+            ops: [],
+            term: @ssa.Yield([{ index: 1 }]),
+          },
+          {
+            label: None,
+            params: [],
+            param_values: [],
+            value_param_count: 0,
+            results: [@ssa.I32],
+            value_result_count: 1,
+            ops: [],
+            term: @ssa.Yield([{ index: 2 }]),
+          },
+          [{ index: 3 }],
+        ),
+      },
+    ],
+    term: @ssa.Return([{ index: 3 }]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32, @ssa.I32, @ssa.I32],
+    results: [@ssa.I32],
+    extra_locals: [],
+    mutable_locals: [],
+    value_types: [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    body,
+  }
+  let opts : LowerMemOpts = {
+    ..LowerMemOpts::none(),
+    enable_expr: true,
+  }
+  let (mf, _) = lower_func_with_opts("if_expr_direct", [], f, opts)
+  let rendered = @moon_ast.print_func(mf)
+  assert_false(rendered.contains("rs_"))
+  assert_true(rendered.contains("if p_0 != 0 { p_1 } else { p_2 }"))
+}
+
+///|
+test "wave2: loop-tail br_if inversion replaces continue+break with inverted break" {
+  let loop_lbl : @ssa.LabelId = { index: 0 }
+  let body : @ssa.Region = {
+    label: None,
+    params: [@ssa.I32],
+    param_values: [{ index: 0 }],
+    value_param_count: 1,
+    results: [],
+    value_result_count: 0,
+    ops: [
+      {
+        pos: 1,
+        kind: @ssa.Loop(
+          [{ index: 0 }],
+          {
+            label: Some(loop_lbl),
+            params: [@ssa.I32],
+            param_values: [{ index: 1 }],
+            value_param_count: 0,
+            results: [],
+            value_result_count: 0,
+            ops: [
+              { pos: 2, kind: @ssa.Const(@ssa.I32(1), { index: 2 }) },
+              {
+                pos: 3,
+                kind: @ssa.Bin(
+                  @ssa.I32Add,
+                  { index: 1 },
+                  { index: 2 },
+                  { index: 3 },
+                ),
+              },
+              { pos: 4, kind: @ssa.LocalSet(0, { index: 3 }) },
+              { pos: 5, kind: @ssa.Const(@ssa.I32(10), { index: 4 }) },
+              {
+                pos: 6,
+                kind: @ssa.Cmp(
+                  @ssa.I32LtS,
+                  { index: 3 },
+                  { index: 4 },
+                  { index: 5 },
+                ),
+              },
+              {
+                pos: 7,
+                kind: @ssa.BrIf(
+                  { index: 5 },
+                  @ssa.Label(loop_lbl),
+                  [{ index: 3 }],
+                ),
+              },
+            ],
+            term: @ssa.Yield([]),
+          },
+          [{ index: 6 }],
+        ),
+      },
+    ],
+    term: @ssa.Return([]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32],
+    results: [],
+    extra_locals: [],
+    mutable_locals: [0],
+    value_types: [
+      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
+    ],
+    body,
+  }
+  let opts : LowerMemOpts = {
+    ..LowerMemOpts::none(),
+    enable_expr: true,
+  }
+  let (mf, _) = lower_func_with_opts("loop_invert", [], f, opts)
+  let rendered = @moon_ast.print_func(mf)
+  assert_false(rendered.contains("continue l0~"))
+  assert_true(rendered.contains("break l0~"))
+  assert_true(rendered.contains(">="))
+}
+
+///|
+test "wave2: counted-loop versioning emits unchecked fast loop with slow fallback" {
+  let loop_lbl : @ssa.LabelId = { index: 0 }
+  let body : @ssa.Region = {
+    label: None,
+    params: [@ssa.I32, @ssa.I32],
+    param_values: [{ index: 0 }, { index: 1 }],
+    value_param_count: 2,
+    results: [@ssa.I32],
+    value_result_count: 1,
+    ops: [
+      {
+        pos: 1,
+        kind: @ssa.Loop(
+          [{ index: 0 }],
+          {
+            label: Some(loop_lbl),
+            params: [@ssa.I32],
+            param_values: [{ index: 2 }],
+            value_param_count: 0,
+            results: [],
+            value_result_count: 0,
+            ops: [
+              {
+                pos: 2,
+                kind: @ssa.Load(
+                  @ssa.I32Load,
+                  { align: 2, offset: 0 },
+                  { index: 2 },
+                  { index: 3 },
+                ),
+              },
+              { pos: 3, kind: @ssa.Const(@ssa.I32(4), { index: 4 }) },
+              {
+                pos: 4,
+                kind: @ssa.Bin(
+                  @ssa.I32Add,
+                  { index: 2 },
+                  { index: 4 },
+                  { index: 5 },
+                ),
+              },
+              { pos: 5, kind: @ssa.LocalSet(0, { index: 5 }) },
+              {
+                pos: 6,
+                kind: @ssa.Cmp(
+                  @ssa.I32LtU,
+                  { index: 5 },
+                  { index: 1 },
+                  { index: 6 },
+                ),
+              },
+              {
+                pos: 7,
+                kind: @ssa.BrIf(
+                  { index: 6 },
+                  @ssa.Label(loop_lbl),
+                  [{ index: 5 }],
+                ),
+              },
+            ],
+            term: @ssa.Yield([]),
+          },
+          [{ index: 7 }],
+        ),
+      },
+    ],
+    term: @ssa.Return([{ index: 7 }]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32, @ssa.I32],
+    results: [@ssa.I32],
+    extra_locals: [],
+    mutable_locals: [0],
+    value_types: [
+      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
+      @ssa.I32,
+    ],
+    body,
+  }
+  let opts : LowerMemOpts = {
+    ..LowerMemOpts::none(),
+    has_memory: true,
+    mem_min_pages: 1,
+    enable_bce: true,
+    enable_expr: true,
+  }
+  let (mf, _) = lower_func_with_opts("counted_bce", [], f, opts)
+  let rendered = @moon_ast.print_func(mf)
+  // Two copies of l0~ (fast unchecked + slow checked fallback).
+  assert_eq(p11_count(rendered, "l0~: while true {"), 2)
+  assert_true(rendered.contains("load_i32_unchecked(v_2)"))
+  // Only the slow loop contains the per-iteration out-of-bounds trap.
+  assert_eq(p11_count(rendered, "wasm trap: out of bounds memory access"), 1)
+}

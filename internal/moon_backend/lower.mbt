@@ -470,6 +470,7 @@ priv struct LowerCtx {
   sink_skip : Map[Int32, Bool]
   mem_shared : Bool
   fast_memory : Bool
+  enable_expr : Bool
 }
 
 ///|
@@ -736,6 +737,7 @@ fn make_ctx(
     sink_skip,
     mem_shared: opts.mem_shared,
     fast_memory: opts.fast_memory,
+    enable_expr: opts.enable_expr,
   }
 }
 
