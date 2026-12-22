@@ -14,7 +14,7 @@ priv struct ScalarCtx {
 
 ///|
 fn ScalarCtx::new() -> ScalarCtx {
-  { v128_vars: Map([]), next_tmp: 0 }
+  { v128_vars: Map([]), next_tmp: 0, }
 }
 
 ///|
@@ -355,7 +355,7 @@ fn scalar_expr_str(
             ")"
           I8x16U => {
             let w = var_lane(name, lane / 4)
-            let sh = (lane % 4) * 8
+            let sh = lane % 4 * 8
             if sh == 0 {
               "(" + w + " & 255)"
             } else {
@@ -364,7 +364,7 @@ fn scalar_expr_str(
           }
           I8x16S => {
             let w = var_lane(name, lane / 4)
-            let sh = (lane % 4) * 8
+            let sh = lane % 4 * 8
             if sh == 0 {
               "@rt.i32_extend8_s(" + w + ")"
             } else {
@@ -373,7 +373,7 @@ fn scalar_expr_str(
           }
           I16x8U => {
             let w = var_lane(name, lane / 2)
-            let sh = (lane % 2) * 16
+            let sh = lane % 2 * 16
             if sh == 0 {
               "(" + w + " & 65535)"
             } else {
@@ -382,7 +382,7 @@ fn scalar_expr_str(
           }
           I16x8S => {
             let w = var_lane(name, lane / 2)
-            let sh = (lane % 2) * 16
+            let sh = lane % 2 * 16
             if sh == 0 {
               "@rt.i32_extend16_s(" + w + ")"
             } else {
@@ -506,7 +506,8 @@ fn scalar_expr_str(
     Call(callee, args) => {
       let sb = StringBuilder()
       match callee {
-        Var(_) => sb.write_string(scalar_expr_str(ctx, callee, PREC_ATOM, false))
+        Var(_) =>
+          sb.write_string(scalar_expr_str(ctx, callee, PREC_ATOM, false))
         _ => {
           sb.write_char('(')
           sb.write_string(scalar_expr_str(ctx, callee, 0, false))
@@ -569,10 +570,18 @@ fn rewrite_v128_vars_to_pack(ctx : ScalarCtx, e : MExpr) -> MExpr {
     Lit(_) | Continue(_) | EhTagRef(_) | EhTagMatchIndex(_) => e
     EhUnpackPayload(_, _, _) => e
     Bin(op, a, b) =>
-      Bin(op, rewrite_v128_vars_to_pack(ctx, a), rewrite_v128_vars_to_pack(ctx, b))
+      Bin(
+        op,
+        rewrite_v128_vars_to_pack(ctx, a),
+        rewrite_v128_vars_to_pack(ctx, b),
+      )
     Un(op, a) => Un(op, rewrite_v128_vars_to_pack(ctx, a))
     Cmp(op, a, b) =>
-      Cmp(op, rewrite_v128_vars_to_pack(ctx, a), rewrite_v128_vars_to_pack(ctx, b))
+      Cmp(
+        op,
+        rewrite_v128_vars_to_pack(ctx, a),
+        rewrite_v128_vars_to_pack(ctx, b),
+      )
     Abort(a) => Abort(rewrite_v128_vars_to_pack(ctx, a))
     Call(c, args) => {
       let out : Array[MExpr] = []
@@ -942,7 +951,9 @@ fn eval_v128_lanes(
       match kind {
         I8x16 => {
           let t = ctx.fresh()
-          sb.write_string(pad + "let " + t + " = @rt.simd_splat_i8(" + s + ")\n")
+          sb.write_string(
+            pad + "let " + t + " = @rt.simd_splat_i8(" + s + ")\n",
+          )
           (t, t, t, t)
         }
         I16x8 => {
@@ -1180,9 +1191,19 @@ fn eval_v128_lanes(
       )
       match kind {
         Shl =>
-          (a0 + " << " + sh, a1 + " << " + sh, a2 + " << " + sh, a3 + " << " + sh)
+          (
+            a0 + " << " + sh,
+            a1 + " << " + sh,
+            a2 + " << " + sh,
+            a3 + " << " + sh,
+          )
         ShrS =>
-          (a0 + " >> " + sh, a1 + " >> " + sh, a2 + " >> " + sh, a3 + " >> " + sh)
+          (
+            a0 + " >> " + sh,
+            a1 + " >> " + sh,
+            a2 + " >> " + sh,
+            a3 + " >> " + sh,
+          )
         ShrU =>
           (
             "@rt.simd_shr_u32(" + a0 + ", " + sh + ")",
@@ -1327,11 +1348,7 @@ fn eval_v128_lanes(
       }
       (mk(a0), mk(a1), mk(a2), mk(a3))
     }
-    SimdFloatBin(
-      F32x4Add | F32x4Sub | F32x4Mul | F32x4Div as kind,
-      a,
-      b,
-    ) => {
+    SimdFloatBin(F32x4Add | F32x4Sub | F32x4Mul | F32x4Div as kind, a, b) => {
       let op_s = match kind {
         F32x4Add => " + "
         F32x4Sub => " - "
@@ -1351,11 +1368,7 @@ fn eval_v128_lanes(
       }
       (mk(a0, b0), mk(a1, b1), mk(a2, b2), mk(a3, b3))
     }
-    SimdFloatBin(
-      F64x2Add | F64x2Sub | F64x2Mul | F64x2Div as kind,
-      a,
-      b,
-    ) => {
+    SimdFloatBin(F64x2Add | F64x2Sub | F64x2Mul | F64x2Div as kind, a, b) => {
       let op_s = match kind {
         F64x2Add => " + "
         F64x2Sub => " - "
@@ -1451,7 +1464,12 @@ fn scalar_stmt_lines(
         sb.write_string(pad + "let " + name + "__3 = " + l3 + "\n")
       } else {
         sb.write_string(
-          pad + "let " + name + " = " + scalar_expr_str(ctx, expr, 0, false) + "\n",
+          pad +
+          "let " +
+          name +
+          " = " +
+          scalar_expr_str(ctx, expr, 0, false) +
+          "\n",
         )
       }
     LetMut(binds) =>

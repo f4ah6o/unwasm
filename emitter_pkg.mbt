@@ -2209,10 +2209,14 @@ fn transpile_core(
       let common_src = common_sb.to_string()
       let native_src = prepend_simd_helpers(native_sb.to_string())
       let scalar_src = prepend_simd_helpers(scalar_sb.to_string())
-      let chunk_has_simd = (native_src.contains("@simd.") &&
-        chunk_without_line_comments(native_src).contains("@simd.")) ||
-        (scalar_src.contains("@simd.") &&
-        chunk_without_line_comments(scalar_src).contains("@simd."))
+      let chunk_has_simd = (
+          native_src.contains("@simd.") &&
+          chunk_without_line_comments(native_src).contains("@simd.")
+        ) ||
+        (
+          scalar_src.contains("@simd.") &&
+          chunk_without_line_comments(scalar_src).contains("@simd.")
+        )
       emit_file({
         path: "\{cname}/moon.pkg",
         content: chunk_pkg_template(

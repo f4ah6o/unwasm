@@ -751,7 +751,9 @@ test "simd_scalar: Auto emits target-branched funcs_scalar.mbt, Scalar emits sin
   let auto_pkg = emitter_wb_get(out_auto.files, "chunk_000/moon.pkg")
   let auto_scalar = emitter_wb_get(out_auto.files, "chunk_000/funcs_scalar.mbt")
   let auto_native = emitter_wb_get(out_auto.files, "chunk_000/funcs.mbt")
-  assert_true(auto_pkg.contains("\"funcs_scalar.mbt\": [ \"js\", \"wasm-gc\" ]"))
+  assert_true(
+    auto_pkg.contains("\"funcs_scalar.mbt\": [ \"js\", \"wasm-gc\" ]"),
+  )
   assert_true(auto_scalar.contains("load_i32_unchecked"))
   assert_false(auto_scalar.contains("@simd."))
   assert_true(auto_native.contains("@simd.i32x4_add"))
@@ -762,7 +764,9 @@ test "simd_scalar: Auto emits target-branched funcs_scalar.mbt, Scalar emits sin
   })
   let scalar_pkg = emitter_wb_get(out_scalar.files, "chunk_000/moon.pkg")
   let scalar_funcs = emitter_wb_get(out_scalar.files, "chunk_000/funcs.mbt")
-  assert_true(emitter_wb_file(out_scalar.files, "chunk_000/funcs_scalar.mbt") is None)
+  assert_true(
+    emitter_wb_file(out_scalar.files, "chunk_000/funcs_scalar.mbt") is None,
+  )
   assert_false(scalar_pkg.contains("@simd"))
   assert_true(scalar_funcs.contains("load_i32_unchecked"))
 
@@ -770,7 +774,9 @@ test "simd_scalar: Auto emits target-branched funcs_scalar.mbt, Scalar emits sin
     ..TranspileConfig::default("emitter/simd_native"),
     simd_mode: Native,
   })
-  assert_true(emitter_wb_file(out_native.files, "chunk_000/funcs_scalar.mbt") is None)
+  assert_true(
+    emitter_wb_file(out_native.files, "chunk_000/funcs_scalar.mbt") is None,
+  )
   assert_true(
     emitter_wb_get(out_native.files, "chunk_000/funcs.mbt").contains(
       "@simd.i32x4_add",
