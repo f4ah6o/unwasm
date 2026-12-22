@@ -1193,8 +1193,8 @@ fn optimize_simd_mfunc(
     collect_simd_spans(mf.body, simd_spans)
   }
   let scalar_spans : Map[Int32, Bool] = Map([])
-  let scalar_count = Ref::new(0)
-  let scalar_in_loop = Ref::new(false)
+  let scalar_count = Ref(0)
+  let scalar_in_loop = Ref(false)
   if opts.enable_bce && opts.has_memory && !opts.mem_shared {
     collect_scalar_spans(
       mf.body,
