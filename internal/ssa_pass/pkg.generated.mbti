@@ -8,6 +8,10 @@ import {
 // Values
 pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
 
+pub fn analyze_simd_usage(@ssa.Func) -> SimdUsageReport
+
+pub fn func_uses_simd(@ssa.Func) -> Bool
+
 pub fn plan_expr(@ssa.Func, Bool, Map[Int32, Bool]) -> ExprPlan
 
 pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
@@ -107,6 +111,18 @@ pub(all) struct RangeAnalysis {
 pub fn RangeAnalysis::dump(Self, @ssa.Func) -> String
 pub fn RangeAnalysis::fact_or_top(Self, @ssa.Func, @ssa.ValueId) -> ValueFact
 pub fn RangeAnalysis::get(Self, @ssa.ValueId) -> ValueFact?
+
+pub(all) struct SimdUsageReport {
+  total_simd_ops : Int32
+  has_v128_values : Bool
+  has_simd_memory : Bool
+  has_simd_float : Bool
+  has_simd_int : Bool
+  has_simd_shuffle : Bool
+  has_simd_convert : Bool
+  categories : Array[(String, Int32)]
+}
+pub fn SimdUsageReport::can_scalarize_pure(Self) -> Bool
 
 pub(all) struct SimplifyResult {
   func : @ssa.Func
