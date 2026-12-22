@@ -1,4 +1,12 @@
 ///|
+#derive(Eq, Debug)
+pub(all) enum SimdMode {
+  Auto
+  Scalar
+  Native
+}
+
+///|
 pub(all) struct TranspileConfig {
   mod_name : String
   chunk_size : Int32
@@ -7,6 +15,8 @@ pub(all) struct TranspileConfig {
   override_funcs : Array[String]
   drop_overridden_bodies : Bool
   fast_memory : Bool
+  simd_mode : SimdMode
+  enable_inline : Bool
 }
 
 ///|
@@ -19,6 +29,8 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     override_funcs: [],
     drop_overridden_bodies: false,
     fast_memory: false,
+    simd_mode: Auto,
+    enable_inline: true,
   }
 }
 

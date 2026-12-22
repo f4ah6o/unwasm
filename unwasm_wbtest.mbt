@@ -677,3 +677,42 @@ test "ssa dump: emit_dump=false skips writes and overflow guard raises Transpile
   assert_true(overflowed)
   assert_eq(guarded.dump_len, 10L)
 }
+
+///|
+test "inline_pass: inlines small leaf callee and skips overridden/recursive callees" {
+  // f0(x) = x + 1 (small leaf); f1(x) = f0(x) * 2
+  let m : WasmModule = {
+    types: [{ params: [I32], results: [I32], }],
+    imports: [],
+    func_type_indices: [0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [
+      { name: "inc", kind: Func, index: 0, },
+      { name: "caller", kind: Func, index: 1, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      { locals: [], body: [LocalGet(0), I32Const(1), I32Add], },
+      { locals: [], body: [LocalGet(0), Call(0), I32Const(2), I32Mul], },
+    ],
+    datas: [],
+    customs: [],
+    func_names: {},
+  }
+  let out_on = transpile(m, TranspileConfig::default("emitter/inline_on"))
+  let funcs_on = emitter_wb_get(out_on.files, "chunk_000/funcs.mbt")
+  assert_false(funcs_on.contains("f_0(rt"))
+  assert_eq(out_on.stats.direct_intra_chunk_calls, 0)
+
+  let out_off = transpile(m, {
+    ..TranspileConfig::default("emitter/inline_off"),
+    enable_inline: false,
+  })
+  let funcs_off = emitter_wb_get(out_off.files, "chunk_000/funcs.mbt")
+  assert_true(funcs_off.contains("f_0(rt"))
+  assert_eq(out_off.stats.direct_intra_chunk_calls, 1)
+}

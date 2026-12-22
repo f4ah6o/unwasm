@@ -113,13 +113,8 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
   assert_eq(m.exports.length(), 4)
 
   let cfg : @unwasm.TranspileConfig = {
-    mod_name: "test/demo",
+    ..@unwasm.TranspileConfig::default("test/demo"),
     chunk_size: 1,
-    external_data_threshold: 65536,
-    enable_dce: true,
-    override_funcs: [],
-    drop_overridden_bodies: false,
-    fast_memory: false,
   }
   let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
@@ -240,26 +235,18 @@ test "external_data_threshold emits data.bin when exceeded" {
   let m = @unwasm.decode(wasm)
 
   let cfg_ext : @unwasm.TranspileConfig = {
-    mod_name: "test/extdata",
+    ..@unwasm.TranspileConfig::default("test/extdata"),
     chunk_size: 16,
     external_data_threshold: 8,
-    enable_dce: true,
-    override_funcs: [],
-    drop_overridden_bodies: false,
-    fast_memory: false,
   }
   let out_ext = @unwasm.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
   assert_eq(out_ext.stats.total_data_bytes, 16)
 
   let cfg_inl : @unwasm.TranspileConfig = {
-    mod_name: "test/inldata",
+    ..@unwasm.TranspileConfig::default("test/inldata"),
     chunk_size: 16,
     external_data_threshold: 64,
-    enable_dce: true,
-    override_funcs: [],
-    drop_overridden_bodies: false,
-    fast_memory: false,
   }
   let out_inl = @unwasm.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
