@@ -93,7 +93,7 @@ test "emitter: scalar globals keep rt/boot packages and runtime unchanged" {
       None => abort("missing generated file: " + suffix)
     }
   }
-  assert_eq(get("rt/moon.pkg"), "\n")
+  assert_eq(get("rt/moon.pkg"), emit_rt_memory_js_pkg(false))
   let boot_pkg = get("boot/moon.pkg")
   assert_eq(boot_pkg, "import {\n  \"emitter/scalar/rt\" @rt,\n}\n")
   assert_true(!boot_pkg.contains("@simd"))
@@ -189,15 +189,19 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
 
 ///|
 /// Phase 7-global: rt/boot の `moon.pkg` テンプレートの単体 golden。
-test "emitter: rt_pkg_template toggles @simd settings" {
-  assert_eq(rt_pkg_template(false), "\n")
-  let with_simd = rt_pkg_template(true)
-  assert_eq(
-    with_simd,
-    "import {\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
-    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
-    "warnings = \"-alert_experimental\"\n",
+test "emitter: emit_rt_memory_js_pkg toggles @simd settings" {
+  let no_simd = emit_rt_memory_js_pkg(false)
+  assert_true(no_simd.contains("\"memory_js.mbt\""))
+  assert_true(no_simd.contains("\"memory_native.mbt\""))
+  assert_false(no_simd.contains("@simd"))
+  let with_simd = emit_rt_memory_js_pkg(true)
+  assert_true(with_simd.contains("\"moonbitlang/core/simd\" @simd,"))
+  assert_true(
+    with_simd.contains(
+      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n  targets: {",
+    ),
   )
+  assert_true(with_simd.contains("warnings = \"-alert_experimental\""))
 }
 
 ///|

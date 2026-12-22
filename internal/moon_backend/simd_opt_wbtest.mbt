@@ -196,3 +196,96 @@ test "simd_opt: function-wide scalar load/store hoists limit outside loops" {
   assert_false(on.contains("rt.mem.load_i32("))
   assert_false(on.contains("rt.mem.store_i32("))
 }
+
+///|
+test "simd_opt: basic-block span coalescing checks max span once" {
+  let vf = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Load(@ssa.I32Load, p10_ma(2, 8), p10_v(0), p10_v(2))),
+      p10_op(2, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("_w2m_mem_lim_12"))
+  assert_false(
+    on.contains("p_0.reinterpret_as_uint() > _w2m_mem_lim_4.reinterpret_as_uint()"),
+  )
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0)"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
+}
+
+///|
+test "simd_opt: enable_expr emits IfOnly, loop-tail inversion, Match br_table, and value-returning If" {
+  let expr_opts : LowerMemOpts = {
+    enable_addr: false,
+    enable_bce: false,
+    enable_licm: false,
+    enable_expr: true,
+    direct_callees: Map([]),
+    enable_store_sink: false,
+    mem_shared: false,
+    has_memory: false,
+    mem_min_pages: 0,
+    fast_memory: false,
+  }
+  // Loop-tail br_if inversion: `if p_0 < 10 { continue l0~ }; break l0~` -> `if p_0 >= 10 { break l0~ }`.
+  let loop_body : @ssa.Region = {
+    label: Some({ index: 0, }),
+    params: [],
+    param_values: [],
+    results: [],
+    value_param_count: 0,
+    value_result_count: 0,
+    ops: [
+      p10_op(0, @ssa.Const(@ssa.I32(10), p10_v(1))),
+      p10_op(1, @ssa.Cmp(@ssa.I32LtS, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.BrIf(p10_v(2), @ssa.Label({ index: 0, }), [])),
+    ],
+    term: @ssa.Yield([]),
+  }
+  let lf = p10_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [p10_op(3, @ssa.Loop([], loop_body, []))],
+    @ssa.Yield([]),
+  )
+  let l_out = p10_lower(lf, expr_opts)
+  assert_true(l_out.contains("if p_0 >= 10 {\n      break l0~\n    }"))
+  assert_false(l_out.contains("continue l0~"))
+  assert_false(l_out.contains("} else {"))
+
+  // br_table Match with grouped arms.
+  let b = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  b.block([], [@ssa.I32])
+  b.block([], [@ssa.I32])
+  b.i32_const(1)
+  b.local_get(0)
+  b.br_table([0, 1, 0, 1])
+  b.end_block()
+  b.end_block()
+  b.fallthrough()
+  let bf = b.finish()
+  let b_out = p10_lower(bf, expr_opts)
+  assert_true(b_out.contains("match p_0 {"))
+  assert_true(b_out.contains("0 | 2 => {"))
+
+  // Value-returning If expression avoids `let mut rs_`.
+  let bi = @ssa.Builder::new([@ssa.I32], [@ssa.I32], [])
+  bi.local_get(0)
+  bi.if_([], [@ssa.I32])
+  bi.i32_const(42)
+  bi.else_()
+  bi.i32_const(99)
+  bi.end_if()
+  bi.fallthrough()
+  let if_f = bi.finish()
+  let if_out = p10_lower(if_f, expr_opts)
+  assert_true(if_out.contains("if p_0 != 0 { 42 } else { 99 }"))
+  assert_false(if_out.contains("let mut rs_"))
+}

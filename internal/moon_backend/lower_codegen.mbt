@@ -275,13 +275,17 @@ fn emit_branch(
 }
 
 ///|
-/// `br_table` を平坦な「一致時のみ分岐する if 文の列 + default」へ lower する。
-/// IR の targets は「先頭が default、以降 index 0..n-2」。
-///
-/// 旧実装は if/else を深く入れ子にしていたため、1000 分岐の `br_table` test で
-/// インデントが O(n^2) に膨れて 1GB の生成ソースになっていた。各分岐は
-/// break/continue/return で必ず脱出するため、`if (idx != k) {} else { branch }`
-/// を平坦に並べ、最後に default を置いても同じ意味になる。
+fn branch_target_eq(a : @ssa.BranchTarget, b : @ssa.BranchTarget) -> Bool {
+  match (a, b) {
+    (@ssa.Function, @ssa.Function) => true
+    (@ssa.Label(la), @ssa.Label(lb)) => la.index == lb.index
+    _ => false
+  }
+}
+
+///|
+/// `br_table` を lower する。`enable_expr` が有効な場合は同一ターゲットをまとめた
+/// `match` 文へ展開し、無効な場合は従来の平坦な if 列 + default を生成する。
 fn emit_br_table(
   ctx : LowerCtx,
   dests : Array[BranchDest],
@@ -292,6 +296,50 @@ fn emit_br_table(
 ) -> Unit raise LowerError {
   if targets.length() == 0 {
     raise LowerError("br_table requires at least one target (in \{ctx.fname})")
+  }
+  if ctx.enable_expr && targets.length() >= 2 {
+    let default_target = targets[0]
+    let group_targets : Array[@ssa.BranchTarget] = []
+    let group_cases : Array[Array[Int32]] = []
+    for k = 1; k < targets.length(); k = k + 1 {
+      let t = targets[k]
+      if branch_target_eq(t, default_target) {
+        continue
+      }
+      let mut found = -1
+      for gi = 0; gi < group_targets.length(); gi = gi + 1 {
+        if branch_target_eq(group_targets[gi], t) {
+          found = gi
+          break
+        }
+      }
+      if found >= 0 {
+        group_cases[found].push(k - 1)
+      } else {
+        group_targets.push(t)
+        group_cases.push([k - 1])
+      }
+    }
+    if group_targets.length() == 0 {
+      emit_branch(ctx, dests, default_target, args, out_stmts)
+      return
+    }
+    let arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
+    for gi = 0; gi < group_targets.length(); gi = gi + 1 {
+      let case_stmts : Array[@moon_ast.MStmt] = []
+      emit_branch(ctx, dests, group_targets[gi], args, case_stmts)
+      arms.push((group_cases[gi], case_stmts))
+    }
+    let default_stmts : Array[@moon_ast.MStmt] = []
+    emit_branch(ctx, dests, default_target, args, default_stmts)
+    out_stmts.push(
+      @moon_ast.Match(
+        use_expr(ctx, index, "br_table index"),
+        arms,
+        default_stmts,
+      ),
+    )
+    return
   }
   let mut k = 1
   while k < targets.length() {
@@ -686,6 +734,41 @@ fn lower_loop(
 }
 
 ///|
+/// 値返し if 式の 1 腕が純粋な単一式として表現可能なら式を返す。
+fn if_arm_pure_expr(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  entry_args : Array[@ssa.ValueId],
+  what : String,
+) -> @moon_ast.MExpr? raise LowerError {
+  if region.value_param_count != 0 {
+    return None
+  }
+  let yield_id = match region.term {
+    @ssa.Yield(args) => if args.length() >= 1 { args[0] } else { return None }
+    _ => return None
+  }
+  if region.ops.length() == 0 {
+    for i, pv in region.param_values {
+      if pv.index == yield_id.index {
+        return Some(use_expr(ctx, entry_args[i], what))
+      }
+    }
+    return Some(use_expr(ctx, yield_id, what))
+  }
+  if region.ops.length() == 1 {
+    match region.ops[0].kind {
+      @ssa.Const(lit, out) =>
+        if out.index == yield_id.index {
+          return Some(@moon_ast.Lit(lower_const(lit)))
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
 /// If op の lower。then/else は同一ラベルを共有する（Wasm の if は 1 ラベル）。
 /// 分岐が if ラベルを使う場合だけ外側に `i<label>~: { ... }` を付ける。
 fn lower_if(
@@ -714,11 +797,6 @@ fn lower_if(
   )
   let completes = then_completes || else_completes
   check_completion_outputs(ctx, completes, outs, "if")
-  let value_slots = make_value_slots(ctx, outs, vrc, pos)
-  let rbinds = result_slot_binds(ctx, then_region.results, value_slots)
-  if rbinds.length() > 0 {
-    out_stmts.push(@moon_ast.LetMut(rbinds))
-  }
   let then_used = match then_region.label {
     Some(label) => label_is_used(ctx, label)
     None => false
@@ -728,6 +806,46 @@ fn lower_if(
     None => false
   }
   let wrapper_used = then_used || else_used
+  if ctx.enable_expr && !wrapper_used && vrc == 1 && ctx.needed[outs[0].index] {
+    match
+      (
+        if_arm_pure_expr(ctx, then_region, entry_args, "if then expr"),
+        if_arm_pure_expr(ctx, else_region, entry_args, "if else expr"),
+      ) {
+      (Some(t_expr), Some(e_expr)) => {
+        let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
+          @moon_ast.Ne,
+          use_expr(ctx, cond, "if cond"),
+          @moon_ast.Lit(@moon_ast.MI32(0)),
+        )
+        emit_let(
+          ctx,
+          out_stmts,
+          outs[0],
+          @moon_ast.If(cond_expr, t_expr, e_expr),
+        )
+        let n_state = ctx.state_types.length()
+        for j = 0; j < n_state; j = j + 1 {
+          let id = outs[1 + j]
+          if ctx.needed[id.index] {
+            emit_let(
+              ctx,
+              out_stmts,
+              id,
+              @moon_ast.Var(local_name(ctx.state_local(j))),
+            )
+          }
+        }
+        return true
+      }
+      _ => ()
+    }
+  }
+  let value_slots = make_value_slots(ctx, outs, vrc, pos)
+  let rbinds = result_slot_binds(ctx, then_region.results, value_slots)
+  if rbinds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(rbinds))
+  }
   let wrapper_label : String = if then_used {
     match then_region.label {
       Some(label) => "i" + label.index.to_string()
