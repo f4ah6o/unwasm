@@ -172,3 +172,27 @@ test "simd_opt: loop scalar bounds reloads limit after memory.grow" {
   assert_true(on.contains("_w2m_mem_lim_4 = _w2m_mem_len - 4"))
   assert_true(on.contains("rt.mem.load_i32_unchecked("))
 }
+
+///|
+test "simd_opt: function-wide scalar load/store hoists limit outside loops" {
+  let vf = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Load(@ssa.I32Load, p10_ma(2, 8), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Const(@ssa.I32(1), p10_v(2))),
+      p10_op(2, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(3))),
+      p10_op(3, @ssa.Store(@ssa.I32Store, p10_ma(2, 8), p10_v(0), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("let _w2m_mem_len = rt.mem.byte_len"))
+  assert_true(on.contains("let _w2m_mem_lim_12 = _w2m_mem_len - 12"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
+  assert_true(on.contains("rt.mem.store_i32_unchecked(p_0 + 8,"))
+  assert_false(on.contains("@rt.mem_addr"))
+  assert_false(on.contains("rt.mem.load_i32("))
+  assert_false(on.contains("rt.mem.store_i32("))
+}

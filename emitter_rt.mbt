@@ -260,95 +260,8 @@ fn sanitize_ident(s : String) -> String {
 }
 
 ///|
-fn emit_rt_memory_common() -> String {
+fn emit_rt_memory_unchecked_native() -> String {
   (
-    #|///|
-    #|pub(all) struct Memory {
-    #|  mut data : FixedArray[Byte]
-    #|  mut pages : Int
-    #|  mut byte_len : Int
-    #|  max_pages : Int
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::size(self : Memory) -> Int {
-    #|  self.pages
-    #|}
-    #|
-    #|///|
-    #|pub fn mem_addr(base : Int, offset : Int) -> Int {
-    #|  let b = base.reinterpret_as_uint()
-    #|  let o = offset.reinterpret_as_uint()
-    #|  if b > 0x7FFFFFF0U || o > 0x7FFFFFF0U - b {
-    #|    abort("wasm trap: out of bounds memory access")
-    #|  }
-    #|  (b + o).reinterpret_as_int()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::write_bytes(self : Memory, offset : Int, src : Bytes) -> Unit {
-    #|  let n = src.length()
-    #|  let off_u = offset.reinterpret_as_uint()
-    #|  let m_u = self.byte_len.reinterpret_as_uint()
-    #|  if off_u > m_u || n.reinterpret_as_uint() > m_u - off_u {
-    #|    abort("wasm trap: out of bounds memory access")
-    #|  }
-    #|  if n > 0 {
-    #|    self.data.blit_from_bytes(offset, src, 0, n)
-    #|  }
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::write_slice(
-    #|  self : Memory,
-    #|  dst_off : Int,
-    #|  src : Bytes,
-    #|  src_off : Int,
-    #|  len : Int,
-    #|) -> Unit {
-    #|  let d_u = dst_off.reinterpret_as_uint()
-    #|  let s_u = src_off.reinterpret_as_uint()
-    #|  let n_u = len.reinterpret_as_uint()
-    #|  let m_u = self.byte_len.reinterpret_as_uint()
-    #|  let sl_u = src.length().reinterpret_as_uint()
-    #|  if d_u > m_u || n_u > m_u - d_u || s_u > sl_u || n_u > sl_u - s_u {
-    #|    abort("wasm trap: out of bounds memory access")
-    #|  }
-    #|  if len > 0 {
-    #|    self.data.blit_from_bytes(dst_off, src, src_off, len)
-    #|  }
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::copy(self : Memory, dst : Int, src : Int, len : Int) -> Unit {
-    #|  let d_u = dst.reinterpret_as_uint()
-    #|  let s_u = src.reinterpret_as_uint()
-    #|  let n_u = len.reinterpret_as_uint()
-    #|  let m_u = self.byte_len.reinterpret_as_uint()
-    #|  if d_u > m_u || n_u > m_u - d_u || s_u > m_u || n_u > m_u - s_u {
-    #|    abort("wasm trap: out of bounds memory access")
-    #|  }
-    #|  if len == 0 {
-    #|    return
-    #|  }
-    #|  self.data.blit_to(self.data, len~, src_offset=src, dst_offset=dst)
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::fill(self : Memory, dst : Int, val : Int, len : Int) -> Unit {
-    #|  let d_u = dst.reinterpret_as_uint()
-    #|  let n_u = len.reinterpret_as_uint()
-    #|  let m_u = self.byte_len.reinterpret_as_uint()
-    #|  if d_u > m_u || n_u > m_u - d_u {
-    #|    abort("wasm trap: out of bounds memory access")
-    #|  }
-    #|  if len == 0 {
-    #|    return
-    #|  }
-    #|  let b = (val & 0xFF).to_byte()
-    #|  self.data.fill(b, start=dst, end=dst + len)
-    #|}
-    #|
     #|///|
     #|pub fn Memory::load_i8_u_unchecked(self : Memory, addr : Int) -> Int {
     #|  self.data.unsafe_get(addr).to_int()
@@ -447,6 +360,104 @@ fn emit_rt_memory_common() -> String {
     #|///|
     #|pub fn Memory::store_f64_unchecked(self : Memory, addr : Int, val : Double) -> Unit {
     #|  self.store_i64_unchecked(addr, val.reinterpret_as_int64())
+    #|}
+    #|
+  )
+}
+
+///|
+fn emit_rt_memory_common() -> String {
+  emit_rt_memory_core() + emit_rt_memory_unchecked_native()
+}
+
+///|
+fn emit_rt_memory_core() -> String {
+  (
+    #|///|
+    #|pub(all) struct Memory {
+    #|  mut data : FixedArray[Byte]
+    #|  mut pages : Int
+    #|  mut byte_len : Int
+    #|  max_pages : Int
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::size(self : Memory) -> Int {
+    #|  self.pages
+    #|}
+    #|
+    #|///|
+    #|pub fn mem_addr(base : Int, offset : Int) -> Int {
+    #|  let b = base.reinterpret_as_uint()
+    #|  let o = offset.reinterpret_as_uint()
+    #|  if b > 0x7FFFFFF0U || o > 0x7FFFFFF0U - b {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  (b + o).reinterpret_as_int()
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::write_bytes(self : Memory, offset : Int, src : Bytes) -> Unit {
+    #|  let n = src.length()
+    #|  let off_u = offset.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if off_u > m_u || n.reinterpret_as_uint() > m_u - off_u {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  if n > 0 {
+    #|    self.data.blit_from_bytes(offset, src, 0, n)
+    #|  }
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::write_slice(
+    #|  self : Memory,
+    #|  dst_off : Int,
+    #|  src : Bytes,
+    #|  src_off : Int,
+    #|  len : Int,
+    #|) -> Unit {
+    #|  let d_u = dst_off.reinterpret_as_uint()
+    #|  let s_u = src_off.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  let sl_u = src.length().reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u || s_u > sl_u || n_u > sl_u - s_u {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  if len > 0 {
+    #|    self.data.blit_from_bytes(dst_off, src, src_off, len)
+    #|  }
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::copy(self : Memory, dst : Int, src : Int, len : Int) -> Unit {
+    #|  let d_u = dst.reinterpret_as_uint()
+    #|  let s_u = src.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u || s_u > m_u || n_u > m_u - s_u {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  if len == 0 {
+    #|    return
+    #|  }
+    #|  self.data.blit_to(self.data, len~, src_offset=src, dst_offset=dst)
+    #|}
+    #|
+    #|///|
+    #|pub fn Memory::fill(self : Memory, dst : Int, val : Int, len : Int) -> Unit {
+    #|  let d_u = dst.reinterpret_as_uint()
+    #|  let n_u = len.reinterpret_as_uint()
+    #|  let m_u = self.byte_len.reinterpret_as_uint()
+    #|  if d_u > m_u || n_u > m_u - d_u {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  if len == 0 {
+    #|    return
+    #|  }
+    #|  let b = (val & 0xFF).to_byte()
+    #|  self.data.fill(b, start=dst, end=dst + len)
     #|}
     #|
     #|///|

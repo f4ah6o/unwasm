@@ -127,28 +127,28 @@ fn scalar_expr_span(expr : @moon_ast.MExpr) -> Int32? {
 }
 
 ///|
-fn collect_loop_scalar_spans(
+fn collect_scalar_spans(
   stmts : Array[@moon_ast.MStmt],
-  in_loop : Bool,
   spans : Map[Int32, Bool],
 ) -> Unit {
   for stmt in stmts {
     match stmt {
       @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
-        if in_loop {
-          match scalar_expr_span(e) {
-            Some(c) => spans[c] = true
-            None => ()
-          }
+        match scalar_expr_span(e) {
+          Some(c) => spans[c] = true
+          None => ()
         }
       @moon_ast.If(_, then_s, else_s) => {
-        collect_loop_scalar_spans(then_s, in_loop, spans)
-        collect_loop_scalar_spans(else_s, in_loop, spans)
+        collect_scalar_spans(then_s, spans)
+        collect_scalar_spans(else_s, spans)
       }
-      @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
-        collect_loop_scalar_spans(body, true, spans)
-      @moon_ast.LabeledBlock(_, body) =>
-        collect_loop_scalar_spans(body, in_loop, spans)
+      @moon_ast.While(_, body)
+      | @moon_ast.LabeledWhile(_, body)
+      | @moon_ast.LabeledBlock(_, body) => collect_scalar_spans(body, spans)
+      @moon_ast.TryThrown(body, _, _, _, handler) => {
+        collect_scalar_spans(body, spans)
+        collect_scalar_spans(handler, spans)
+      }
       _ => ()
     }
   }
@@ -603,11 +603,10 @@ fn emit_inline_bounds_stmts(
 fn rewrite_simd_mem_expr(
   ctx : SimdOptCtx,
   expr : @moon_ast.MExpr,
-  in_loop : Bool,
   out : Array[@moon_ast.MStmt],
 ) -> @moon_ast.MExpr {
   let e = if ctx.unwrap_b2i { rewrite_b2i_expr(ctx, expr) } else { expr }
-  if !ctx.inline_bounds && !(in_loop && ctx.scalar_loop_bounds) {
+  if !ctx.inline_bounds && !ctx.scalar_loop_bounds {
     return e
   }
   match e {
@@ -616,13 +615,13 @@ fn rewrite_simd_mem_expr(
         match simd_load_width(kind) {
           Some(w) => Some(w)
           None =>
-            if in_loop && ctx.scalar_loop_bounds {
+            if ctx.scalar_loop_bounds {
               scalar_load_width(kind)
             } else {
               None
             }
         }
-      } else if in_loop && ctx.scalar_loop_bounds {
+      } else if ctx.scalar_loop_bounds {
         scalar_load_width(kind)
       } else {
         None
@@ -645,7 +644,7 @@ fn rewrite_simd_mem_expr(
       let is_simd = ctx.inline_bounds && simd_store_width(kind) is Some(_)
       let width_opt = if is_simd {
         simd_store_width(kind)
-      } else if in_loop && ctx.scalar_loop_bounds {
+      } else if ctx.scalar_loop_bounds {
         scalar_store_width(kind)
       } else {
         None
@@ -753,7 +752,6 @@ fn emit_mem_len_reload(
 fn rewrite_stmts(
   ctx : SimdOptCtx,
   stmts : Array[@moon_ast.MStmt],
-  in_loop : Bool,
 ) -> Array[@moon_ast.MStmt] {
   let out : Array[@moon_ast.MStmt] = []
   let mem_len_expr : @moon_ast.MExpr = @moon_ast.Field(
@@ -763,7 +761,7 @@ fn rewrite_stmts(
   for stmt in stmts {
     match stmt {
       @moon_ast.Let(name, e) => {
-        let new_e = rewrite_simd_mem_expr(ctx, e, in_loop, out)
+        let new_e = rewrite_simd_mem_expr(ctx, e, out)
         out.push(@moon_ast.Let(name, new_e))
         if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
           emit_mem_len_reload(ctx, mem_len_expr, out)
@@ -798,7 +796,7 @@ fn rewrite_stmts(
         }
       }
       @moon_ast.Expr(e) => {
-        let new_e = rewrite_simd_mem_expr(ctx, e, in_loop, out)
+        let new_e = rewrite_simd_mem_expr(ctx, e, out)
         out.push(@moon_ast.Expr(new_e))
         if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
           emit_mem_len_reload(ctx, mem_len_expr, out)
@@ -813,8 +811,8 @@ fn rewrite_stmts(
         out.push(
           @moon_ast.If(
             new_cond,
-            rewrite_stmts(ctx, then_s, in_loop),
-            rewrite_stmts(ctx, else_s, in_loop),
+            rewrite_stmts(ctx, then_s),
+            rewrite_stmts(ctx, else_s),
           ),
         )
       }
@@ -824,15 +822,15 @@ fn rewrite_stmts(
         } else {
           cond
         }
-        out.push(@moon_ast.While(new_cond, rewrite_stmts(ctx, body, true)))
+        out.push(@moon_ast.While(new_cond, rewrite_stmts(ctx, body)))
       }
       @moon_ast.LabeledWhile(lbl, body) =>
-        out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body, true)))
+        out.push(@moon_ast.LabeledWhile(lbl, rewrite_stmts(ctx, body)))
       @moon_ast.LabeledBlock(lbl, body) =>
-        out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body, in_loop)))
+        out.push(@moon_ast.LabeledBlock(lbl, rewrite_stmts(ctx, body)))
       @moon_ast.TryThrown(body, tv, av, sv, handler) => {
-        let new_body = rewrite_stmts(ctx, body, in_loop)
-        let rewritten_handler = rewrite_stmts(ctx, handler, in_loop)
+        let new_body = rewrite_stmts(ctx, body)
+        let rewritten_handler = rewrite_stmts(ctx, handler)
         let new_handler = if ctx.reload_len_on_call {
           let h : Array[@moon_ast.MStmt] = []
           emit_mem_len_reload(ctx, mem_len_expr, h)
@@ -898,7 +896,7 @@ fn optimize_simd_mfunc(
   }
   let scalar_spans : Map[Int32, Bool] = Map([])
   if opts.enable_bce && opts.has_memory && !opts.mem_shared {
-    collect_loop_scalar_spans(mf.body, false, scalar_spans)
+    collect_scalar_spans(mf.body, scalar_spans)
   }
   let inline_bounds = simd_spans.length() > 0
   let scalar_loop_bounds = scalar_spans.length() > 0
@@ -1041,7 +1039,7 @@ fn optimize_simd_mfunc(
     mutated_vars,
     next_id: 0,
   }
-  let new_body = rewrite_stmts(ctx, body_with_hoist, false)
+  let new_body = rewrite_stmts(ctx, body_with_hoist)
   {
     doc: mf.doc,
     name: mf.name,
