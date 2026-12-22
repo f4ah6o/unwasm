@@ -120,6 +120,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     override_funcs: [],
     drop_overridden_bodies: false,
     fast_memory: false,
+    enable_inline: false,
   }
   let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
@@ -247,6 +248,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     override_funcs: [],
     drop_overridden_bodies: false,
     fast_memory: false,
+    enable_inline: false,
   }
   let out_ext = @unwasm.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
@@ -260,6 +262,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     override_funcs: [],
     drop_overridden_bodies: false,
     fast_memory: false,
+    enable_inline: false,
   }
   let out_inl = @unwasm.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
@@ -1265,4 +1268,60 @@ test "large-input regression: deeply nested blocks and ifs complete cleanly" {
   )
   assert_eq(out.stats.ssa_functions, 1)
   assert_true(out.ssa_dump.contains("func params=[i32] results=[i32]"))
+}
+
+///|
+test "wave3: enable_inline eliminates small cross-chunk helper calls" {
+  // f0(a, b) = a - b; f1(x, y) = f0(x, y) + 1; chunk_size=1 forces cross-chunk call
+  let ft : @unwasm.FuncType = {
+    params: [@unwasm.I32, @unwasm.I32],
+    results: [@unwasm.I32],
+  }
+  let m : @unwasm.WasmModule = {
+    types: [ft],
+    imports: [],
+    func_type_indices: [0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "entry", kind: @unwasm.Func, index: 1, }],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [],
+        body: [@unwasm.LocalGet(0), @unwasm.LocalGet(1), @unwasm.I32Sub],
+      },
+      {
+        locals: [],
+        body: [
+          @unwasm.LocalGet(0),
+          @unwasm.LocalGet(1),
+          @unwasm.Call(0),
+          @unwasm.I32Const(1),
+          @unwasm.I32Add,
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let cfg_off : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/inline_off"),
+    chunk_size: 1,
+    enable_inline: false,
+  }
+  let out_off = @unwasm.transpile(m, cfg_off)
+  assert_eq(out_off.stats.indirect_cross_chunk_calls, 1)
+
+  let cfg_on : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/inline_on"),
+    chunk_size: 1,
+    enable_inline: true,
+  }
+  let out_on = @unwasm.transpile(m, cfg_on)
+  assert_eq(out_on.stats.indirect_cross_chunk_calls, 0)
+  assert_eq(out_on.stats.direct_intra_chunk_calls, 0)
 }

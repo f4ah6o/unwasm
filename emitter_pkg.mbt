@@ -2150,6 +2150,7 @@ fn transpile_core(
           ssa_stats,
           direct_callees,
           cfg.fast_memory,
+          cfg.enable_inline,
         ),
       )
     }

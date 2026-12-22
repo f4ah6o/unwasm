@@ -3179,11 +3179,16 @@ fn emit_ssa_function(
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
+  enable_inline : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
-  let fb = m.codes[def_idx]
+  let fb = if enable_inline {
+    inline_small_calls(m, plan, fidx, ft, m.codes[def_idx])
+  } else {
+    m.codes[def_idx]
+  }
   let doc : Array[String] = []
   match m.func_names.get(fidx) {
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
@@ -3279,6 +3284,7 @@ fn emit_function(
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
+  enable_inline : Bool,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
@@ -3297,7 +3303,7 @@ fn emit_function(
       }
     None =>
       emit_ssa_function(
-        m, plan, def_idx, simplify, stats, direct_callees, fast_memory,
+        m, plan, def_idx, simplify, stats, direct_callees, fast_memory, enable_inline,
       )
   }
 }

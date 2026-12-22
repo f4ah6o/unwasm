@@ -163,6 +163,9 @@ fn print_usage() -> Unit {
   )
   println("  --no-dce                  Disable dead code elimination")
   println(
+    "  --no-inline               Disable small-function pre-SSA inlining",
+  )
+  println(
     "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
   println(
@@ -287,6 +290,7 @@ fn main {
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
+  let mut enable_inline = true
 
   let mut i = 1
   while i < args.length() {
@@ -317,6 +321,10 @@ fn main {
       }
     } else if a == "--no-dce" {
       enable_dce = false
+    } else if a == "--no-inline" {
+      enable_inline = false
+    } else if a == "--inline" {
+      enable_inline = true
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
@@ -422,6 +430,7 @@ fn main {
       override_funcs,
       drop_overridden_bodies,
       fast_memory,
+      enable_inline,
     }
     let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
     let mut file_count = 0

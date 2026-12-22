@@ -216,19 +216,19 @@ test "simd_opt: basic-block span coalescing merges sequential loads on same base
 
 ///|
 test "wave2: br_table emits grouped match when enable_expr is true" {
-  let b1_label : @ssa.LabelId = { index: 1 }
-  let b0_label : @ssa.LabelId = { index: 0 }
+  let b1_label : @ssa.LabelId = { index: 1, }
+  let b0_label : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
     params: [@ssa.I32],
-    param_values: [{ index: 0 }],
+    param_values: [p10_v(0)],
     value_param_count: 1,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [
-      {
-        pos: 1,
-        kind: @ssa.Block(
+      p10_op(
+        1,
+        @ssa.Block(
           [],
           {
             label: Some(b0_label),
@@ -238,9 +238,9 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
             results: [],
             value_result_count: 0,
             ops: [
-              {
-                pos: 2,
-                kind: @ssa.Block(
+              p10_op(
+                2,
+                @ssa.Block(
                   [],
                   {
                     label: Some(b1_label),
@@ -251,7 +251,7 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
                     value_result_count: 0,
                     ops: [],
                     term: @ssa.BrTable(
-                      { index: 0 },
+                      p10_v(0),
                       [
                         @ssa.Label(b0_label),
                         @ssa.Label(b1_label),
@@ -263,29 +263,27 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
                   },
                   [],
                 ),
-              },
+              ),
             ],
             term: @ssa.Yield([]),
           },
           [],
         ),
-      },
-      { pos: 3, kind: @ssa.Const(@ssa.I32(42), { index: 1 }) },
+      ),
+      p10_op(3, @ssa.Const(@ssa.I32(42), p10_v(1))),
     ],
-    term: @ssa.Return([{ index: 1 }]),
+    term: @ssa.Return([p10_v(1)]),
   }
   let f : @ssa.Func = {
     params: [@ssa.I32],
     results: [@ssa.I32],
-    extra_locals: [],
+    locals: [],
     mutable_locals: [],
-    value_types: [@ssa.I32, @ssa.I32],
+    local_inits: [],
+    values: [@ssa.I32, @ssa.I32],
     body,
   }
-  let opts : LowerMemOpts = {
-    ..LowerMemOpts::none(),
-    enable_expr: true,
-  }
+  let opts : LowerMemOpts = { ..LowerMemOpts::none(), enable_expr: true, }
   let (mf, _) = lower_func_with_opts("br_table_match", [], f, opts)
   let rendered = @moon_ast.print_func(mf)
   assert_true(rendered.contains("match p_0 {"))
@@ -298,15 +296,15 @@ test "wave2: simple value-returning if lowers directly to expression if without 
   let body : @ssa.Region = {
     label: None,
     params: [@ssa.I32, @ssa.I32, @ssa.I32],
-    param_values: [{ index: 0 }, { index: 1 }, { index: 2 }],
+    param_values: [p10_v(0), p10_v(1), p10_v(2)],
     value_param_count: 3,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [
-      {
-        pos: 1,
-        kind: @ssa.If(
-          { index: 0 },
+      p10_op(
+        1,
+        @ssa.If(
+          p10_v(0),
           [],
           {
             label: None,
@@ -316,7 +314,7 @@ test "wave2: simple value-returning if lowers directly to expression if without 
             results: [@ssa.I32],
             value_result_count: 1,
             ops: [],
-            term: @ssa.Yield([{ index: 1 }]),
+            term: @ssa.Yield([p10_v(1)]),
           },
           {
             label: None,
@@ -326,26 +324,24 @@ test "wave2: simple value-returning if lowers directly to expression if without 
             results: [@ssa.I32],
             value_result_count: 1,
             ops: [],
-            term: @ssa.Yield([{ index: 2 }]),
+            term: @ssa.Yield([p10_v(2)]),
           },
-          [{ index: 3 }],
+          [p10_v(3)],
         ),
-      },
+      ),
     ],
-    term: @ssa.Return([{ index: 3 }]),
+    term: @ssa.Return([p10_v(3)]),
   }
   let f : @ssa.Func = {
     params: [@ssa.I32, @ssa.I32, @ssa.I32],
     results: [@ssa.I32],
-    extra_locals: [],
+    locals: [],
     mutable_locals: [],
-    value_types: [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    local_inits: [],
+    values: [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
     body,
   }
-  let opts : LowerMemOpts = {
-    ..LowerMemOpts::none(),
-    enable_expr: true,
-  }
+  let opts : LowerMemOpts = { ..LowerMemOpts::none(), enable_expr: true, }
   let (mf, _) = lower_func_with_opts("if_expr_direct", [], f, opts)
   let rendered = @moon_ast.print_func(mf)
   assert_false(rendered.contains("rs_"))
@@ -354,79 +350,54 @@ test "wave2: simple value-returning if lowers directly to expression if without 
 
 ///|
 test "wave2: loop-tail br_if inversion replaces continue+break with inverted break" {
-  let loop_lbl : @ssa.LabelId = { index: 0 }
+  let loop_lbl : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
     params: [@ssa.I32],
-    param_values: [{ index: 0 }],
+    param_values: [p10_v(0)],
     value_param_count: 1,
     results: [],
     value_result_count: 0,
     ops: [
-      {
-        pos: 1,
-        kind: @ssa.Loop(
-          [{ index: 0 }],
+      p10_op(
+        1,
+        @ssa.Loop(
+          [p10_v(0)],
           {
             label: Some(loop_lbl),
             params: [@ssa.I32],
-            param_values: [{ index: 1 }],
+            param_values: [p10_v(1)],
             value_param_count: 0,
             results: [],
             value_result_count: 0,
             ops: [
-              { pos: 2, kind: @ssa.Const(@ssa.I32(1), { index: 2 }) },
-              {
-                pos: 3,
-                kind: @ssa.Bin(
-                  @ssa.I32Add,
-                  { index: 1 },
-                  { index: 2 },
-                  { index: 3 },
-                ),
-              },
-              { pos: 4, kind: @ssa.LocalSet(0, { index: 3 }) },
-              { pos: 5, kind: @ssa.Const(@ssa.I32(10), { index: 4 }) },
-              {
-                pos: 6,
-                kind: @ssa.Cmp(
-                  @ssa.I32LtS,
-                  { index: 3 },
-                  { index: 4 },
-                  { index: 5 },
-                ),
-              },
-              {
-                pos: 7,
-                kind: @ssa.BrIf(
-                  { index: 5 },
-                  @ssa.Label(loop_lbl),
-                  [{ index: 3 }],
-                ),
-              },
+              p10_op(2, @ssa.Const(@ssa.I32(1), p10_v(2))),
+              p10_op(3, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(3))),
+              p10_op(4, @ssa.LocalSet(0, p10_v(3))),
+              p10_op(5, @ssa.Const(@ssa.I32(10), p10_v(4))),
+              p10_op(6, @ssa.Cmp(@ssa.I32LtS, p10_v(3), p10_v(4), p10_v(5))),
+              p10_op(7, @ssa.BrIf(p10_v(5), @ssa.Label(loop_lbl), [p10_v(3)])),
             ],
             term: @ssa.Yield([]),
           },
-          [{ index: 6 }],
+          [p10_v(6)],
         ),
-      },
+      ),
     ],
     term: @ssa.Return([]),
   }
   let f : @ssa.Func = {
     params: [@ssa.I32],
     results: [],
-    extra_locals: [],
+    locals: [],
     mutable_locals: [0],
-    value_types: [
+    local_inits: [],
+    values: [
       @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
     ],
     body,
   }
-  let opts : LowerMemOpts = {
-    ..LowerMemOpts::none(),
-    enable_expr: true,
-  }
+  let opts : LowerMemOpts = { ..LowerMemOpts::none(), enable_expr: true, }
   let (mf, _) = lower_func_with_opts("loop_invert", [], f, opts)
   let rendered = @moon_ast.print_func(mf)
   assert_false(rendered.contains("continue l0~"))
@@ -436,81 +407,53 @@ test "wave2: loop-tail br_if inversion replaces continue+break with inverted bre
 
 ///|
 test "wave2: counted-loop versioning emits unchecked fast loop with slow fallback" {
-  let loop_lbl : @ssa.LabelId = { index: 0 }
+  let loop_lbl : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
     params: [@ssa.I32, @ssa.I32],
-    param_values: [{ index: 0 }, { index: 1 }],
+    param_values: [p10_v(0), p10_v(1)],
     value_param_count: 2,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [
-      {
-        pos: 1,
-        kind: @ssa.Loop(
-          [{ index: 0 }],
+      p10_op(
+        1,
+        @ssa.Loop(
+          [p10_v(0)],
           {
             label: Some(loop_lbl),
             params: [@ssa.I32],
-            param_values: [{ index: 2 }],
+            param_values: [p10_v(2)],
             value_param_count: 0,
             results: [],
             value_result_count: 0,
             ops: [
-              {
-                pos: 2,
-                kind: @ssa.Load(
-                  @ssa.I32Load,
-                  { align: 2, offset: 0 },
-                  { index: 2 },
-                  { index: 3 },
-                ),
-              },
-              { pos: 3, kind: @ssa.Const(@ssa.I32(4), { index: 4 }) },
-              {
-                pos: 4,
-                kind: @ssa.Bin(
-                  @ssa.I32Add,
-                  { index: 2 },
-                  { index: 4 },
-                  { index: 5 },
-                ),
-              },
-              { pos: 5, kind: @ssa.LocalSet(0, { index: 5 }) },
-              {
-                pos: 6,
-                kind: @ssa.Cmp(
-                  @ssa.I32LtU,
-                  { index: 5 },
-                  { index: 1 },
-                  { index: 6 },
-                ),
-              },
-              {
-                pos: 7,
-                kind: @ssa.BrIf(
-                  { index: 6 },
-                  @ssa.Label(loop_lbl),
-                  [{ index: 5 }],
-                ),
-              },
+              p10_op(
+                2,
+                @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(2), p10_v(3)),
+              ),
+              p10_op(3, @ssa.Const(@ssa.I32(4), p10_v(4))),
+              p10_op(4, @ssa.Bin(@ssa.I32Add, p10_v(2), p10_v(4), p10_v(5))),
+              p10_op(5, @ssa.LocalSet(0, p10_v(5))),
+              p10_op(6, @ssa.Cmp(@ssa.I32LtU, p10_v(5), p10_v(1), p10_v(6))),
+              p10_op(7, @ssa.BrIf(p10_v(6), @ssa.Label(loop_lbl), [p10_v(5)])),
             ],
             term: @ssa.Yield([]),
           },
-          [{ index: 7 }],
+          [p10_v(7)],
         ),
-      },
+      ),
     ],
-    term: @ssa.Return([{ index: 7 }]),
+    term: @ssa.Return([p10_v(7)]),
   }
   let f : @ssa.Func = {
     params: [@ssa.I32, @ssa.I32],
     results: [@ssa.I32],
-    extra_locals: [],
+    locals: [],
     mutable_locals: [0],
-    value_types: [
-      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
-      @ssa.I32,
+    local_inits: [],
+    values: [
+      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
     ],
     body,
   }
