@@ -368,7 +368,7 @@ test "wave2: loop-tail br_if inversion replaces continue+break with inverted bre
             params: [@ssa.I32],
             param_values: [p10_v(1)],
             value_param_count: 0,
-            results: [],
+            results: [@ssa.I32],
             value_result_count: 0,
             ops: [
               p10_op(2, @ssa.Const(@ssa.I32(1), p10_v(2))),
@@ -378,7 +378,7 @@ test "wave2: loop-tail br_if inversion replaces continue+break with inverted bre
               p10_op(6, @ssa.Cmp(@ssa.I32LtS, p10_v(3), p10_v(4), p10_v(5))),
               p10_op(7, @ssa.BrIf(p10_v(5), @ssa.Label(loop_lbl), [p10_v(3)])),
             ],
-            term: @ssa.Yield([]),
+            term: @ssa.Yield([p10_v(3)]),
           },
           [p10_v(6)],
         ),
@@ -431,7 +431,7 @@ test "wave2: counted-loop versioning emits unchecked fast loop with slow fallbac
             params: [@ssa.I32],
             param_values: [p10_v(2)],
             value_param_count: 0,
-            results: [],
+            results: [@ssa.I32],
             value_result_count: 0,
             ops: [
               p10_op(
@@ -444,7 +444,7 @@ test "wave2: counted-loop versioning emits unchecked fast loop with slow fallbac
               p10_op(6, @ssa.Cmp(@ssa.I32LtU, p10_v(5), p10_v(1), p10_v(6))),
               p10_op(7, @ssa.BrIf(p10_v(6), @ssa.Label(loop_lbl), [p10_v(5)])),
             ],
-            term: @ssa.Yield([]),
+            term: @ssa.Yield([p10_v(5)]),
           },
           [p10_v(7)],
         ),
