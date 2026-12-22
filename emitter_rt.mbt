@@ -1081,13 +1081,6 @@ fn emit_rt_memory_atomics_scalar() -> String {
 }
 
 ///|
-fn emit_rt_memory() -> String {
-  emit_rt_memory_common() +
-  emit_rt_memory_alloc() +
-  emit_rt_memory_atomics_scalar()
-}
-
-///|
 fn emit_rt_ops() -> String {
   (
     #|///|

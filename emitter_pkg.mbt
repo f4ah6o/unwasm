@@ -1937,21 +1937,6 @@ fn simd_helpers_source(
 }
 
 ///|
-/// 生成 rt パッケージの `moon.pkg`。Phase 7-global: v128 global があるとき、
-/// `Runtime::new` の `g_N` ゼロ値（`@simd.i32x4_const(0, 0, 0, 0)`）と
-/// `Snapshot` の V128 直列化・復元が `@simd` を使うため、`@simd` import と
-/// 実験的パッケージの許可・警告抑制を追加する。v128 global が無いときは
-/// 従来とバイト単位で同一（`"\n"`）。
-fn rt_pkg_template(has_v128_global : Bool) -> String {
-  if !has_v128_global {
-    return "\n"
-  }
-  "import {\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
-  "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
-  "warnings = \"-alert_experimental\"\n"
-}
-
-///|
 /// モジュールの global 型（imported + defined）に v128 を含むか。
 fn plan_has_v128_global(plan : ModulePlan) -> Bool {
   for vt in plan.global_types {
