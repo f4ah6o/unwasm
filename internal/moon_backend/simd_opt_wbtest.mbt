@@ -220,9 +220,9 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
   let b0_label : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
-    params: [@ssa.I32],
-    param_values: [p10_v(0)],
-    value_param_count: 1,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [
@@ -295,9 +295,9 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
 test "wave2: simple value-returning if lowers directly to expression if without rs_ slot" {
   let body : @ssa.Region = {
     label: None,
-    params: [@ssa.I32, @ssa.I32, @ssa.I32],
-    param_values: [p10_v(0), p10_v(1), p10_v(2)],
-    value_param_count: 3,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [
@@ -353,9 +353,9 @@ test "wave2: loop-tail br_if inversion replaces continue+break with inverted bre
   let loop_lbl : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
-    params: [@ssa.I32],
-    param_values: [p10_v(0)],
-    value_param_count: 1,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
     results: [],
     value_result_count: 0,
     ops: [
@@ -416,9 +416,9 @@ test "wave2: counted-loop versioning emits unchecked fast loop with slow fallbac
   let loop_lbl : @ssa.LabelId = { index: 0, }
   let body : @ssa.Region = {
     label: None,
-    params: [@ssa.I32, @ssa.I32],
-    param_values: [p10_v(0), p10_v(1)],
-    value_param_count: 2,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
     results: [@ssa.I32],
     value_result_count: 1,
     ops: [

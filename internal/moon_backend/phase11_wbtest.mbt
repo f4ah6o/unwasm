@@ -639,8 +639,10 @@ test "phase11 lower: expr + licm leaves hoisted ops as lets (LICM takes preceden
   let f = p11_loop_inner_func()
   let licm_only = p11_lower(f, p11_opts_licm(false, true))
   let both = p11_lower(f, p11_opts_licm(true, true))
-  // expr は hoist 対象を展開しないため、licm 単独と生成コードが一致する。
-  assert_eq(both, licm_only)
+  // expr は hoist 対象を展開しない（LICM 優先）。ループ末尾の br_if 反転は expr 側で適用される。
+  assert_true(licm_only.contains("continue l0~"))
+  assert_false(both.contains("continue l0~"))
+  assert_true(both.contains("break l0~"))
   let while_at = both.find("while true").unwrap()
   let add_at = both.find(" + ").unwrap()
   assert_true(add_at < while_at)
