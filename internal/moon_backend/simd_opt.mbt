@@ -130,31 +130,58 @@ fn scalar_expr_span(expr : @moon_ast.MExpr) -> Int32? {
 fn collect_scalar_spans(
   stmts : Array[@moon_ast.MStmt],
   spans : Map[Int32, Bool],
+  in_loop : Bool,
+  total_count : Ref[Int32],
+  has_loop_access : Ref[Bool],
 ) -> Unit {
   for stmt in stmts {
     match stmt {
       @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
         match scalar_expr_span(e) {
-          Some(c) => spans[c] = true
+          Some(c) => {
+            spans[c] = true
+            total_count.val = total_count.val + 1
+            if in_loop {
+              has_loop_access.val = true
+            }
+          }
           None => ()
         }
       @moon_ast.If(_, then_s, else_s) => {
-        collect_scalar_spans(then_s, spans)
-        collect_scalar_spans(else_s, spans)
+        collect_scalar_spans(
+          then_s, spans, in_loop, total_count, has_loop_access,
+        )
+        collect_scalar_spans(
+          else_s, spans, in_loop, total_count, has_loop_access,
+        )
       }
-      @moon_ast.IfOnly(_, then_s) => collect_scalar_spans(then_s, spans)
+      @moon_ast.IfOnly(_, then_s) =>
+        collect_scalar_spans(
+          then_s, spans, in_loop, total_count, has_loop_access,
+        )
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
-          collect_scalar_spans(arm.1, spans)
+          collect_scalar_spans(
+            arm.1,
+            spans,
+            in_loop,
+            total_count,
+            has_loop_access,
+          )
         }
-        collect_scalar_spans(default_s, spans)
+        collect_scalar_spans(
+          default_s, spans, in_loop, total_count, has_loop_access,
+        )
       }
-      @moon_ast.While(_, body)
-      | @moon_ast.LabeledWhile(_, body)
-      | @moon_ast.LabeledBlock(_, body) => collect_scalar_spans(body, spans)
+      @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
+        collect_scalar_spans(body, spans, true, total_count, has_loop_access)
+      @moon_ast.LabeledBlock(_, body) =>
+        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
       @moon_ast.TryThrown(body, _, _, _, handler) => {
-        collect_scalar_spans(body, spans)
-        collect_scalar_spans(handler, spans)
+        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
+        collect_scalar_spans(
+          handler, spans, in_loop, total_count, has_loop_access,
+        )
       }
       _ => ()
     }
@@ -566,6 +593,7 @@ priv struct SimdOptCtx {
   scalar_loop_bounds : Bool
   reload_len_on_call : Bool
   unwrap_b2i : Bool
+  simplify_cfg : Bool
   mem_min_bytes : Int64
   hoisted_limits : Map[Int32, String]
   mutable_limit_spans : Array[Int32]
@@ -1005,7 +1033,7 @@ fn rewrite_stmts(
         }
         let new_then = rewrite_stmts(ctx, then_s)
         let new_else = rewrite_stmts(ctx, else_s)
-        if ctx.unwrap_b2i && new_else.length() == 0 {
+        if ctx.simplify_cfg && new_else.length() == 0 {
           out.push(@moon_ast.IfOnly(new_cond, new_then))
         } else {
           out.push(@moon_ast.If(new_cond, new_then, new_else))
@@ -1051,7 +1079,7 @@ fn rewrite_stmts(
       @moon_ast.LabeledWhile(lbl, body) => {
         checked_base.clear()
         let new_body = rewrite_stmts(ctx, body)
-        if ctx.unwrap_b2i && new_body.length() >= 2 {
+        if ctx.simplify_cfg && new_body.length() >= 2 {
           let n = new_body.length()
           let tail_is_break = match new_body[n - 1] {
             @moon_ast.Expr(@moon_ast.Break(b_lbl, None)) => b_lbl == lbl
@@ -1165,12 +1193,22 @@ fn optimize_simd_mfunc(
     collect_simd_spans(mf.body, simd_spans)
   }
   let scalar_spans : Map[Int32, Bool] = Map([])
+  let scalar_count = Ref::new(0)
+  let scalar_in_loop = Ref::new(false)
   if opts.enable_bce && opts.has_memory && !opts.mem_shared {
-    collect_scalar_spans(mf.body, scalar_spans)
+    collect_scalar_spans(
+      mf.body,
+      scalar_spans,
+      false,
+      scalar_count,
+      scalar_in_loop,
+    )
   }
   let inline_bounds = simd_spans.length() > 0
-  let scalar_loop_bounds = scalar_spans.length() > 0
-  if !inline_bounds && !scalar_loop_bounds && !opts.enable_expr {
+  let scalar_loop_bounds = scalar_spans.length() > 0 &&
+    (scalar_in_loop.val || scalar_count.val >= 2)
+  let simplify_cfg = opts.enable_expr || opts.enable_licm
+  if !inline_bounds && !scalar_loop_bounds && !simplify_cfg {
     return mf
   }
   let all_spans : Map[Int32, Bool] = Map([])
@@ -1301,6 +1339,7 @@ fn optimize_simd_mfunc(
     scalar_loop_bounds,
     reload_len_on_call,
     unwrap_b2i: opts.enable_expr,
+    simplify_cfg,
     mem_min_bytes,
     hoisted_limits,
     mutable_limit_spans,

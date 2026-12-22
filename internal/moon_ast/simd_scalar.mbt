@@ -1446,6 +1446,70 @@ fn scalar_stmt_lines_block(
 }
 
 ///|
+fn materialize_v128_temp(
+  sb : StringBuilder,
+  ctx : ScalarCtx,
+  v_expr : MExpr,
+  pad : String,
+) -> String {
+  let tv = ctx.fresh()
+  let (l0, l1, l2, l3) = eval_v128_lanes(sb, ctx, v_expr, pad)
+  ctx.v128_vars[tv] = true
+  sb.write_string(pad + "let " + tv + "__0 = " + l0 + "\n")
+  sb.write_string(pad + "let " + tv + "__1 = " + l1 + "\n")
+  sb.write_string(pad + "let " + tv + "__2 = " + l2 + "\n")
+  sb.write_string(pad + "let " + tv + "__3 = " + l3 + "\n")
+  tv
+}
+
+///|
+fn scalar_v128_consumer(
+  sb : StringBuilder,
+  ctx : ScalarCtx,
+  expr : MExpr,
+  pad : String,
+) -> MExpr {
+  match expr {
+    SimdExtract(kind, v_expr, lane) =>
+      if v_expr is Var(_) {
+        expr
+      } else {
+        let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
+        SimdExtract(kind, Var(tv), lane)
+      }
+    SimdFloatExtractLane(shape, v_expr, lane) =>
+      if v_expr is Var(_) {
+        expr
+      } else {
+        let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
+        SimdFloatExtractLane(shape, Var(tv), lane)
+      }
+    SimdAnyTrue(v_expr) =>
+      if v_expr is Var(_) {
+        expr
+      } else {
+        let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
+        SimdAnyTrue(Var(tv))
+      }
+    SimdAllTrue(kind, v_expr) =>
+      if v_expr is Var(_) {
+        expr
+      } else {
+        let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
+        SimdAllTrue(kind, Var(tv))
+      }
+    SimdBitmask(kind, v_expr) =>
+      if v_expr is Var(_) {
+        expr
+      } else {
+        let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
+        SimdBitmask(kind, Var(tv))
+      }
+    _ => expr
+  }
+}
+
+///|
 fn scalar_stmt_lines(
   sb : StringBuilder,
   ctx : ScalarCtx,
@@ -1463,12 +1527,13 @@ fn scalar_stmt_lines(
         sb.write_string(pad + "let " + name + "__2 = " + l2 + "\n")
         sb.write_string(pad + "let " + name + "__3 = " + l3 + "\n")
       } else {
+        let lowered = scalar_v128_consumer(sb, ctx, expr, pad)
         sb.write_string(
           pad +
           "let " +
           name +
           " = " +
-          scalar_expr_str(ctx, expr, 0, false) +
+          scalar_expr_str(ctx, lowered, 0, false) +
           "\n",
         )
       }
@@ -1520,8 +1585,9 @@ fn scalar_stmt_lines(
         sb.write_string(pad + lhs + "__2 = " + t2 + "\n")
         sb.write_string(pad + lhs + "__3 = " + t3 + "\n")
       } else {
+        let lowered = scalar_v128_consumer(sb, ctx, rhs, pad)
         sb.write_string(
-          pad + lhs + " = " + scalar_expr_str(ctx, rhs, 0, false) + "\n",
+          pad + lhs + " = " + scalar_expr_str(ctx, lowered, 0, false) + "\n",
         )
       }
     Assign(lhs, rhs) =>
@@ -1612,10 +1678,12 @@ fn scalar_stmt_lines(
       sb.write_string(pad + "}\n")
     }
     Return(None) => sb.write_string(pad + "return\n")
-    Return(Some(expr)) =>
+    Return(Some(expr)) => {
+      let lowered = scalar_v128_consumer(sb, ctx, expr, pad)
       sb.write_string(
-        pad + "return " + scalar_expr_str(ctx, expr, 0, false) + "\n",
+        pad + "return " + scalar_expr_str(ctx, lowered, 0, false) + "\n",
       )
+    }
     GlobalSet(idx, ty, value) =>
       sb.write_string(
         pad +

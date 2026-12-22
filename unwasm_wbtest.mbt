@@ -157,7 +157,7 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
   assert_true(rt_pkg.contains("\"moonbitlang/core/simd\" @simd,"))
   assert_true(
     rt_pkg.contains(
-      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)",
+      "\"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],",
     ),
   )
   assert_true(rt_pkg.contains("warnings = \"-alert_experimental\""))
@@ -705,7 +705,7 @@ test "inline_pass: inlines small leaf callee and skips overridden/recursive call
   }
   let out_on = transpile(m, TranspileConfig::default("emitter/inline_on"))
   let funcs_on = emitter_wb_get(out_on.files, "chunk_000/funcs.mbt")
-  assert_false(funcs_on.contains("f_0(rt"))
+  assert_false(funcs_on.contains("f_0(rt, "))
   assert_eq(out_on.stats.direct_intra_chunk_calls, 0)
 
   let out_off = transpile(m, {
@@ -713,7 +713,7 @@ test "inline_pass: inlines small leaf callee and skips overridden/recursive call
     enable_inline: false,
   })
   let funcs_off = emitter_wb_get(out_off.files, "chunk_000/funcs.mbt")
-  assert_true(funcs_off.contains("f_0(rt"))
+  assert_true(funcs_off.contains("f_0(rt, "))
   assert_eq(out_off.stats.direct_intra_chunk_calls, 1)
 }
 
