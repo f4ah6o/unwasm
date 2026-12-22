@@ -213,7 +213,9 @@ test "simd_opt: basic-block span coalescing checks max span once" {
   let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
   assert_true(on.contains("_w2m_mem_lim_12"))
   assert_false(
-    on.contains("p_0.reinterpret_as_uint() > _w2m_mem_lim_4.reinterpret_as_uint()"),
+    on.contains(
+      "p_0.reinterpret_as_uint() > _w2m_mem_lim_4.reinterpret_as_uint()",
+    ),
   )
   assert_true(on.contains("rt.mem.load_i32_unchecked(p_0)"))
   assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))

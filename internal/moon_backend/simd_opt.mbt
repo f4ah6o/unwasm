@@ -576,7 +576,6 @@ priv struct SimdOptCtx {
 }
 
 ///|
-///|
 fn invert_int_cond(cond : @moon_ast.MExpr) -> @moon_ast.MExpr? {
   match cond {
     @moon_ast.Cmp(op, l, r) =>
@@ -1033,7 +1032,11 @@ fn rewrite_stmts(
           new_arms.push((arm.0, rewrite_stmts(ctx, arm.1)))
         }
         out.push(
-          @moon_ast.Match(new_scrutinee, new_arms, rewrite_stmts(ctx, default_s)),
+          @moon_ast.Match(
+            new_scrutinee,
+            new_arms,
+            rewrite_stmts(ctx, default_s),
+          ),
         )
       }
       @moon_ast.While(cond, body) => {
