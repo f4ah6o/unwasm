@@ -3533,6 +3533,7 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
       )
       stmt_lines_block(sb, handler, indent + 4)
       sb.write_string(pad + "  }\n")
+      sb.write_string(pad + "  _ => abort(\"unreachable exception\")\n")
       sb.write_string(pad + "}\n")
     }
   }
