@@ -1696,24 +1696,27 @@ fn scalar_stmt_lines(
       sb.write_string(
         pad + "raise " + scalar_expr_str(ctx, expr, 0, false) + "\n",
       )
-    TryThrown(try_body, tag_var, args_var, skip_var, handler) => {
-      sb.write_string(pad + "try {\n")
-      scalar_stmt_lines_block(sb, ctx, try_body, indent + 2)
-      sb.write_string(pad + "} catch {\n")
-      sb.write_string(
-        pad +
-        "  @rt.Thrown(" +
-        tag_var +
-        ", " +
-        args_var +
-        ", " +
-        skip_var +
-        ") => {\n",
-      )
-      scalar_stmt_lines_block(sb, ctx, handler, indent + 4)
-      sb.write_string(pad + "  }\n")
-      sb.write_string(pad + "}\n")
-    }
+    TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
+      if !stmts_can_raise_wasm(try_body) {
+        scalar_stmt_lines_block(sb, ctx, try_body, indent)
+      } else {
+        sb.write_string(pad + "try {\n")
+        scalar_stmt_lines_block(sb, ctx, try_body, indent + 2)
+        sb.write_string(pad + "} catch {\n")
+        sb.write_string(
+          pad +
+          "  @rt.Thrown(" +
+          tag_var +
+          ", " +
+          args_var +
+          ", " +
+          skip_var +
+          ") => {\n",
+        )
+        scalar_stmt_lines_block(sb, ctx, handler, indent + 4)
+        sb.write_string(pad + "  }\n")
+        sb.write_string(pad + "}\n")
+      }
   }
 }
 

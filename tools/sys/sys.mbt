@@ -306,7 +306,7 @@ pub fn format_cmd_preview(argv : Array[String]) -> String {
 }
 
 ///|
-fn extract_error_snippet(stderr : String, max_chars : Int) -> String {
+fn extract_error_snippet(stderr : String, max_chars : Int32) -> String {
   let lines = @common.split_lines(stderr)
   let sb = StringBuilder()
   let mut keep = 0
