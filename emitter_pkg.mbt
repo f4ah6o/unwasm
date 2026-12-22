@@ -2112,12 +2112,13 @@ fn transpile_core(
       path: "rt/moon.pkg",
       content: emit_rt_memory_js_pkg(plan_has_v128_global(plan)),
     })
-    emit_file({ path: "rt/memory.mbt", content: emit_rt_memory_core(), })
+    emit_file({
+      path: "rt/memory.mbt",
+      content: emit_rt_memory_core() + emit_rt_memory_atomics_scalar(),
+    })
     emit_file({
       path: "rt/memory_native.mbt",
-      content: emit_rt_memory_unchecked_native() +
-      emit_rt_memory_alloc() +
-      emit_rt_memory_atomics_scalar(),
+      content: emit_rt_memory_unchecked_native() + emit_rt_memory_alloc(),
     })
     emit_file({ path: "rt/memory_js.mbt", content: emit_rt_memory_js(), })
   }

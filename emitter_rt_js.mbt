@@ -244,5 +244,5 @@ fn emit_rt_memory_js() -> String {
     #|  #|   dv.setFloat64(addr, val, true);
     #|  #| }
     #|
-  js + emit_rt_memory_atomics_scalar()
+  js
 }

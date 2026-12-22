@@ -306,15 +306,42 @@ pub fn format_cmd_preview(argv : Array[String]) -> String {
 }
 
 ///|
+fn extract_error_snippet(stderr : String, max_chars : Int) -> String {
+  let lines = @common.split_lines(stderr)
+  let sb = StringBuilder()
+  let mut keep = 0
+  let mut written = 0
+  for line in lines {
+    if line.contains("Error:") || line.contains("error:") {
+      keep = 6
+    }
+    if keep > 0 {
+      if written + line.length() + 1 > max_chars {
+        break
+      }
+      sb.write_string(line)
+      sb.write_char('\n')
+      written = written + line.length() + 1
+      keep = keep - 1
+    }
+  }
+  sb.to_string()
+}
+
+///|
 pub fn run_cmd_checked(argv : Array[String], cwd : String) -> CmdResult {
   let res = run_cmd(argv, cwd)
   if res.code != 0 {
     let preview = format_cmd_preview(argv)
     let out_tail = @common.tail_string(res.stdout, 1000)
+    let err_errors = extract_error_snippet(res.stderr, 4000)
     let err_tail = @common.tail_string(res.stderr, 1500)
     println("Command failed (\{res.code}): \{preview}")
     if out_tail.length() > 0 {
       println("STDOUT:\n\{out_tail}")
+    }
+    if err_errors.length() > 0 {
+      println("STDERR ERRORS:\n\{err_errors}")
     }
     if err_tail.length() > 0 {
       println("STDERR:\n\{err_tail}")

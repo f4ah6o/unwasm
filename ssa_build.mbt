@@ -3186,7 +3186,9 @@ fn emit_ssa_function(
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
   let raw_fb = m.codes[def_idx]
-  let fb = if enable_inline && simplify.contains("expr") {
+  let fb = if enable_inline &&
+    simplify.contains("expr") &&
+    simplify.contains("dce") {
     inline_small_calls(m, plan, def_idx, ft, raw_fb)
   } else {
     raw_fb
