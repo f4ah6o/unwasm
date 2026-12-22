@@ -121,6 +121,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    simd_mode: @unwasm.SimdMode::Native,
   }
   let out = @unwasm.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
@@ -249,6 +250,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    simd_mode: @unwasm.SimdMode::Native,
   }
   let out_ext = @unwasm.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
@@ -263,6 +265,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    simd_mode: @unwasm.SimdMode::Native,
   }
   let out_inl = @unwasm.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
@@ -1324,4 +1327,51 @@ test "wave3: enable_inline eliminates small cross-chunk helper calls" {
   let out_on = @unwasm.transpile(m, cfg_on)
   assert_eq(out_on.stats.indirect_cross_chunk_calls, 0)
   assert_eq(out_on.stats.direct_intra_chunk_calls, 0)
+}
+
+///|
+test "wave4: simd_mode scalar and auto emit pure MoonBit rt/simd_scalar.mbt" {
+  let ft : @unwasm.FuncType = { params: [], results: [@unwasm.I32], }
+  let m : @unwasm.WasmModule = {
+    types: [ft],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "main", kind: @unwasm.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [{ locals: [], body: [@unwasm.I32Const(42)], }],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let out_native = @unwasm.transpile(
+    m,
+    @unwasm.TranspileConfig::default("test/simd_native"),
+  )
+  assert_true(find_file(out_native.files, "rt/simd_scalar.mbt") is None)
+
+  let cfg_scalar : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/simd_scalar"),
+    simd_mode: @unwasm.SimdMode::Scalar,
+  }
+  let out_scalar = @unwasm.transpile(m, cfg_scalar)
+  let scalar_rt = find_file(out_scalar.files, "rt/simd_scalar.mbt").unwrap()
+  assert_true(scalar_rt.contains("pub(all) struct SimdV128"))
+  assert_true(scalar_rt.contains("pub fn simd_i32x4_add("))
+  assert_true(scalar_rt.contains("pub fn simd_f32x4_add("))
+  assert_true(scalar_rt.contains("pub fn simd_v128_load_scalar("))
+  assert_false(scalar_rt.contains("@simd."))
+  let rt_pkg = find_file(out_scalar.files, "rt/moon.pkg").unwrap()
+  assert_false(rt_pkg.contains("moonbitlang/core/simd"))
+
+  let cfg_auto : @unwasm.TranspileConfig = {
+    ..@unwasm.TranspileConfig::default("test/simd_auto"),
+    simd_mode: @unwasm.SimdMode::Auto,
+  }
+  let out_auto = @unwasm.transpile(m, cfg_auto)
+  assert_true(find_file(out_auto.files, "rt/simd_scalar.mbt") is Some(_))
 }

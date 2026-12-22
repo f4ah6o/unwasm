@@ -158,8 +158,7 @@ fn inline_can_inline(
   stack : Array[Int32],
   budget : Int32,
 ) -> (FuncType, FuncBody, Int32)? {
-  if callee_fidx < plan.num_imported_funcs ||
-    callee_fidx >= plan.funcs.length() {
+  if callee_fidx < plan.num_imported_funcs || callee_fidx >= plan.funcs.length() {
     return None
   }
   let fp = plan.funcs[callee_fidx]

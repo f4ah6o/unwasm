@@ -605,6 +605,12 @@ pub(all) enum ShiftKind {
   ShrU
 }
 
+pub(all) enum SimdMode {
+  Auto
+  Scalar
+  Native
+}
+
 pub(all) struct SsaOptions {
   simplify : Array[String]
 }
@@ -625,6 +631,7 @@ pub(all) struct TranspileConfig {
   drop_overridden_bodies : Bool
   fast_memory : Bool
   enable_inline : Bool
+  simd_mode : SimdMode
 }
 pub fn TranspileConfig::default(String) -> Self
 

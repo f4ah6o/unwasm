@@ -2107,6 +2107,11 @@ fn transpile_core(
       content: emit_rt_memory_unchecked_native(),
     })
   }
+  match cfg.simd_mode {
+    Scalar | Auto =>
+      emit_file({ path: "rt/simd_scalar.mbt", content: emit_rt_simd_scalar(), })
+    Native => ()
+  }
   emit_file({ path: "rt/ops.mbt", content: emit_rt_ops(), })
   emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 

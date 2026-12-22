@@ -393,7 +393,13 @@ test "wave2: loop-tail br_if inversion replaces continue+break with inverted bre
     mutable_locals: [0],
     local_inits: [],
     values: [
-      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
     ],
     body,
   }
@@ -453,7 +459,14 @@ test "wave2: counted-loop versioning emits unchecked fast loop with slow fallbac
     mutable_locals: [0],
     local_inits: [],
     values: [
-      @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
     ],
     body,
   }

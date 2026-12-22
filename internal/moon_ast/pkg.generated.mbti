@@ -284,6 +284,7 @@ pub(all) enum MStmt {
   Assign(MExpr, MExpr)
   Expr(MExpr)
   If(MExpr, Array[MStmt], Array[MStmt])
+  Match(MExpr, Array[(Array[Int32], Array[MStmt])], Array[MStmt])
   While(MExpr, Array[MStmt])
   LabeledWhile(String, Array[MStmt])
   LabeledBlock(String, Array[MStmt])

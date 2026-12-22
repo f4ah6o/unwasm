@@ -820,13 +820,7 @@ fn rewrite_simd_mem_expr(
           match simd_checked_span(arg, w) {
             Some(span) => {
               let (new_addr, new_arg) = emit_inline_bounds_stmts(
-                ctx,
-                arg,
-                span,
-                addr,
-                out,
-                checked_spans,
-                coalesced_span,
+                ctx, arg, span, addr, out, checked_spans, coalesced_span,
               )
               @moon_ast.MemLoad(kind, new_arg, new_addr)
             }
@@ -900,7 +894,13 @@ fn rewrite_simd_mem_expr(
         match simd_checked_span(arg, simd_lane_width(kind)) {
           Some(span) => {
             let (new_addr, new_arg) = emit_inline_bounds_stmts(
-              ctx, arg, span, addr, out, checked_spans, None,
+              ctx,
+              arg,
+              span,
+              addr,
+              out,
+              checked_spans,
+              None,
             )
             @moon_ast.MemLoadLane(kind, new_arg, lane, new_addr, vec)
           }
@@ -914,7 +914,13 @@ fn rewrite_simd_mem_expr(
         match simd_checked_span(arg, simd_lane_width(kind)) {
           Some(span) => {
             let (new_addr, new_arg) = emit_inline_bounds_stmts(
-              ctx, arg, span, addr, out, checked_spans, None,
+              ctx,
+              arg,
+              span,
+              addr,
+              out,
+              checked_spans,
+              None,
             )
             @moon_ast.MemStoreLane(kind, new_arg, lane, new_addr, vec)
           }
@@ -1022,11 +1028,7 @@ fn invert_loop_tail_br_if(
               out.push(body[i])
             }
             out.push(
-              @moon_ast.If(
-                inv,
-                [@moon_ast.Expr(@moon_ast.Break(lbl, None))],
-                [],
-              ),
+              @moon_ast.If(inv, [@moon_ast.Expr(@moon_ast.Break(lbl, None))], []),
             )
             return out
           }
@@ -1275,13 +1277,21 @@ fn collect_iv_max_span(
 ///|
 fn match_iv_add_step(expr : @moon_ast.MExpr, iv_val : String) -> Int32? {
   match expr {
-    @moon_ast.Bin(@moon_ast.Add, @moon_ast.Var(v), @moon_ast.Lit(@moon_ast.MI32(step))) =>
+    @moon_ast.Bin(
+      @moon_ast.Add,
+      @moon_ast.Var(v),
+      @moon_ast.Lit(@moon_ast.MI32(step)),
+    ) =>
       if v == iv_val && step >= 1 && step <= 4096 {
         Some(step)
       } else {
         None
       }
-    @moon_ast.Bin(@moon_ast.Add, @moon_ast.Lit(@moon_ast.MI32(step)), @moon_ast.Var(v)) =>
+    @moon_ast.Bin(
+      @moon_ast.Add,
+      @moon_ast.Lit(@moon_ast.MI32(step)),
+      @moon_ast.Var(v),
+    ) =>
       if v == iv_val && step >= 1 && step <= 4096 {
         Some(step)
       } else {
@@ -1398,7 +1408,7 @@ fn detect_counted_loop(
   if max_span <= 0 {
     return None
   }
-  Some({ iv_slot, iv_val, limit_var, max_span })
+  Some({ iv_slot, iv_val, limit_var, max_span, })
 }
 
 ///|
@@ -1442,12 +1452,7 @@ fn rewrite_stmts_inner(
               None
             } else {
               let max_s = lookahead_max_load_span(
-                ctx,
-                stmts,
-                idx,
-                base,
-                span,
-                in_loop,
+                ctx, stmts, idx, base, span, in_loop,
               )
               if max_s > span {
                 Some(max_s)
@@ -1459,12 +1464,7 @@ fn rewrite_stmts_inner(
           None => None
         }
         let new_e = rewrite_simd_mem_expr(
-          ctx,
-          e,
-          in_loop,
-          out,
-          checked_spans,
-          coalesced_span,
+          ctx, e, in_loop, out, checked_spans, coalesced_span,
         )
         out.push(@moon_ast.Let(name, new_e))
         if ctx.reload_len_on_call && expr_may_grow_memory(new_e) {
@@ -1666,12 +1666,7 @@ fn rewrite_stmts_inner(
         )
       @moon_ast.TryThrown(body, tv, av, sv, handler) => {
         let new_body = rewrite_stmts_inner(ctx, body, in_loop, prechecked)
-        let rewritten_handler = rewrite_stmts_inner(
-          ctx,
-          handler,
-          in_loop,
-          None,
-        )
+        let rewritten_handler = rewrite_stmts_inner(ctx, handler, in_loop, None)
         let new_handler = if ctx.reload_len_on_call {
           let h : Array[@moon_ast.MStmt] = []
           emit_mem_len_reload(ctx, mem_len_expr, h)
