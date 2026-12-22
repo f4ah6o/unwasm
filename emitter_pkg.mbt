@@ -1944,11 +1944,32 @@ fn simd_helpers_source(
 /// 従来とバイト単位で同一（`"\n"`）。
 fn rt_pkg_template(has_v128_global : Bool) -> String {
   if !has_v128_global {
-    return "\n"
+    return (
+      #|options(
+      #|  targets: {
+      #|    "memory_js.mbt": ["js"],
+      #|    "memory_native.mbt": ["not", "js"],
+      #|  },
+      #|)
+      #|
+    )
   }
-  "import {\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
-  "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
-  "warnings = \"-alert_experimental\"\n"
+  (
+    #|import {
+    #|  "moonbitlang/core/simd" @simd,
+    #|}
+    #|
+    #|options(
+    #|  "allow-experimental-packages": [ "moonbitlang/core/simd" ],
+    #|  targets: {
+    #|    "memory_js.mbt": ["js"],
+    #|    "memory_native.mbt": ["not", "js"],
+    #|  },
+    #|)
+    #|
+    #|warnings = "-alert_experimental"
+    #|
+  )
 }
 
 ///|
@@ -2077,6 +2098,14 @@ fn transpile_core(
       content: rt_pkg_template(plan_has_v128_global(plan)),
     })
     emit_file({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+    emit_file({
+      path: "rt/memory_js.mbt",
+      content: emit_rt_memory_unchecked_js(),
+    })
+    emit_file({
+      path: "rt/memory_native.mbt",
+      content: emit_rt_memory_unchecked_native(),
+    })
   }
   emit_file({ path: "rt/ops.mbt", content: emit_rt_ops(), })
   emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })

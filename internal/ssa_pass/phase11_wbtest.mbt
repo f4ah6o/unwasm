@@ -142,7 +142,7 @@ test "phase11 plan: div/rem/trunc are rejected as trap" {
 }
 
 ///|
-test "phase11 plan: float/NaN ops are rejected as float-nan; integer SIMD is eligible" {
+test "phase11 plan: scalar float ops and integer SIMD are eligible; float SIMD is rejected as float-nan" {
   let ff = t_func(
     [@ssa.F32, @ssa.F32],
     [@ssa.F32],
@@ -151,8 +151,9 @@ test "phase11 plan: float/NaN ops are rejected as float-nan; integer SIMD is eli
     @ssa.Yield([t_v(2)]),
   )
   let planf = p11_plan(ff)
-  assert_eq(planf.applied, 0)
-  assert_eq(p11_plan_rejected(planf, "expr:float-nan"), 1)
+  assert_eq(planf.applied, 1)
+  assert_true(planf.inlines(t_v(2)))
+  assert_eq(p11_plan_rejected(planf, "expr:float-nan"), 0)
 
   let fs = t_func(
     [@ssa.V128, @ssa.V128],

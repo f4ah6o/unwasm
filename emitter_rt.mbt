@@ -360,26 +360,6 @@ fn emit_rt_memory_common() -> String {
     #|}
     #|
     #|///|
-    #|pub fn Memory::load_i16_u_unchecked(self : Memory, addr : Int) -> Int {
-    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint16_le(addr).to_int()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::load_i16_s_unchecked(self : Memory, addr : Int) -> Int {
-    #|  (self.load_i16_u_unchecked(addr) << 16) >> 16
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::load_i32_unchecked(self : Memory, addr : Int) -> Int {
-    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint32_le(addr).reinterpret_as_int()
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::load_i64_unchecked(self : Memory, addr : Int) -> Int64 {
-    #|  self.data.unsafe_reinterpret_as_bytes().unsafe_read_uint64_le(addr).reinterpret_as_int64()
-    #|}
-    #|
-    #|///|
     #|pub fn Memory::load_i64_8_u_unchecked(self : Memory, addr : Int) -> Int64 {
     #|  self.load_i8_u_unchecked(addr).to_int64()
     #|}
@@ -410,43 +390,8 @@ fn emit_rt_memory_common() -> String {
     #|}
     #|
     #|///|
-    #|pub fn Memory::load_f32_unchecked(self : Memory, addr : Int) -> Float {
-    #|  Float::reinterpret_from_int(self.load_i32_unchecked(addr))
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::load_f64_unchecked(self : Memory, addr : Int) -> Double {
-    #|  self.load_i64_unchecked(addr).reinterpret_as_double()
-    #|}
-    #|
-    #|///|
     #|pub fn Memory::store_8_unchecked(self : Memory, addr : Int, val : Int) -> Unit {
     #|  self.data.unsafe_set(addr, (val & 0xFF).to_byte())
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::store_16_unchecked(self : Memory, addr : Int, val : Int) -> Unit {
-    #|  self.data.unsafe_write_uint16_le(addr, (val & 0xFFFF).to_uint16())
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::store_i32_unchecked(self : Memory, addr : Int, val : Int) -> Unit {
-    #|  self.data.unsafe_write_uint32_le(addr, val.reinterpret_as_uint())
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::store_i64_unchecked(self : Memory, addr : Int, val : Int64) -> Unit {
-    #|  self.data.unsafe_write_uint64_le(addr, val.reinterpret_as_uint64())
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::store_f32_unchecked(self : Memory, addr : Int, val : Float) -> Unit {
-    #|  self.store_i32_unchecked(addr, val.reinterpret_as_int())
-    #|}
-    #|
-    #|///|
-    #|pub fn Memory::store_f64_unchecked(self : Memory, addr : Int, val : Double) -> Unit {
-    #|  self.store_i64_unchecked(addr, val.reinterpret_as_int64())
     #|}
     #|
     #|///|
@@ -526,12 +471,20 @@ fn emit_rt_memory_common() -> String {
     #|
     #|///|
     #|pub fn Memory::load_f32(self : Memory, addr : Int) -> Float {
-    #|  Float::reinterpret_from_int(self.load_i32(addr))
+    #|  let limit = self.byte_len - 4
+    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  self.load_f32_unchecked(addr)
     #|}
     #|
     #|///|
     #|pub fn Memory::load_f64(self : Memory, addr : Int) -> Double {
-    #|  self.load_i64(addr).reinterpret_as_double()
+    #|  let limit = self.byte_len - 8
+    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  self.load_f64_unchecked(addr)
     #|}
     #|
     #|///|
@@ -571,12 +524,20 @@ fn emit_rt_memory_common() -> String {
     #|
     #|///|
     #|pub fn Memory::store_f32(self : Memory, addr : Int, val : Float) -> Unit {
-    #|  self.store_i32(addr, val.reinterpret_as_int())
+    #|  let limit = self.byte_len - 4
+    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  self.store_f32_unchecked(addr, val)
     #|}
     #|
     #|///|
     #|pub fn Memory::store_f64(self : Memory, addr : Int, val : Double) -> Unit {
-    #|  self.store_i64(addr, val.reinterpret_as_int64())
+    #|  let limit = self.byte_len - 8
+    #|  if limit < 0 || addr.reinterpret_as_uint() > limit.reinterpret_as_uint() {
+    #|    abort("wasm trap: out of bounds memory access")
+    #|  }
+    #|  self.store_f64_unchecked(addr, val)
     #|}
     #|
     #|///|

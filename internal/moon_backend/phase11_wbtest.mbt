@@ -652,3 +652,21 @@ test "phase11 lower: expr + licm leaves hoisted ops as lets (LICM takes preceden
   let expr_only = p11_lower(f, p11_opts(true))
   assert_false(expr_only == both)
 }
+
+///|
+test "phase11 lower: F64 Select inlined into F64Add is properly parenthesized" {
+  let f = p11_func(
+    [@ssa.I32, @ssa.F64, @ssa.F64],
+    [@ssa.F64],
+    [@ssa.I32, @ssa.F64, @ssa.F64, @ssa.F64, @ssa.F64],
+    [
+      p11_op(0, @ssa.Select(p11_v(0), p11_v(1), p11_v(2), p11_v(3))),
+      p11_op(1, @ssa.Bin(@ssa.F64Add, p11_v(3), p11_v(1), p11_v(4))),
+    ],
+    @ssa.Yield([p11_v(4)]),
+  )
+  let on = p11_lower(f, p11_opts(true))
+  assert_false(on.contains("let v_3"))
+  assert_false(on.contains("let v_4"))
+  assert_true(on.contains("return ((if p_0 != 0 { p_1 } else { p_2 }) + p_1)"))
+}

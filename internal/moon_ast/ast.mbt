@@ -1820,17 +1820,19 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
     // 二項式を明示的に括弧で包み、その文字列を後続式へインライン展開する
     // ため、入れ子でも `((a + b) * c)` と一致する。整数二項の最小括弧規則
     // とは意図的に変えている（Legacy との式文字列一致を優先）。
-    F32Add | F32Sub | F32Mul | F32Div | F64Add | F64Sub | F64Mul | F64Div =>
+    F32Add | F32Sub | F32Mul | F32Div | F64Add | F64Sub | F64Mul | F64Div => {
+      let prec = bin_prec(op)
       (
         "(" +
-        expr_str(lhs, 0, false) +
+        expr_str(lhs, prec, false) +
         " " +
         bin_str(op) +
         " " +
-        expr_str(rhs, 0, false) +
+        expr_str(rhs, prec, true) +
         ")",
         PREC_ATOM,
       )
+    }
     // Phase 6: float の min/max/copysign は wasm の NaN・符号付きゼロ規則を
     // 持つ rt ヘルパ呼び出しとして描画する（Legacy と同じ形）。
     F32Min =>

@@ -1,5 +1,5 @@
 ///|
-test "expr_plan: rejects F32/F64 Select inlining to avoid unparenthesized float binop If" {
+test "expr_plan: allows single-use F32/F64 Select inlining now that float binops parenthesize children" {
   let f = t_func(
     [@ssa.SType::I32, @ssa.SType::F64, @ssa.SType::F64],
     [@ssa.SType::F64],
@@ -17,10 +17,9 @@ test "expr_plan: rejects F32/F64 Select inlining to avoid unparenthesized float 
     @ssa.Return([t_v(4)]),
   )
   let plan = plan_expr(f, true, Map([]))
-  assert_eq(plan.inlines.get(3), None)
-  assert_true(
-    plan.rejected.iter().any(fn(pair) { pair.0 == "expr:float-select" }),
-  )
+  assert_eq(plan.inlines.get(3), Some(true))
+  assert_eq(plan.inlines.get(4), Some(true))
+  assert_eq(plan.rejected.length(), 0)
 }
 
 ///|

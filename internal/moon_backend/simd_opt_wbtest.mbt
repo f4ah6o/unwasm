@@ -172,3 +172,44 @@ test "simd_opt: loop scalar bounds reloads limit after memory.grow" {
   assert_true(on.contains("_w2m_mem_lim_4 = _w2m_mem_len - 4"))
   assert_true(on.contains("rt.mem.load_i32_unchecked("))
 }
+
+///|
+test "simd_opt: non-loop scalar offset > 0 folds span and eliminates mem_addr" {
+  let vf = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [p10_op(0, @ssa.Load(@ssa.I32Load, p10_ma(2, 8), p10_v(0), p10_v(1)))],
+    @ssa.Yield([p10_v(1)]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("let _w2m_mem_len = rt.mem.byte_len"))
+  assert_true(on.contains("let _w2m_mem_lim_12 = _w2m_mem_len - 12"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
+  assert_false(on.contains("@rt.mem_addr"))
+  assert_false(on.contains("rt.mem.load_i32("))
+}
+
+///|
+test "simd_opt: basic-block span coalescing merges sequential loads on same base" {
+  let vf = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Load(@ssa.I32Load, p10_ma(2, 4), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Load(@ssa.I32Load, p10_ma(2, 8), p10_v(0), p10_v(2))),
+      p10_op(2, @ssa.Load(@ssa.I32Load, p10_ma(2, 12), p10_v(0), p10_v(3))),
+      p10_op(3, @ssa.Bin(@ssa.I32Add, p10_v(1), p10_v(2), p10_v(4))),
+      p10_op(4, @ssa.Bin(@ssa.I32Add, p10_v(4), p10_v(3), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on = p10_lower(vf, p10_opts(true, true, false, true, 1))
+  assert_true(on.contains("let _w2m_mem_lim_16 = _w2m_mem_len - 16"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 4)"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
+  assert_true(on.contains("rt.mem.load_i32_unchecked(p_0 + 12)"))
+  // Only a single bounds-check abort for the coalesced max span (16).
+  assert_eq(p11_count(on, "wasm trap: out of bounds memory access"), 1)
+}

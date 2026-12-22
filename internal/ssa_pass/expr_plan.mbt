@@ -311,101 +311,16 @@ fn expr_collect_region(
 }
 
 ///|
-/// 浮動小数点スカラー Bin（NaN payload の自由度を持つ）。整数 SIMD の Bin は
-/// 対象外（NaN なし・決定的）。
-fn expr_bin_may_nan(op : @ssa.BinOp) -> Bool {
-  match op {
-    @ssa.F32Add
-    | @ssa.F32Sub
-    | @ssa.F32Mul
-    | @ssa.F32Div
-    | @ssa.F32Min
-    | @ssa.F32Max
-    | @ssa.F32Copysign
-    | @ssa.F64Add
-    | @ssa.F64Sub
-    | @ssa.F64Mul
-    | @ssa.F64Div
-    | @ssa.F64Min
-    | @ssa.F64Max
-    | @ssa.F64Copysign => true
-    _ => false
-  }
-}
-
-///|
-/// 浮動小数点スカラー Un（float 演算・float 生成変換・reinterpret を含む。
-/// trunc は may_trap 側で先に分類する）。
-fn expr_un_may_nan(op : @ssa.UnOp) -> Bool {
-  match op {
-    @ssa.F32Abs
-    | @ssa.F32Neg
-    | @ssa.F32Ceil
-    | @ssa.F32Floor
-    | @ssa.F32Trunc
-    | @ssa.F32Nearest
-    | @ssa.F32Sqrt
-    | @ssa.F64Abs
-    | @ssa.F64Neg
-    | @ssa.F64Ceil
-    | @ssa.F64Floor
-    | @ssa.F64Trunc
-    | @ssa.F64Nearest
-    | @ssa.F64Sqrt
-    | @ssa.F32ConvertI32S
-    | @ssa.F32ConvertI32U
-    | @ssa.F32ConvertI64S
-    | @ssa.F32ConvertI64U
-    | @ssa.F64ConvertI32S
-    | @ssa.F64ConvertI32U
-    | @ssa.F64ConvertI64S
-    | @ssa.F64ConvertI64U
-    | @ssa.F32DemoteF64
-    | @ssa.F64PromoteF32
-    | @ssa.I32ReinterpretF32
-    | @ssa.I64ReinterpretF64
-    | @ssa.F32ReinterpretI32
-    | @ssa.F64ReinterpretI64 => true
-    _ => false
-  }
-}
-
-///|
 /// `kind` が式復元の対象外なら理由（`expr:` を除く）を返す。None は候補。
-fn expr_kind_reason(kind : @ssa.OpKind, values : Array[@ssa.SType]) -> String? {
+/// 単一使用の純粋スカラー float 演算および float Select は評価回数・順序を変えないため
+/// インライン化対象とする（float SIMD は引き続き除外）。
+fn expr_kind_reason(kind : @ssa.OpKind) -> String? {
   match kind {
     @ssa.Const(_, _) => None
-    @ssa.Bin(op, _, _, _) =>
-      if op.may_trap() {
-        Some("trap")
-      } else if expr_bin_may_nan(op) {
-        Some("float-nan")
-      } else {
-        None
-      }
-    @ssa.Un(op, _, _) =>
-      if op.may_trap() {
-        Some("trap")
-      } else if expr_un_may_nan(op) {
-        Some("float-nan")
-      } else {
-        None
-      }
-    @ssa.Cmp(op, _, _, _) =>
-      if cmpop_is_int(op) {
-        None
-      } else {
-        Some("float-nan")
-      }
-    @ssa.Select(_, _, _, out) =>
-      if out.index >= 0 && out.index < values.length() {
-        match values[out.index] {
-          @ssa.SType::F32 | @ssa.SType::F64 => Some("float-select")
-          _ => None
-        }
-      } else {
-        None
-      }
+    @ssa.Bin(op, _, _, _) => if op.may_trap() { Some("trap") } else { None }
+    @ssa.Un(op, _, _) => if op.may_trap() { Some("trap") } else { None }
+    @ssa.Cmp(_, _, _, _) => None
+    @ssa.Select(_, _, _, _) => None
     @ssa.ExtractLane(_, _, _, _)
     | @ssa.ReplaceLane(_, _, _, _, _)
     | @ssa.Splat(_, _, _)
@@ -671,7 +586,7 @@ pub fn plan_expr(
   }
   expr_collect_region(ctx, f.body, 0, -1)
   for cand in ctx.cands {
-    if expr_kind_reason(cand.kind, f.values) is Some(reason) {
+    if expr_kind_reason(cand.kind) is Some(reason) {
       expr_reject(ctx, reason)
       continue
     }

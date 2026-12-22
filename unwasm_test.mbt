@@ -726,14 +726,14 @@ test "fast_memory elides bounds checks and mem_addr for non-negative offsets" {
   ])
   let m = @unwasm.decode(wasm)
 
-  // Default (fast_memory: false) keeps checked load/store
+  // Default (fast_memory: false) keeps bounds checks (inline span-folded for offset > 0)
   let out_safe = @unwasm.transpile(
     m,
     @unwasm.TranspileConfig::default("test/safe_mem"),
   )
   let safe_funcs = find_file(out_safe.files, "chunk_000/funcs.mbt").unwrap()
-  assert_true(safe_funcs.contains("rt.mem.load_i32("))
-  assert_true(safe_funcs.contains("rt.mem.store_i32("))
+  assert_true(safe_funcs.contains("wasm trap: out of bounds memory access"))
+  assert_true(safe_funcs.contains("let _w2m_mem_lim_12 = _w2m_mem_len - 12"))
 
   // Opt-in fast_memory: true emits unchecked load/store and direct address arithmetic
   let cfg_fast : @unwasm.TranspileConfig = {
@@ -745,6 +745,7 @@ test "fast_memory elides bounds checks and mem_addr for non-negative offsets" {
   assert_true(fast_funcs.contains("rt.mem.load_i32_unchecked(p_0 + 8)"))
   assert_true(fast_funcs.contains("rt.mem.store_i32_unchecked(p_0 + 4, 7)"))
   assert_false(fast_funcs.contains("@rt.mem_addr"))
+  assert_false(fast_funcs.contains("wasm trap: out of bounds memory access"))
 }
 
 ///|
@@ -812,10 +813,19 @@ test "perf: rt/memory.mbt uses 32-bit mem_addr, intrinsic i64 load, blit_from_by
     @unwasm.TranspileConfig::default("test/perf_rt"),
   )
   let mem_mbt = find_file(out.files, "rt/memory.mbt").unwrap()
+  let mem_native = find_file(out.files, "rt/memory_native.mbt").unwrap()
+  let mem_js = find_file(out.files, "rt/memory_js.mbt").unwrap()
+  let rt_pkg = find_file(out.files, "rt/moon.pkg").unwrap()
   // Pure 32-bit mem_addr (no UInt64 / BigInt on JS)
   assert_true(mem_mbt.contains("if b > 0x7FFFFFF0U || o > 0x7FFFFFF0U - b"))
-  // Intrinsic-backed i64 load
-  assert_true(mem_mbt.contains("unsafe_read_uint64_le(addr)"))
+  // Intrinsic-backed i64 load on native, DataView fast path on JS
+  assert_true(mem_native.contains("unsafe_read_uint64_le(addr)"))
+  assert_true(
+    mem_js.contains(
+      "new DataView(data.buffer, data.byteOffset, data.byteLength)",
+    ),
+  )
+  assert_true(rt_pkg.contains("\"memory_js.mbt\": [\"js\"]"))
   // Bulk blit_from_bytes for write_bytes / write_slice
   assert_true(mem_mbt.contains("self.data.blit_from_bytes("))
   // Branchless sign-extension for i8_s / i16_s
