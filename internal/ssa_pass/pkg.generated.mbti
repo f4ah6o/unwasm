@@ -117,6 +117,7 @@ pub(all) struct PassConfig {
   enable_unroll : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  mem_shared : Bool
 }
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self
