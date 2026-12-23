@@ -85,6 +85,14 @@ fn emit_rt_simd_scalar() -> String {
     #|}
     #|
     #|///|
+    #|pub fn simd_i16x8_dot_i32(a : Int, b : Int) -> Int {
+    #|  let al = (a << 16) >> 16
+    #|  let ah = a >> 16
+    #|  let bl = (b << 16) >> 16
+    #|  let bh = b >> 16
+    #|  al * bl + ah * bh
+    #|}
+    #|
     #|pub fn simd_i32x4_bitmask(w0 : Int, w1 : Int, w2 : Int, w3 : Int) -> Int {
     #|  let mut r = 0
     #|  if w0 < 0 { r = r | 1 }

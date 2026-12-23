@@ -2,11 +2,14 @@
 package "f4ah6o/unwasm/internal/ssa_pass"
 
 import {
+  "f4ah6o/unwasm/internal/moon_ast",
   "f4ah6o/unwasm/internal/ssa",
 }
 
 // Values
 pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
+
+pub fn analyze_simd_rep(@ssa.Func) -> @moon_ast.SimdRepPlan
 
 pub fn analyze_simd_usage(@ssa.Func) -> SimdUsageReport
 

@@ -3240,7 +3240,8 @@ fn emit_ssa_function(
   }
   let native_src = @moon_ast.print_func_with_raise(mf, raise_ty)
   let scalar_src : String? = if want_scalar && @moon_ast.func_uses_simd(mf) {
-    Some(@moon_ast.print_func_scalar(mf, raise_ty))
+    let rep_plan = @ssa_pass.analyze_simd_rep(f)
+    Some(@moon_ast.print_func_scalar_with_plan(mf, raise_ty, rep_plan))
   } else {
     None
   }
