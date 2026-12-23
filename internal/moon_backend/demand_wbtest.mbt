@@ -559,3 +559,135 @@ test "demand lanes: v128.load leaf keeps its width and trap check" {
   assert_true(on.contains("@simd.i32x4_extract_lane("))
   assert_true(on.contains("p_1 + "))
 }
+
+///|
+test "demand lanes: non-scalarized replace_lane keeps its vec definition" {
+  // i32x4.replace_lane の結果を全幅で返す（mask 15）。vec の splat を
+  // スカラー化して定義を消すと、通常の replace_lane が未定義値を参照する。
+  let i32f = p10_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.V128],
+    [@ssa.I32, @ssa.I32, @ssa.V128, @ssa.V128],
+    [
+      p10_op(0, @ssa.Splat(@ssa.I32x4, p10_v(0), p10_v(2))),
+      p10_op(1, @ssa.ReplaceLane(@ssa.I32x4, 0, p10_v(2), p10_v(1), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  assert_eq(demand_lower(i32f, true), demand_lower(i32f, false))
+  let f32f = p10_func(
+    [@ssa.F32, @ssa.F32],
+    [@ssa.V128],
+    [@ssa.F32, @ssa.F32, @ssa.V128, @ssa.V128],
+    [
+      p10_op(0, @ssa.F32x4Splat(p10_v(0), p10_v(2))),
+      p10_op(1, @ssa.F32x4ReplaceLane(0, p10_v(2), p10_v(1), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  assert_eq(demand_lower(f32f, true), demand_lower(f32f, false))
+}
+
+///|
+test "demand lanes: different lane kinds stay v128 and are extracted at the boundary" {
+  // i32x4.splat(p0) を f32x4.add の入力にする（ビット再解釈が必要）。
+  // 誤って i32 splat を Float 式として使わないこと。
+  let to_f32 = p10_func(
+    [@ssa.I32, @ssa.F32],
+    [@ssa.F32],
+    [@ssa.I32, @ssa.F32, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.F32],
+    [
+      p10_op(0, @ssa.Splat(@ssa.I32x4, p10_v(0), p10_v(2))),
+      p10_op(1, @ssa.F32x4Splat(p10_v(1), p10_v(3))),
+      p10_op(2, @ssa.F32x4Bin(@ssa.Add, p10_v(2), p10_v(3), p10_v(4))),
+      p10_op(3, @ssa.F32x4ExtractLane(0, p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on_f = demand_lower(to_f32, true)
+  assert_true(on_f.contains("@simd.i32x4_splat(p_0.reinterpret_as_uint())"))
+  assert_true(on_f.contains("@simd.f32x4_extract_lane(v_2, 0)"))
+  assert_false(on_f.contains("p_0 + p_1"))
+  // 逆方向: f32x4.splat(p0) を i32x4.add の入力にする。
+  let to_i32 = p10_func(
+    [@ssa.F32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.F32, @ssa.I32, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.I32],
+    [
+      p10_op(0, @ssa.F32x4Splat(p10_v(0), p10_v(2))),
+      p10_op(1, @ssa.Splat(@ssa.I32x4, p10_v(1), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I32x4Add, p10_v(2), p10_v(3), p10_v(4))),
+      p10_op(3, @ssa.ExtractLane(@ssa.I32x4, 0, p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on_i = demand_lower(to_i32, true)
+  assert_true(on_i.contains("@simd.f32x4_splat(p_0)"))
+  assert_true(on_i.contains("@simd.i32x4_extract_lane(v_2, 0)"))
+  assert_false(on_i.contains("p_0 + p_1"))
+}
+
+///|
+test "demand i64: shift amount stays defined when shl itself is not narrowed" {
+  // 定数 shift 量 v1 は別の wrap で下位需要になるが、shl の結果 v2 は
+  // shr_u で上位まで使うため shl は狭められない。v1 を狭めて定義を消すと
+  // 通常の @rt.i64_shl が未定義値を参照する。
+  let const_amount = p10_func(
+    [@ssa.I64],
+    [@ssa.I32],
+    [
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I32,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I32,
+      @ssa.I32,
+    ],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(3L), p10_v(1))),
+      p10_op(1, @ssa.Bin(@ssa.I64Shl, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(1), p10_v(3))),
+      p10_op(3, @ssa.Const(@ssa.I64(1L), p10_v(4))),
+      p10_op(4, @ssa.Bin(@ssa.I64ShrU, p10_v(2), p10_v(4), p10_v(5))),
+      p10_op(5, @ssa.Un(@ssa.I32WrapI64, p10_v(5), p10_v(6))),
+      p10_op(6, @ssa.Bin(@ssa.I32Add, p10_v(3), p10_v(6), p10_v(7))),
+    ],
+    @ssa.Yield([p10_v(7)]),
+  )
+  let on_c = demand_lower(const_amount, true)
+  assert_true(on_c.contains("let v_1 = 3L"))
+  assert_true(on_c.contains("@rt.i64_shl"))
+  // 非定数 shift 量: b = i64.add(p1, 1) を別の wrap が下位需要で使う。
+  let dyn_amount = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I32,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I32,
+      @ssa.I32,
+    ],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(1L), p10_v(2))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(1), p10_v(2), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64Shl, p10_v(0), p10_v(3), p10_v(4))),
+      p10_op(3, @ssa.Un(@ssa.I32WrapI64, p10_v(3), p10_v(5))),
+      p10_op(4, @ssa.Bin(@ssa.I64ShrU, p10_v(4), p10_v(2), p10_v(6))),
+      p10_op(5, @ssa.Bin(@ssa.I64Xor, p10_v(4), p10_v(6), p10_v(7))),
+      p10_op(6, @ssa.Un(@ssa.I32WrapI64, p10_v(7), p10_v(8))),
+      p10_op(7, @ssa.Bin(@ssa.I32Add, p10_v(5), p10_v(8), p10_v(9))),
+    ],
+    @ssa.Yield([p10_v(9)]),
+  )
+  let on_d = demand_lower(dyn_amount, true)
+  assert_true(on_d.contains("let v_3 = p_1 + "))
+  assert_true(on_d.contains("@rt.i64_shl"))
+}

@@ -219,11 +219,18 @@ fn demand_i64_op(
                   // 下位結果は 0。入力の評価（trap 等）を残すため下位需要とする。
                   1
                 }
-                demand_i64_add(f, masks, a, need)
+                let c1 = demand_i64_add(f, masks, a, need)
+                // shift 量 b は、shl 自体が別 use で非狭小化されたときに通常の
+                // i64 値として必要になる。b を狭めて定義を消さないよう全需要。
+                let c2 = demand_i64_add(f, masks, b, 3)
+                c1 || c2
               }
-              None =>
-                // 非定数 shift は安全に狭められないので入力を全需要にする。
-                demand_i64_add(f, masks, a, 3)
+              None => {
+                // 非定数 shift は安全に狭められないので両入力を全需要にする。
+                let c1 = demand_i64_add(f, masks, a, 3)
+                let c2 = demand_i64_add(f, masks, b, 3)
+                c1 || c2
+              }
             }
           }
         }
@@ -431,8 +438,17 @@ fn demand_lane_op(
       if m == 0 {
         false
       } else if kinds[vec.index] == 1 || kinds[vec.index] == 3 {
-        demand_lane_add(f, masks, vec, m & (15 ^ (1 << lane)))
+        if m == 15 {
+          // 親をスカラー化しないので、vec の定義を消してはならない。
+          demand_lane_add(f, masks, vec, 15)
+        } else {
+          demand_lane_add(f, masks, vec, m & (15 ^ (1 << lane)))
+        }
       } else {
+        if kinds[vec.index] != 0 {
+          // 異なるレーン種別の v128 は通常表現のまま extract で読む。
+          escape[vec.index] = true
+        }
         false
       }
     }
@@ -441,8 +457,15 @@ fn demand_lane_op(
       if m == 0 {
         false
       } else if kinds[vec.index] == 2 || kinds[vec.index] == 3 {
-        demand_lane_add(f, masks, vec, m & (15 ^ (1 << lane)))
+        if m == 15 {
+          demand_lane_add(f, masks, vec, 15)
+        } else {
+          demand_lane_add(f, masks, vec, m & (15 ^ (1 << lane)))
+        }
       } else {
+        if kinds[vec.index] != 0 {
+          escape[vec.index] = true
+        }
         false
       }
     }
@@ -458,11 +481,15 @@ fn demand_lane_op(
           if demand_lane_add(f, masks, a, m) {
             ch = true
           }
+        } else if kinds[a.index] != 0 {
+          escape[a.index] = true
         }
         if kinds[b.index] == 1 || kinds[b.index] == 3 {
           if demand_lane_add(f, masks, b, m) {
             ch = true
           }
+        } else if kinds[b.index] != 0 {
+          escape[b.index] = true
         }
         ch
       }
@@ -480,11 +507,15 @@ fn demand_lane_op(
           if demand_lane_add(f, masks, a, m) {
             ch = true
           }
+        } else if kinds[a.index] != 0 {
+          escape[a.index] = true
         }
         if kinds[b.index] == 2 || kinds[b.index] == 3 {
           if demand_lane_add(f, masks, b, m) {
             ch = true
           }
+        } else if kinds[b.index] != 0 {
+          escape[b.index] = true
         }
         ch
       }
@@ -858,6 +889,10 @@ pub fn plan_demand(f : @ssa.Func, enable : Bool) -> DemandPlan {
           prune_lane[v.index] = true
         }
         if lane_escape[v.index] {
+          prune_lane[v.index] = true
+        }
+        if kinds[v.index] != 0 && lane_masks[v.index] == 15 {
+          // 全レーン需要で通常表現の親。その子も通常表現へ戻す。
           prune_lane[v.index] = true
         }
       }
