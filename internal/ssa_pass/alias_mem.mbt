@@ -133,6 +133,7 @@ fn alias_normalize(
       None => ()
     }
     let peeled : (@ssa.ValueId, Int64)? = match ctx.def_kind(cur) {
+      Some(@ssa.LocalTee(_, src, _)) => Some((ctx.resolve(src), 0L))
       Some(@ssa.Bin(@ssa.I32Add, a, b, _)) => {
         let a = ctx.resolve(a)
         let b = ctx.resolve(b)
