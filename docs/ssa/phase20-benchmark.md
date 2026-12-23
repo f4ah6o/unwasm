@@ -183,7 +183,7 @@
 | 生成 JS 内 `BigInt` トークン数 | 6 | 0 | 消滅 |
 | 同 `BigInt.asUintN(` | 4 | 0 | 消滅 |
 | 同 `Math.imul(` | 0 | 1 | 出現 |
-| JS bundle 実行時間（参考値・複数 run の中央値） | 185.5〜198.8 ms（高負荷 run 482 ms） | 20.7〜20.9 ms（高負荷 run 28.9 ms） | **約 8.9〜9.6x**（静穏寄り run） |
+| JS bundle 実行時間（参考値・複数 run の中央値） | 198.76 ms（高負荷 run 482.43 ms） | 20.68 ms（高負荷 run 28.94 ms） | **9.61x**（生ログで確認できる静穏寄り run） |
 | wasm target 実行時間（参考値） | 28.6〜64.9 ms（不安定） | 21.6〜24.8 ms | 1.2〜3.0x（ノイズ大） |
 | CPU profile 自己時間: generated body | 76.0〜80.5% | 90.7〜91.8% | — |
 | CPU profile 自己時間: GC | **11.8〜14.8%** | 上位カテゴリに出現せず | — |
@@ -217,7 +217,7 @@
 
 | 候補 | 実測の根拠 | 期待効果（未確認を含む） | リスク・確認事項 |
 |---|---|---|---|
-| `demand-i64` の既定化、または JS ターゲットでの適用範囲拡大 | `hash_mix` で適用 7、BigInt 6→0、asUintN 4→0、GC 11.8〜14.8%→上位から消滅、JS 185.5〜198.8→20.7〜20.9 ms（約 8.9〜9.6x）。生成 `.mbt` は 50,862→50,776 B、JS 2,101→1,970 B | i64 の下位 32bit だけを観測する実アプリコード（ハッシュ、CRC、32bit 演算の i64 経由実装）で同種の改善。core4/K1〜K4 では Phase 19 実測の通り no_effect | DuckDB/unkernel での ON/OFF 比較は未実行。既定化は Phase 19 では実アプリ未確認のため opt-in のまま。real-app で適用数と速度を確認してから |
+| `demand-i64` の既定化、または JS ターゲットでの適用範囲拡大 | `hash_mix` で適用 7、BigInt 6→0、asUintN 4→0、GC 11.8〜14.8%→上位から消滅、JS 198.76→20.68 ms（9.61x、生ログ確認値）。生成 `.mbt` は 50,862→50,776 B、JS 2,101→1,970 B | i64 の下位 32bit だけを観測する実アプリコード（ハッシュ、CRC、32bit 演算の i64 経由実装）で同種の改善。core4/K1〜K4 では Phase 19 実測の通り no_effect | DuckDB/unkernel での ON/OFF 比較は未実行。既定化は Phase 19 では実アプリ未確認のため opt-in のまま。real-app で適用数と速度を確認してから |
 | BigInt 生成の削減（i64 全幅が必要な演算への一般化） | `hash_mix` default の GC 11.8〜14.8%。生成 JS の BigInt/asUintN トークン。BigInt は本体にインライン化 | i64 全幅を保つ必要があるコードでも、`asUintN` を毎命令ではなく最後に 1 回にまとめる、32bit ペアで表現する、などで割当て・GC を削減できる可能性 | 正しさ（符号拡張・wrap・trap 順序）の差分検証が必須。DuckDB profile で GC 比率が大きい場合のみ優先する |
 | DataView / メモリアクセスの直接化 | **未測定**（DuckDB CPU profile 未取得）。参考: DuckDB の CLI 統計では `addr` 適用 683,538・`bce` 適用 54,701 に対し `bce:not-provable=2,183,584`、`addr:unproven=1,554,747` が残る | profile で `dataview` / `bounds_check` が自己時間の X% を占めるなら、BCE 強化や `*_unchecked` 化、DataView から typed array / 直接式への置換で X% の削減余地 | 未証明アクセスの unchecked 化は OOB trap 順序を変えるため不可。profile 比率を上限とする。まず §10 のコマンドで実測する |
 | SIMD helper の削減 | K1〜K4 の wasm/JS 実行時間（高負荷参考値）と生成 wasm バイト。SIMD helper の profile は未取得 | Phase 19 の静穏時 K1〜K3 は wasm 1.84〜3.09x。ループ BCE と展開で縮小余地 | 高負荷値は採用しない。loadavg 低下後に K1〜K4 の CPU profile を取得して helper 比率を確認する |
