@@ -21,7 +21,9 @@ test('summarize returns interpolated quartiles and ignores non-finite values', (
   assert.equal(s.p25, 2)
   assert.equal(s.p75, 4)
   assert.equal(s.mean, 3)
-  assert.deepEqual(summarize([]), { n: 0, min: null, p25: null, median: null, p75: null, p95: null, max: null, mean: null })
+  assert.equal(s.variance, 2.5)
+  assert.ok(Math.abs(s.stddev - Math.sqrt(2.5)) < 1e-9)
+  assert.deepEqual(summarize([]), { n: 0, min: null, p25: null, median: null, p75: null, p95: null, max: null, mean: null, variance: null, stddev: null })
 })
 
 test('parseTimeOutput parses macOS /usr/bin/time -l output', () => {
