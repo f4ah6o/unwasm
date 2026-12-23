@@ -396,6 +396,8 @@ pub fn simplify(
     let plan = plan_demand_i64(current, true)
     accumulate(applied_totals, "demand-i64", plan.applied)
     accumulate_rejected(rejected_totals, plan.rejected)
+    // Phase 20 (B): 適用失敗の統計も同じ集約へ載せる（`demand-i64:*` キー）。
+    accumulate_rejected(rejected_totals, plan.stats_entries())
     if verify_each {
       check_verified("demand-i64", current)
     }

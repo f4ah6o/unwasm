@@ -3140,7 +3140,7 @@ fn expr_str(e : MExpr, parent_prec : Int32, is_right : Bool) -> String {
     // そのまま置き、複合式は括弧で包む。
     MethodCall(recv, name, args) => {
       let sb = StringBuilder()
-      sb.write_string(expr_str(recv, PREC_ATOM, false))
+      sb.write_string(recv_str(recv))
       sb.write_char('.')
       sb.write_string(name)
       sb.write_char('(')

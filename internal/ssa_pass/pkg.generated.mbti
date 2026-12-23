@@ -39,13 +39,35 @@ pub(all) struct DemandI64Plan {
   narrow_i64 : Map[Int32, Bool]
   narrow_wrap : Map[Int32, Bool]
   elide_i64 : Map[Int32, Bool]
+  narrow_state_locals : Map[Int32, Bool]
+  narrow_state_values : Map[Int32, Bool]
   applied : Int32
   rejected : Array[(String, Int32)]
+  stats : DemandI64Stats
 }
 pub fn DemandI64Plan::def_of(Self, @ssa.ValueId) -> @ssa.Op?
 pub fn DemandI64Plan::elides_i64(Self, @ssa.ValueId) -> Bool
 pub fn DemandI64Plan::narrows_i64(Self, @ssa.ValueId) -> Bool
+pub fn DemandI64Plan::narrows_state_local(Self, Int32) -> Bool
 pub fn DemandI64Plan::narrows_wrap(Self, @ssa.ValueId) -> Bool
+pub fn DemandI64Plan::stats_entries(Self) -> Array[(String, Int32)]
+pub fn DemandI64Plan::stats_summary(Self) -> String
+
+pub(all) struct DemandI64Stats {
+  i64_ops : Int32
+  narrowable_ops : Int32
+  narrowed : Int32
+  narrow_wraps : Int32
+  narrow_state_locals : Int32
+  elided_consts : Int32
+  remaining_bigint_ops : Int32
+  rejected_opcode : Int32
+  rejected_use : Int32
+  rejected_control_flow : Int32
+  rejected_unknown_range : Int32
+  rejected_unused : Int32
+  rejected_other : Int32
+}
 
 pub(all) struct ExprPlan {
   inlines : Map[Int32, Bool]

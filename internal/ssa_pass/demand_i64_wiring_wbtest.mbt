@@ -18,7 +18,11 @@ test "demand-i64 wiring: simplify reports the plan without changing IR" {
   let plan = plan_demand_i64(f, true)
   let r = simplify(f, t_only("demand-i64"))
   assert_eq(t_applied(r, "demand-i64"), plan.applied)
-  assert_eq(t_rejected_total(r), 0)
+  // 実際の不適用理由は 0（統計キーを rejected へ載せるかは配線側の任意）。
+  assert_eq(t_rejected(r, "demand-i64:upper-demanded"), 0)
+  assert_eq(t_rejected(r, "demand-i64:unsupported"), 0)
+  assert_eq(t_rejected(r, "demand-i64:not-narrowed"), 0)
+  assert_eq(t_rejected(r, "demand-i64:leaf"), 0)
   assert_eq(t_dump(r.func), t_dump(f))
   assert_eq(t_error_codes(r.func), "")
   // 16 番目（末尾）のキーとして 0 件でも並ぶ。
