@@ -43,6 +43,8 @@ function parseArgs(argv) {
     iters: 30,
     out: null,
     tsv: null,
+    extra: [],
+    label: null,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -56,6 +58,8 @@ function parseArgs(argv) {
     else if (a === '--iters') opts.iters = Number(argv[++i])
     else if (a === '--out') opts.out = argv[++i]
     else if (a === '--tsv') opts.tsv = argv[++i]
+    else if (a === '--extra') opts.extra.push(argv[++i])
+    else if (a === '--label') opts.label = argv[++i]
     else if (!a.startsWith('-') && opts.baselineRev === null) opts.baselineRev = a
     else throw new Error(`Unknown argument: ${a}`)
   }
@@ -116,17 +120,17 @@ function stats(samples) {
   }
 }
 
-function transpile(root, input, out, extraArgs = []) {
+function transpile(root, input, out, extraArgs = [], extra = []) {
   const t0 = performance.now()
-  run(root, 'moon', ['run', 'cmd/main', '--target', 'native', '--', input, out, 'test/perf', ...extraArgs])
+  run(root, 'moon', ['run', 'cmd/main', '--target', 'native', '--', input, out, 'test/perf', ...extraArgs, ...extra])
   const transpile_ms = performance.now() - t0
   const mbtFiles = walkFiles(out, (p) => p.endsWith('.mbt'))
   const mbt = sumFileSizes(mbtFiles)
   return { transpile_ms, mbt_bytes: mbt.raw, mbt_files: mbt.count }
 }
 
-function buildWasmCandidate(root, input, out) {
-  const gen = transpile(root, input, out)
+function buildWasmCandidate(root, input, out, extra = []) {
+  const gen = transpile(root, input, out, [], extra)
   mkdirSync(join(out, 'runner'))
   writeFileSync(
     join(out, 'runner', 'moon.pkg'),
@@ -327,6 +331,8 @@ async function main() {
       loadavg_start: loadavg(),
       head_sha: headSha,
       baseline_sha: baselineSha,
+      config_label: opts.label,
+      extra_args: opts.extra,
       options: opts,
     }
 
@@ -358,7 +364,7 @@ async function main() {
           const bp = prepareWasmInstance(b.wasmBytes)
           candidates.push({ label: 'baseline', target: 'wasm', ...b, ...bp, wasmBytes: undefined })
         }
-        const cur = buildWasmCandidate('.', inputPath, join(tmp, `${w.name}_cur_wasm`))
+        const cur = buildWasmCandidate('.', inputPath, join(tmp, `${w.name}_cur_wasm`), opts.extra)
         const cp = prepareWasmInstance(cur.wasmBytes)
         candidates.push({ label: 'current', target: 'wasm', ...cur, ...cp, wasmBytes: undefined })
 
@@ -374,6 +380,7 @@ async function main() {
           const rec = {
             workload: w.name,
             suite: w.suite,
+            config_label: opts.label,
             sha256: w.sha256,
             target: 'wasm',
             label: c.label,
@@ -415,7 +422,7 @@ async function main() {
           },
         ]
         const jsGenDir = join(tmp, `${w.name}_cur_js_gen`)
-        const gen = transpile('.', inputPath, jsGenDir)
+        const gen = transpile('.', inputPath, jsGenDir, [], opts.extra)
         for (const mode of opts.jsModes) {
           const distDir = join(tmp, `${w.name}_cur_js_${mode}`)
           const built = await buildAndLoadJsCandidate('.', jsGenDir, distDir, mode)
@@ -436,6 +443,7 @@ async function main() {
           const rec = {
             workload: w.name,
             suite: w.suite,
+            config_label: opts.label,
             sha256: w.sha256,
             target: 'js',
             label: c.label,
