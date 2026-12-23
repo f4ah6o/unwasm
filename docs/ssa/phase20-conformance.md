@@ -13,9 +13,10 @@
 | `moon fmt --check` | **PASS** | exit 0 |
 | `moon info` | **PASS** | exit 0、追跡ファイルに差分なし |
 | `moon check --deny-warn` | **PASS** | exit 0（パッチ適用後も別 target-dir で exit 0） |
-| `moon test --target all --release` | **PASS** | wasm 1,392 / wasm-gc 1,392 / js 1,392 / native 1,439、failed 0 |
+| `moon test --target all --release` | **PASS**（初回修正前） | wasm 1,392 / wasm-gc 1,392 / js 1,392 / native 1,439、failed 0 |
+| `moon test --target native`（最終修正 `ef10f76` 後） | **PASS** | 1,439 / 1,439、failed 0 |
 | `moon prove`（z3 5.5.0.0） | **PASS（ratchet 49）だが 1 timeout** | exit 0、49 goals proved、`internal/lemmas::high_bit'vc` が timeout。CI pin では 5/5 packages・49 goals proved（timeout なし） |
-| spec conformance（core、js + native ratchet） | **PASS** | 137 modules / 114 runnable、js・native とも assert_return 6,843/6,843、assert_trap 606/606、OVERALL 7,449/7,449、target diff 0、baseline regression 0（改善 60 件） |
+| spec conformance（core、js + native ratchet） | **PASS**（最終修正後も再実行 PASS） | 137 modules / 114 runnable、js・native とも assert_return 6,843/6,843、assert_trap 606/606、OVERALL 7,449/7,449、target diff 0、baseline regression 0（改善 60 件） |
 | external data split differential（memory,data） | **未実行** | CI の spec-conformance job で実行。ローカルは core ratchet のみ |
 | SIMD official spec（58 `.wast`、native） | **PASS** | 307 modules / 307 runnable、assert_return 24,281/24,281、assert_trap 54/54、OVERALL 24,335/24,335、assert_invalid 669/669 拒否（decode 48 / transpile 621 / fail 0） |
 | SSA E2E（`tools/ssa_e2e --oracle engine --self-check`） | **PASS** | cases=308 / fixtures=76、passed=308、failed=0、cells=2,879/2,879、self-check 1,335/1,335 検出 |
@@ -25,6 +26,7 @@
 | DuckDB legacy EH fixture（js + native + split ESM） | **PASS（macOS ローカル）** | wasm-tools 1.264.0 で fixture を生成し `check.sh` exit 0。js/native/split すべて V8 と一致 |
 | DuckDB SQL integration（Node 24 smoke） | **未実行（ローカル）** | CI `phase18-integration` で実行済み（run 51356002177 success）。`run-sql.sh` は GNU `realpath -m` / `sha256sum` / `timeout` 前提で、本 macOS 環境では未実行 |
 | DuckDB base 実モジュールの transpile（release CLI、デフォルト 8MB スタック） | **PASS** | `duckdb-base.wasm` 33,733,211 bytes → 54,897 funcs / 220 chunks / 452 files、exit 0（27m29s、他エージェント負荷下） |
+| 1 MB スタック probe（debug / release、`--stack-kb 1024`） | **PASS** | 全制御形状（blocks/loops/tries/ifs/bytes）256 段 PASS、257・1500 段は明示 `TRANSPILE_ERROR`（シグナルなし）。8 MB でも同様 |
 | `tools/check_shared_atomics/check.sh` | **PASS（macOS ローカル）** | wasm-tools 1.264.0 を PATH に追加して実行。Wasm / generated JS / mixed worker pairs、owned shared-memory probe（js SharedArrayBuffer + native scalar fallback）が PASS |
 | Linux integration（ubuntu CI の check + spec + phase18） | **未実行（macOS では実行不可）** | CI run 51356002177 の ubuntu check / spec conformance / phase18-integration が success |
 | macOS | **PASS（ローカル）+ CI** | 本レポートのローカル実行はすべて macOS。CI `check (macos-latest)` も success |
@@ -187,75 +189,87 @@ Total tests: 1439, passed: 1439, failed: 0. [native]
 
 ### 4.2 再現（最小入力と深さ）
 
-`tools/phase20_conformance` を追加し、公開 API `transpile_with_ssa` を合成モジュールに対して呼んだ。入力は妥当な Wasm で、`(func (export "f") (param i32) (result i32)` の本体を `N` 段の `block (result i32)` で包み `local.get 0` を返すだけのもの。
+`tools/phase20_conformance` を追加し、公開 API `transpile_with_ssa` を合成モジュールに対して呼んだ。入力は妥当な Wasm で、`(func (export "f") (param i32) (result i32)` の本体を `N` 段の `block (result i32)` で包み `local.get 0` を返すだけのもの。`deep-loops`（`loop`）・`deep-tries`（legacy `try`）・`deep-ifs`（`if`）も同様に用意した。
 
 - 同じ形の WAT を `wasm-tools 1.264.0` の `parse` + `validate` で検証済み（N=500/512/600/1500 すべて valid）。
 - Node v26.15.1（V8）で実行し、N=513/600/1500 でも `f(7)=7` で受理されることを確認。**V8 は 513 段以上を正当な Wasm として受け付ける**。仕様（core 2.0）に実装依存の制御ネスト上限はなく、V8 の上限は別途高い。
-- 手元のデフォルトスタック（`ulimit -s 8176` KB、hard limit 65,520 KB）で debug ビルドの probe を実行した結果:
+- 修正前の debug ビルド（デフォルト 8 MB スタック、`ulimit -s 8176` KB）:
 
-| 形状 | 深さ N | 結果（パッチ前 debug） |
+| 形状 | 深さ N | 結果（修正前 debug、8 MB） |
 |---|---:|---|
 | deep-blocks | 64 | PASS（dump_len 30,887） |
 | deep-blocks | 1,000 | PASS（dump_len 6,102,543） |
 | deep-blocks | 1,200 | PASS（dump_len 8,764,143） |
-| deep-blocks | **1,500** | **SIGSEGV（rc=139）**。`START` 行のみ出力し、クラッシュ |
+| deep-blocks | **1,500** | **SIGSEGV（rc=139）**。`START` 行のみ出力 |
 | deep-blocks | 4,000 / 16,000 | SIGSEGV（rc=139） |
 | deep-ifs | 1,000 | PASS（dump_len 12,203,878） |
 | deep-ifs | **1,500 以上** | **SIGSEGV（rc=139）** |
 
-- `lldb` で N=1500 のクラッシュ位置を確認: `internal/moon_backend/lower_codegen.mbt:1102` の `lower_op`（`lower_ops → lower_op → lower_block/lower_if → lower_ops` の再帰）。N=16,000 では `ssa_validate.mbt:191` の `ssa_validate_alignment`（`block/loop/if/try` を再帰走査）で先に落ちる。
-- release ビルドはフレームが小さく、N=1,500（26.4s）・2,000（21.3s）・3,000（70.6s）は PASS、N=4,000 は 110s の timeout 内に完了しなかった（クラッシュは未観測。dump 長が N に対し二次的に増えるため時間がかかる）。したがって release でもより深い入力では同じ再帰で落ちる余地がある。
-- `read_instrs`（`decoder.mbt`）自体も `block/loop/if/try` で再帰しており、バイナリ経路も深さに上限がない。
-- **結論**: 過去の SIGSEGV は「特定のモジュール固有」ではなく、**制御構造の入れ子に対する再帰の深さ上限がなく、ネイティブスタックを溢れさせる**ことに起因する。`run-sql.sh` の `ulimit` はこの問題を隠すだけであり、解決ではない。デフォルトスタックのまま妥当な深さの入力をクラッシュせず処理するには、再帰を反復化するか、明示的な上限を設けて `TranspileError`/`DecodeError` にする必要がある。
+- `lldb`（8 MB）: N=1,500 は `internal/moon_backend/lower_codegen.mbt:1102` の `lower_op`（`lower_ops → lower_op → lower_block/lower_if → lower_ops` の再帰）。N=16,000 は `ssa_validate.mbt:191` の `ssa_validate_alignment` で先に落ちる。
+- release ビルド（8 MB）はフレームが小さく、N=1,500（26.4s）・2,000（21.3s）・3,000（70.6s）は PASS、N=4,000 は 110s の timeout 内に完了しなかった（クラッシュは未観測。dump 長が N に対し二次的に増えるため時間がかかる）。
 
-### 4.3 恒久修正（Parent 管理のコンパイラ本体、commit `db54a34`）
+#### P1 レビュー指摘: 1 MB スタック（Windows 既定相当）の debug ビルド
 
-再帰をすべて反復化する大規模改修（decoder、`ssa_validate_alignment`/`ssa_validate_local_indices`/`ssa_validate_eh`、`collect_instr_refs`/`collect_table_mutations`/`has_legacy_eh_instrs`、`ssa_build_instrs`、`region_*`、lower の `lower_ops`/`lower_op`/`lower_block`/`lower_loop`/`lower_if`/`lower_legacy_try` など多数）は影響範囲が大きく、Phase 20 の並列作業中に本体へ入れるべきでないと判断した。代わりに、**再帰に入る前に反復走査で上限を検査し、決してシグナル終了しない**恒久ガードを追加した。
+独立レビュー R の指摘（`ulimit -s 1024` の debug ネイティブビルドで deep-blocks 200/256/384/512 が SIGSEGV、64/128 は PASS、release は 256〜512 PASS）を再現し、追加調査した。
 
-- `decoder.mbt`: `const MAX_CONTROL_NESTING_DEPTH : Int32 = 512` を追加。`Reader::read_instrs(self, stops, depth)` に深さを渡し、`depth > 512` で `DecodeError("control nesting depth exceeds 512 at <pos>")`。`Block` / `Loop` / `If`（then/else）/ `LegacyTry`（本体・catch・catch_all）の再帰呼び出しで `depth + 1`。
-- `ssa_validate.mbt`: 反復走査の `ssa_validate_control_nesting(m)` を追加。`decode` を通らず直接組み立てられた `WasmModule` にも同じ上限を適用し、`TranspileError("invalid wasm: control nesting depth exceeds 512 (function body)")` を返す。
-- `emitter_pkg.mbt`: `transpile_core` の先頭（`build_module_plan` より前）で `ssa_validate_control_nesting(m)` を呼ぶ。`build_module_plan` 内の再帰走査にも深い入力を渡さない。
-- 公開 API・`.mbti` は不変（定数・関数は非公開）。`moon check --deny-warn` はパッチ適用後も exit 0。
+- **初回修正（`db54a34`、上限 512 のガードのみ）の状態**で `ulimit -s 1024` の debug probe を実行:
+  - deep-blocks: 64 / 128 / 160 PASS、**192 / 200 / 224 / 256 / 384 / 512 SIGSEGV（rc=139）**。
+  - deep-ifs: 153 PASS、**158 以上 SIGSEGV**（154〜157 は PASS）。
+  - deep-blocks-bytes: 153 PASS、**160 以上 SIGSEGV**。
+  - したがって **上限 512 のガードだけでは 1 MB debug のクラッシュを防げず、当時の docs の「決してシグナル終了しない」は過剰な主張だった**（本節で訂正）。
+- **クラッシュ箇所の切り分け（lldb、`ulimit -s 1024`）**:
+  - 直接構築した `WasmModule` の deep-blocks N=200: `internal/moon_backend/lower_codegen.mbt:1102` の `lower_op`（lower の再帰。`lower_ops → lower_op → lower_block → lower_ops`）。
+  - 実バイナリの deep-blocks-bytes N=200: `decoder.mbt:275` の `Reader::read_instrs`（デコーダ自体の再帰）。
+  - つまり 1 MB debug では **デコーダと lower の両方**が深さ約 158〜192 でスタックを溢れさせる。ガードは `transpile_core` 入口にしかなく、デコーダには上限がなかったため、まずデコーダが落ちる経路もあった。
 
-パッチ適用後の probe 結果（デフォルトスタック）:
+### 4.3 修正（`db54a34` を置き換える追加コミット、Parent 管理のコンパイラ本体）
 
-| 入力 | 結果 |
-|---|---|
-| `deep-blocks 64` | PASS |
-| `deep-blocks 512` | PASS（dump_len 1,625,141） |
-| `deep-blocks 513` | `TRANSPILE_ERROR ... invalid wasm: control nesting depth exceeds 512 (function body)`（exit 0、シグナルなし） |
-| `deep-blocks 1500` | 同上 |
-| `deep-ifs 1500` | 同上 |
-| `deep-blocks-bytes 512`（実バイナリを `decode` → `transpile_with_ssa`） | PASS |
-| `deep-blocks-bytes 513` / `1500` | `DECODE_ERROR ... control nesting depth exceeds 512 at 1060`（exit 0、シグナルなし） |
+P1 を受けて、単なる上限値の引き下げではなく、実測に基づく以下の 3 点を実装した（最終的なコンパイラ差分は `.local/phase20-e/parent-patch.diff` を正とする）。
 
-再現・回帰手順:
+1. **デコーダの反復化（`decoder.mbt`）**: `Reader::read_instrs` を再帰から明示的な `DecodeFrame` スタックによる反復走査へ書き換えた。`block` / `loop` / `if`（then/else）/ legacy `try`（本体・catch・catch_all・delegate）をフレームとして扱い、従来と同じ終端・エラー文言を返す。デコーダ自身は深さ上限を持たず、任意の深さのバイナリを（メモリが許す限り）スタックを消費せずデコードできる。`read_expr` の呼び出しも `read_instrs(0)` に更新。
+2. **lower の構造 op fast path（`internal/moon_backend/lower_codegen.mbt`）**: `lower_ops` が `Block` / `Loop` / `If` / `LegacyTry` を `lower_op`（巨大な match と多くのローカルを持つフレーム）経由で呼ばず、直接 `lower_block` / `lower_loop` / `lower_if` / `lower_legacy_try` へディスパッチするようにした。1 MB debug の crash 閾値は約 160 段 → **全形状 288 段 PASS**（blocks/loops/tries は 304 段、ifs は 320 段で SIGSEGV）へ改善。
+3. **上限ガードを 256 に変更し、反復入口検査を維持（`decoder.mbt`, `ssa_validate.mbt`, `emitter_pkg.mbt`）**: `MAX_CONTROL_NESTING_DEPTH = 256`。`transpile_core` の先頭（`build_module_plan` より前）で反復走査 `ssa_validate_control_nesting(m)` を呼び、`TranspileError("invalid wasm: control nesting depth exceeds 256 (function body)")` を返す。`decode` を通るバイナリも decode 自体は反復で成功し、`transpile_with_ssa` 側で同じ明示エラーになる。公開 API・`.mbti` は不変。
+
+修正後の 1 MB debug（`ulimit -s 1024`）実測:
+
+| 形状 | 224 | 240 | 256 | 264 | 272 | 288 | 304 | 320 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| deep-blocks | PASS | PASS | PASS | PASS | PASS | PASS | SIGSEGV | SIGSEGV |
+| deep-loops | PASS | PASS | PASS | PASS | PASS | PASS | SIGSEGV | SIGSEGV |
+| deep-tries | PASS | PASS | PASS | PASS | PASS | PASS | SIGSEGV | SIGSEGV |
+| deep-ifs | PASS | PASS | PASS | PASS | PASS | PASS | PASS | SIGSEGV |
+
+- 上限 256 により 257 段以上は再帰処理に入る前に明示エラーになる。`sigsegv_probe.sh --require-guard --stack-kb 1024` の結果（debug、1 MB）: deep-blocks / deep-loops / deep-tries / deep-ifs / deep-blocks-bytes の **256 段はすべて PASS**、**257 段と 1500 段はすべて `TRANSPILE_ERROR ... control nesting depth exceeds 256 (function body)`（exit 0、シグナルなし）**。deep-adds 2000・chain 600・wide 600 も PASS。V8 は 513 段の wasm を受理し `f(7)=7`。
+- release ビルドでも 1 MB スタック（`ulimit -s 1024`）で全制御形状（deep-blocks / deep-loops / deep-tries / deep-ifs / deep-blocks-bytes）を確認し、**256 段はすべて PASS、257 段・1500 段はすべて `TRANSPILE_ERROR ... control nesting depth exceeds 256`（exit 0、シグナルなし）**。8 MB の debug/release でも同結果。
+- 再現・回帰手順:
 
 ```bash
-bash tools/phase20_conformance/sigsegv_probe.sh --require-guard
-# または個別に:
-moon run --target native tools/phase20_conformance -- deep-blocks 1500
-moon run --target native tools/phase20_conformance -- deep-blocks-bytes 513
+# 1 MB debug（Windows 既定相当のスタック）
+bash tools/phase20_conformance/sigsegv_probe.sh --require-guard --stack-kb 1024
+# release でも同様
+bash tools/phase20_conformance/sigsegv_probe.sh --require-guard --release --stack-kb 1024
+# 個別に
+moon run --target native tools/phase20_conformance -- deep-blocks 256
+moon run --target native tools/phase20_conformance -- deep-blocks 257
+moon run --target native tools/phase20_conformance -- deep-blocks-bytes 257
 python3 tools/phase20_conformance/make_deep_wasm.py 513 /tmp/deep513.wasm
 node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync("/tmp/deep513.wasm"));console.log(new WebAssembly.Instance(m).exports.f(7))'  # 7
 ```
 
-`--require-guard` は、512 段が PASS、513 段と 1500 段が「control nesting depth exceeds」を含む明示エラー、513 段の wasm が V8 に受理されること（Node があれば）を検証する。パッチを外した状態では 1500 段がシグナル終了して失敗する。
+### 4.4 256 の根拠・限界（重要）
 
-### 4.4 512 の根拠と制約（重要）
-
-- **既存モジュールを拒否しない根拠**: 実モジュール `duckdb-base.wasm` の最大制御ネスト深さを計測した結果は **153 段**（§4.5）。512 はその約 3.3 倍の余裕を持つ。既存のテスト fixture・spec fixture・DuckDB legacy EH fixture はすべて 512 未満。`unwasm_test.mbt` の既存の深いテストは 64 段で、512 はその 8 倍。DuckDB base はパッチ前 release CLI でデフォルトスタックのまま変換に成功しており（§4.5）、上限 512 でも拒否しない。
-- **仕様上妥当な深さを誤って拒否する**: 仕様に上限はなく、V8 は 513 段・1500 段も受理する。したがって 513 段以上は **正当な Wasm だが unwasm の実装上限として明示エラー** になる。クラッシュ（SIGSEGV）よりは安全だが、完全な仕様適合ではない。上限値を上げる場合は、デコーダ・検証・lower の各再帰フレームサイズと、debug ビルドでも N≈1,200 がデフォルト 8MB スタックで通ること（N≈1,500 で lower が落ちること）を根拠に、512 は約 2 倍の安全率を取った値。Windows の 1MB スタックや他ターゲットでの検証は未実施であり、CI pin での再確認が必要。
-- **反復化ではなく上限にした判断**: 上記の通り再帰箇所が多数のファイル・関数にまたがり、lower は AST を組み立てながらの再帰で反復化が非局所的。Phase 20 の他エージェントの変更と衝突するリスクが高いため、まず「シグナルで落ちない・明示エラーになる」ことを最小の変更で保証した。恒久的には以下のいずれかが必要:
-  1. decoder / SSA validation / lower の制御構造走査を反復化し、上限を撤去する（本命）。
-  2. 上限を維持するなら、実装制限として README / docs に明記し、`run-sql.sh` の `ulimit` 回避は不要か検証して整理する。
-- **注意**: `run-sql.sh` の `ulimit -s` は今回変更していない（Parent 管理・CI 動作維持のため）。上限 512 により実モジュールの変換時スタック使用量も抑えられるが、DuckDB SQL の CI 再実行で問題ないことを確認する必要がある。
+- **1 MB debug での安全余裕**: 修正後の実測で全制御形状が 288 段まで完走し、blocks/loops/tries は 304 段、ifs は 320 段で SIGSEGV する。256 は crash 閾値の約 84%（288 に対して約 12% の余裕）であり、DuckDB base の最大深さ **153 段**（§4.5）を拒否せず、153 に対して約 67% の余裕を持つ。128 では DuckDB base を拒否するため不採用。上限 256 は「DuckDB を通しつつ 1 MB debug の実測 crash 域（≥304）に到達させない」値として選んだ。
+- **ガードだけで P1 を解消したのではない**: デコーダを反復化し、lower の再帰フレームを削減したことで、1 MB debug の crash 閾値を約 160 段から約 300 段へ上げた。その上で 256 の入口ガードが 257 段以上を確実に止める。初回修正（512 ガードのみ）は閾値 160 を超える入力を通していたため P1 が残っていた。
+- **仕様上妥当な深さを誤って拒否する**: 仕様に上限はなく、V8 は 513 段・1500 段も受理する。257 段以上は **正当な Wasm だが unwasm の実装上限として明示エラー** になる。完全な仕様適合ではない。恒久的には decoder に続き `ssa_validate_alignment` / `ssa_validate_local_indices` / `ssa_validate_eh`、`collect_instr_refs` / `collect_table_mutations` / `has_legacy_eh_instrs`、`ssa_build_instrs`、`region_*`、lower の `lower_block` / `lower_loop` / `lower_if` / `lower_legacy_try` の再帰も反復化し、上限を撤去するのが本命。
+- **「決してシグナル終了しない」とは言わない**: 今回の保証は、検証した macOS arm64 の debug/release ビルド・1 MB/8 MB スタック・制御ネスト形状において、深さ ≤256 が完走し、>256 が再帰に入る前に明示エラーになることまで。Windows 実機（MSVC 既定スタック）や CI pin の moon、他形状（極端に大きな式・別の再帰パス）でのスタック安全性は未検証であり、別の再帰経路が原因の SIGSEGV をゼロにすることは主張しない。上限 256 は Windows 既定 1 MB を macOS の `ulimit -s 1024` で模擬した実測に基づく。
+- **run-sql.sh の `ulimit -s`**: 今回変更していない（Parent 管理・CI 動作維持）。上限 256 と lower fast path により DuckDB base（深さ 153）のスタック消費は抑えられるが、実機 Windows/CI での再確認が必要。
 
 ### 4.5 DuckDB base の実測と実モジュールでの挙動
 
 - **最大制御ネスト深さ = 153 段**。計測方法: `wasm-tools 1.264.0 print duckdb-base.wasm` のテキスト出力をトークン走査し、`block`/`loop`/`if`/`try` で深さ +1、`end`/`delegate` で −1、`else`/`catch`/`catch_all` は不変として最大値を求めた（`max_depth 153 at_line 11571113 final_depth 0`）。同じスクリプトで 512 段 fixture → 512、513 段 fixture → 513 を返すことを確認済み。なお `wasm-tools print` は 100 桁を超えるインデントを打ち切るため、インデント幅からは深さを測れない（最初の計測で 49 と誤ったため方式を変更した）。
-- **実モジュール変換**: パッチ前 `3a6ad82` の release CLI を `ulimit -s 8176` KB のまま実行し、DuckDB base 33,733,211 bytes を変換して exit 0。54,897 functions / 220 chunks / 452 files / 2.2 GiB の生成物。SIGSEGV は発生しなかった。real 27m29s（user 5m40s、sys 0m23s）は他エージェントの高負荷による待ち時間を含む。
-- したがって、**DuckDB base を入力とする過去の SIGSEGV は現行の release CLI では再現しない**（`b689a50` の `validate_region` 反復化や `run-sql.sh` の release 化・スタック増の組み合わせで回避されている）。一方で、合成した 513 段以上の入れ子では現在も再帰がスタックを溢れさせる（§4.2）。`run-sql.sh` の `ulimit` が DuckDB base に対して今も必須かは未検証（上限 512 のガードにより最大深さ 153 でもスタック使用は抑制されるが、Windows 等の小さいスタックでの確認は残課題）。
+- **実モジュール変換（修正前の `3a6ad82` ツリーの release CLI）**: `ulimit -s 8176` KB のまま DuckDB base 33,733,211 bytes を変換して exit 0。54,897 functions / 220 chunks / 452 files / 2.2 GiB の生成物。SIGSEGV は発生しなかった。real 27m29s（user 5m40s、sys 0m23s）は他エージェントの高負荷による待ち時間を含む。
+- したがって、**DuckDB base を入力とする過去の SIGSEGV は修正前の release CLI では再現しない**（`b689a50` の `validate_region` 反復化や `run-sql.sh` の release 化・スタック増の組み合わせで回避されている）。一方、合成した 160 段以上では 1 MB debug で再帰がスタックを溢れさせていた（§4.2）。
+- **最終修正（反復デコーダ + lower fast path + 上限 256）での DuckDB base 全変換は時間の都合で未再実行**。DuckDB base の最大深さ 153 は 256 未満であり、同等形状の deep-blocks/deep-loops/deep-tries/deep-ifs は 1 MB debug で 256 段まで PASS している。統合 CI（release、Linux/macOS/Windows）での再実行を必須とする。
 - DuckDB SQL smoke 本体（Node 24 で SQL を実行する工程）はローカルでは実行していない。CI `phase18-integration` の success を根拠とする。
 
 ## 5. #102 で未実行だった項目と現在の CI 実行範囲
@@ -291,24 +305,28 @@ node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync("
 
 ## 7. 変更ファイル・コミット・Parent へのパッチ
 
-- `db54a34` `fix(ssa): reject excessive control nesting before native recursion overflows`
-  - `decoder.mbt`（`MAX_CONTROL_NESTING_DEPTH = 512`、`read_instrs` に depth）
+- `db54a34` `fix(ssa): reject excessive control nesting before native recursion overflows`（初回修正。上限 512 のガード。P1 指摘を受け `ef10f76` で置き換え）
+  - `decoder.mbt`（`MAX_CONTROL_NESTING_DEPTH`、`read_instrs` の depth 引数）
   - `ssa_validate.mbt`（反復走査の `ssa_validate_control_nesting`）
   - `emitter_pkg.mbt`（`transpile_core` 入口で検査）
-  - コンパイラ本体の変更。Parent 管理のため、パッチを `.local/phase20-e/parent-patch.diff` に保存した（`git diff 3a6ad82..db54a34 -- decoder.mbt emitter_pkg.mbt ssa_validate.mbt` と同一）。Parent が取り込む場合はこの commit を cherry-pick するかパッチを適用する。取り込まない場合、本ブランチの `tools/phase20_conformance/sigsegv_probe.sh --require-guard` は失敗する（再現スクリプトとしてはそのまま使える）。
-- `f95b6bd` `test(phase20): add SIGSEGV reproduction probe for deep control nesting` と `9396d48` `fix(phase20): make the wide probe module type-correct`（テストツール）
-  - `tools/phase20_conformance/moon.pkg`
-  - `tools/phase20_conformance/main.mbt`（`deep-blocks` / `deep-ifs` / `deep-adds` / `chain` / `wide` / `deep-blocks-bytes`）
-  - `tools/phase20_conformance/make_deep_wasm.py`（513 段 wasm の生成。V8 検証用）
-  - `tools/phase20_conformance/sigsegv_probe.sh`（再現・回帰テスト）
-  - `docs/ssa/phase20-conformance.md`（本レポート。別途 docs commit）
+- `ef10f76` `fix(ssa): iterative decoder, lower fast path and 256 nesting limit for 1MB stacks`（**最終のコンパイラ修正**）
+  - `decoder.mbt`: `Reader::read_instrs` を明示的 `DecodeFrame` スタックの反復実装へ。`MAX_CONTROL_NESTING_DEPTH = 256`。
+  - `internal/moon_backend/lower_codegen.mbt`: `lower_ops` から構造 op を直接 `lower_block` / `lower_loop` / `lower_if` / `lower_legacy_try` へディスパッチする fast path。
+  - `ssa_validate.mbt` / `emitter_pkg.mbt` の入口検査は `db54a34` のまま（上限値は `decoder.mbt` の定数を参照）。
+  - **Parent へのパッチ**: `.local/phase20-e/parent-patch.diff`（`git diff 3a6ad82..HEAD -- decoder.mbt emitter_pkg.mbt ssa_validate.mbt internal/moon_backend/lower_codegen.mbt`、`db54a34` + `ef10f76` の累積）。Parent が取り込む場合は `db54a34` と `ef10f76` を cherry-pick するか累積パッチを適用する。コンパイラ変更だけを PR #105 から分離する場合は、この 2 コミット（と対応テスト）を別 PR にできる。取り込まない場合、`sigsegv_probe.sh --require-guard` は失敗する（再現スクリプトとしてはそのまま使える）。
+- `f95b6bd` / `9396d48` / `0bf8ff5`（テストツール更新。`deep-loops`・`deep-tries`・`--stack-kb`・256/257 期待値）
+  - `tools/phase20_conformance/main.mbt`（`deep-blocks` / `deep-loops` / `deep-tries` / `deep-ifs` / `deep-adds` / `chain` / `wide` / `deep-blocks-bytes`）
+  - `tools/phase20_conformance/make_deep_wasm.py`（深い wasm の生成。V8 検証用）
+  - `tools/phase20_conformance/sigsegv_probe.sh`（`--stack-kb N` で 1 MB スタック回帰、`--require-guard` で 256 PASS / 257・1500 明示エラーを検証）
+- `9a0f246` と本 P1 対応の docs commit（`docs/ssa/phase20-conformance.md`）
 - CI workflow の変更は不要（既存 CI を弱めていない）。SIMD official spec / `tools/simd_spec` を CI に追加する場合は Parent が workflow を管理する。
 
 ## 8. 残課題
 
-1. **SIGSEGV の恒久修正**: 上限 512 は「クラッシュを明示エラーに変える」もので、513 段以上の正当な Wasm は拒否する。decoder / validation / lower の再帰を反復化して上限を撤去するのが本命。DuckDB base の最大深さは 153 段と計測済み（§4.5）。少なくとも Windows（1MB スタック既定）・CI pin での 512 段動作確認が必要。
-2. `run-sql.sh` の `ulimit -s` 回避は残っている。上限ガード導入後に不要か、またはどの程度の余裕のためか CI で検証して整理する（Parent 管理）。
-3. `moon prove` はローカルで `high_bit'vc` が timeout した。timeout を非ゼロ扱いにするかは運用判断。CI pin での再確認。
-4. SIMD official spec（58 wast）の結果と、`tools/simd_spec` probe（`probe_current_state.sh` / `probe_moonbit_simd.sh`）は CI 未実行。§3.3 の結果を参照し、CI 追加要否を判断。
-5. `moon test --target all --release` は Guard パッチ適用前に実行した。パッチ適用後の全ターゲット release 再実行は Parent の統合 CI で確認する（ローカルでは `moon check --deny-warn` と probe、DuckDB legacy EH を確認）。
-6. DuckDB SQL integration と Linux/Windows はローカル未実行（CI で実行済み）。ローカル pin 版 moon は配布 URL 403 のため再実行できず。
+1. **SIGSEGV の恒久修正（P1 の残り）**: 最終修正で 1 MB debug の閾値は約 160 → 約 300 段に上がり、上限 256 で 257 段以上を明示エラーにできる。ただし 257 段以上の正当な Wasm は拒否する実装制限であり、`ssa_validate_alignment` / `ssa_validate_local_indices` / `ssa_validate_eh`、`collect_instr_refs` / `collect_table_mutations` / `has_legacy_eh_instrs`、`ssa_build_instrs`、`region_*`、lower の `lower_block` / `lower_loop` / `lower_if` / `lower_legacy_try` の再帰は残っている。恒久的にはこれらも反復化して上限を撤去する。
+2. **Windows 実機・CI pin での確認**: 1 MB スタックは macOS の `ulimit -s 1024` による模擬。Windows 実機（MSVC 既定スタック）・CI pin moon `0.1.20261207` / `0.1.20261218` で `sigsegv_probe.sh --require-guard --stack-kb 1024` 相当と、最終修正での DuckDB base 全変換を CI で再実行する必要がある（ローカルでは最終修正後の DuckDB base 全変換は未再実行）。
+3. `run-sql.sh` の `ulimit -s` 回避は残っている。上限 256 と lower fast path 導入後に不要か、またはどの程度の余裕のためか CI で検証して整理する（Parent 管理）。
+4. `moon prove` はローカルで `high_bit'vc` が timeout した。timeout を非ゼロ扱いにするかは運用判断。CI pin での再確認。
+5. SIMD official spec（58 wast）の結果と、`tools/simd_spec` probe（`probe_current_state.sh` / `probe_moonbit_simd.sh`）は CI 未実行。§3.3 の結果を参照し、CI 追加要否を判断。
+6. 最終修正後は `moon check --deny-warn`・`moon test --target native`（1,439/1,439）・core spec conformance（7,449/7,449）・1 MB debug/release probe をローカルで再確認済み。`moon test --target all --release` は初回修正前の結果のみで、全ターゲット release は統合 CI で確認する。
+7. DuckDB SQL integration と Linux/Windows はローカル未実行（CI で実行済み）。ローカル pin 版 moon は配布 URL 403 のため再実行できず。
