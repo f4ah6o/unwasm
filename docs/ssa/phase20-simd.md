@@ -10,7 +10,7 @@
 
 - 既存 SIMD 実装（typed F32/F64 lane + RepPacked fallback + demand mask）の正当性は、公式 Wasm SIMD spec 58 ファイルと新規の V8-oracle edge suite で Native / Wasm / Wasm-GC が全件一致した。新規の誤変換は **Native / Wasm / Wasm-GC では 0 件**。
 - **JS-only の既知差分（未修正）**: `f32` の signaling NaN payload が MoonBit JS の `Float`（JS Number）境界で quiet 化される。typed Float lane を通る `f32x4.abs` / `neg`（sNaN 定数・ロード）、`f32x4.splat(sNaN)`、`f32x4.replace_lane(sNaN)` で payload が保存されない。これは Phase 19 #100 の typed lane 導入以前からの JS Number 制約（公式 spec の既知 1 件と同じ根）が、typed lane 全体に及ぶもので、最小修正では解消できない。詳細は §4。
-- 性能は、ループ内 `v128.const` を `@simd.i32x4_const` + `@simd.f32x4_extract_lane`（JS では BigInt 定数 + 4 回の Float 抽出）で毎回再生成していた点を、`Lit(V128Bits)` の直接ビット再解釈に変えることで **JS median 2.995 ms → 0.079 ms（約 38 倍、checksum 一致、BigInt token 24→0）** に改善できることを実測した。修正は `internal/moon_ast/simd_scalar_typed.mbt` に必要なため branch には入れず、`.local/phase20-c/parent-patch.diff` に専用回帰テストと共に保存した。
+- 性能は、ループ内 `v128.const` を `@simd.i32x4_const` + `@simd.f32x4_extract_lane`（JS では BigInt 定数 + 4 回の Float 抽出）で毎回再生成していた点を、`Lit(V128Bits)` の直接ビット再解釈に変えることで **JS median 2.995 ms → 0.079 ms（約 38 倍、checksum 一致、BigInt token 24→0）** に改善できることを実測した。修正は `internal/moon_ast/simd_scalar_typed.mbt` と新規 `simd_typed_const_wbtest.mbt` として本ブランチ（`e68d86d`）に含めた。
 - 既存 K1〜K4 は wasm 生成バイトが 8/8 同一、JS bundle は K2 のみ 9,536→9,112 B。高負荷のため実行時間の改善は主張しない（no_effect / 測定不能）。
 
 ## 2. 正当性検証
@@ -72,11 +72,11 @@
 - なぜ未修正か: JS で f32 sNaN payload を保持するには typed `Float` レーンを使わず Int 語レーン（RepI32x4）か RepPacked に留める必要があり、F32/F64 typed lane の表現選択・全 codegen に及ぶ。部分修正（abs/neg だけ RepPacked にする等）はロード由来の sNaN を直せず、K2 等の性能を落とすため採用しない。Native/Wasm/Wasm-GC は実 f32/f64 で正しく、差分は JS のみ。
 - 公式 spec の既知 1 件（`simd_splat_m0` の f32 sNaN 引数）と同じ根本制約の、typed lane 経路への拡張である。
 
-### 4.2 性能改善候補（parent patch、branch 外）
+### 4.2 採用した性能改善（typed const 実体化）
 
 - `internal/moon_ast/simd_scalar_typed.mbt` の `eval_float_lanes` に `Lit(V128Bits(lo, hi))` ケースを追加し、F32x4 は `Float::reinterpret_from_int(<word>)`、F64x2 は `(<i64>L).reinterpret_as_double()` を demanded lane のみ生成する。従来は `packed_extract_lane` に落ち、`@simd.i32x4_const(...)` と `@simd.f32x4_extract_lane` / `f64x2_extract_lane` を毎回生成していた（JS では BigInt 生成 + 4 回の Float 変換）。
 - 専用回帰テスト `simd_typed_const_wbtest.mbt`（f32x4/f64x2 定数オペランドで `Float::reinterpret_from_int` / `reinterpret_as_double` が出て `@simd.*_extract_lane(_s_` と定数 `@simd.*_const` が出ないことを固定）を同梱。
-- 保存先: `.local/phase20-c/parent-patch.diff`（`internal/moon_ast/simd_scalar_typed.mbt` + 新規 `simd_typed_const_wbtest.mbt`）。担当外ファイルのため branch には commit していない。適用後 `moon check --deny-warn` PASS、`moon test --target native -p unwasm` 1,441/1,441 PASS、公式 spec native/js 回帰なし、edge suite の結果は §2.2 と同一（JS sNaN は直らない）。
+- 変更: `internal/moon_ast/simd_scalar_typed.mbt` + 新規 `simd_typed_const_wbtest.mbt`（本ブランチ `e68d86d`）。`moon check --deny-warn` PASS、`moon test --target native -p f4ah6o/unwasm` 378/378 PASS、公式 spec native/js 回帰なし、edge suite の結果は §2.2 と同一（JS sNaN は直らない）。
 
 ## 5. 性能計測
 
@@ -133,5 +133,5 @@
 
 - JS の f32 sNaN payload 保持は未解決（§4.1）。公式 spec の既知 1 件に加え、typed lane 経由の abs/neg/load/splat/replace_lane で差分。JS の仕様適合を厳密にするには F32x4 の表現を JS だけ Int 語/RepPacked に落とす設計判断が必要。
 - 公式 SIMD spec の Wasm / Wasm-GC 実行は spec_runner の一時緩和による。恒久対応は spec_runner 側の target 追加が必要（Parent 管理）。
-- K1〜K4 の性能は高負荷で未判定。const kernel の改善は parent patch 適用時のみ。
+- K1〜K4 の性能は高負荷で未判定。const kernel の改善は本ブランチに含まれる。
 - 実アプリ SIMD の profile と最適化は未実施（Agent A 待ち）。DuckDB/unkernel の SIMD ホットスポットでの typed lane / RepPacked 選択の妥当性は未検証。
