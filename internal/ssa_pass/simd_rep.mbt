@@ -367,11 +367,18 @@ fn SimdRepCtx::collect_region(
     }
     // Votes from float/int SIMD ops.
     match kind {
+      // Phase 21: Bit-preserving F32x4 ops MUST stay in raw Int words (RepI32x4)
+      // because JS Float (Number) quietens binary32 signaling NaNs (bit 22 set).
       @ssa.F32x4Splat(_, _)
-      | @ssa.F32x4ExtractLane(_, _, _)
       | @ssa.F32x4ReplaceLane(_, _, _, _)
-      | @ssa.F32x4Un(_, _, _)
-      | @ssa.F32x4Bin(_, _, _, _) => {
+      | @ssa.F32x4Un(@ssa.Abs | @ssa.Neg, _, _)
+      | @ssa.F32x4Bin(@ssa.Pmin | @ssa.Pmax, _, _, _) => {
+        self.vote_inputs(kind, @moon_ast.RepI32x4, 10)
+        self.vote_outputs(kind, @moon_ast.RepI32x4, 10)
+      }
+      @ssa.F32x4ExtractLane(_, _, _) =>
+        self.vote_inputs(kind, @moon_ast.RepI32x4, 2)
+      @ssa.F32x4Un(_, _, _) | @ssa.F32x4Bin(_, _, _, _) => {
         self.vote_inputs(kind, @moon_ast.RepF32x4, 10)
         self.vote_outputs(kind, @moon_ast.RepF32x4, 10)
       }

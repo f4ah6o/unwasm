@@ -50,10 +50,12 @@ test "simd demand extra: #98 f32x4 splat/div/replace/extract is already narrowed
     @ssa.Yield([t_v(5)]),
   )
   let plan = analyze_simd_rep(f)
-  assert_eq(plan.value_rep(1), @moon_ast.RepF32x4)
-  assert_eq(plan.value_rep(2), @moon_ast.RepF32x4)
-  assert_eq(plan.value_rep(3), @moon_ast.RepF32x4)
-  assert_eq(plan.value_rep(4), @moon_ast.RepF32x4)
+  // Phase 21: F32x4Splat and F32x4ReplaceLane stay in RepI32x4 (bit-preserving),
+  // while F32x4Bin(Div) remains RepF32x4 and lane demand stays narrowed to 0x4.
+  assert_eq(plan.value_rep(1), @moon_ast.RepI32x4)
+  assert_eq(plan.value_rep(2), @moon_ast.RepI32x4)
+  assert_eq(plan.value_rep(3), @moon_ast.RepI32x4)
+  assert_eq(plan.value_rep(4), @moon_ast.RepI32x4)
   assert_eq(plan.value_demand(4), 0x4)
   assert_eq(plan.value_demand(3), 0x4)
   assert_eq(plan.value_demand(2), 0x4)

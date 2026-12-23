@@ -33,12 +33,8 @@ fn simd_lane_type(rep : SimdRep) -> String {
 /// is available (nested/inlined expressions or legacy no-plan calls).
 fn infer_v128_rep(e : MExpr) -> SimdRep? {
   match e {
-    SimdFloatSplat(F32x4, _)
-    | SimdFloatReplaceLane(F32x4, _, _, _)
-    | SimdFloatUn(
-      F32x4Abs
-      | F32x4Neg
-      | F32x4Sqrt
+    SimdFloatUn(
+      F32x4Sqrt
       | F32x4Ceil
       | F32x4Floor
       | F32x4Trunc
@@ -51,9 +47,7 @@ fn infer_v128_rep(e : MExpr) -> SimdRep? {
       | F32x4Mul
       | F32x4Div
       | F32x4Min
-      | F32x4Max
-      | F32x4Pmin
-      | F32x4Pmax,
+      | F32x4Max,
       _,
       _,
     )
@@ -102,10 +96,7 @@ fn infer_v128_rep(e : MExpr) -> SimdRep? {
       _,
     ) => Some(RepF64x2)
     Call(Var(name), _) =>
-      if name == "_w2m_quiet_f32x4" ||
-        name == "_w2m_neg_f32x4" ||
-        name == "_w2m_pmin_f32x4" ||
-        name == "_w2m_pmax_f32x4" {
+      if name == "_w2m_quiet_f32x4" {
         Some(RepF32x4)
       } else if name == "_w2m_quiet_f64x2" ||
         name == "_w2m_neg_f64x2" ||

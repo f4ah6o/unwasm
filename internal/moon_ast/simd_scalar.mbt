@@ -16,6 +16,7 @@ priv struct ScalarCtx {
   demand_of : Map[String, Int32]
   plan : SimdRepPlan
   mut next_tmp : Int32
+  f32_raw_bits : Map[String, String]
 }
 
 ///|
@@ -26,6 +27,7 @@ fn ScalarCtx::with_plan(plan : SimdRepPlan) -> ScalarCtx {
     demand_of: Map([]),
     plan,
     next_tmp: 0,
+    f32_raw_bits: Map([]),
   }
 }
 
@@ -445,6 +447,20 @@ fn scalar_expr_str(
             }
           }
         }
+      } else {
+        expr_str(e, parent_prec, is_right)
+      }
+    Un(I32ReinterpretF32, Lit(MF32Bits(bits))) => bits.to_string()
+    Un(I32ReinterpretF32, Var(name)) =>
+      match ctx.f32_raw_bits.get(name) {
+        Some(raw) => raw
+        None => expr_str(e, parent_prec, is_right)
+      }
+    Un(I32ReinterpretF32, Un(F32ReinterpretI32, inner)) =>
+      scalar_expr_str(ctx, inner, parent_prec, is_right)
+    Un(I32ReinterpretF32, SimdFloatExtractLane(F32x4, Var(name), lane)) =>
+      if ctx.v128_vars.contains(name) {
+        raw_word_expr(ctx, name, lane)
       } else {
         expr_str(e, parent_prec, is_right)
       }
@@ -1108,17 +1124,40 @@ fn eval_v128_lanes(
         }
       }
     }
-    SimdFloatSplat(shape, val) => {
-      let s = scalar_expr_str(ctx, val, 0, false)
+    SimdFloatSplat(shape, val) =>
       match shape {
         F32x4 => {
           let t = ctx.fresh()
-          sb.write_string(
-            pad + "let " + t + " = (" + s + ").reinterpret_as_int()\n",
-          )
+          let raw = match val {
+            Lit(MF32Bits(bits)) => bits.to_string()
+            Var(vname) =>
+              match ctx.f32_raw_bits.get(vname) {
+                Some(raw) => raw
+                None =>
+                  "(" +
+                  scalar_expr_str(ctx, val, 0, false) +
+                  ").reinterpret_as_int()"
+              }
+            Un(F32ReinterpretI32, inner) =>
+              scalar_expr_str(ctx, inner, 0, false)
+            SimdFloatExtractLane(F32x4, Var(name), lane) =>
+              if ctx.v128_vars.contains(name) {
+                raw_word_expr(ctx, name, lane)
+              } else {
+                "(" +
+                scalar_expr_str(ctx, val, 0, false) +
+                ").reinterpret_as_int()"
+              }
+            _ =>
+              "(" +
+              scalar_expr_str(ctx, val, 0, false) +
+              ").reinterpret_as_int()"
+          }
+          sb.write_string(pad + "let " + t + " = " + raw + "\n")
           (t, t, t, t)
         }
         F64x2 => {
+          let s = scalar_expr_str(ctx, val, 0, false)
           let t = ctx.fresh()
           let lo = ctx.fresh()
           let hi = ctx.fresh()
@@ -1130,7 +1169,6 @@ fn eval_v128_lanes(
           (lo, hi, lo, hi)
         }
       }
-    }
     SimdReplace(I32x4, vec, repl, lane) => {
       let (v0, v1, v2, v3) = eval_v128_lanes(sb, ctx, vec, pad)
       let r = ctx.fresh()
@@ -1163,14 +1201,29 @@ fn eval_v128_lanes(
     SimdFloatReplaceLane(F32x4, vec, repl, lane) => {
       let (v0, v1, v2, v3) = eval_v128_lanes(sb, ctx, vec, pad)
       let r = ctx.fresh()
-      sb.write_string(
-        pad +
-        "let " +
-        r +
-        " = (" +
-        scalar_expr_str(ctx, repl, 0, false) +
-        ").reinterpret_as_int()\n",
-      )
+      let raw = match repl {
+        Lit(MF32Bits(bits)) => bits.to_string()
+        Var(vname) =>
+          match ctx.f32_raw_bits.get(vname) {
+            Some(raw) => raw
+            None =>
+              "(" +
+              scalar_expr_str(ctx, repl, 0, false) +
+              ").reinterpret_as_int()"
+          }
+        Un(F32ReinterpretI32, inner) => scalar_expr_str(ctx, inner, 0, false)
+        SimdFloatExtractLane(F32x4, Var(name), elane) =>
+          if ctx.v128_vars.contains(name) {
+            raw_word_expr(ctx, name, elane)
+          } else {
+            "(" +
+            scalar_expr_str(ctx, repl, 0, false) +
+            ").reinterpret_as_int()"
+          }
+        _ =>
+          "(" + scalar_expr_str(ctx, repl, 0, false) + ").reinterpret_as_int()"
+      }
+      sb.write_string(pad + "let " + r + " = " + raw + "\n")
       match lane {
         0 => (r, v1, v2, v3)
         1 => (v0, r, v2, v3)
@@ -1487,6 +1540,46 @@ fn eval_v128_lanes(
       }
       (mk(a0), mk(a1), mk(a2), mk(a3))
     }
+    SimdFloatBin(F32x4Pmin, a, b) | Call(Var("_w2m_pmin_f32x4"), [a, b]) => {
+      let (a0, a1, a2, a3) = eval_v128_lanes(sb, ctx, a, pad)
+      let (b0, b1, b2, b3) = eval_v128_lanes(sb, ctx, b, pad)
+      let mk = fn(x : String, y : String) -> String {
+        let tx = ctx.fresh()
+        let ty = ctx.fresh()
+        sb.write_string(pad + "let " + tx + " = " + x + "\n")
+        sb.write_string(pad + "let " + ty + " = " + y + "\n")
+        "(if Float::reinterpret_from_int(" +
+        ty +
+        ") < Float::reinterpret_from_int(" +
+        tx +
+        ") { " +
+        ty +
+        " } else { " +
+        tx +
+        " })"
+      }
+      (mk(a0, b0), mk(a1, b1), mk(a2, b2), mk(a3, b3))
+    }
+    SimdFloatBin(F32x4Pmax, a, b) | Call(Var("_w2m_pmax_f32x4"), [a, b]) => {
+      let (a0, a1, a2, a3) = eval_v128_lanes(sb, ctx, a, pad)
+      let (b0, b1, b2, b3) = eval_v128_lanes(sb, ctx, b, pad)
+      let mk = fn(x : String, y : String) -> String {
+        let tx = ctx.fresh()
+        let ty = ctx.fresh()
+        sb.write_string(pad + "let " + tx + " = " + x + "\n")
+        sb.write_string(pad + "let " + ty + " = " + y + "\n")
+        "(if Float::reinterpret_from_int(" +
+        tx +
+        ") < Float::reinterpret_from_int(" +
+        ty +
+        ") { " +
+        ty +
+        " } else { " +
+        tx +
+        " })"
+      }
+      (mk(a0, b0), mk(a1, b1), mk(a2, b2), mk(a3, b3))
+    }
     SimdFloatBin(F32x4Add | F32x4Sub | F32x4Mul | F32x4Div as kind, a, b) => {
       let op_s = match kind {
         F32x4Add => " + "
@@ -1645,6 +1738,8 @@ fn scalar_v128_consumer(
         let tv = materialize_v128_temp(sb, ctx, v_expr, pad)
         SimdBitmask(kind, Var(tv))
       }
+    Un(I32ReinterpretF32, inner) =>
+      Un(I32ReinterpretF32, scalar_v128_consumer(sb, ctx, inner, pad))
     _ => expr
   }
 }
@@ -1754,6 +1849,28 @@ fn scalar_stmt_lines(
         emit_v128_let(sb, ctx, name, expr, pad)
       } else {
         let lowered = scalar_v128_consumer(sb, ctx, expr, pad)
+        if name.has_prefix("v_") {
+          match lowered {
+            SimdFloatExtractLane(F32x4, Var(src), lane) =>
+              if ctx.v128_vars.contains(src) &&
+                ctx.var_rep(src) == RepI32x4 &&
+                (
+                  src.has_prefix("v_") ||
+                  src.has_prefix("p_") ||
+                  src.has_prefix("_s_")
+                ) {
+                ctx.f32_raw_bits[name] = var_lane(src, lane)
+              }
+            Un(F32ReinterpretI32, Lit(MI32(bits))) =>
+              ctx.f32_raw_bits[name] = bits.to_string()
+            Un(F32ReinterpretI32, Var(src)) =>
+              if src.has_prefix("v_") || src.has_prefix("p_") {
+                ctx.f32_raw_bits[name] = src
+              }
+            Lit(MF32Bits(bits)) => ctx.f32_raw_bits[name] = bits.to_string()
+            _ => ()
+          }
+        }
         sb.write_string(
           pad +
           "let " +
