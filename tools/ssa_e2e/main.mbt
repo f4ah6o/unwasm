@@ -3181,29 +3181,36 @@ fn e2e_e62_generated_ok(id : String, funcs : String) -> Bool {
     p_mismatch < p_call) {
     return false
   }
+  // Step 4: 既定 ON の静的 indirect call promotion により、不変テーブルの
+  // 各 call_indirect には直接 Call の then 枝が追加され、元の間接 lower は
+  // 不一致時 fallback の else 枝に残る（bounds check / table_get / guard は
+  // 上で全サイト分を検査済み）。golden は fallback 側の引数順と index 値を
+  // promotion 後の SSA レジスタ番号で固定する。
   match id {
     "E62-indirect-arg-order" =>
-      funcs.contains("let _ci_fidx = rt.table_get(0, v_7)\n") &&
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_3, v_6)\n") &&
-      !funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_6, v_3)")
+      funcs.contains("let _ci_fidx = rt.table_get(0, v_17)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_15, v_16)\n") &&
+      !funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_16, v_15)")
     "E62-indirect-scalar-types" =>
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n") &&
-      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, p_1)\n") &&
-      funcs.contains("(rt.fn_sig_2[_ci_p & 1048575])(rt, p_2)\n") &&
-      funcs.contains("(rt.fn_sig_3[_ci_p & 1048575])(rt, p_3)\n")
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_11)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_23)\n") &&
+      funcs.contains("(rt.fn_sig_2[_ci_p & 1048575])(rt, v_35)\n") &&
+      funcs.contains("(rt.fn_sig_3[_ci_p & 1048575])(rt, v_49)\n")
     "E62-indirect-v128" =>
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0, p_1)\n") &&
-      funcs.contains("let _ci_fidx = rt.table_get(1, v_7)\n") &&
-      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_6)\n") &&
-      funcs.contains("let _ci_fidx = rt.table_get(1, v_9)\n") &&
-      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_8)\n")
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_14, v_15)\n") &&
+      funcs.contains("let _ci_fidx = rt.table_get(1, v_47)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_44)\n") &&
+      funcs.contains("let _ci_fidx = rt.table_get(1, v_79)\n") &&
+      funcs.contains("(rt.fn_sig_1[_ci_p & 1048575])(rt, v_76)\n")
     "E62-indirect-callee-global-mem" =>
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0, v_2)\n") &&
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_9, v_10)\n")
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_12, v_13)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_34, v_35)\n")
     "E62-indirect-recursion" =>
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_5)\n") &&
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_0)\n") &&
-      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, p_1)\n")
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_29)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_28)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_23)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_55)\n") &&
+      funcs.contains("(rt.fn_sig_0[_ci_p & 1048575])(rt, v_88)\n")
     _ => true
   }
 }
@@ -3287,15 +3294,31 @@ fn e2e_e63_generated_ok(id : String, src : String) -> Bool {
   }
   // Phase 12 (P10-5): 同一 chunk の定義関数は直接 call。call_indirect だけが
   // `(rt.fn_sig_...` 経由のまま。
-  let call_needle = if id == "E63-indirect-grow-v128" {
-    "(rt.fn_sig_"
+  // Step 4: E63-indirect-grow-v128 は既定 ON の promotion により、不変テーブル
+  // 経由の呼び出しが then 枝の直接 `f_0(rt, ...)` と fallback の
+  // `(rt.fn_sig_...` の両方に lower される。どちらの呼び出し直後にも
+  // `_w2m_mem_data` の再読込が必要。
+  let is_promoted_indirect = id == "E63-indirect-grow-v128"
+  if is_promoted_indirect {
+    let (direct_calls, direct_followed) = e2e_e63_call_reload_count(
+      src, "f_0(rt,",
+    )
+    let (indirect_calls, indirect_followed) = e2e_e63_call_reload_count(
+      src, "(rt.fn_sig_",
+    )
+    if direct_calls != 1 ||
+      direct_followed != 1 ||
+      indirect_calls != 1 ||
+      indirect_followed != 1 {
+      return false
+    }
   } else {
-    "f_0(rt,"
+    let (calls, followed) = e2e_e63_call_reload_count(src, "f_0(rt,")
+    if calls != 1 || followed != 1 {
+      return false
+    }
   }
-  let (calls, followed) = e2e_e63_call_reload_count(src, call_needle)
-  if calls != 1 || followed != 1 {
-    return false
-  }
+  let expected_reloads = if is_promoted_indirect { 2 } else { 1 }
   if e2e_e63_exact_line_count(
       src, "let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data",
     ) !=
@@ -3305,10 +3328,11 @@ fn e2e_e63_generated_ok(id : String, src : String) -> Bool {
   if e2e_e63_exact_line_count(src, "let _w2m_mem_data = rt.mem.data") != 0 {
     return false
   }
-  if e2e_e63_exact_line_count(src, "_w2m_mem_data = rt.mem.data") != 1 {
+  if e2e_e63_exact_line_count(src, "_w2m_mem_data = rt.mem.data") !=
+    expected_reloads {
     return false
   }
-  if e2e_e63_line_count(src, "rt.mem.data") != 2 {
+  if e2e_e63_line_count(src, "rt.mem.data") != expected_reloads + 1 {
     return false
   }
   if !src.contains("rt.mem.grow(") {
@@ -5259,7 +5283,7 @@ fn e2e_self_check(
         // `fn_sig` 呼び出し・table/sig 集計・guard 順序・引数順）が改ざんを
         // 検出できること。
         if c.id == "E62-indirect-arg-order" {
-          let good = e2e_e62_site_src(0, 0, "v_7", "v_8", "v_3, v_6")
+          let good = e2e_e62_site_src(0, 0, "v_17", "v_18", "v_15, v_16")
           total += 1
           if e2e_e62_generated_ok("E62-indirect-arg-order", good) {
             detected += 1
@@ -5268,7 +5292,7 @@ fn e2e_self_check(
           total += 1
           if !e2e_e62_generated_ok(
               "E62-indirect-arg-order",
-              e2e_e62_site_src(0, 0, "v_7", "v_8", "v_6, v_3"),
+              e2e_e62_site_src(0, 0, "v_17", "v_18", "v_16, v_15"),
             ) {
             detected += 1
           }
@@ -5276,7 +5300,7 @@ fn e2e_self_check(
           total += 1
           if !e2e_e62_generated_ok(
               "E62-indirect-arg-order",
-              e2e_e62_site_src(0, 1, "v_7", "v_8", "v_3, v_6"),
+              e2e_e62_site_src(0, 1, "v_17", "v_18", "v_15, v_16"),
             ) {
             detected += 1
           }
@@ -5284,15 +5308,15 @@ fn e2e_self_check(
           total += 1
           if !e2e_e62_generated_ok(
               "E62-indirect-arg-order",
-              e2e_e62_site_src(1, 0, "v_7", "v_8", "v_3, v_6"),
+              e2e_e62_site_src(1, 0, "v_17", "v_18", "v_15, v_16"),
             ) {
             detected += 1
           }
         }
         if c.id == "E62-indirect-v128" {
-          let good = e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
-            e2e_e62_site_src(1, 1, "v_7", "v_8", "v_6") +
-            e2e_e62_site_src(1, 1, "v_9", "v_10", "v_8")
+          let good = e2e_e62_site_src(0, 0, "v_18", "v_19", "v_14, v_15") +
+            e2e_e62_site_src(1, 1, "v_47", "v_48", "v_44") +
+            e2e_e62_site_src(1, 1, "v_79", "v_80", "v_76")
           total += 1
           if e2e_e62_generated_ok("E62-indirect-v128", good) {
             detected += 1
@@ -5301,8 +5325,8 @@ fn e2e_self_check(
           total += 1
           if !e2e_e62_generated_ok(
               "E62-indirect-v128",
-              e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
-              e2e_e62_site_src(1, 1, "v_7", "v_8", "v_6"),
+              e2e_e62_site_src(0, 0, "v_18", "v_19", "v_14, v_15") +
+              e2e_e62_site_src(1, 1, "v_47", "v_48", "v_44"),
             ) {
             detected += 1
           }
@@ -5310,9 +5334,9 @@ fn e2e_self_check(
           total += 1
           if !e2e_e62_generated_ok(
               "E62-indirect-v128",
-              e2e_e62_site_src(0, 0, "v_4", "v_5", "p_0, p_1") +
-              e2e_e62_site_src(0, 1, "v_7", "v_8", "v_6") +
-              e2e_e62_site_src(1, 1, "v_9", "v_10", "v_8"),
+              e2e_e62_site_src(0, 0, "v_18", "v_19", "v_14, v_15") +
+              e2e_e62_site_src(0, 1, "v_47", "v_48", "v_44") +
+              e2e_e62_site_src(1, 1, "v_79", "v_80", "v_76"),
             ) {
             detected += 1
           }
@@ -5460,13 +5484,18 @@ fn e2e_self_check(
           }
         }
         if c.id == "E63-indirect-grow-v128" {
+          // Step 4: promotion 後の生成コードは直接 call（then 枝）と
+          // call_indirect fallback（else 枝）の両方を持ち、それぞれの直後に
+          // 再読込が入る。
           let good_indirect = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_1 = f_0(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
             "  let _ci_fidx = rt.table_get(0, v_0)\n" +
             "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
-            "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
+            "  let v_2 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
             "  _w2m_mem_data = rt.mem.data\n" +
-            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 0)))\n" +
-            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  let v_3 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_4, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_4, 65536)), v_3)\n" +
             "  rt.mem.grow(v_0)\n"
           total += 1
           if e2e_e63_generated_ok("E63-indirect-grow-v128", good_indirect) {
@@ -5475,12 +5504,14 @@ fn e2e_self_check(
           // call_indirect の table_get 欠落は不合格。
           total += 1
           let bad_indirect = "  let mut _w2m_mem_data : FixedArray[Byte] = rt.mem.data\n" +
+            "  let v_1 = f_0(rt, v_0)\n" +
+            "  _w2m_mem_data = rt.mem.data\n" +
             "  let _ci_fidx = 0\n" +
             "  let _ci_p = rt.func_packed[_ci_fidx]\n" +
-            "  let v_1 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
+            "  let v_2 = (rt.fn_sig_0[_ci_p & 1048575])(rt, v_0)\n" +
             "  _w2m_mem_data = rt.mem.data\n" +
-            "  let v_2 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 0)))\n" +
-            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_3, 65536)), v_2)\n" +
+            "  let v_3 = @simd.v128_load(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_4, 0)))\n" +
+            "  @simd.v128_store(_w2m_mem_data, rt.mem.check_v128(@rt.mem_addr(v_4, 65536)), v_3)\n" +
             "  rt.mem.grow(v_0)\n"
           if !e2e_e63_generated_ok("E63-indirect-grow-v128", bad_indirect) {
             detected += 1

@@ -207,6 +207,13 @@ priv struct SsaBuildStats {
   // Phase 12 (P10-5): SSA lower が直接 call / fn_sig 経由 call を出した件数。
   mut direct_intra_chunk_calls : Int32
   mut indirect_cross_chunk_calls : Int32
+  // Step 4: 静的 indirect call promotion の件数。
+  // `icall_promoted_sites`: promotion で分岐チェーンに書き換えた CallIndirect サイト数。
+  // `icall_inlined_after_promotion`: 昇格サイトの候補 callee のうち inliner が
+  // 実際に展開した直接 call サイト数（同一 caller 内に元から存在した同じ callee への
+  // 直接 call も含み得る上界。enable_inline=false では 0）。
+  mut icall_promoted_sites : Int32
+  mut icall_inlined_after_promotion : Int32
   op_counts : Map[String, Int32]
   simplify_applied : Map[String, Int32]
   simplify_rejected : Map[String, Int32]
@@ -227,6 +234,8 @@ fn SsaBuildStats::new(
     functions: 0,
     direct_intra_chunk_calls: 0,
     indirect_cross_chunk_calls: 0,
+    icall_promoted_sites: 0,
+    icall_inlined_after_promotion: 0,
     op_counts: Map([]),
     simplify_applied: Map([]),
     simplify_rejected: Map([]),
@@ -3189,16 +3198,45 @@ fn emit_ssa_function(
   enable_inline : Bool,
   want_scalar : Bool,
   verify_each : Bool,
+  enable_icall_promote : Bool,
 ) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
+  // Step 4: promotion は inliner より前（pre-SSA Wasm AST）に適用する。
+  // 昇格後の直接 Call がそのまま inline_small_calls の対象になる。
+  let base_fb = m.codes[def_idx]
+  let promoted : IcallPromoteResult = if enable_icall_promote {
+    icall_promote_func(plan, ft, base_fb)
+  } else {
+    { body: base_fb, promoted_sites: 0, promoted_callees: [], }
+  }
+  stats.icall_promoted_sites = stats.icall_promoted_sites +
+    promoted.promoted_sites
   let fb = if enable_inline &&
     simplify.contains("expr") &&
     simplify.contains("dce") {
-    inline_small_calls(m, plan, fidx, ft, m.codes[def_idx])
+    let inlined_counts : Map[Int32, Int32] = Map([])
+    let inlined = inline_small_calls(
+      m,
+      plan,
+      fidx,
+      ft,
+      promoted.body,
+      inlined_counts~,
+    )
+    let mut n_inlined = 0
+    for callee in promoted.promoted_callees {
+      match inlined_counts.get(callee) {
+        Some(c) => n_inlined += c
+        None => ()
+      }
+    }
+    stats.icall_inlined_after_promotion = stats.icall_inlined_after_promotion +
+      n_inlined
+    inlined
   } else {
-    m.codes[def_idx]
+    promoted.body
   }
   let doc : Array[String] = []
   match m.func_names.get(fidx) {
@@ -3305,6 +3343,7 @@ fn emit_function(
   enable_inline : Bool,
   want_scalar : Bool,
   verify_each : Bool,
+  enable_icall_promote : Bool,
 ) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
@@ -3324,7 +3363,7 @@ fn emit_function(
     None =>
       emit_ssa_function(
         m, plan, def_idx, simplify, stats, direct_callees, fast_memory, enable_inline,
-        want_scalar, verify_each,
+        want_scalar, verify_each, enable_icall_promote,
       )
   }
 }

@@ -16,6 +16,9 @@ pub(all) struct TranspileConfig {
   drop_overridden_bodies : Bool
   fast_memory : Bool
   enable_inline : Bool
+  /// Step 4: 不変テーブルへの静的 indirect call promotion を有効にする。
+  /// 既定 true。`--no-icall-promote` で無効化できる。
+  enable_icall_promote : Bool
   simd_mode : SimdMode
 }
 
@@ -30,6 +33,7 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: true,
+    enable_icall_promote: true,
     simd_mode: Auto,
   }
 }
@@ -80,6 +84,11 @@ pub(all) struct TranspileStats {
   total_data_bytes : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
+  /// Step 4: promotion で直接 call 分岐に書き換えた call_indirect サイト数。
+  icall_promoted_sites : Int32
+  /// Step 4: 昇格サイトの候補 callee が inliner により展開された直接 call
+  /// サイト数（同一 caller 内の既存直接 call を含み得る上界）。
+  icall_inlined_after_promotion : Int32
   ssa_functions : Int32
   /// (理由キー, 件数) をキー昇順で保持する。理由キーは "<mnemonic>@<instr_index>"。
   /// (wasm mnemonic, 件数) をキー昇順で保持する。SSI 経路で構築した命令のみ数える。

@@ -633,6 +633,7 @@ pub(all) struct TranspileConfig {
   drop_overridden_bodies : Bool
   fast_memory : Bool
   enable_inline : Bool
+  enable_icall_promote : Bool
   simd_mode : SimdMode
 }
 pub fn TranspileConfig::default(String) -> Self
@@ -654,6 +655,8 @@ pub(all) struct TranspileStats {
   total_data_bytes : Int32
   direct_intra_chunk_calls : Int32
   indirect_cross_chunk_calls : Int32
+  icall_promoted_sites : Int32
+  icall_inlined_after_promotion : Int32
   ssa_functions : Int32
   ssa_op_counts : Array[(String, Int32)]
   ssa_simplify_applied : Array[(String, Int32)]

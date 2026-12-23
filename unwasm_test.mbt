@@ -121,6 +121,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    enable_icall_promote: true,
     simd_mode: @unwasm.SimdMode::Native,
   }
   let out = @unwasm.transpile(m, cfg)
@@ -250,6 +251,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    enable_icall_promote: true,
     simd_mode: @unwasm.SimdMode::Native,
   }
   let out_ext = @unwasm.transpile(m, cfg_ext)
@@ -265,6 +267,7 @@ test "external_data_threshold emits data.bin when exceeded" {
     drop_overridden_bodies: false,
     fast_memory: false,
     enable_inline: false,
+    enable_icall_promote: true,
     simd_mode: @unwasm.SimdMode::Native,
   }
   let out_inl = @unwasm.transpile(m, cfg_inl)

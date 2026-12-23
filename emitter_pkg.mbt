@@ -2217,6 +2217,7 @@ fn transpile_core(
         cfg.enable_inline,
         want_scalar,
         verify_each_pass,
+        cfg.enable_icall_promote,
       )
       match sca_s {
         Some(sc) => {
@@ -2334,6 +2335,8 @@ fn transpile_core(
     total_data_bytes: plan.total_data_bytes,
     direct_intra_chunk_calls: ssa_stats.direct_intra_chunk_calls,
     indirect_cross_chunk_calls: ssa_stats.indirect_cross_chunk_calls,
+    icall_promoted_sites: ssa_stats.icall_promoted_sites,
+    icall_inlined_after_promotion: ssa_stats.icall_inlined_after_promotion,
     ssa_functions: ssa_stats.functions,
     ssa_op_counts: ssa_stats.op_count_list(),
     ssa_simplify_applied: ssa_stats.simplify_applied_list(),
