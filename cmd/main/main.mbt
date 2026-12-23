@@ -162,6 +162,10 @@ fn print_usage() -> Unit {
     "  --data-threshold <bytes>  External data.bin threshold (default: 65536)",
   )
   println("  --no-dce                  Disable dead code elimination")
+  println("  --no-inline               Disable small-function pre-SSA inlining")
+  println(
+    "  --simd <mode>             SIMD mode: auto (default), scalar, native",
+  )
   println(
     "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
@@ -272,6 +276,16 @@ fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
 }
 
 ///|
+fn parse_simd_mode(value : String) -> @w2m.SimdMode? {
+  match value {
+    "native" => Some(@w2m.SimdMode::Native)
+    "auto" => Some(@w2m.SimdMode::Auto)
+    "scalar" => Some(@w2m.SimdMode::Scalar)
+    _ => None
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
   let positional : Array[String] = []
@@ -287,6 +301,8 @@ fn main {
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
+  let mut enable_inline = true
+  let mut simd_mode : @w2m.SimdMode = @w2m.SimdMode::Auto
 
   let mut i = 1
   while i < args.length() {
@@ -317,6 +333,37 @@ fn main {
       }
     } else if a == "--no-dce" {
       enable_dce = false
+    } else if a == "--no-inline" {
+      enable_inline = false
+    } else if a == "--inline" {
+      enable_inline = true
+    } else if a == "--simd" {
+      if i + 1 >= args.length() {
+        println("error: --simd requires a value")
+        cli_parse_error = true
+      } else {
+        i += 1
+        match parse_simd_mode(args[i]) {
+          Some(mode) => simd_mode = mode
+          None => {
+            println(
+              "error: unknown --simd mode '\{args[i]}' (expected native, auto, or scalar)",
+            )
+            cli_parse_error = true
+          }
+        }
+      }
+    } else if a.has_prefix("--simd=") {
+      let val = a[7:].to_owned()
+      match parse_simd_mode(val) {
+        Some(mode) => simd_mode = mode
+        None => {
+          println(
+            "error: unknown --simd mode '\{val}' (expected native, auto, or scalar)",
+          )
+          cli_parse_error = true
+        }
+      }
     } else if a == "--mod-name" {
       if i + 1 >= args.length() {
         println("error: --mod-name requires a value")
@@ -422,6 +469,8 @@ fn main {
       override_funcs,
       drop_overridden_bodies,
       fast_memory,
+      enable_inline,
+      simd_mode,
     }
     let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
     let mut file_count = 0

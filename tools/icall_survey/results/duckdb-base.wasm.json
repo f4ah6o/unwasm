@@ -1,0 +1,234 @@
+{
+  "file": "duckdb-base.wasm",
+  "bytes": 33733211,
+  "sha256": "76be1121c0115a2fc5b383541c037d4d5ac379c1564e0d0ddc2b9d6fabe89119",
+  "features": {
+    "types": 521,
+    "importedFunctions": 144,
+    "definedFunctions": 54897,
+    "importedTables": 0,
+    "definedTables": 1,
+    "elemSegments": 1,
+    "activeElemSegments": 1,
+    "passiveElemSegments": 0,
+    "declarativeElemSegments": 0,
+    "exports": 60224,
+    "startFunction": null
+  },
+  "reachability": {
+    "roots": 48397,
+    "reachableDefinedFunctions": 54897
+  },
+  "tables": [
+    {
+      "index": 0,
+      "imported": false,
+      "exported": true,
+      "exportNames": [
+        "__indirect_function_table"
+      ],
+      "reftype": "70",
+      "min": 25162,
+      "max": null,
+      "activeElemSegments": 1,
+      "staticSlots": 25161,
+      "tableOps": {
+        "set": {
+          "all": 0,
+          "reachable": 0
+        },
+        "grow": {
+          "all": 0,
+          "reachable": 0
+        },
+        "copy": {
+          "all": 0,
+          "reachable": 0
+        },
+        "init": {
+          "all": 0,
+          "reachable": 0
+        },
+        "fill": {
+          "all": 0,
+          "reachable": 0
+        },
+        "get": {
+          "all": 0,
+          "reachable": 0
+        },
+        "size": {
+          "all": 0,
+          "reachable": 0
+        },
+        "copyRead": {
+          "all": 0,
+          "reachable": 0
+        }
+      },
+      "writesAll": 0,
+      "writesReachable": 0,
+      "staticallyImmutable": true,
+      "immutableIfReachableOnly": true,
+      "hostSealed": false
+    }
+  ],
+  "tableWrites": {
+    "all": {
+      "set": 0,
+      "grow": 0,
+      "copy": 0,
+      "init": 0,
+      "fill": 0
+    },
+    "reachable": {
+      "set": 0,
+      "grow": 0,
+      "copy": 0,
+      "init": 0,
+      "fill": 0
+    },
+    "anyAll": 0,
+    "anyReachable": 0
+  },
+  "callIndirect": {
+    "total": 91833,
+    "returnCallIndirect": 0,
+    "byTable": {
+      "t0": 91833
+    },
+    "byTypeIndex": {
+      "0": 60600,
+      "1": 15093,
+      "2": 6329,
+      "3": 1672,
+      "4": 1681,
+      "5": 1323,
+      "6": 1790,
+      "7": 299,
+      "8": 26,
+      "9": 556,
+      "10": 534,
+      "11": 126,
+      "12": 75,
+      "13": 490,
+      "14": 36,
+      "15": 171,
+      "16": 42,
+      "17": 5,
+      "18": 52,
+      "19": 34,
+      "20": 44,
+      "21": 46,
+      "22": 77,
+      "23": 5,
+      "25": 42,
+      "26": 24,
+      "27": 11,
+      "28": 7,
+      "29": 20,
+      "30": 20,
+      "31": 48,
+      "32": 13,
+      "34": 1,
+      "36": 12,
+      "37": 19,
+      "38": 68,
+      "39": 1,
+      "40": 2,
+      "42": 28,
+      "43": 15,
+      "44": 5,
+      "45": 4,
+      "46": 2,
+      "47": 4,
+      "48": 10,
+      "49": 20,
+      "51": 2,
+      "53": 1,
+      "54": 6,
+      "55": 10,
+      "56": 16,
+      "57": 14,
+      "58": 1,
+      "59": 19,
+      "61": 25,
+      "63": 18,
+      "64": 1,
+      "65": 1,
+      "66": 9,
+      "69": 1,
+      "70": 3,
+      "71": 5,
+      "73": 4,
+      "74": 9,
+      "75": 10,
+      "77": 7,
+      "78": 16,
+      "79": 15,
+      "80": 5,
+      "81": 6,
+      "82": 2,
+      "83": 15,
+      "84": 2,
+      "85": 3,
+      "87": 19,
+      "88": 5,
+      "92": 1,
+      "99": 5,
+      "102": 2,
+      "104": 2,
+      "105": 1,
+      "106": 1,
+      "107": 10,
+      "110": 1,
+      "111": 5,
+      "117": 1,
+      "118": 3,
+      "122": 3,
+      "125": 6,
+      "126": 3,
+      "127": 2,
+      "129": 2,
+      "130": 11,
+      "131": 2,
+      "132": 2,
+      "135": 4,
+      "136": 4,
+      "139": 2,
+      "142": 1,
+      "147": 1,
+      "151": 1,
+      "155": 6,
+      "156": 1,
+      "159": 2,
+      "174": 2,
+      "176": 2,
+      "185": 1,
+      "227": 1,
+      "235": 2,
+      "236": 1,
+      "242": 2,
+      "272": 2,
+      "273": 2,
+      "336": 1
+    },
+    "buckets": {
+      "0": 0,
+      "1": 21,
+      "2-4": 82,
+      "5+": 91730
+    },
+    "bucketsByTable": {
+      "t0": {
+        "0": 0,
+        "1": 21,
+        "2-4": 82,
+        "5+": 91730
+      }
+    },
+    "maxCandidates": 6182,
+    "distinctTypeIndices": 114
+  },
+  "allTablesImportedOrMutable": false
+}

@@ -292,6 +292,7 @@ fn emit_rt_shared_memory_js() -> String {
     )
   }
   sb.to_string() +
+  emit_rt_memory_unchecked_js() +
   emit_rt_shared_atomic_intrinsic(false) +
   emit_rt_shared_atomic_intrinsic(true) +
   emit_rt_shared_wait_methods() +
@@ -329,5 +330,7 @@ fn emit_rt_shared_wait_methods() -> String {
 /// the single-threaded scalar memory and atomics implementation so native/wasm
 /// tests and single-threaded builds continue to work.
 fn emit_rt_shared_memory_unsupported() -> String {
-  emit_rt_memory_alloc() + emit_rt_memory_atomics_scalar()
+  emit_rt_memory_unchecked_native() +
+  emit_rt_memory_alloc() +
+  emit_rt_memory_atomics_scalar()
 }

@@ -23,6 +23,43 @@ struct ActiveJsProc {
 }
 
 ///|
+fn chunk_max_mbt_mtime(proj_dir : String, pkg_rel : String) -> Int64 {
+  let dir = @common.path_join(proj_dir, pkg_rel)
+  let mut max_mt = 0L
+  if @sys.is_dir(dir) {
+    for f in @sys.list_dir(dir) {
+      if f.has_suffix(".mbt") {
+        let mt = @sys.file_mtime(@common.path_join(dir, f))
+        if mt > max_mt {
+          max_mt = mt
+        }
+      }
+    }
+  }
+  max_mt
+}
+
+///|
+fn read_js_chunk_src(proj_dir : String, cname : String) -> String {
+  let sb = StringBuilder(capacity=4096)
+  let common_p = @common.path_join(proj_dir, "\{cname}/funcs_common.mbt")
+  if @sys.is_file(common_p) {
+    sb.write_string(@sys.read_text(common_p))
+    sb.write_char('\n')
+  }
+  let scalar_p = @common.path_join(proj_dir, "\{cname}/funcs_scalar.mbt")
+  if @sys.is_file(scalar_p) {
+    sb.write_string(@sys.read_text(scalar_p))
+  } else {
+    let funcs_p = @common.path_join(proj_dir, "\{cname}/funcs.mbt")
+    if @sys.is_file(funcs_p) {
+      sb.write_string(@sys.read_text(funcs_p))
+    }
+  }
+  sb.to_string()
+}
+
+///|
 fn main {
   let raw_args = @env.args()
   let cli_args : Array[String] = []
@@ -102,8 +139,8 @@ fn main {
       proj_dir,
       "_build/js/release/build/\{c}/\{c}.core",
     )
-    let c_src = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
+    if !@sys.is_file(c_core) ||
+      @sys.file_mtime(c_core) < chunk_max_mbt_mtime(proj_dir, c) {
       stale_pkgs.push(c)
     }
   }
@@ -152,8 +189,7 @@ fn main {
   let mut done = 0
 
   for c in chunks {
-    let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    let funcs_src = @sys.read_text(funcs_path)
+    let funcs_src = read_js_chunk_src(proj_dir, c)
     let funcs = @common.parse_chunk_funcs(funcs_src)
     let expected = @common.split_lines(funcs_src).fold(init=0, fn(count, line) {
       if line.has_prefix("pub fn f_") {

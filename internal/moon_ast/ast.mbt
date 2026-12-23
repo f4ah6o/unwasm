@@ -1065,6 +1065,8 @@ pub(all) enum MStmt {
   Assign(MExpr, MExpr) // 代入先（変数・Index）, 値
   Expr(MExpr) // 式文（Unit 型の式のみ: abort / break / continue 等）
   If(MExpr, Array[MStmt], Array[MStmt]) // 文 if（cond, then, else）
+  IfOnly(MExpr, Array[MStmt]) // else なし文 if（cond, then）
+  Match(MExpr, Array[(Array[Int32], Array[MStmt])], Array[MStmt]) // 整数 match（br_table 用）
   While(MExpr, Array[MStmt]) // 通常 while（ラベルなし）
   LabeledWhile(String, Array[MStmt]) // <lbl>~: while true { ... }
   LabeledBlock(String, Array[MStmt]) // <lbl>~: { ... }
@@ -1820,17 +1822,19 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
     // 二項式を明示的に括弧で包み、その文字列を後続式へインライン展開する
     // ため、入れ子でも `((a + b) * c)` と一致する。整数二項の最小括弧規則
     // とは意図的に変えている（Legacy との式文字列一致を優先）。
-    F32Add | F32Sub | F32Mul | F32Div | F64Add | F64Sub | F64Mul | F64Div =>
+    F32Add | F32Sub | F32Mul | F32Div | F64Add | F64Sub | F64Mul | F64Div => {
+      let prec = bin_prec(op)
       (
         "(" +
-        expr_str(lhs, 0, false) +
+        expr_str(lhs, prec, false) +
         " " +
         bin_str(op) +
         " " +
-        expr_str(rhs, 0, false) +
+        expr_str(rhs, prec, true) +
         ")",
         PREC_ATOM,
       )
+    }
     // Phase 6: float の min/max/copysign は wasm の NaN・符号付きゼロ規則を
     // 持つ rt ヘルパ呼び出しとして描画する（Legacy と同じ形）。
     F32Min =>
@@ -3419,6 +3423,155 @@ fn indent_str(n : Int32) -> String {
 }
 
 ///|
+fn expr_can_raise_wasm(e : MExpr) -> Bool {
+  match e {
+    Lit(_)
+    | Var(_)
+    | Continue(_)
+    | GlobalGet(_, _)
+    | EhTagRef(_)
+    | EhTagMatchIndex(_)
+    | EhUnpackPayload(_, _, _) => false
+    Un(_, a)
+    | Abort(a)
+    | Field(a, _)
+    | SimdExtract(_, a, _)
+    | SimdSplat(_, a)
+    | SimdBitmask(_, a)
+    | SimdAllTrue(_, a)
+    | SimdAnyTrue(a)
+    | SimdExtend(_, a)
+    | SimdExtAddPairwise(_, a)
+    | SimdFloatSplat(_, a)
+    | SimdFloatExtractLane(_, a, _)
+    | SimdFloatUn(_, a)
+    | SimdFloatConvert(_, a)
+    | MemLoad(_, _, a)
+    | EhThrownForward(_, _, a) => expr_can_raise_wasm(a)
+    Bin(_, a, b)
+    | Cmp(_, a, b)
+    | Index(a, b)
+    | SimdReplace(_, a, b, _)
+    | SimdShuffle(_, a, b)
+    | SimdI8x16Shift(_, a, b)
+    | SimdI16x8Shift(_, a, b)
+    | SimdI32x4Shift(_, a, b)
+    | SimdI64x2Shift(_, a, b)
+    | SimdCmp(_, a, b)
+    | SimdNarrow(_, a, b)
+    | SimdExtMul(_, a, b)
+    | SimdDot(a, b)
+    | SimdFloatReplaceLane(_, a, b, _)
+    | SimdFloatBin(_, a, b)
+    | SimdFloatCmp(_, a, b)
+    | MemStore(_, _, a, b)
+    | MemLoadLane(_, _, _, a, b)
+    | MemStoreLane(_, _, _, a, b) =>
+      expr_can_raise_wasm(a) || expr_can_raise_wasm(b)
+    If(c, t, f) | SimdBitselect(c, t, f) =>
+      expr_can_raise_wasm(c) || expr_can_raise_wasm(t) || expr_can_raise_wasm(f)
+    Break(_, Some(v)) => expr_can_raise_wasm(v)
+    Break(_, None) => false
+    Call(callee, args) => {
+      match callee {
+        Var(name) =>
+          if !name.has_prefix("@rt.") &&
+            !name.has_prefix("@simd.") &&
+            !name.has_prefix("_w2m_") {
+            return true
+          }
+        _ => return true
+      }
+      for a in args {
+        if expr_can_raise_wasm(a) {
+          return true
+        }
+      }
+      false
+    }
+    MethodCall(recv, _, args) => {
+      if expr_can_raise_wasm(recv) {
+        return true
+      }
+      for a in args {
+        if expr_can_raise_wasm(a) {
+          return true
+        }
+      }
+      false
+    }
+    Tuple(items) => {
+      for it in items {
+        if expr_can_raise_wasm(it) {
+          return true
+        }
+      }
+      false
+    }
+    EhThrown(t, payloads, s) => {
+      if expr_can_raise_wasm(t) || expr_can_raise_wasm(s) {
+        return true
+      }
+      for p in payloads {
+        if expr_can_raise_wasm(p.1) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
+fn stmt_can_raise_wasm(stmt : MStmt) -> Bool {
+  match stmt {
+    Raise(_) => true
+    Let(_, e) | Expr(e) | GlobalSet(_, _, e) => expr_can_raise_wasm(e)
+    Return(Some(e)) => expr_can_raise_wasm(e)
+    Return(None) => false
+    LetMut(binds) => {
+      for b in binds {
+        if expr_can_raise_wasm(b.expr) {
+          return true
+        }
+      }
+      false
+    }
+    Assign(l, r) => expr_can_raise_wasm(l) || expr_can_raise_wasm(r)
+    If(c, t, f) =>
+      expr_can_raise_wasm(c) ||
+      stmts_can_raise_wasm(t) ||
+      stmts_can_raise_wasm(f)
+    IfOnly(c, t) => expr_can_raise_wasm(c) || stmts_can_raise_wasm(t)
+    Match(s, arms, def_s) => {
+      if expr_can_raise_wasm(s) || stmts_can_raise_wasm(def_s) {
+        return true
+      }
+      for arm in arms {
+        if stmts_can_raise_wasm(arm.1) {
+          return true
+        }
+      }
+      false
+    }
+    While(c, b) => expr_can_raise_wasm(c) || stmts_can_raise_wasm(b)
+    LabeledWhile(_, b) | LabeledBlock(_, b) => stmts_can_raise_wasm(b)
+    TryThrown(t, _, _, _, h) =>
+      stmts_can_raise_wasm(t) && stmts_can_raise_wasm(h)
+  }
+}
+
+///|
+fn stmts_can_raise_wasm(stmts : Array[MStmt]) -> Bool {
+  for stmt in stmts {
+    if stmt_can_raise_wasm(stmt) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// 文の並びを 1 段深いインデントで描画する。
 fn stmt_lines_block(
   sb : StringBuilder,
@@ -3466,6 +3619,32 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
       stmt_lines_block(sb, else_stmts, indent + 2)
       sb.write_string(pad + "}\n")
     }
+    IfOnly(cond, then_stmts) => {
+      sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
+      stmt_lines_block(sb, then_stmts, indent + 2)
+      sb.write_string(pad + "}\n")
+    }
+    Match(scrut, arms, default_stmts) => {
+      sb.write_string(pad + "match " + expr_str(scrut, 0, false) + " {\n")
+      let arm_pad = indent_str(indent + 2)
+      for arm in arms {
+        let (cases, body) = arm
+        sb.write_string(arm_pad)
+        for i, c in cases {
+          if i > 0 {
+            sb.write_string(" | ")
+          }
+          sb.write_string(c.to_string())
+        }
+        sb.write_string(" => {\n")
+        stmt_lines_block(sb, body, indent + 4)
+        sb.write_string(arm_pad + "}\n")
+      }
+      sb.write_string(arm_pad + "_ => {\n")
+      stmt_lines_block(sb, default_stmts, indent + 4)
+      sb.write_string(arm_pad + "}\n")
+      sb.write_string(pad + "}\n")
+    }
     While(cond, body) => {
       sb.write_string(pad + "while " + expr_str(cond, 0, false) + " {\n")
       stmt_lines_block(sb, body, indent + 2)
@@ -3493,24 +3672,28 @@ fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
       )
     Raise(expr) =>
       sb.write_string(pad + "raise " + expr_str(expr, 0, false) + "\n")
-    TryThrown(try_body, tag_var, args_var, skip_var, handler) => {
-      sb.write_string(pad + "try {\n")
-      stmt_lines_block(sb, try_body, indent + 2)
-      sb.write_string(pad + "} catch {\n")
-      sb.write_string(
-        pad +
-        "  @rt.Thrown(" +
-        tag_var +
-        ", " +
-        args_var +
-        ", " +
-        skip_var +
-        ") => {\n",
-      )
-      stmt_lines_block(sb, handler, indent + 4)
-      sb.write_string(pad + "  }\n")
-      sb.write_string(pad + "}\n")
-    }
+    TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
+      if !stmts_can_raise_wasm(try_body) {
+        stmt_lines_block(sb, try_body, indent)
+      } else {
+        sb.write_string(pad + "try {\n")
+        stmt_lines_block(sb, try_body, indent + 2)
+        sb.write_string(pad + "} catch {\n")
+        sb.write_string(
+          pad +
+          "  @rt.Thrown(" +
+          tag_var +
+          ", " +
+          args_var +
+          ", " +
+          skip_var +
+          ") => {\n",
+        )
+        stmt_lines_block(sb, handler, indent + 4)
+        sb.write_string(pad + "  }\n")
+        sb.write_string(pad + "  _ => abort(\"unreachable exception\")\n")
+        sb.write_string(pad + "}\n")
+      }
   }
 }
 

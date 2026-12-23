@@ -639,8 +639,10 @@ test "phase11 lower: expr + licm leaves hoisted ops as lets (LICM takes preceden
   let f = p11_loop_inner_func()
   let licm_only = p11_lower(f, p11_opts_licm(false, true))
   let both = p11_lower(f, p11_opts_licm(true, true))
-  // expr は hoist 対象を展開しないため、licm 単独と生成コードが一致する。
-  assert_eq(both, licm_only)
+  // expr は hoist 対象を展開しない（LICM 優先）。ループ末尾の br_if 反転は expr 側で適用される。
+  assert_true(licm_only.contains("continue l0~"))
+  assert_false(both.contains("continue l0~"))
+  assert_true(both.contains("break l0~"))
   let while_at = both.find("while true").unwrap()
   let add_at = both.find(" + ").unwrap()
   assert_true(add_at < while_at)
@@ -651,4 +653,22 @@ test "phase11 lower: expr + licm leaves hoisted ops as lets (LICM takes preceden
   // licm OFF なら同じ関数でも式中間式がインライン化される。
   let expr_only = p11_lower(f, p11_opts(true))
   assert_false(expr_only == both)
+}
+
+///|
+test "phase11 lower: F64 Select inlined into F64Add is properly parenthesized" {
+  let f = p11_func(
+    [@ssa.I32, @ssa.F64, @ssa.F64],
+    [@ssa.F64],
+    [@ssa.I32, @ssa.F64, @ssa.F64, @ssa.F64, @ssa.F64],
+    [
+      p11_op(0, @ssa.Select(p11_v(0), p11_v(1), p11_v(2), p11_v(3))),
+      p11_op(1, @ssa.Bin(@ssa.F64Add, p11_v(3), p11_v(1), p11_v(4))),
+    ],
+    @ssa.Yield([p11_v(4)]),
+  )
+  let on = p11_lower(f, p11_opts(true))
+  assert_false(on.contains("let v_3"))
+  assert_false(on.contains("let v_4"))
+  assert_true(on.contains("return ((if p_0 != 0 { p_1 } else { p_2 }) + p_1)"))
 }

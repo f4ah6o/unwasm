@@ -2,7 +2,11 @@
 package "f4ah6o/unwasm/internal/moon_ast"
 
 // Values
+pub fn func_uses_simd(MFunc) -> Bool
+
 pub fn print_func(MFunc) -> String
+
+pub fn print_func_scalar(MFunc, String?) -> String
 
 pub fn print_func_with_raise(MFunc, String?) -> String
 
@@ -284,6 +288,8 @@ pub(all) enum MStmt {
   Assign(MExpr, MExpr)
   Expr(MExpr)
   If(MExpr, Array[MStmt], Array[MStmt])
+  IfOnly(MExpr, Array[MStmt])
+  Match(MExpr, Array[(Array[Int32], Array[MStmt])], Array[MStmt])
   While(MExpr, Array[MStmt])
   LabeledWhile(String, Array[MStmt])
   LabeledBlock(String, Array[MStmt])

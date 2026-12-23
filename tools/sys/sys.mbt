@@ -316,6 +316,21 @@ pub fn run_cmd_checked(argv : Array[String], cwd : String) -> CmdResult {
     if out_tail.length() > 0 {
       println("STDOUT:\n\{out_tail}")
     }
+    let err_lines = @common.split_lines(res.stderr)
+    let mut printed_errs = 0
+    for i = 0; i < err_lines.length() && printed_errs < 10; i = i + 1 {
+      let line = err_lines[i]
+      if line.contains("Error:") || line.contains("error:") {
+        if printed_errs == 0 {
+          println("ERRORS:")
+        }
+        println(line)
+        for j = 1; j <= 8 && i + j < err_lines.length(); j = j + 1 {
+          println(err_lines[i + j])
+        }
+        printed_errs = printed_errs + 1
+      }
+    }
     if err_tail.length() > 0 {
       println("STDERR:\n\{err_tail}")
     }

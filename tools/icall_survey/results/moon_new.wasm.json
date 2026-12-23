@@ -1,0 +1,188 @@
+{
+  "file": "moon_new.wasm",
+  "bytes": 908293,
+  "sha256": "88c93b970d61cf85631f4d4564ad847704ce9ef93d2eef1923e8119d563f6989",
+  "features": {
+    "types": 134,
+    "importedFunctions": 150,
+    "definedFunctions": 1652,
+    "importedTables": 0,
+    "definedTables": 2,
+    "elemSegments": 1,
+    "activeElemSegments": 1,
+    "passiveElemSegments": 0,
+    "declarativeElemSegments": 0,
+    "exports": 2,
+    "startFunction": null
+  },
+  "reachability": {
+    "roots": 619,
+    "reachableDefinedFunctions": 1652
+  },
+  "tables": [
+    {
+      "index": 0,
+      "imported": false,
+      "exported": false,
+      "exportNames": [],
+      "reftype": "6f",
+      "min": 0,
+      "max": null,
+      "activeElemSegments": 0,
+      "staticSlots": 0,
+      "tableOps": {
+        "set": {
+          "all": 2,
+          "reachable": 2
+        },
+        "grow": {
+          "all": 1,
+          "reachable": 1
+        },
+        "copy": {
+          "all": 0,
+          "reachable": 0
+        },
+        "init": {
+          "all": 0,
+          "reachable": 0
+        },
+        "fill": {
+          "all": 0,
+          "reachable": 0
+        },
+        "get": {
+          "all": 1,
+          "reachable": 1
+        },
+        "size": {
+          "all": 1,
+          "reachable": 1
+        },
+        "copyRead": {
+          "all": 0,
+          "reachable": 0
+        }
+      },
+      "writesAll": 3,
+      "writesReachable": 3,
+      "staticallyImmutable": false,
+      "immutableIfReachableOnly": false,
+      "hostSealed": false
+    },
+    {
+      "index": 1,
+      "imported": false,
+      "exported": false,
+      "exportNames": [],
+      "reftype": "70",
+      "min": 767,
+      "max": 767,
+      "activeElemSegments": 1,
+      "staticSlots": 766,
+      "tableOps": {
+        "set": {
+          "all": 0,
+          "reachable": 0
+        },
+        "grow": {
+          "all": 0,
+          "reachable": 0
+        },
+        "copy": {
+          "all": 0,
+          "reachable": 0
+        },
+        "init": {
+          "all": 0,
+          "reachable": 0
+        },
+        "fill": {
+          "all": 0,
+          "reachable": 0
+        },
+        "get": {
+          "all": 0,
+          "reachable": 0
+        },
+        "size": {
+          "all": 0,
+          "reachable": 0
+        },
+        "copyRead": {
+          "all": 0,
+          "reachable": 0
+        }
+      },
+      "writesAll": 0,
+      "writesReachable": 0,
+      "staticallyImmutable": true,
+      "immutableIfReachableOnly": true,
+      "hostSealed": true
+    }
+  ],
+  "tableWrites": {
+    "all": {
+      "set": 2,
+      "grow": 1,
+      "copy": 0,
+      "init": 0,
+      "fill": 0
+    },
+    "reachable": {
+      "set": 2,
+      "grow": 1,
+      "copy": 0,
+      "init": 0,
+      "fill": 0
+    },
+    "anyAll": 3,
+    "anyReachable": 3
+  },
+  "callIndirect": {
+    "total": 1158,
+    "returnCallIndirect": 0,
+    "byTable": {
+      "t1": 1158
+    },
+    "byTypeIndex": {
+      "1": 872,
+      "4": 107,
+      "5": 7,
+      "6": 50,
+      "7": 36,
+      "8": 18,
+      "9": 9,
+      "11": 9,
+      "15": 9,
+      "16": 9,
+      "18": 8,
+      "23": 5,
+      "26": 6,
+      "28": 6,
+      "33": 1,
+      "51": 1,
+      "52": 2,
+      "64": 1,
+      "73": 1,
+      "75": 1
+    },
+    "buckets": {
+      "0": 0,
+      "1": 4,
+      "2-4": 15,
+      "5+": 1139
+    },
+    "bucketsByTable": {
+      "t1": {
+        "0": 0,
+        "1": 4,
+        "2-4": 15,
+        "5+": 1139
+      }
+    },
+    "maxCandidates": 506,
+    "distinctTypeIndices": 20
+  },
+  "allTablesImportedOrMutable": true
+}

@@ -93,7 +93,10 @@ test "emitter: scalar globals keep rt/boot packages and runtime unchanged" {
       None => abort("missing generated file: " + suffix)
     }
   }
-  assert_eq(get("rt/moon.pkg"), "\n")
+  assert_eq(
+    get("rt/moon.pkg"),
+    "options(\n  targets: {\n    \"memory_js.mbt\": [\"js\"],\n    \"memory_native.mbt\": [\"not\", \"js\"],\n  },\n)\n",
+  )
   let boot_pkg = get("boot/moon.pkg")
   assert_eq(boot_pkg, "import {\n  \"emitter/scalar/rt\" @rt,\n}\n")
   assert_true(!boot_pkg.contains("@simd"))
@@ -157,7 +160,7 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
   assert_true(rt_pkg.contains("\"moonbitlang/core/simd\" @simd,"))
   assert_true(
     rt_pkg.contains(
-      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)",
+      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n  targets: {\n    \"memory_js.mbt\": [\"js\"],\n    \"memory_native.mbt\": [\"not\", \"js\"],\n  },\n)",
     ),
   )
   assert_true(rt_pkg.contains("warnings = \"-alert_experimental\""))
@@ -190,12 +193,15 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
 ///|
 /// Phase 7-global: rt/boot の `moon.pkg` テンプレートの単体 golden。
 test "emitter: rt_pkg_template toggles @simd settings" {
-  assert_eq(rt_pkg_template(false), "\n")
+  assert_eq(
+    rt_pkg_template(false),
+    "options(\n  targets: {\n    \"memory_js.mbt\": [\"js\"],\n    \"memory_native.mbt\": [\"not\", \"js\"],\n  },\n)\n",
+  )
   let with_simd = rt_pkg_template(true)
   assert_eq(
     with_simd,
     "import {\n  \"moonbitlang/core/simd\" @simd,\n}\n\n" +
-    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n" +
+    "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n  targets: {\n    \"memory_js.mbt\": [\"js\"],\n    \"memory_native.mbt\": [\"not\", \"js\"],\n  },\n)\n\n" +
     "warnings = \"-alert_experimental\"\n",
   )
 }
@@ -672,4 +678,110 @@ test "ssa dump: emit_dump=false skips writes and overflow guard raises Transpile
   }
   assert_true(overflowed)
   assert_eq(guarded.dump_len, 10L)
+}
+
+///|
+test "inline_pass: inlines small leaf callee and skips overridden/recursive callees" {
+  // f0(x) = x + 1 (small leaf); f1(x) = f0(x) * 2
+  let m : WasmModule = {
+    types: [{ params: [I32], results: [I32], }],
+    imports: [],
+    func_type_indices: [0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [
+      { name: "inc", kind: Func, index: 0, },
+      { name: "caller", kind: Func, index: 1, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      { locals: [], body: [LocalGet(0), I32Const(1), I32Add], },
+      { locals: [], body: [LocalGet(0), Call(0), I32Const(2), I32Mul], },
+    ],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let out_on = transpile(m, TranspileConfig::default("emitter/inline_on"))
+  let funcs_on = emitter_wb_get(out_on.files, "chunk_000/funcs.mbt")
+  assert_false(funcs_on.contains("f_0(rt, "))
+  assert_eq(out_on.stats.direct_intra_chunk_calls, 0)
+
+  let out_off = transpile(m, {
+    ..TranspileConfig::default("emitter/inline_off"),
+    enable_inline: false,
+  })
+  let funcs_off = emitter_wb_get(out_off.files, "chunk_000/funcs.mbt")
+  assert_true(funcs_off.contains("f_0(rt, "))
+  assert_eq(out_off.stats.direct_intra_chunk_calls, 1)
+}
+
+///|
+test "simd_scalar: Auto emits target-branched funcs_scalar.mbt, Scalar emits single scalar funcs.mbt, Native keeps @simd" {
+  let m : WasmModule = {
+    types: [{ params: [I32, I32], results: [I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [{ min: 1, max: None, is_memory64: false, shared: false, }],
+    globals: [],
+    tags: [],
+    exports: [{ name: "vadd", kind: Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [
+      {
+        locals: [],
+        body: [
+          LocalGet(0),
+          V128Load({ align: 4, offset: 0, }),
+          LocalGet(1),
+          V128Load({ align: 4, offset: 0, }),
+          I32x4Bin(Add),
+          V128ExtractLane(I32x4, 0),
+        ],
+      },
+    ],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let out_auto = transpile(m, TranspileConfig::default("emitter/simd_auto"))
+  let auto_pkg = emitter_wb_get(out_auto.files, "chunk_000/moon.pkg")
+  let auto_scalar = emitter_wb_get(out_auto.files, "chunk_000/funcs_scalar.mbt")
+  let auto_native = emitter_wb_get(out_auto.files, "chunk_000/funcs.mbt")
+  assert_true(
+    auto_pkg.contains("\"funcs_scalar.mbt\": [ \"js\", \"wasm-gc\" ]"),
+  )
+  assert_true(auto_scalar.contains("load_i32_unchecked"))
+  assert_false(auto_scalar.contains("@simd."))
+  assert_true(auto_native.contains("@simd.i32x4_add"))
+
+  let out_scalar = transpile(m, {
+    ..TranspileConfig::default("emitter/simd_scalar"),
+    simd_mode: Scalar,
+  })
+  let scalar_pkg = emitter_wb_get(out_scalar.files, "chunk_000/moon.pkg")
+  let scalar_funcs = emitter_wb_get(out_scalar.files, "chunk_000/funcs.mbt")
+  assert_true(
+    emitter_wb_file(out_scalar.files, "chunk_000/funcs_scalar.mbt") is None,
+  )
+  assert_false(scalar_pkg.contains("@simd"))
+  assert_true(scalar_funcs.contains("load_i32_unchecked"))
+
+  let out_native = transpile(m, {
+    ..TranspileConfig::default("emitter/simd_native"),
+    simd_mode: Native,
+  })
+  assert_true(
+    emitter_wb_file(out_native.files, "chunk_000/funcs_scalar.mbt") is None,
+  )
+  assert_true(
+    emitter_wb_get(out_native.files, "chunk_000/funcs.mbt").contains(
+      "@simd.i32x4_add",
+    ),
+  )
 }

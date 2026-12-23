@@ -159,6 +159,38 @@ struct ActiveProc {
 }
 
 ///|
+fn chunk_max_mbt_mtime(proj_dir : String, pkg_rel : String) -> Int64 {
+  let dir = @common.path_join(proj_dir, pkg_rel)
+  let mut max_mt = 0L
+  if @sys.is_dir(dir) {
+    for f in @sys.list_dir(dir) {
+      if f.has_suffix(".mbt") {
+        let mt = @sys.file_mtime(@common.path_join(dir, f))
+        if mt > max_mt {
+          max_mt = mt
+        }
+      }
+    }
+  }
+  max_mt
+}
+
+///|
+fn read_native_chunk_src(proj_dir : String, cname : String) -> String {
+  let sb = StringBuilder(capacity=4096)
+  let common_p = @common.path_join(proj_dir, "\{cname}/funcs_common.mbt")
+  if @sys.is_file(common_p) {
+    sb.write_string(@sys.read_text(common_p))
+    sb.write_char('\n')
+  }
+  let funcs_p = @common.path_join(proj_dir, "\{cname}/funcs.mbt")
+  if @sys.is_file(funcs_p) {
+    sb.write_string(@sys.read_text(funcs_p))
+  }
+  sb.to_string()
+}
+
+///|
 fn main {
   let raw_args = @env.args()
   let cli_args : Array[String] = []
@@ -240,9 +272,14 @@ fn main {
   let direct_plan : @common.DirectCrossChunkPlan? = if args.direct_cross_chunk {
     let chunk_srcs : Map[String, String] = Map([])
     for c in chunks {
-      chunk_srcs[c] = @sys.read_text(
-        @common.path_join(proj_dir, "\{c}/funcs.mbt"),
-      )
+      // Only rewrite single-file chunks; split SIMD chunks (funcs_common.mbt)
+      // stay untouched to avoid duplicating common definitions.
+      let common_p = @common.path_join(proj_dir, "\{c}/funcs_common.mbt")
+      if !@sys.is_file(common_p) {
+        chunk_srcs[c] = @sys.read_text(
+          @common.path_join(proj_dir, "\{c}/funcs.mbt"),
+        )
+      }
     }
     let meta_path = @common.path_join(proj_dir, "w2m_meta.json")
     let meta_opt : String? = if @sys.is_file(meta_path) {
@@ -298,8 +335,8 @@ fn main {
       proj_dir,
       "_build/native/release/build/\{pkg_rel}/\{c}.core",
     )
-    let c_src = @common.path_join(proj_dir, "\{pkg_rel}/funcs.mbt")
-    if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
+    if !@sys.is_file(c_core) ||
+      @sys.file_mtime(c_core) < chunk_max_mbt_mtime(proj_dir, pkg_rel) {
       stale_pkgs.push(pkg_rel)
     }
   }
@@ -337,8 +374,7 @@ fn main {
       None => false
     }
     let pkg_rel = if is_rewritten { "_direct/\{c}" } else { c }
-    let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
-    let funcs_src = @sys.read_text(funcs_path)
+    let funcs_src = read_native_chunk_src(proj_dir, c)
     let parsed_funcs = @common.parse_chunk_funcs(funcs_src)
     if parsed_funcs.any(fn(f) { f.raises }) {
       @sys.die(

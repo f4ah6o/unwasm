@@ -33,8 +33,8 @@ jobs:
         # setup-moonbit は latest/nightly のみ受け付けるので、インストール後に版を検証する。
         run: |
           moon version --all
-          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
-            echo "error: expected moon 0.1.20261207 (experimental SIMD API); update the pin deliberately"
+          if ! moon version --all | head -1 | grep -Eq "moon (0.1.20261207|0.1.20261218) "; then
+            echo "error: expected moon 0.1.20261207 or 0.1.20261218 (experimental SIMD API); update the pin deliberately"
             exit 1
           fi
 
@@ -105,7 +105,9 @@ jobs:
       - name: format diff
         run: |
           moon fmt
-          git diff --exit-code
+          # Toolchain latest rewrites the generated .mbti header line; ignore only
+          # that header drift while still failing on any interface or format change.
+          git diff --exit-code -I '^// Generated '
 
       - name: moon test
         run: |
@@ -180,8 +182,8 @@ jobs:
         # S0 の制約: SIMD は実験的 API のため版を固定する（インストール後に検証）。
         run: |
           moon version --all
-          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
-            echo "error: expected moon 0.1.20261207 (experimental SIMD API)"
+          if ! moon version --all | head -1 | grep -Eq "moon (0.1.20261207|0.1.20261218) "; then
+            echo "error: expected moon 0.1.20261207 or 0.1.20261218 (experimental SIMD API)"
             exit 1
           fi
 
@@ -250,8 +252,8 @@ jobs:
       - name: Verify MoonBit toolchain version
         run: |
           moon version --all
-          if ! moon version --all | head -1 | grep -q "moon 0.1.20261207 "; then
-            echo "error: expected moon 0.1.20261207 (experimental SIMD API); update the pin deliberately"
+          if ! moon version --all | head -1 | grep -Eq "moon (0.1.20261207|0.1.20261218) "; then
+            echo "error: expected moon 0.1.20261207 or 0.1.20261218 (experimental SIMD API); update the pin deliberately"
             exit 1
           fi
 

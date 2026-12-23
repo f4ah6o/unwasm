@@ -3640,3 +3640,87 @@ test "printer: phase10 memory access modes render direct/unchecked forms" {
     "  rt.mem.load_f32_unchecked(@rt.mem_addr(v_0, 0))",
   )
 }
+
+///|
+test "printer: match statement renders grouped arms and default" {
+  let f : MFunc = {
+    doc: [],
+    name: "dispatch",
+    params: [("p_0", Int)],
+    result: Int,
+    body: [
+      Match(
+        Var("p_0"),
+        [
+          ([0, 2], [Return(Some(Lit(MI32(10))))]),
+          ([1], [Return(Some(Lit(MI32(20))))]),
+        ],
+        [Return(Some(Lit(MI32(-1))))],
+      ),
+    ],
+  }
+  assert_eq(
+    print_func(f),
+    "///|\npub fn dispatch(rt : @rt.Runtime, p_0 : Int) -> Int {\n  match p_0 {\n    0 | 2 => {\n      return 10\n    }\n    1 => {\n      return 20\n    }\n    _ => {\n      return -1\n    }\n  }\n}\n",
+  )
+}
+
+///|
+test "printer: IfOnly renders without else branch" {
+  let cond : MExpr = Cmp(I32LtS, Var("p_0"), Lit(MI32(10)))
+  let stmt : MStmt = IfOnly(cond, [
+    Expr(Abort(Lit(MStr("wasm trap: out of bounds memory access")))),
+  ])
+  let src = print_func({
+    doc: [],
+    name: "f_0",
+    params: [],
+    result: Unit,
+    body: [stmt],
+  })
+  assert_true(
+    src.contains(
+      "  if p_0 < 10 {\n    abort(\"wasm trap: out of bounds memory access\")\n  }\n",
+    ),
+  )
+  assert_false(src.contains("else"))
+}
+
+///|
+test "printer: TryThrown elides try/catch when try body cannot raise wasm" {
+  let pure_try : MStmt = TryThrown(
+    [Let("v_0", Lit(MI32(7)))],
+    "tag",
+    "args",
+    "skip",
+    [Expr(Abort(Lit(MStr("unreachable"))))],
+  )
+  let pure_src = print_func({
+    doc: [],
+    name: "f_0",
+    params: [],
+    result: Unit,
+    body: [pure_try],
+  })
+  assert_false(pure_src.contains("try {"))
+  assert_false(pure_src.contains("@rt.Thrown"))
+  assert_true(pure_src.contains("  let v_0 = 7\n"))
+
+  let raising_try : MStmt = TryThrown(
+    [Expr(Call(Var("host_fn"), []))],
+    "tag",
+    "args",
+    "skip",
+    [Expr(Abort(Lit(MStr("unreachable"))))],
+  )
+  let raising_src = print_func({
+    doc: [],
+    name: "f_1",
+    params: [],
+    result: Unit,
+    body: [raising_try],
+  })
+  assert_true(raising_src.contains("try {"))
+  assert_true(raising_src.contains("@rt.Thrown(tag, args, skip) => {"))
+  assert_true(raising_src.contains("_ => abort(\"unreachable exception\")"))
+}

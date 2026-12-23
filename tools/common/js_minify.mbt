@@ -86,6 +86,9 @@ fn is_local_renameable_ident(ident : String, prev_non_ws : Int32) -> Bool {
     if ident.has_prefix("_labelled_block_result") {
       return true
     }
+    if ident.has_prefix("_w2m_") {
+      return true
+    }
     if has_prefix_and_optional_dollar_digits(ident, "_L") ||
       has_prefix_and_optional_dollar_digits(ident, "_p") ||
       has_prefix_and_optional_dollar_digits(ident, "_tmp") ||

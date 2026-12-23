@@ -3179,11 +3179,19 @@ fn emit_ssa_function(
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
-) -> String raise TranspileError {
+  enable_inline : Bool,
+  want_scalar : Bool,
+) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
-  let fb = m.codes[def_idx]
+  let fb = if enable_inline &&
+    simplify.contains("expr") &&
+    simplify.contains("dce") {
+    inline_small_calls(m, plan, fidx, ft, m.codes[def_idx])
+  } else {
+    m.codes[def_idx]
+  }
   let doc : Array[String] = []
   match m.func_names.get(fidx) {
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
@@ -3222,7 +3230,13 @@ fn emit_ssa_function(
   } else {
     None
   }
-  @moon_ast.print_func_with_raise(mf, raise_ty)
+  let native_src = @moon_ast.print_func_with_raise(mf, raise_ty)
+  let scalar_src : String? = if want_scalar && @moon_ast.func_uses_simd(mf) {
+    Some(@moon_ast.print_func_scalar(mf, raise_ty))
+  } else {
+    None
+  }
+  (native_src, scalar_src)
 }
 
 ///|
@@ -3279,7 +3293,9 @@ fn emit_function(
   stats : SsaBuildStats,
   direct_callees : Map[Int32, Bool],
   fast_memory : Bool,
-) -> String raise TranspileError {
+  enable_inline : Bool,
+  want_scalar : Bool,
+) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
   let fb = m.codes[def_idx]
@@ -3297,7 +3313,8 @@ fn emit_function(
       }
     None =>
       emit_ssa_function(
-        m, plan, def_idx, simplify, stats, direct_callees, fast_memory,
+        m, plan, def_idx, simplify, stats, direct_callees, fast_memory, enable_inline,
+        want_scalar,
       )
   }
 }
