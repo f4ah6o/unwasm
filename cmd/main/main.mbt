@@ -164,6 +164,12 @@ fn print_usage() -> Unit {
   println("  --no-dce                  Disable dead code elimination")
   println("  --no-inline               Disable small-function pre-SSA inlining")
   println(
+    "  --no-icall-promote        Disable static indirect-call promotion on immutable tables",
+  )
+  println(
+    "  --icall-promote           Enable static indirect-call promotion (default)",
+  )
+  println(
     "  --simd <mode>             SIMD mode: auto (default), scalar, native",
   )
   println(
@@ -306,6 +312,7 @@ fn main {
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
   let mut enable_inline = true
+  let mut enable_icall_promote = true
   let mut simd_mode : @w2m.SimdMode = @w2m.SimdMode::Auto
 
   let mut i = 1
@@ -341,6 +348,10 @@ fn main {
       enable_inline = false
     } else if a == "--inline" {
       enable_inline = true
+    } else if a == "--no-icall-promote" {
+      enable_icall_promote = false
+    } else if a == "--icall-promote" {
+      enable_icall_promote = true
     } else if a == "--simd" {
       if i + 1 >= args.length() {
         println("error: --simd requires a value")
@@ -476,6 +487,7 @@ fn main {
       drop_overridden_bodies,
       fast_memory,
       enable_inline,
+      enable_icall_promote,
       simd_mode,
     }
     let ssa_opts : @w2m.SsaOptions = {
@@ -542,7 +554,7 @@ fn main {
       println("Wrote data.bin (\{data_bin_bytes} bytes)")
     }
     println(
-      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}])",
+      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, icall_promoted=\{stats.icall_promoted_sites}, icall_inlined=\{stats.icall_inlined_after_promotion}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}])",
     )
   } catch {
     e => {

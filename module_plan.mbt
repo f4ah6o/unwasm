@@ -37,6 +37,15 @@ priv struct ModulePlan {
   table_types : Array[ValType]
   table_mins : Array[Int32]
   table_maxs : Array[Int32]
+  // Step 4: 静的 indirect call promotion 用のテーブル解析結果。
+  // 添字は Wasm テーブル索引空間（imported tables → defined tables）。
+  // `table_immutable[t]`: 実行中にスロット内容が変化し得ないテーブル。
+  // `table_static_known[t]`: active elem のオフセットが全て静的に既知。
+  // `table_slots[t]`: immutable かつ static-known なテーブルの slot -> func_idx
+  // （active elem をモジュール順に適用した結果。未初期化/null は -1）。
+  table_immutable : Array[Bool]
+  table_static_known : Array[Bool]
+  table_slots : Array[Map[Int32, Int32]]
   use_external_data : Bool
   total_data_bytes : Int32
 }
@@ -75,6 +84,7 @@ fn build_module_plan(
   let table_types : Array[ValType] = []
   let table_mins : Array[Int32] = []
   let table_maxs : Array[Int32] = []
+  let mut num_imported_tables = 0
 
   for imp in m.imports {
     match imp.desc {
@@ -119,6 +129,7 @@ fn build_module_plan(
       }
       Global(vt, _) => global_types.push(vt)
       Table(elem, lim) => {
+        num_imported_tables += 1
         table_types.push(elem)
         table_mins.push(lim.min)
         table_maxs.push(
@@ -330,6 +341,107 @@ fn build_module_plan(
     reachable_def_indices
   }
 
+  // Step 4: テーブル不変性解析と静的スロットマップ。
+  //
+  // 不変（immutable）とみなせる条件（全て満たす場合のみ）:
+  //   1. imported table でないこと。imported table はホスト側が所有し、
+  //      ホストが table.set / table.grow / table.copy 等を直接呼べるため可変。
+  //   2. exported table でないこと。export されたテーブルはホストが同じ
+  //      テーブルを参照でき、table.set / table.grow 等で書き換えられるため可変。
+  //   3. 到達可能な定義関数（compute_reachable_funcs。start・export・elem・
+  //      global 初期化式から到達）の本体に、そのテーブルを書き換える命令が
+  //      無いこと: table.set / table.grow / table.fill / table.init(eidx, t) /
+  //      table.copy(dst=t, src)。table.get / table.size は読み取り専用。
+  //      到達不能関数は実行されないので検査対象外（保守的には到達可能のみ）。
+  //      override で本体を破棄する関数もここでは本体を走査する（保守的）。
+  //      global 初期化式は定数式なのでテーブルを変更できない。start 関数は
+  //      compute_reachable_funcs が到達可能として含める。
+  //   4. （スロットマップが既知であること）そのテーブルを対象とする全 active
+  //      elem セグメントのオフセットが単一の i32.const であること。非定数
+  //      オフセットがあると実行時の初期化内容が静的に分からないため
+  //      `table_static_known[t] = false` として promotion をスキップする。
+  //      テーブル自体は不変でも、スロット内容が既知とは限らない。
+  //      passive / declarative elem は instantiation でテーブルを変更しない
+  //      （passive は table.init 経由のみで、それは条件 3 で検出される）。
+  //   5. 要素型が funcref であること（call_indirect の対象として有効）。
+  //
+  // 静的スロットマップは active elem セグメントをモジュール順に適用して作る。
+  // 後続の active elem は先行する同じ slot を上書きする（Wasm の
+  // instantiation 順）。func_indices[i] == -1 は ref.null なので -1 を格納。
+  let num_tables = table_types.length()
+  let table_immutable = Array::make(num_tables, true)
+  let table_static_known = Array::make(num_tables, true)
+  for t = 0; t < num_imported_tables; t = t + 1 {
+    table_immutable[t] = false
+  }
+  for exp in m.exports {
+    match exp.kind {
+      Table =>
+        if exp.index >= 0 && exp.index.to_int() < num_tables {
+          table_immutable[exp.index] = false
+        }
+      _ => ()
+    }
+  }
+  let table_mutated = FixedArray::make(num_tables, false)
+  for i = 0; i < num_defined; i = i + 1 {
+    let fidx = num_imported_funcs + i
+    if reachable[fidx] && i < m.codes.length() {
+      collect_table_mutations(m.codes[i].body, table_mutated)
+    }
+  }
+  for t = 0; t < num_tables; t = t + 1 {
+    if table_mutated[t] {
+      table_immutable[t] = false
+    }
+    if table_types[t] != FuncRef {
+      table_immutable[t] = false
+    }
+  }
+  let table_slots : Array[Map[Int32, Int32]] = Array(capacity=num_tables)
+  for t = 0; t < num_tables; t = t + 1 {
+    table_slots.push(Map([]))
+  }
+  for seg in m.elems {
+    match seg.mode {
+      Active(tidx, offset_expr) =>
+        if tidx >= 0 && tidx.to_int() < num_tables && table_immutable[tidx] {
+          let mut offset : Int32? = None
+          if offset_expr.length() == 1 {
+            match offset_expr[0] {
+              I32Const(v) => offset = Some(v)
+              _ => ()
+            }
+          }
+          if seg.elem_type != FuncRef {
+            table_static_known[tidx] = false
+          } else {
+            match offset {
+              None => table_static_known[tidx] = false
+              Some(off) => {
+                // Wasm の elem offset は i32 を unsigned として扱う。
+                let off_u = if off < 0 {
+                  off.to_int64() + 4294967296L
+                } else {
+                  off.to_int64()
+                }
+                let slots = table_slots[tidx]
+                for i = 0; i < seg.func_indices.length(); i = i + 1 {
+                  let slot64 = off_u + i.to_int64()
+                  if slot64 < 0L || slot64 > 2147483647L {
+                    table_static_known[tidx] = false
+                  } else {
+                    slots[slot64.to_int()] = seg.func_indices[i]
+                  }
+                }
+              }
+            }
+          }
+        }
+      _ => ()
+    }
+  }
+
   let mut total_data_bytes_64 = 0L
   for d in m.datas {
     total_data_bytes_64 += d.data.length().to_int64()
@@ -362,8 +474,51 @@ fn build_module_plan(
     table_types,
     table_mins,
     table_maxs,
+    table_immutable,
+    table_static_known,
+    table_slots,
     use_external_data,
     total_data_bytes,
+  }
+}
+
+///|
+/// Step 4: テーブルを書き換え得る命令を集める（到達不能コードも含む）。
+/// `table.set` / `table.grow` / `table.fill` は対象テーブルを直接変更し、
+/// `table.init(eidx, t)` は passive elem を t へコピーする。`table.copy(dst, src)`
+/// は dst だけを書き換える（src は読み取りのみ）。`table.get` / `table.size` は
+/// 読み取り専用なので含めない。
+fn collect_table_mutations(
+  instrs : Array[Instr],
+  mutated : FixedArray[Bool],
+) -> Unit {
+  for instr in instrs {
+    match instr {
+      TableSet(t) | TableGrow(t) | TableFill(t) =>
+        if t >= 0 && t.to_int() < mutated.length() {
+          mutated[t] = true
+        }
+      TableInit(_, t) =>
+        if t >= 0 && t.to_int() < mutated.length() {
+          mutated[t] = true
+        }
+      TableCopy(dst, _) =>
+        if dst >= 0 && dst.to_int() < mutated.length() {
+          mutated[dst] = true
+        }
+      Block(_, body) | Loop(_, body) => collect_table_mutations(body, mutated)
+      If(_, then_b, else_b) => {
+        collect_table_mutations(then_b, mutated)
+        collect_table_mutations(else_b, mutated)
+      }
+      LegacyTry(_, body, catches, _) => {
+        collect_table_mutations(body, mutated)
+        for c in catches {
+          collect_table_mutations(c.body, mutated)
+        }
+      }
+      _ => ()
+    }
   }
 }
 

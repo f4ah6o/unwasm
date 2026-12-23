@@ -250,7 +250,11 @@ fn ssa_test_find(files : Array[GeneratedFile], suffix : String) -> String {
 
 ///|
 fn ssa_test_cfg() -> TranspileConfig {
-  TranspileConfig::default("ssa/gen")
+  // Step 4: A101/A102/A108 は従来の call_indirect lower（bounds check /
+  // rt.table_get / func_packed / 再読込）の golden を固定するテストなので、
+  // ここでは静的 indirect call promotion を無効化して元の間接経路を検証する。
+  // promotion 自体は icall_promote_wbtest.mbt と tools/ssa_e2e が既定 ON で検証する。
+  { ..TranspileConfig::default("ssa/gen"), enable_icall_promote: false, }
 }
 
 ///|

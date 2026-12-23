@@ -197,6 +197,7 @@ fn inline_rewrite_instrs(
   stack : Array[Int32],
   depth : Int32,
   budget : Ref[Int32],
+  inlined_counts : Map[Int32, Int32],
 ) -> Array[Instr] {
   let out : Array[Instr] = Array(capacity=instrs.length())
   for instr in instrs {
@@ -206,6 +207,8 @@ fn inline_rewrite_instrs(
           match inline_can_inline(m, plan, callee_fidx, stack, budget.val) {
             Some((callee_ft, callee_fb, sz)) => {
               budget.val = budget.val - sz
+              let prev = inlined_counts.get(callee_fidx).unwrap_or(0)
+              inlined_counts[callee_fidx] = prev + 1
               let base = caller_param_count + caller_locals.length()
               let n_params = callee_ft.params.length()
               for p in callee_ft.params {
@@ -233,6 +236,7 @@ fn inline_rewrite_instrs(
                 stack,
                 depth + 1,
                 budget,
+                inlined_counts,
               )
               let _ = stack.pop()
               if need_block {
@@ -259,6 +263,7 @@ fn inline_rewrite_instrs(
             bt,
             inline_rewrite_instrs(
               m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
+              inlined_counts,
             ),
           ),
         )
@@ -268,6 +273,7 @@ fn inline_rewrite_instrs(
             bt,
             inline_rewrite_instrs(
               m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
+              inlined_counts,
             ),
           ),
         )
@@ -277,15 +283,18 @@ fn inline_rewrite_instrs(
             bt,
             inline_rewrite_instrs(
               m, plan, then_b, caller_param_count, caller_locals, stack, depth, budget,
+              inlined_counts,
             ),
             inline_rewrite_instrs(
               m, plan, else_b, caller_param_count, caller_locals, stack, depth, budget,
+              inlined_counts,
             ),
           ),
         )
       LegacyTry(bt, body, catches, delegate) => {
         let new_body = inline_rewrite_instrs(
           m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
+          inlined_counts,
         )
         let new_catches : Array[LegacyCatch] = []
         for c in catches {
@@ -300,6 +309,7 @@ fn inline_rewrite_instrs(
               stack,
               depth,
               budget,
+              inlined_counts,
             ),
           })
         }
@@ -319,6 +329,7 @@ fn inline_small_calls(
   caller_fidx : Int32,
   caller_ft : FuncType,
   caller_fb : FuncBody,
+  inlined_counts~ : Map[Int32, Int32] = Map([]),
 ) -> FuncBody {
   if !inline_has_direct_call(caller_fb.body) {
     return caller_fb
@@ -335,6 +346,7 @@ fn inline_small_calls(
     stack,
     0,
     budget,
+    inlined_counts,
   )
   { locals: caller_locals, body, }
 }
