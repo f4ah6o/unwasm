@@ -1330,6 +1330,13 @@ test "wave3: enable_inline eliminates small cross-chunk helper calls" {
 }
 
 ///|
+test "wave4: defaults are simd_mode Auto and enable_inline true" {
+  let cfg = @unwasm.TranspileConfig::default("test/defaults")
+  assert_eq(cfg.simd_mode, @unwasm.SimdMode::Auto)
+  assert_true(cfg.enable_inline)
+}
+
+///|
 test "wave4: simd_mode scalar and auto emit pure MoonBit rt/simd_scalar.mbt" {
   let ft : @unwasm.FuncType = { params: [], results: [@unwasm.I32], }
   let m : @unwasm.WasmModule = {
@@ -1348,10 +1355,16 @@ test "wave4: simd_mode scalar and auto emit pure MoonBit rt/simd_scalar.mbt" {
     customs: [],
     func_names: Map([]),
   }
-  let out_native = @unwasm.transpile(
+  let out_default = @unwasm.transpile(
     m,
-    @unwasm.TranspileConfig::default("test/simd_native"),
+    @unwasm.TranspileConfig::default("test/simd_default_auto"),
   )
+  assert_true(find_file(out_default.files, "rt/simd_scalar.mbt") is Some(_))
+
+  let out_native = @unwasm.transpile(m, {
+    ..@unwasm.TranspileConfig::default("test/simd_native"),
+    simd_mode: @unwasm.SimdMode::Native,
+  })
   assert_true(find_file(out_native.files, "rt/simd_scalar.mbt") is None)
 
   let cfg_scalar : @unwasm.TranspileConfig = {
@@ -1360,14 +1373,14 @@ test "wave4: simd_mode scalar and auto emit pure MoonBit rt/simd_scalar.mbt" {
   }
   let out_scalar = @unwasm.transpile(m, cfg_scalar)
   let scalar_rt = find_file(out_scalar.files, "rt/simd_scalar.mbt").unwrap()
-  assert_true(scalar_rt.contains("pub(all) struct SimdV128"))
-  assert_true(scalar_rt.contains("pub fn simd_i32x4_add("))
-  assert_true(scalar_rt.contains("pub fn simd_i32x4_eq("))
-  assert_true(scalar_rt.contains("pub fn simd_i32x4_shl("))
-  assert_true(scalar_rt.contains("pub fn simd_i64x2_add("))
-  assert_true(scalar_rt.contains("pub fn simd_f32x4_add("))
-  assert_true(scalar_rt.contains("pub fn simd_f64x2_add("))
-  assert_true(scalar_rt.contains("pub fn simd_v128_load_scalar("))
+  assert_false(scalar_rt.contains("SimdV128"))
+  assert_true(scalar_rt.contains("pub fn simd_splat_i8("))
+  assert_true(scalar_rt.contains("pub fn simd_pack_i64("))
+  assert_true(scalar_rt.contains("pub fn simd_i32_abs("))
+  assert_true(scalar_rt.contains("pub fn simd_shr_u32("))
+  assert_true(scalar_rt.contains("pub fn simd_i8x4_eq("))
+  assert_true(scalar_rt.contains("pub fn simd_i8x16_bitmask("))
+  assert_true(scalar_rt.contains("pub fn simd_i32x4_bitmask("))
   assert_false(scalar_rt.contains("@simd."))
   let rt_pkg = find_file(out_scalar.files, "rt/moon.pkg").unwrap()
   assert_false(rt_pkg.contains("moonbitlang/core/simd"))

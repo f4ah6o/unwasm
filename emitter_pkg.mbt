@@ -1771,6 +1771,7 @@ fn chunk_pkg_template(
   mod_name : String,
   has_simd : Bool,
   has_eh~ : Bool = false,
+  scalar_split~ : Bool = false,
 ) -> String {
   let sb = StringBuilder()
   sb.write_string("import {\n  \"\{mod_name}/rt\" @rt,\n")
@@ -1778,19 +1779,69 @@ fn chunk_pkg_template(
     sb.write_string("  \"moonbitlang/core/simd\" @simd,\n")
   }
   sb.write_string("}\n\n")
-  if has_simd {
+  if has_simd && scalar_split {
+    sb.write_string(
+      "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n  targets: {\n    \"funcs.mbt\": [ \"not\", \"js\", \"wasm-gc\" ],\n    \"funcs_scalar.mbt\": [ \"js\", \"wasm-gc\" ],\n  },\n)\n\n",
+    )
+  } else if has_simd {
     // S0 の実測（docs/simd/constraints.md §2.4）: 実験的パッケージの
     // 警告は消費側の options で許可する。chunk ごとに必要な場合だけ出す。
     sb.write_string(
       "options(\n  \"allow-experimental-packages\": [ \"moonbitlang/core/simd\" ],\n)\n\n",
     )
+  } else if scalar_split {
+    sb.write_string(
+      "options(\n  targets: {\n    \"funcs.mbt\": [ \"not\", \"js\", \"wasm-gc\" ],\n    \"funcs_scalar.mbt\": [ \"js\", \"wasm-gc\" ],\n  },\n)\n\n",
+    )
   }
+  let unused_pkg = if scalar_split && has_simd { "-unused_package" } else { "" }
   if has_eh {
-    sb.write_string("warnings = \"-1-2-10-14-15-24-37\"\n")
+    sb.write_string("warnings = \"-1-2-10-14-15-24-37\{unused_pkg}\"\n")
   } else {
-    sb.write_string("warnings = \"-1-2-10-14-15-37\"\n")
+    sb.write_string("warnings = \"-1-2-10-14-15-37\{unused_pkg}\"\n")
   }
   sb.to_string()
+}
+
+///|
+fn prepend_simd_helpers(src : String) -> String {
+  let code = if src.contains("@simd.") ||
+    src.contains("_w2m_quiet_f32x4(") ||
+    src.contains("_w2m_quiet_f64x2(") ||
+    src.contains("_w2m_neg_f32x4(") ||
+    src.contains("_w2m_neg_f64x2(") ||
+    src.contains("_w2m_pmin_f32x4(") ||
+    src.contains("_w2m_pmax_f32x4(") ||
+    src.contains("_w2m_pmin_f64x2(") ||
+    src.contains("_w2m_pmax_f64x2(") {
+    chunk_without_line_comments(src)
+  } else {
+    ""
+  }
+  let need_quiet_f32x4 = code.contains("_w2m_quiet_f32x4(")
+  let need_quiet_f64x2 = code.contains("_w2m_quiet_f64x2(")
+  let need_neg_f32x4 = code.contains("_w2m_neg_f32x4(")
+  let need_neg_f64x2 = code.contains("_w2m_neg_f64x2(")
+  let need_pmin_f32x4 = code.contains("_w2m_pmin_f32x4(")
+  let need_pmax_f32x4 = code.contains("_w2m_pmax_f32x4(")
+  let need_pmin_f64x2 = code.contains("_w2m_pmin_f64x2(")
+  let need_pmax_f64x2 = code.contains("_w2m_pmax_f64x2(")
+  if need_quiet_f32x4 ||
+    need_neg_f32x4 ||
+    need_pmin_f32x4 ||
+    need_pmax_f32x4 ||
+    need_quiet_f64x2 ||
+    need_neg_f64x2 ||
+    need_pmin_f64x2 ||
+    need_pmax_f64x2 {
+    simd_helpers_source(
+      need_quiet_f32x4, need_neg_f32x4, need_pmin_f32x4, need_pmax_f32x4, need_quiet_f64x2,
+      need_neg_f64x2, need_pmin_f64x2, need_pmax_f64x2,
+    ) +
+    src
+  } else {
+    src
+  }
 }
 
 ///|
@@ -2143,24 +2194,39 @@ fn transpile_core(
         direct_callees[fidx] = true
       }
     }
-    let sb = StringBuilder(capacity=4096)
+    let want_scalar = match cfg.simd_mode {
+      Scalar => true
+      Native => false
+      Auto => simplify_rules.length() > 0
+    }
+    let common_sb = StringBuilder(capacity=4096)
+    let native_sb = StringBuilder(capacity=4096)
+    let scalar_sb = StringBuilder(capacity=4096)
+    let mut chunk_has_scalar_simd = false
     for k = start_i; k < end_i; k = k + 1 {
       let def_i = plan.reachable_def_indices[k]
-      sb.write_string(
-        emit_function(
-          m,
-          plan,
-          def_i,
-          simplify_rules,
-          ssa_stats,
-          direct_callees,
-          cfg.fast_memory,
-          cfg.enable_inline,
-        ),
+      let (nat_s, sca_s) = emit_function(
+        m,
+        plan,
+        def_i,
+        simplify_rules,
+        ssa_stats,
+        direct_callees,
+        cfg.fast_memory,
+        cfg.enable_inline,
+        want_scalar,
       )
+      match sca_s {
+        Some(sc) => {
+          chunk_has_scalar_simd = true
+          native_sb.write_string(nat_s)
+          scalar_sb.write_string(sc)
+        }
+        None => common_sb.write_string(nat_s)
+      }
     }
     if plan.funcs.length() >= 64 {
-      sb.write_string(
+      common_sb.write_string(
         "\n///|\npub fn register_chunk(rt : @rt.Runtime) -> Unit {\n",
       )
       let mut any_reg = false
@@ -2169,69 +2235,75 @@ fn transpile_core(
         let fidx = plan.num_imported_funcs + def_i
         let fp = plan.funcs[fidx]
         if fp.chunk_id == c {
-          sb.write_string(
+          common_sb.write_string(
             "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = \{fp.mbt_name}\n",
           )
           any_reg = true
         }
       }
       if !any_reg {
-        sb.write_string("  ignore(rt)\n")
+        common_sb.write_string("  ignore(rt)\n")
       }
-      sb.write_string("}\n")
+      common_sb.write_string("}\n")
     }
-    let chunk_src = sb.to_string()
-    // コメント行（custom name section 由来の関数名を含む）は判定から除く。
-    // `@simd.` / ヘルパ呼び出しが本文に無ければコメント除去のアロケーションを省く。
-    let chunk_code = if chunk_src.contains("@simd.") ||
-      chunk_src.contains("_w2m_quiet_f32x4(") ||
-      chunk_src.contains("_w2m_quiet_f64x2(") ||
-      chunk_src.contains("_w2m_neg_f32x4(") ||
-      chunk_src.contains("_w2m_neg_f64x2(") ||
-      chunk_src.contains("_w2m_pmin_f32x4(") ||
-      chunk_src.contains("_w2m_pmax_f32x4(") ||
-      chunk_src.contains("_w2m_pmin_f64x2(") ||
-      chunk_src.contains("_w2m_pmax_f64x2(") {
-      chunk_without_line_comments(chunk_src)
+    if chunk_has_scalar_simd && cfg.simd_mode == Auto {
+      let common_src = common_sb.to_string()
+      let native_src = prepend_simd_helpers(native_sb.to_string())
+      let scalar_src = prepend_simd_helpers(scalar_sb.to_string())
+      let chunk_has_simd = (
+          native_src.contains("@simd.") &&
+          chunk_without_line_comments(native_src).contains("@simd.")
+        ) ||
+        (
+          scalar_src.contains("@simd.") &&
+          chunk_without_line_comments(scalar_src).contains("@simd.")
+        )
+      emit_file({
+        path: "\{cname}/moon.pkg",
+        content: chunk_pkg_template(
+          cfg.mod_name,
+          chunk_has_simd,
+          has_eh=plan.eh,
+          scalar_split=true,
+        ),
+      })
+      if common_src.length() > 0 {
+        emit_file({ path: "\{cname}/funcs_common.mbt", content: common_src, })
+      }
+      emit_file({ path: "\{cname}/funcs.mbt", content: native_src, })
+      emit_file({ path: "\{cname}/funcs_scalar.mbt", content: scalar_src, })
+    } else if chunk_has_scalar_simd && cfg.simd_mode == Scalar {
+      let chunk_src = prepend_simd_helpers(
+        common_sb.to_string() + scalar_sb.to_string(),
+      )
+      let chunk_has_simd = chunk_src.contains("@simd.") &&
+        chunk_without_line_comments(chunk_src).contains("@simd.")
+      emit_file({
+        path: "\{cname}/moon.pkg",
+        content: chunk_pkg_template(
+          cfg.mod_name,
+          chunk_has_simd,
+          has_eh=plan.eh,
+        ),
+      })
+      emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
     } else {
-      ""
+      let chunk_src = prepend_simd_helpers(
+        common_sb.to_string() + native_sb.to_string(),
+      )
+      // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
+      let chunk_has_simd = chunk_src.contains("@simd.") &&
+        chunk_without_line_comments(chunk_src).contains("@simd.")
+      emit_file({
+        path: "\{cname}/moon.pkg",
+        content: chunk_pkg_template(
+          cfg.mod_name,
+          chunk_has_simd,
+          has_eh=plan.eh,
+        ),
+      })
+      emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
     }
-    // SIMD S6b: signaling NaN の quieting ヘルパと pmin/pmax の比較+bitselect
-    // ヘルパは、呼び出しが実際に残った chunk にだけ 1 個ずつ先頭へ追加する
-    // （未使用なら DCE 済みで現れない）。
-    // ヘルパ不要の chunk は funcs.mbt 従来とバイト単位で同一。
-    let need_quiet_f32x4 = chunk_code.contains("_w2m_quiet_f32x4(")
-    let need_quiet_f64x2 = chunk_code.contains("_w2m_quiet_f64x2(")
-    let need_neg_f32x4 = chunk_code.contains("_w2m_neg_f32x4(")
-    let need_neg_f64x2 = chunk_code.contains("_w2m_neg_f64x2(")
-    let need_pmin_f32x4 = chunk_code.contains("_w2m_pmin_f32x4(")
-    let need_pmax_f32x4 = chunk_code.contains("_w2m_pmax_f32x4(")
-    let need_pmin_f64x2 = chunk_code.contains("_w2m_pmin_f64x2(")
-    let need_pmax_f64x2 = chunk_code.contains("_w2m_pmax_f64x2(")
-    let chunk_src = if need_quiet_f32x4 ||
-      need_neg_f32x4 ||
-      need_pmin_f32x4 ||
-      need_pmax_f32x4 ||
-      need_quiet_f64x2 ||
-      need_neg_f64x2 ||
-      need_pmin_f64x2 ||
-      need_pmax_f64x2 {
-      simd_helpers_source(
-        need_quiet_f32x4, need_neg_f32x4, need_pmin_f32x4, need_pmax_f32x4, need_quiet_f64x2,
-        need_neg_f64x2, need_pmin_f64x2, need_pmax_f64x2,
-      ) +
-      chunk_src
-    } else {
-      chunk_src
-    }
-    // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
-    let chunk_has_simd = chunk_src.contains("@simd.") &&
-      chunk_without_line_comments(chunk_src).contains("@simd.")
-    emit_file({
-      path: "\{cname}/moon.pkg",
-      content: chunk_pkg_template(cfg.mod_name, chunk_has_simd, has_eh=plan.eh),
-    })
-    emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
   }
 
   // boot/ package

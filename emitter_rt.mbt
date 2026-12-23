@@ -1,4 +1,5 @@
 ///|
+#derive(Eq, Debug)
 pub(all) enum SimdMode {
   Auto
   Scalar
@@ -28,8 +29,8 @@ pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
     override_funcs: [],
     drop_overridden_bodies: false,
     fast_memory: false,
-    enable_inline: false,
-    simd_mode: Native,
+    enable_inline: true,
+    simd_mode: Auto,
   }
 }
 

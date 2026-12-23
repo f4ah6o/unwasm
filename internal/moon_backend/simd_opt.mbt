@@ -140,35 +140,61 @@ fn scalar_expr_span(expr : @moon_ast.MExpr, in_loop : Bool) -> Int32? {
 }
 
 ///|
-fn collect_loop_scalar_spans(
+fn collect_scalar_spans(
   stmts : Array[@moon_ast.MStmt],
-  in_loop : Bool,
   spans : Map[Int32, Bool],
+  in_loop : Bool,
+  total_count : Ref[Int32],
+  has_loop_access : Ref[Bool],
 ) -> Unit {
   for stmt in stmts {
     match stmt {
       @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
         match scalar_expr_span(e, in_loop) {
-          Some(c) => spans[c] = true
+          Some(c) => {
+            spans[c] = true
+            total_count.val = total_count.val + 1
+            if in_loop {
+              has_loop_access.val = true
+            }
+          }
           None => ()
         }
       @moon_ast.If(_, then_s, else_s) => {
-        collect_loop_scalar_spans(then_s, in_loop, spans)
-        collect_loop_scalar_spans(else_s, in_loop, spans)
+        collect_scalar_spans(
+          then_s, spans, in_loop, total_count, has_loop_access,
+        )
+        collect_scalar_spans(
+          else_s, spans, in_loop, total_count, has_loop_access,
+        )
       }
+      @moon_ast.IfOnly(_, then_s) =>
+        collect_scalar_spans(
+          then_s, spans, in_loop, total_count, has_loop_access,
+        )
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
-          collect_loop_scalar_spans(arm.1, in_loop, spans)
+          collect_scalar_spans(
+            arm.1,
+            spans,
+            in_loop,
+            total_count,
+            has_loop_access,
+          )
         }
-        collect_loop_scalar_spans(default_s, in_loop, spans)
+        collect_scalar_spans(
+          default_s, spans, in_loop, total_count, has_loop_access,
+        )
       }
       @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
-        collect_loop_scalar_spans(body, true, spans)
+        collect_scalar_spans(body, spans, true, total_count, has_loop_access)
       @moon_ast.LabeledBlock(_, body) =>
-        collect_loop_scalar_spans(body, in_loop, spans)
+        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
       @moon_ast.TryThrown(body, _, _, _, handler) => {
-        collect_loop_scalar_spans(body, in_loop, spans)
-        collect_loop_scalar_spans(handler, in_loop, spans)
+        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
+        collect_scalar_spans(
+          handler, spans, in_loop, total_count, has_loop_access,
+        )
       }
       _ => ()
     }
@@ -268,6 +294,10 @@ fn stmts_may_grow_memory(stmts : Array[@moon_ast.MStmt]) -> Bool {
           stmts_may_grow_memory(e) {
           return true
         }
+      @moon_ast.IfOnly(c, t) =>
+        if expr_may_grow_memory(c) || stmts_may_grow_memory(t) {
+          return true
+        }
       @moon_ast.Match(scrut, arms, default_s) => {
         if expr_may_grow_memory(scrut) {
           return true
@@ -316,6 +346,7 @@ fn collect_simd_spans(
         collect_simd_spans(then_s, spans)
         collect_simd_spans(else_s, spans)
       }
+      @moon_ast.IfOnly(_, then_s) => collect_simd_spans(then_s, spans)
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
           collect_simd_spans(arm.1, spans)
@@ -366,6 +397,8 @@ fn collect_immutable_consts(
         collect_immutable_consts(t, i32_map, i64_map, mutated)
         collect_immutable_consts(e, i32_map, i64_map, mutated)
       }
+      @moon_ast.IfOnly(_, t) =>
+        collect_immutable_consts(t, i32_map, i64_map, mutated)
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
           collect_immutable_consts(arm.1, i32_map, i64_map, mutated)
@@ -580,6 +613,7 @@ priv struct SimdOptCtx {
   scalar_loop_bounds : Bool
   reload_len_on_call : Bool
   unwrap_b2i : Bool
+  simplify_cfg : Bool
   mem_min_bytes : Int64
   hoisted_limits : Map[Int32, String]
   mutable_limit_spans : Array[Int32]
@@ -587,6 +621,25 @@ priv struct SimdOptCtx {
   const_i64 : Map[String, Int64]
   mutated_vars : Map[String, Bool]
   mut next_id : Int32
+}
+
+///|
+/// 境界チェックの trap 文。式復元が有効なら else なしの `IfOnly` で出す。
+fn emit_opt_trap_if(
+  ctx : SimdOptCtx,
+  out : Array[@moon_ast.MStmt],
+  cond : @moon_ast.MExpr,
+  msg : String,
+) -> Unit {
+  if ctx.unwrap_b2i {
+    out.push(
+      @moon_ast.IfOnly(cond, [
+        @moon_ast.Expr(@moon_ast.Abort(@moon_ast.Lit(@moon_ast.MStr(msg)))),
+      ]),
+    )
+  } else {
+    emit_trap_if(out, cond, msg)
+  }
 }
 
 ///|
@@ -760,7 +813,8 @@ fn emit_inline_bounds_stmts(
     }
   }
   if check_span.to_int64() > ctx.mem_min_bytes {
-    emit_trap_if(
+    emit_opt_trap_if(
+      ctx,
       out,
       @moon_ast.Cmp(
         @moon_ast.I32LtS,
@@ -770,7 +824,8 @@ fn emit_inline_bounds_stmts(
       "wasm trap: out of bounds memory access",
     )
   }
-  emit_trap_if(
+  emit_opt_trap_if(
+    ctx,
     out,
     @moon_ast.Cmp(@moon_ast.I32GtU, a_expr, lim_expr),
     "wasm trap: out of bounds memory access",
@@ -1008,6 +1063,7 @@ fn invert_int_cond(cond : @moon_ast.MExpr) -> @moon_ast.MExpr? {
 
 ///|
 fn invert_loop_tail_br_if(
+  simplify_cfg : Bool,
   lbl : String,
   body : Array[@moon_ast.MStmt],
 ) -> Array[@moon_ast.MStmt] {
@@ -1019,6 +1075,10 @@ fn invert_loop_tail_br_if(
     (
       @moon_ast.If(cond, [@moon_ast.Expr(@moon_ast.Continue(c_lbl))], []),
       @moon_ast.Expr(@moon_ast.Break(b_lbl, None)),
+    )
+    | (
+      @moon_ast.IfOnly(cond, [@moon_ast.Expr(@moon_ast.Continue(c_lbl))]),
+      @moon_ast.Expr(@moon_ast.Break(b_lbl, None)),
     ) =>
       if c_lbl == lbl && b_lbl == lbl {
         match invert_int_cond(cond) {
@@ -1027,9 +1087,21 @@ fn invert_loop_tail_br_if(
             for i = 0; i < n - 2; i = i + 1 {
               out.push(body[i])
             }
-            out.push(
-              @moon_ast.If(inv, [@moon_ast.Expr(@moon_ast.Break(lbl, None))], []),
-            )
+            if simplify_cfg {
+              out.push(
+                @moon_ast.IfOnly(inv, [
+                  @moon_ast.Expr(@moon_ast.Break(lbl, None)),
+                ]),
+              )
+            } else {
+              out.push(
+                @moon_ast.If(
+                  inv,
+                  [@moon_ast.Expr(@moon_ast.Break(lbl, None))],
+                  [],
+                ),
+              )
+            }
             return out
           }
           None => ()
@@ -1064,6 +1136,8 @@ fn stmts_count_var_assigns(
         count = count + stmts_count_var_assigns(t, target)
         count = count + stmts_count_var_assigns(e, target)
       }
+      @moon_ast.IfOnly(_, t) =>
+        count = count + stmts_count_var_assigns(t, target)
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
           count = count + stmts_count_var_assigns(arm.1, target)
@@ -1099,6 +1173,7 @@ fn stmts_defines_var(stmts : Array[@moon_ast.MStmt], target : String) -> Bool {
         if stmts_defines_var(t, target) || stmts_defines_var(e, target) {
           return true
         }
+      @moon_ast.IfOnly(_, t) => if stmts_defines_var(t, target) { return true }
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
           if stmts_defines_var(arm.1, target) {
@@ -1132,6 +1207,10 @@ fn stmts_has_continue_for(stmts : Array[@moon_ast.MStmt], lbl : String) -> Bool 
       @moon_ast.Expr(@moon_ast.Continue(c)) => if c == lbl { return true }
       @moon_ast.If(_, t, e) =>
         if stmts_has_continue_for(t, lbl) || stmts_has_continue_for(e, lbl) {
+          return true
+        }
+      @moon_ast.IfOnly(_, t) =>
+        if stmts_has_continue_for(t, lbl) {
           return true
         }
       @moon_ast.Match(_, arms, default_s) => {
@@ -1250,6 +1329,12 @@ fn collect_iv_max_span(
           max_span = me
         }
       }
+      @moon_ast.IfOnly(_, t) => {
+        let mt = collect_iv_max_span(ctx, t, iv_val)
+        if mt > max_span {
+          max_span = mt
+        }
+      }
       @moon_ast.Match(_, arms, default_s) => {
         for arm in arms {
           let ma = collect_iv_max_span(ctx, arm.1, iv_val)
@@ -1327,6 +1412,10 @@ fn detect_counted_loop(
   let cond_expr = match (body[n - 2], body[n - 1]) {
     (
       @moon_ast.If(cond, [@moon_ast.Expr(@moon_ast.Continue(c_lbl))], []),
+      @moon_ast.Expr(@moon_ast.Break(b_lbl, None)),
+    )
+    | (
+      @moon_ast.IfOnly(cond, [@moon_ast.Expr(@moon_ast.Continue(c_lbl))]),
       @moon_ast.Expr(@moon_ast.Break(b_lbl, None)),
     ) =>
       if c_lbl == lbl && b_lbl == lbl {
@@ -1523,11 +1612,24 @@ fn rewrite_stmts_inner(
         } else {
           cond
         }
+        let new_then = rewrite_stmts_inner(ctx, then_s, in_loop, prechecked)
+        let new_else = rewrite_stmts_inner(ctx, else_s, in_loop, prechecked)
+        if ctx.simplify_cfg && new_else.length() == 0 {
+          out.push(@moon_ast.IfOnly(new_cond, new_then))
+        } else {
+          out.push(@moon_ast.If(new_cond, new_then, new_else))
+        }
+      }
+      @moon_ast.IfOnly(cond, then_s) => {
+        let new_cond = if ctx.unwrap_b2i {
+          unwrap_b2i_cond(rewrite_b2i_expr(ctx, cond))
+        } else {
+          cond
+        }
         out.push(
-          @moon_ast.If(
+          @moon_ast.IfOnly(
             new_cond,
             rewrite_stmts_inner(ctx, then_s, in_loop, prechecked),
-            rewrite_stmts_inner(ctx, else_s, in_loop, prechecked),
           ),
         )
       }
@@ -1626,12 +1728,12 @@ fn rewrite_stmts_inner(
               )
               let raw_slow = rewrite_stmts_inner(ctx, body, true, None)
               let fast_body = if ctx.unwrap_b2i {
-                invert_loop_tail_br_if(lbl, raw_fast)
+                invert_loop_tail_br_if(ctx.simplify_cfg, lbl, raw_fast)
               } else {
                 raw_fast
               }
               let slow_body = if ctx.unwrap_b2i {
-                invert_loop_tail_br_if(lbl, raw_slow)
+                invert_loop_tail_br_if(ctx.simplify_cfg, lbl, raw_slow)
               } else {
                 raw_slow
               }
@@ -1650,7 +1752,7 @@ fn rewrite_stmts_inner(
         if !versioned {
           let raw_body = rewrite_stmts_inner(ctx, body, true, None)
           let final_body = if ctx.unwrap_b2i {
-            invert_loop_tail_br_if(lbl, raw_body)
+            invert_loop_tail_br_if(ctx.simplify_cfg, lbl, raw_body)
           } else {
             raw_body
           }
@@ -1731,12 +1833,22 @@ fn optimize_simd_mfunc(
     collect_simd_spans(mf.body, simd_spans)
   }
   let scalar_spans : Map[Int32, Bool] = Map([])
+  let scalar_count = Ref(0)
+  let scalar_in_loop = Ref(false)
   if opts.enable_bce && opts.has_memory && !opts.mem_shared {
-    collect_loop_scalar_spans(mf.body, false, scalar_spans)
+    collect_scalar_spans(
+      mf.body,
+      scalar_spans,
+      false,
+      scalar_count,
+      scalar_in_loop,
+    )
   }
   let inline_bounds = simd_spans.length() > 0
-  let scalar_loop_bounds = scalar_spans.length() > 0
-  if !inline_bounds && !scalar_loop_bounds && !opts.enable_expr {
+  let scalar_loop_bounds = scalar_spans.length() > 0 &&
+    (scalar_in_loop.val || scalar_count.val >= 2)
+  let simplify_cfg = opts.enable_expr || opts.enable_licm
+  if !inline_bounds && !scalar_loop_bounds && !simplify_cfg {
     return mf
   }
   let all_spans : Map[Int32, Bool] = Map([])
@@ -1867,6 +1979,7 @@ fn optimize_simd_mfunc(
     scalar_loop_bounds,
     reload_len_on_call,
     unwrap_b2i: opts.enable_expr,
+    simplify_cfg,
     mem_min_bytes,
     hoisted_limits,
     mutable_limit_spans,

@@ -605,6 +605,7 @@ pub(all) enum ShiftKind {
   ShrU
 }
 
+#derive(Eq, @debug.Debug)
 pub(all) enum SimdMode {
   Auto
   Scalar

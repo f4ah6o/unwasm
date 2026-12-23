@@ -739,6 +739,41 @@ fn lower_loop(
 }
 
 ///|
+/// 値返し if 式の 1 腕が純粋な単一式として表現可能なら式を返す。
+fn if_arm_pure_expr(
+  ctx : LowerCtx,
+  region : @ssa.Region,
+  entry_args : Array[@ssa.ValueId],
+  what : String,
+) -> @moon_ast.MExpr? raise LowerError {
+  if region.value_param_count != 0 {
+    return None
+  }
+  let yield_id = match region.term {
+    @ssa.Yield(args) => if args.length() >= 1 { args[0] } else { return None }
+    _ => return None
+  }
+  if region.ops.length() == 0 {
+    for i, pv in region.param_values {
+      if pv.index == yield_id.index {
+        return Some(use_expr(ctx, entry_args[i], what))
+      }
+    }
+    return Some(use_expr(ctx, yield_id, what))
+  }
+  if region.ops.length() == 1 {
+    match region.ops[0].kind {
+      @ssa.Const(lit, out) =>
+        if out.index == yield_id.index {
+          return Some(@moon_ast.Lit(lower_const(lit)))
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
 /// If op の lower。then/else は同一ラベルを共有する（Wasm の if は 1 ラベル）。
 /// 分岐が if ラベルを使う場合だけ外側に `i<label>~: { ... }` を付ける。
 fn lower_if(
@@ -775,59 +810,40 @@ fn lower_if(
     Some(label) => label_is_used(ctx, label)
     None => false
   }
-  if ctx.enable_expr &&
-    vrc == 1 &&
-    completes &&
-    !then_used &&
-    !else_used &&
-    ctx.needed[outs[0].index] &&
-    then_region.ops.length() == 0 &&
-    else_region.ops.length() == 0 {
-    let mut param_needed = false
-    for pv in then_region.param_values {
-      if ctx.needed[pv.index] {
-        param_needed = true
-        break
-      }
-    }
-    if !param_needed {
-      for pv in else_region.param_values {
-        if ctx.needed[pv.index] {
-          param_needed = true
-          break
-        }
-      }
-    }
-    if !param_needed {
-      match (then_region.term, else_region.term) {
-        (@ssa.Yield(t_args), @ssa.Yield(e_args)) => {
-          let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
-            @moon_ast.Ne,
-            use_expr(ctx, cond, "if cond"),
-            @moon_ast.Lit(@moon_ast.MI32(0)),
-          )
-          let if_expr : @moon_ast.MExpr = @moon_ast.If(
-            cond_expr,
-            use_expr(ctx, t_args[0], "if then value"),
-            use_expr(ctx, e_args[0], "if else value"),
-          )
-          define_value(ctx, out_stmts, outs[0], if_expr)
-          let n_state = ctx.state_types.length()
-          for j = 0; j < n_state; j = j + 1 {
-            let id = outs[vrc + j]
-            if ctx.needed[id.index] {
-              emit_let(
-                ctx,
-                out_stmts,
-                id,
-                @moon_ast.Var(local_name(ctx.state_local(j))),
-              )
-            }
+  let wrapper_used = then_used || else_used
+  if ctx.enable_expr && !wrapper_used && vrc == 1 && ctx.needed[outs[0].index] {
+    match
+      (
+        if_arm_pure_expr(ctx, then_region, entry_args, "if then expr"),
+        if_arm_pure_expr(ctx, else_region, entry_args, "if else expr"),
+      ) {
+      (Some(t_expr), Some(e_expr)) => {
+        let cond_expr : @moon_ast.MExpr = @moon_ast.Bin(
+          @moon_ast.Ne,
+          use_expr(ctx, cond, "if cond"),
+          @moon_ast.Lit(@moon_ast.MI32(0)),
+        )
+        define_value(
+          ctx,
+          out_stmts,
+          outs[0],
+          @moon_ast.If(cond_expr, t_expr, e_expr),
+        )
+        let n_state = ctx.state_types.length()
+        for j = 0; j < n_state; j = j + 1 {
+          let id = outs[1 + j]
+          if ctx.needed[id.index] {
+            emit_let(
+              ctx,
+              out_stmts,
+              id,
+              @moon_ast.Var(local_name(ctx.state_local(j))),
+            )
           }
-          return true
         }
-        _ => ()
+        return true
       }
+      _ => ()
     }
   }
   let value_slots = make_value_slots(ctx, outs, vrc, pos)
@@ -835,7 +851,6 @@ fn lower_if(
   if rbinds.length() > 0 {
     out_stmts.push(@moon_ast.LetMut(rbinds))
   }
-  let wrapper_used = then_used || else_used
   let wrapper_label : String = if then_used {
     match then_region.label {
       Some(label) => "i" + label.index.to_string()

@@ -164,7 +164,7 @@ fn print_usage() -> Unit {
   println("  --no-dce                  Disable dead code elimination")
   println("  --no-inline               Disable small-function pre-SSA inlining")
   println(
-    "  --simd <mode>             SIMD mode: native (default), auto, scalar",
+    "  --simd <mode>             SIMD mode: auto (default), scalar, native",
   )
   println(
     "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
@@ -302,7 +302,7 @@ fn main {
   let mut drop_overridden_bodies = false
   let mut fast_memory = false
   let mut enable_inline = true
-  let mut simd_mode : @w2m.SimdMode = @w2m.SimdMode::Native
+  let mut simd_mode : @w2m.SimdMode = @w2m.SimdMode::Auto
 
   let mut i = 1
   while i < args.length() {
