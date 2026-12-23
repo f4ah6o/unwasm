@@ -199,3 +199,80 @@ test "demand-i64 lower: upper-bit uses keep the i64 computation and trap ops sta
   let on3 = p10_lower(div_drop, demand_i64_opts(true))
   assert_true(on3.contains("@rt.i64_div_s"))
 }
+
+///|
+test "demand-i64 lower: partial load narrows to same-width i32 load; 64bit load stays" {
+  let f = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Load(@ssa.I64Load32U, p10_ma(2, 0), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(1), p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("rt.mem.load_i32("))
+  assert_false(on.contains("load_i64"))
+  assert_false(on.contains("L"))
+  // 64bit load は trap 幅が 8B なので i32 load へ写さない。
+  let g = p10_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Load(@ssa.I64Load, p10_ma(3, 0), p10_v(0), p10_v(1))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(1), p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let on2 = p10_lower(g, demand_i64_opts(true))
+  assert_true(on2.contains("rt.mem.load_i64("))
+  assert_eq(p10_lower_stats(g, demand_i64_opts(true)).demand_i64_applied, 2)
+}
+
+///|
+test "demand-i64 lower: partial store32/8 converts narrowed value back to i64 at the store" {
+  for sk in [@ssa.I64Store32, @ssa.I64Store8] {
+    let f = p10_func(
+      [@ssa.I32, @ssa.I64],
+      [@ssa.I32],
+      [@ssa.I32, @ssa.I64, @ssa.I64, @ssa.I32],
+      [
+        p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(1), p10_v(1), p10_v(2))),
+        p10_op(1, @ssa.Store(sk, p10_ma(0, 0), p10_v(0), p10_v(2))),
+        p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+      ],
+      @ssa.Yield([p10_v(3)]),
+    )
+    let on = p10_lower(f, demand_i64_opts(true))
+    assert_true(on.contains("to_int64().to_int()"))
+    assert_false(on.contains("L"))
+    assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 2)
+  }
+}
+
+///|
+test "demand-i64 lower: narrowed select evaluates both operands as Int" {
+  let f = p10_func(
+    [@ssa.I32, @ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Un(@ssa.I64ExtendI32U, p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(2), p10_v(2), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64Mul, p10_v(2), p10_v(2), p10_v(4))),
+      p10_op(3, @ssa.Select(p10_v(0), p10_v(3), p10_v(4), p10_v(5))),
+      p10_op(4, @ssa.Un(@ssa.I32WrapI64, p10_v(5), p10_v(6))),
+    ],
+    @ssa.Yield([p10_v(6)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("if "))
+  assert_true(on.contains(" else "))
+  assert_false(on.contains("L"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 5)
+}

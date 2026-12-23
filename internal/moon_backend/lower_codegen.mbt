@@ -220,7 +220,7 @@ fn emit_exit_copies(
       out_stmts.push(
         @moon_ast.Assign(
           @moon_ast.Var(slot),
-          use_expr(ctx, args[i], "exit value \{i}"),
+          demand_i64_i64_operand(ctx, args[i], "exit value \{i}"),
         ),
       )
     }
@@ -413,8 +413,11 @@ fn bind_params(
     } else if i >= vpc && !direct {
       // labeled loop の状態 param は現在の状態 slot から読む。
       @moon_ast.Var(local_name(ctx.state_local(i - vpc)))
+    } else if ctx.demand_i64_plan.narrows_i64(pv) {
+      // Int slot を持つ可変 local の状態引数は Int として束縛する。
+      demand_i64_operand(ctx, entry_args[i], "region param \{i}")
     } else {
-      use_expr(ctx, entry_args[i], "region param \{i}")
+      demand_i64_i64_operand(ctx, entry_args[i], "region param \{i}")
     }
     let name = ctx.value_name(pv)
     if ctx.defined[pv.index] {
@@ -638,7 +641,11 @@ fn lower_loop(
         lp_binds.push({
           name: slot,
           ty: lower_type(ctx.fname, "loop param \{i}", ty),
-          expr: use_expr(ctx, entry_args[i], "loop entry argument"),
+          expr: demand_i64_i64_operand(
+            ctx,
+            entry_args[i],
+            "loop entry argument",
+          ),
         })
       } else {
         param_slots.push("")
@@ -1011,6 +1018,23 @@ fn demand_i64_operand(
 }
 
 ///|
+/// Phase 20 (B): 狭めた i64 値を「下位 32bit だけが観測される i64 文脈」へ渡す。
+/// Int は下位 32bit を保持しているので、`.to_int64()` の符号拡張で i64 に戻す。
+/// 上位 bit が観測される文脈では需要解析が full を伝播するため、ここへは
+/// 狭めた値が来ない（来たら解析の不変条件違反）。
+fn demand_i64_i64_operand(
+  ctx : LowerCtx,
+  v : @ssa.ValueId,
+  what : String,
+) -> @moon_ast.MExpr raise LowerError {
+  if ctx.demand_i64_plan.narrows_i64(v) {
+    @moon_ast.MethodCall(use_expr(ctx, v, what), "to_int64", [])
+  } else {
+    use_expr(ctx, v, what)
+  }
+}
+
+///|
 /// Phase 19 (B): 狭めた i64 二項演算の下位 32bit を Int 式で計算する。
 /// add/sub/mul/and/or/xor は mod 2^32 で下位 32bit が保存されるので同じ
 /// Int 演算へ写す。定数 shl は s<32 なら Int の shl、s>=32 は下位 32bit が
@@ -1081,13 +1105,39 @@ fn demand_i64_bin_expr(
               }
             }
             _ =>
-              raise LowerError(
-                "internal demand-i64: non-constant i64.shl was not narrowed in \{ctx.fname}",
+              // 範囲解析がシフト量を 0..31 と証明した動的 shl。i32 シフトの
+              // 下位 32bit は i64.shl の下位 32bit と一致する。
+              lower_bin_expr(
+                @ssa.I32Shl,
+                demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+                demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
               )
           }
         None =>
           raise LowerError(
             "internal demand-i64: missing i64.shl amount in \{ctx.fname}",
+          )
+      }
+    @ssa.I64ShrS | @ssa.I64ShrU | @ssa.I64Rotl | @ssa.I64Rotr =>
+      match ctx.demand_i64_plan.def_of(rhs) {
+        Some(op) =>
+          match op.kind {
+            @ssa.Const(@ssa.I64(c), _) =>
+              if (c.to_int() & 63) == 0 {
+                demand_i64_operand(ctx, lhs, "demand-i64 lhs")
+              } else {
+                raise LowerError(
+                  "internal demand-i64: non-zero shift was narrowed in \{ctx.fname}",
+                )
+              }
+            _ =>
+              raise LowerError(
+                "internal demand-i64: non-constant shift was narrowed in \{ctx.fname}",
+              )
+          }
+        None =>
+          raise LowerError(
+            "internal demand-i64: missing shift amount in \{ctx.fname}",
           )
       }
     _ =>
@@ -1162,8 +1212,8 @@ fn lower_op(
       if keep {
         let expr = lower_bin_expr(
           binop,
-          use_expr(ctx, lhs, "bin lhs"),
-          use_expr(ctx, rhs, "bin rhs"),
+          demand_i64_i64_operand(ctx, lhs, "bin lhs"),
+          demand_i64_i64_operand(ctx, rhs, "bin rhs"),
         )
         if ctx.needed[out.index] {
           define_value(ctx, out_stmts, out, expr)
@@ -1184,13 +1234,29 @@ fn lower_op(
     @ssa.Un(unop, input, out) => {
       if ctx.demand_i64_plan.narrows_i64(out) {
         // i64.extend_i32_s/u の下位 32bit は入力 i32 のビット列そのもの。
+        // extend8_s/16_s は i32 の符号拡張、extend32_s は恒等。
         if ctx.needed[out.index] {
-          define_value(
-            ctx,
-            out_stmts,
-            out,
-            use_expr(ctx, input, "demand-i64 extend input"),
-          )
+          let expr : @moon_ast.MExpr = match unop {
+            @ssa.I64ExtendI32S | @ssa.I64ExtendI32U =>
+              use_expr(ctx, input, "demand-i64 extend input")
+            @ssa.I64Extend8S =>
+              lower_un_expr(
+                @ssa.I32Extend8S,
+                demand_i64_operand(ctx, input, "demand-i64 extend8_s input"),
+              )
+            @ssa.I64Extend16S =>
+              lower_un_expr(
+                @ssa.I32Extend16S,
+                demand_i64_operand(ctx, input, "demand-i64 extend16_s input"),
+              )
+            @ssa.I64Extend32S =>
+              demand_i64_operand(ctx, input, "demand-i64 extend32_s input")
+            _ =>
+              raise LowerError(
+                "internal demand-i64: unsupported un was narrowed in \{ctx.fname}",
+              )
+          }
+          define_value(ctx, out_stmts, out, expr)
         }
         return true
       }
@@ -1208,7 +1274,10 @@ fn lower_op(
       }
       let keep = un_may_trap(unop) || ctx.needed[out.index]
       if keep {
-        let raw = lower_un_expr(unop, use_expr(ctx, input, "un input"))
+        let raw = lower_un_expr(
+          unop,
+          demand_i64_i64_operand(ctx, input, "un input"),
+        )
         let expr : @moon_ast.MExpr = if un_result_is_bool(unop) {
           rt_call("@rt.b2i", [raw])
         } else {
@@ -1246,39 +1315,64 @@ fn lower_op(
     }
     @ssa.LocalSet(idx, value) => {
       if ctx.slot_read[idx] {
-        out_stmts.push(
-          @moon_ast.Assign(
-            @moon_ast.Var(local_name(idx)),
-            use_expr(ctx, value, "local.set value"),
-          ),
-        )
+        let expr = if ctx.demand_i64_plan.narrows_state_local(idx) {
+          demand_i64_operand(ctx, value, "local.set value")
+        } else {
+          demand_i64_i64_operand(ctx, value, "local.set value")
+        }
+        out_stmts.push(@moon_ast.Assign(@moon_ast.Var(local_name(idx)), expr))
       }
       true
     }
     @ssa.LocalTee(idx, value, out) => {
       if ctx.slot_read[idx] {
-        out_stmts.push(
-          @moon_ast.Assign(
-            @moon_ast.Var(local_name(idx)),
-            use_expr(ctx, value, "local.tee value"),
-          ),
-        )
+        let expr = if ctx.demand_i64_plan.narrows_state_local(idx) {
+          demand_i64_operand(ctx, value, "local.tee value")
+        } else {
+          demand_i64_i64_operand(ctx, value, "local.tee value")
+        }
+        out_stmts.push(@moon_ast.Assign(@moon_ast.Var(local_name(idx)), expr))
       }
       if ctx.needed[out.index] && !ctx.defined[out.index] {
-        emit_let(ctx, out_stmts, out, use_expr(ctx, value, "local.tee result"))
+        if ctx.demand_i64_plan.narrows_i64(out) {
+          emit_let(
+            ctx,
+            out_stmts,
+            out,
+            demand_i64_operand(ctx, value, "local.tee result"),
+          )
+        } else {
+          emit_let(
+            ctx,
+            out_stmts,
+            out,
+            demand_i64_i64_operand(ctx, value, "local.tee result"),
+          )
+        }
       }
       true
     }
     @ssa.Select(cond, then_v, else_v, out) =>
       if ctx.needed[out.index] {
+        let narrowed = ctx.demand_i64_plan.narrows_i64(out)
+        let then_expr = if narrowed {
+          demand_i64_operand(ctx, then_v, "select then value")
+        } else {
+          use_expr(ctx, then_v, "select then value")
+        }
+        let else_expr = if narrowed {
+          demand_i64_operand(ctx, else_v, "select else value")
+        } else {
+          use_expr(ctx, else_v, "select else value")
+        }
         let expr : @moon_ast.MExpr = @moon_ast.If(
           @moon_ast.Bin(
             @moon_ast.Ne,
             use_expr(ctx, cond, "select condition"),
             @moon_ast.Lit(@moon_ast.MI32(0)),
           ),
-          use_expr(ctx, then_v, "select then value"),
-          use_expr(ctx, else_v, "select else value"),
+          then_expr,
+          else_expr,
         )
         define_value(ctx, out_stmts, out, expr)
         true
@@ -1655,8 +1749,21 @@ fn lower_op(
     // アドレス式は必ず評価する（`analyze_op` が無条件に needed にする）。
     @ssa.Load(kind, memarg, addr, out) => {
       let name = kind.mnemonic()
+      let actual_kind = if ctx.demand_i64_plan.narrows_i64(out) {
+        // 同じバイト幅の i32 load へ写す（trap 境界は不変）。
+        match kind {
+          @ssa.I64Load8S => @ssa.I32Load8S
+          @ssa.I64Load8U => @ssa.I32Load8U
+          @ssa.I64Load16S => @ssa.I32Load16S
+          @ssa.I64Load16U => @ssa.I32Load16U
+          @ssa.I64Load32S | @ssa.I64Load32U => @ssa.I32Load
+          _ => kind
+        }
+      } else {
+        kind
+      }
       let expr : @moon_ast.MExpr = @moon_ast.MemLoad(
-        lower_load_kind(kind),
+        lower_load_kind(actual_kind),
         lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos), ctx.fast_memory),
         use_expr(ctx, addr, "\{name} address"),
       )
@@ -1683,7 +1790,7 @@ fn lower_op(
               ctx.fast_memory,
             ),
             use_expr(ctx, addr, "\{name} address"),
-            use_expr(ctx, val, "\{name} value"),
+            demand_i64_i64_operand(ctx, val, "\{name} value"),
           ),
         ),
       )
@@ -2593,16 +2700,30 @@ pub fn lower_func_with_opts(
   for idx in f.mutable_locals {
     if ctx.slot_read[idx] {
       let ty = local_type_at(f, ctx.p_count, idx)
-      let expr : @moon_ast.MExpr = if idx < ctx.p_count {
-        @moon_ast.Var(value_name({ index: idx, }, ctx.p_count))
+      if ctx.demand_i64_plan.narrows_state_local(idx) {
+        // 下位 32bit だけが観測される i64 local は Int slot で運搬する。
+        let expr : @moon_ast.MExpr = if idx < ctx.p_count {
+          @moon_ast.MethodCall(
+            @moon_ast.Var(value_name({ index: idx, }, ctx.p_count)),
+            "to_int",
+            [],
+          )
+        } else {
+          @moon_ast.Lit(@moon_ast.MI32(0))
+        }
+        mut_binds.push({ name: local_name(idx), ty: @moon_ast.Int, expr, })
       } else {
-        @moon_ast.Lit(zero_lit(name, "mutable local l_\{idx}", ty))
+        let expr : @moon_ast.MExpr = if idx < ctx.p_count {
+          @moon_ast.Var(value_name({ index: idx, }, ctx.p_count))
+        } else {
+          @moon_ast.Lit(zero_lit(name, "mutable local l_\{idx}", ty))
+        }
+        mut_binds.push({
+          name: local_name(idx),
+          ty: lower_type(name, "mutable local l_\{idx}", ty),
+          expr,
+        })
       }
-      mut_binds.push({
-        name: local_name(idx),
-        ty: lower_type(name, "mutable local l_\{idx}", ty),
-        expr,
-      })
     }
   }
   let body : Array[@moon_ast.MStmt] = []
