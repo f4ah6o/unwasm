@@ -235,6 +235,9 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
     return false
   }
   for item in items {
+    if item == "none" {
+      continue
+    }
     if item == "all" {
       for rule in ssa_simplify_rule_names() {
         let mut seen_all = false

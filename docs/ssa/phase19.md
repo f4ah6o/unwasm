@@ -154,3 +154,55 @@ moon run cmd/main --target native -- in.wasm out test/perf --ssa-simplify=none,d
   ```
   測定は 1 ホスト・Node/Wasm ターゲットのみ（この作業環境は macOS arm64）。DuckDB・unkernel の
   実アプリ計測、Native/Wasm-GC の性能、RSS・ビルド時間の本格比較は未実施または参考値に留まる。
+
+## 7. 計測結果（2026-12-23、macOS arm64 / Node v26.15.1 / wasm target）
+
+条件: 同一ホスト、`--no-baseline --suite all --target wasm --sets 3 --warmup 15 --iters 30`、
+各設定 90 サンプル。REF は既定 15 規則、各単独・全 ON は REF に実験規則を追加したもの。
+生データは `.local/phase19/perf/{summary.json,summary.tsv,*.json}`（コミット対象外）。
+
+### K1〜K4 の中央値（ms）と REF 比（カッコ内）
+
+| 設定 | K1 i32x4.sum | K2 f32x4.axpy | K3 i32x4.dot | K4 v128.copy |
+|---|---:|---:|---:|---:|
+| REF | 0.093 | 0.130 | 0.094 | 0.023 |
+| `demand` | 0.093 (1.00x) | 0.131 (1.01x) | 0.167 (1.77x) | 0.023 (1.00x) |
+| `alias-mem` | 0.037 (0.40x) | 0.271 (2.09x) | 0.107 (1.14x) | 0.023 (0.99x) |
+| `stack-sroa` | 0.036 (0.39x) | 0.129 (0.99x) | 0.167 (1.77x) | 0.023 (0.99x) |
+| `loop-bce` | 0.104 (1.12x) | 0.123 (0.95x) | 0.171 (1.81x) | 0.024 (1.03x) |
+| `unroll` | 0.048 (0.52x) | 0.119 (0.92x) | 0.115 (1.22x) | 0.022 (0.96x) |
+| 全 ON | 0.092 (0.99x) | 0.101 (0.78x) | 0.167 (1.77x) | 0.023 (1.00x) |
+
+- `demand` / `alias-mem` / `stack-sroa` は K1〜K4 の生成コード・バイト数が REF と同一で、
+  上記の変動は同一コードに対する測定ノイズ（例: `demand` の K3 1.77x）。5% 超の再現性ある
+  改善・退行とは扱わない。
+- `loop-bce` / `unroll` / 全 ON は K1〜K4 で実際に生成コードが変わる（サイズ増）が、
+  実行時間の中央値は設定・カーネルによって上下し、同一ホストでもサブ 0.2ms の測定は
+  ばらつきが大きい。この 1 回の受理 run だけでは再現性のある 5% 超改善を確認できない。
+- 元 Wasm（V8）比では REF が K1 4.66x / K2 4.05x / K3 4.60x / K4 1.07x、全 ON が
+  K1 4.65x / K2 3.24x / K3 8.39x / K4 1.09x。JS SIMD の 50x 以内・Native/Wasm の 1.05x 以内という
+  挑戦目標は、この環境・wasm ターゲットだけでは判定できない（JS は未計測、K1〜K4 は目標未達）。
+- core4（arith / branch / memory / call）は実験規則が適用されず、生成バイト数は REF と同一
+  （3870 / 3902 / 4032 / 4013 bytes）。実行時間もノイズ範囲。
+
+### 生成サイズ（K1〜K4、生成 wasm の raw bytes）
+
+| 設定 | K1 | K2 | K3 | K4 |
+|---|---:|---:|---:|---:|
+| REF | 4918 | 5452 | 5348 | 4804 |
+| `loop-bce` | 5529 | 6923 | 6306 | 5708 |
+| `unroll` | 5669 | 6182 | 5835 | 6292 |
+| 全 ON | 6686 | 8104 | 7097 | 8101 |
+
+生成 `.mbt` 合計は全 ON で REF 比 K1 +15.8% / K2 +22.1% / K3 +14.8% / K4 +27.5%、
+core4 は +0.0%。`loop-bce` の versioning と `unroll` の複製がそのままコード増になっている。
+したがって Phase 19 の全候補は **既定 OFF の実験フラグのまま** とし、既定 ON 化はしない。
+ビルド時間・最大 RSS・変換時間の本格比較は未実施（harness は記録するが、今回の受理 run では
+計測ノイズとビルドキャッシュの影響が大きく、判断材料にしていない）。
+
+### 差分検証（8 通り）
+
+`tools/perf_compare/run.mjs --no-baseline --suite all --target wasm --sets 1 --warmup 1 --iters 2`
+を REF・`demand`・`alias-mem`・`stack-sroa`・`loop-bce`・`unroll`・全 ON・A 抜き・B 抜き・C 抜きの
+10 設定で実行し、全 8 workload（core4 + K1〜K4）で元 Wasm の V8 実行と戻り値・checksum が一致した
+（不一致・harness 失敗 0）。各最適化の境界・拒否例は whitebox テストで別途固定している。

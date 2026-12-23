@@ -21,6 +21,9 @@ test "cli phase19: experimental rules are opt-in and summary appends them" {
   holder.clear()
   assert_true(set_ssa_simplify_checked("alias-mem,stack-sroa,loop-bce", holder))
   assert_eq(holder, ["alias-mem", "stack-sroa", "loop-bce"])
+  holder.clear()
+  assert_true(set_ssa_simplify_checked("none,demand", holder))
+  assert_eq(holder, ["demand"])
   assert_false(ssa_simplify_rule_known("demand2"))
   assert_eq(
     ssa_simplify_summary([("expr", 3), ("demand", 2)]),
