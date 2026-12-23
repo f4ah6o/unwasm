@@ -245,6 +245,7 @@ jobs:
           moon run tools/spec_runner -- \
             --spec-json-dir /tmp/simd_edge_json \
             --target both \
+            --simd scalar \
             --batch-size 16 \
             --fail-on-target-diff
 

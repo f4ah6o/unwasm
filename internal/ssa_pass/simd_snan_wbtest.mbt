@@ -5,7 +5,13 @@ test "simd rep phase21: bit-preserving f32x4 ops select RepI32x4 to preserve sNa
     [@ssa.V128, @ssa.F32],
     [@ssa.V128],
     [
-      @ssa.V128, @ssa.F32, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128, @ssa.V128,
+      @ssa.V128,
+      @ssa.F32,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
+      @ssa.V128,
       @ssa.V128,
     ],
     [
