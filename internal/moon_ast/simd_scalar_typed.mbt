@@ -10,7 +10,11 @@
 ///|
 fn simd_zero_lit(rep : SimdRep) -> String {
   match rep {
-    RepF32x4 | RepF64x2 => "0.0"
+    // Keep the literal's static type equal to the lane type: an untyped `0.0`
+    // is inferred as `Double`, so a non-demanded Float lane read by a
+    // cross-representation consumer would fail to type-check.
+    RepF32x4 => "Float::reinterpret_from_int(0)"
+    RepF64x2 => "(0L).reinterpret_as_double()"
     _ => "0"
   }
 }

@@ -370,7 +370,19 @@ fn ssa_simplify_all_rules() -> Array[String] {
 }
 
 ///|
+fn ssa_experimental_rules() -> Array[String] {
+  [
+    "loop-guard", "loop-unroll2", "loop-unroll4", "loop-unroll-adaptive", "demand-i64",
+  ]
+}
+
+///|
 fn ssa_simplify_rule_known(rule : String) -> Bool {
+  for r in ssa_experimental_rules() {
+    if r == rule {
+      return true
+    }
+  }
   match rule {
     "r01"
     | "r02"
@@ -386,7 +398,12 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "licm"
     | "addr"
     | "bce"
-    | "expr" => true
+    | "expr"
+    | "loop-guard"
+    | "loop-unroll2"
+    | "loop-unroll4"
+    | "loop-unroll-adaptive"
+    | "demand-i64" => true
     _ => false
   }
 }
@@ -402,7 +419,7 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     if !ssa_simplify_rule_known(rule) {
       raise TranspileError(
-        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr)",
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive,demand-i64)",
       )
     }
   }
@@ -410,8 +427,19 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     enabled[rule] = true
   }
+  if enabled.contains("loop-unroll2") && enabled.contains("loop-unroll4") {
+    raise TranspileError(
+      "conflicting SsaOptions.simplify rules: loop-unroll2 and loop-unroll4 are mutually exclusive",
+    )
+  }
   let out : Array[String] = []
   for rule in ssa_simplify_all_rules() {
+    match enabled.get(rule) {
+      Some(true) => out.push(rule)
+      _ => ()
+    }
+  }
+  for rule in ssa_experimental_rules() {
     match enabled.get(rule) {
       Some(true) => out.push(rule)
       _ => ()
@@ -3142,6 +3170,9 @@ fn ssa_pass_config(
       "addr" => cfg = { ..cfg, enable_addr: true, }
       "bce" => cfg = { ..cfg, enable_bce: true, }
       "expr" => cfg = { ..cfg, enable_expr: true, }
+      "loop-guard" | "loop-unroll2" | "loop-unroll4" | "loop-unroll-adaptive" =>
+        ()
+      "demand-i64" => cfg = { ..cfg, enable_demand_i64: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }
@@ -3162,6 +3193,9 @@ fn ssa_lower_mem_opts(
   let mut enable_licm = false
   let mut enable_expr = false
   let mut enable_store_sink = false
+  let mut loop_guarded = false
+  let mut loop_factor = @moon_backend.LoopFactor::One
+  let mut enable_demand_i64 = false
   for rule in simplify {
     match rule {
       "addr" => enable_addr = true
@@ -3169,6 +3203,11 @@ fn ssa_lower_mem_opts(
       "licm" => enable_licm = true
       "expr" => enable_expr = true
       "store-elim" => enable_store_sink = true
+      "loop-guard" => loop_guarded = true
+      "loop-unroll2" => loop_factor = @moon_backend.LoopFactor::Two
+      "loop-unroll4" => loop_factor = @moon_backend.LoopFactor::Four
+      "loop-unroll-adaptive" => loop_factor = @moon_backend.LoopFactor::Adaptive
+      "demand-i64" => enable_demand_i64 = true
       _ => ()
     }
   }
@@ -3177,12 +3216,15 @@ fn ssa_lower_mem_opts(
     enable_bce,
     enable_licm,
     enable_expr,
+    enable_demand_i64,
     direct_callees: Map([]),
     enable_store_sink,
     mem_shared: plan.mem_shared,
     has_memory: plan.has_memory,
     mem_min_pages: plan.mem_min,
     fast_memory,
+    loop_guarded,
+    loop_factor,
   }
 }
 
@@ -3271,6 +3313,16 @@ fn emit_ssa_function(
   stats.indirect_cross_chunk_calls = stats.indirect_cross_chunk_calls +
     lstats.indirect_calls
   stats.add_simplify_applied("store-elim", lstats.store_sink_applied)
+  stats.add_simplify_applied("loop-guard", lstats.loop_guard_applied)
+  if lstats.loop_unroll_applied > 0 {
+    let loop_key = match mem_opts.loop_factor {
+      @moon_backend.LoopFactor::Two => "loop-unroll2"
+      @moon_backend.LoopFactor::Four => "loop-unroll4"
+      @moon_backend.LoopFactor::Adaptive => "loop-unroll-adaptive"
+      @moon_backend.LoopFactor::One => "loop-guard"
+    }
+    stats.add_simplify_applied(loop_key, lstats.loop_unroll_applied)
+  }
   let raise_ty : String? = if plan.eh {
     Some("@rt.WasmException")
   } else {

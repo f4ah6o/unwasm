@@ -173,7 +173,7 @@ fn print_usage() -> Unit {
     "  --simd <mode>             SIMD mode: auto (default), scalar, native",
   )
   println(
-    "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
+    "  --ssa-simplify <spec>     SSA passes: omitted = legacy15 + loop-guard,loop-unroll-adaptive (BASE default); all = legacy15; none; or explicit list incl. opt-in demand-i64,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive",
   )
   println(
     "  --verify-each-pass        Verify the SSA IR after every simplify pass (slow, debug)",
@@ -211,8 +211,25 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "licm"
     | "addr"
     | "bce"
-    | "expr" => true
+    | "expr"
+    | "loop-guard"
+    | "loop-unroll2"
+    | "loop-unroll4"
+    | "loop-unroll-adaptive"
+    | "demand-i64" => true
     _ => false
+  }
+}
+
+///|
+/// BASE 既定の counted-loop 動作（guard 付き適応アンロール）。`all` と
+/// `--ssa-simplify` 未指定のときに legacy 15 規則へ追加する。個別の loop-*
+/// 実験設定では legacy 15 規則を明示列挙してから必要な規則だけを足す。
+fn ssa_simplify_default_loop_rules(holder : Array[String]) -> Unit {
+  for rule in ["loop-guard", "loop-unroll-adaptive"] {
+    if !holder.contains(rule) {
+      holder.push(rule)
+    }
   }
 }
 
@@ -235,14 +252,28 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
   push_csv(items, value)
   if items.length() == 0 {
     println(
-      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr",
+      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive",
     )
     return false
   }
   for item in items {
+    if item == "all" {
+      for rule in ssa_simplify_rule_names() {
+        let mut seen = false
+        for existing in holder {
+          if existing == rule {
+            seen = true
+          }
+        }
+        if !seen {
+          holder.push(rule)
+        }
+      }
+      continue
+    }
     if !ssa_simplify_rule_known(item) {
       println(
-        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, all, or none)",
+        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive, all, or none)",
       )
       return false
     }
@@ -264,6 +295,7 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
 /// 統計に現れない規則（適用 0）も 0 として表示し、CLI の観測を決定論にする。
 fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
   let parts : Array[String] = []
+  let extras : Array[String] = []
   for rule in ssa_simplify_rule_names() {
     let mut count = 0
     for pair in list {
@@ -274,12 +306,58 @@ fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
     }
     parts.push(rule + "=" + count.to_string())
   }
+  for pair in list {
+    let (key, count) = pair
+    if count > 0 &&
+      !ssa_simplify_rule_names().contains(key) &&
+      !extras.contains(key) {
+      extras.push(key)
+    }
+  }
+  extras.sort_by(fn(a, b) { a.compare(b) })
+  for key in extras {
+    let mut count = 0
+    for pair in list {
+      if pair.0 == key {
+        count = pair.1
+      }
+    }
+    parts.push(key + "=" + count.to_string())
+  }
   let sb = StringBuilder()
   for i = 0; i < parts.length(); i = i + 1 {
     if i > 0 {
       sb.write_char(',')
     }
     sb.write_string(parts[i])
+  }
+  sb.to_string()
+}
+
+///|
+/// 不適用理由を `key=count` の昇順で整形する（件数 > 0 のみ）。
+fn ssa_rejected_summary(list : Array[(String, Int32)]) -> String {
+  let keys : Array[String] = []
+  for pair in list {
+    let (key, count) = pair
+    if count > 0 && !keys.contains(key) {
+      keys.push(key)
+    }
+  }
+  keys.sort_by(fn(a, b) { a.compare(b) })
+  let sb = StringBuilder()
+  for i = 0; i < keys.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    let key = keys[i]
+    let mut count = 0
+    for pair in list {
+      if pair.0 == key {
+        count = pair.1
+      }
+    }
+    sb.write_string(key + "=" + count.to_string())
   }
   sb.to_string()
 }
@@ -430,11 +508,13 @@ fn main {
     i += 1
   }
 
-  // Phase 13/14: SSA の簡約規則は --ssa-simplify 未指定なら全 15 規則。
+  // Phase 13/14/19: --ssa-simplify 未指定なら legacy 15 規則 +
+  // BASE 互換の既定 loop 規則（loop-guard / loop-unroll-adaptive）。
   if !explicit_simplify {
     for rule in ssa_simplify_rule_names() {
       ssa_simplify_ref.push(rule)
     }
+    ssa_simplify_default_loop_rules(ssa_simplify_ref)
   }
 
   // 解析エラーは引数順序に依存させず、--help よりエラーを優先する。
@@ -553,8 +633,14 @@ fn main {
     if data_bin_bytes > 0 {
       println("Wrote data.bin (\{data_bin_bytes} bytes)")
     }
+    let rejected_summary = ssa_rejected_summary(stats.ssa_simplify_rejected)
+    let rejected_suffix = if rejected_summary.length() > 0 {
+      ", ssa_rejected=[\{rejected_summary}]"
+    } else {
+      ""
+    }
     println(
-      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, icall_promoted=\{stats.icall_promoted_sites}, icall_inlined=\{stats.icall_inlined_after_promotion}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}])",
+      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, icall_promoted=\{stats.icall_promoted_sites}, icall_inlined=\{stats.icall_inlined_after_promotion}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}]\{rejected_suffix})",
     )
   } catch {
     e => {

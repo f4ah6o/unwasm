@@ -44,7 +44,8 @@ pub(all) struct SsaOptions {
   /// 独立 SSA 簡約パス・解析の有効規則（`"r01"`..`"r05"`, `"constprop"`,
   /// `"cse"`, `"dce"`, `"range"`, `"load-fwd"`, `"store-elim"`, `"licm"`,
   /// `"addr"`, `"bce"`, `"expr"`）。
-  /// 既定は全 15 規則。空配列は「全パス OFF」（明示指定時）。
+  /// 既定は全 15 規則 + BASE 互換の既定 loop 規則
+  /// （`loop-guard` / `loop-unroll-adaptive`）。空配列は「全パス OFF」（明示指定時）。
   /// 並び順に意味は持たせず、重複は無視する（実行順は固定）。
   simplify : Array[String]
   /// 各 SSA 簡約パスの直後に `@ssa.verify` を実行するか（デバッグ・テスト用）。
@@ -53,9 +54,13 @@ pub(all) struct SsaOptions {
 }
 
 ///|
-/// 既定は strict SSA ＋全 15 簡約規則（Phase 13 で既定化、Phase 14 で Legacy 撤去）。
+/// 既定は strict SSA ＋全 15 簡約規則 ＋ BASE 互換の guarded adaptive loop
+/// （Phase 13 で既定化、Phase 14 で Legacy 撤去、Phase 19 選択統合で loop 規則を追加）。
 pub fn SsaOptions::default() -> SsaOptions {
-  { simplify: ssa_simplify_all_rules(), verify_each_pass: false, }
+  let rules = ssa_simplify_all_rules()
+  rules.push("loop-guard")
+  rules.push("loop-unroll-adaptive")
+  { simplify: rules, verify_each_pass: false, }
 }
 
 ///|

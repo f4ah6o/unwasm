@@ -471,6 +471,8 @@ priv struct LowerCtx {
   mem_shared : Bool
   fast_memory : Bool
   enable_expr : Bool
+  // Phase 19 (B): i64 demanded-bits 計画（下位 32bit だけを Int で計算）。
+  demand_i64_plan : @ssa_pass.DemandI64Plan
 }
 
 ///|
@@ -482,6 +484,8 @@ pub(all) struct LowerMemOpts {
   enable_licm : Bool
   // Phase 11: 式復元（単一使用の純粋・非 trap 式を使用箇所へ展開する）。
   enable_expr : Bool
+  // Phase 19 (B): i64 の下位 32bit だけを観測する演算を Int で計算する。
+  enable_demand_i64 : Bool
   // Phase 12 (P10-5): 同一 chunk の非 override 定義関数への直接 `call` を
   // `f_<func_idx>(rt, args...)` で lower する対象。キーは wasm 関数 index。
   // 空（既定）なら従来どおり `(rt.fn_sig_<sig_id>[<slot>])(rt, args...)`。
@@ -495,6 +499,9 @@ pub(all) struct LowerMemOpts {
   // Opt-in unchecked memory mode for trusted workloads: skips bounds checks
   // and lowers non-negative offsets to direct address addition.
   fast_memory : Bool
+  // Phase 19: counted-loop guard versioning and replication factor.
+  loop_guarded : Bool
+  loop_factor : LoopFactor
 }
 
 ///|
@@ -504,12 +511,15 @@ pub fn LowerMemOpts::none() -> LowerMemOpts {
     enable_bce: false,
     enable_licm: false,
     enable_expr: false,
+    enable_demand_i64: false,
     direct_callees: Map([]),
     enable_store_sink: false,
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    loop_guarded: false,
+    loop_factor: LoopFactor::One,
   }
 }
 
@@ -521,11 +531,18 @@ pub(all) struct LowerStats {
   licm_applied : Int32
   // Phase 11: 式復元で let を省いた値の計画件数（`expr_plan.applied`）。
   expr_applied : Int32
+  // Phase 19 (B): i64 demanded-bits で狭めた定義と wrap の数。
+  demand_i64_applied : Int32
   // Phase 12 (P10-5): 直接 call 化 / fn_sig 経由 call の件数。
   direct_calls : Int32
   indirect_calls : Int32
   // Phase 12 (P10-6): ループ内 store を末尾 1 回化した件数。
   store_sink_applied : Int32
+  // Phase 19 (C): counted-loop の guard 適用ループ数・複製適用ループ数・
+  // 生成したコピー総数。`ssa_simplify_applied` の loop-* キーへ渡す。
+  loop_guard_applied : Int32
+  loop_unroll_applied : Int32
+  loop_copies : Int32
   rejected : Array[(String, Int32)]
 }
 
@@ -690,6 +707,7 @@ fn make_ctx(
     enable_bce: opts.enable_bce,
   })
   let licm_plan = @ssa_pass.plan_licm(f, opts.enable_licm)
+  let demand_i64_plan = @ssa_pass.plan_demand_i64(f, opts.enable_demand_i64)
   // Phase 11: 式復元は LICM の hoist 対象を除外して計画する（LICM 優先）。
   let expr_plan = @ssa_pass.plan_expr(
     f,
@@ -738,6 +756,7 @@ fn make_ctx(
     mem_shared: opts.mem_shared,
     fast_memory: opts.fast_memory,
     enable_expr: opts.enable_expr,
+    demand_i64_plan,
   }
 }
 

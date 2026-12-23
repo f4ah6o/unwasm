@@ -15795,11 +15795,11 @@ fn ssa_test_a103_extern_table_bytes() -> Bytes {
 }
 
 ///|
-test "ssa phase14: default options are strict SSA with all 15 simplify rules" {
+test "ssa phase14/19: default options are strict SSA with all 15 simplify rules and BASE loop mode" {
   let def = SsaOptions::default()
   assert_eq(def.simplify, [
     "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-    "store-elim", "licm", "addr", "bce", "expr",
+    "store-elim", "licm", "addr", "bce", "expr", "loop-guard", "loop-unroll-adaptive",
   ])
   let bytes = ssa_test_add_mul_wasm()
   let with_default = transpile_with_ssa(

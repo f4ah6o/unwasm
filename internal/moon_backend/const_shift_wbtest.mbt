@@ -44,10 +44,10 @@ test "simd_opt: constant i32 and i64 shifts inline directly including immutable 
       @moon_ast.Return(Some(@moon_ast.Var("v_c"))),
     ],
   }
-  let opt = optimize_simd_mfunc(f, {
-    ..p10_opts(true, true, false, true, 1),
-    enable_expr: true,
-  })
+  let opt = optimize_simd_mfunc_with_stats(f, {
+      ..p10_opts(true, true, false, true, 1),
+      enable_expr: true,
+    }).0
   let out = @moon_ast.print_func(opt)
   assert_true(out.contains("let v_a = p_0 << 2"))
   assert_true(out.contains("let v_b = v_a >> 3"))

@@ -12,6 +12,8 @@
 //   --iters <n>            Measured iterations per set (default: 30)
 //   --out <path>           Write full JSON report to path
 //   --tsv <path>           Write summary TSV to path
+//   --extra <arg>          Extra transpiler argument (repeatable)
+//   --label <name>         Configuration label recorded in the report
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir, cpus, loadavg, platform, arch } from 'node:os'
@@ -19,16 +21,26 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { getWorkloads } from './workloads.mjs'
+import { inspectGeneratedDir, parseCliStats, sha256Hex } from './gen_stats.mjs'
 
 const MAX_BUF = 128 * 1024 * 1024
 
 function run(cwd, cmd, args, input) {
-  return execFileSync(cmd, args, {
-    cwd,
-    input,
-    maxBuffer: MAX_BUF,
-    stdio: ['pipe', 'pipe', 'inherit'],
-  })
+  try {
+    return execFileSync(cmd, args, {
+      cwd,
+      input,
+      maxBuffer: MAX_BUF,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+  } catch (e) {
+    // Surface the child's captured stdout (e.g. the CLI's "unknown option"
+    // diagnostic) before rethrowing; Node's default error printout does not
+    // include it, which would hide why transpilation failed.
+    if (e.stdout) process.stderr.write(e.stdout)
+    if (e.stderr) process.stderr.write(e.stderr)
+    throw e
+  }
 }
 
 function parseArgs(argv) {
@@ -43,6 +55,8 @@ function parseArgs(argv) {
     iters: 30,
     out: null,
     tsv: null,
+    extra: [],
+    label: null,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -56,6 +70,8 @@ function parseArgs(argv) {
     else if (a === '--iters') opts.iters = Number(argv[++i])
     else if (a === '--out') opts.out = argv[++i]
     else if (a === '--tsv') opts.tsv = argv[++i]
+    else if (a === '--extra') opts.extra.push(argv[++i])
+    else if (a === '--label') opts.label = argv[++i]
     else if (!a.startsWith('-') && opts.baselineRev === null) opts.baselineRev = a
     else throw new Error(`Unknown argument: ${a}`)
   }
@@ -116,17 +132,26 @@ function stats(samples) {
   }
 }
 
-function transpile(root, input, out, extraArgs = []) {
+function transpile(root, input, out, extraArgs = [], extra = []) {
+  // Always generate into a clean directory: never reuse a previous run's files.
+  rmSync(out, { recursive: true, force: true })
   const t0 = performance.now()
-  run(root, 'moon', ['run', 'cmd/main', '--target', 'native', '--', input, out, 'test/perf', ...extraArgs])
+  const stdout = run(root, 'moon', ['run', 'cmd/main', '--target', 'native', '--', input, out, 'test/perf', ...extraArgs, ...extra]).toString('utf8')
   const transpile_ms = performance.now() - t0
   const mbtFiles = walkFiles(out, (p) => p.endsWith('.mbt'))
   const mbt = sumFileSizes(mbtFiles)
-  return { transpile_ms, mbt_bytes: mbt.raw, mbt_files: mbt.count }
+  return {
+    transpile_ms,
+    mbt_bytes: mbt.raw,
+    mbt_gzip_bytes: mbt.gz,
+    mbt_files: mbt.count,
+    ...inspectGeneratedDir(out),
+    cli: parseCliStats(stdout),
+  }
 }
 
-function buildWasmCandidate(root, input, out) {
-  const gen = transpile(root, input, out)
+function buildWasmCandidate(root, input, out, extra = []) {
+  const gen = transpile(root, input, out, [], extra)
   mkdirSync(join(out, 'runner'))
   writeFileSync(
     join(out, 'runner', 'moon.pkg'),
@@ -145,6 +170,7 @@ function buildWasmCandidate(root, input, out) {
   return {
     bytes: wasmBytes.length,
     gzip_bytes: gzipSync(wasmBytes, { level: 9 }).length,
+    wasm_sha256: sha256Hex(wasmBytes),
     wasmBytes,
     ...gen,
     build_ms,
@@ -192,6 +218,7 @@ async function buildAndLoadJsCandidate(root, genDir, distDir, mode) {
       mode,
       bytes: rawBuf.length,
       gzip_bytes: gzipSync(rawBuf, { level: 9 }).length,
+      artifact_sha256: sha256Hex(rawBuf),
       js_files: 1,
       build_ms,
       instantiate_ms,
@@ -224,6 +251,15 @@ async function buildAndLoadJsCandidate(root, genDir, distDir, mode) {
   const build_ms = performance.now() - t0
   const jsFiles = walkFiles(distDir, (p) => p.endsWith('.mjs') || p.endsWith('.js'))
   const sizes = sumFileSizes(jsFiles)
+  const artifact_sha256 = sha256Hex(
+    Buffer.from(
+      [...jsFiles]
+        .sort()
+        .map((f) => `${f.slice(distDir.length + 1)}\0${sha256Hex(readFileSync(f))}\n`)
+        .join(''),
+      'utf8',
+    ),
+  )
 
   const tLoad = performance.now()
   const hostMod = await import(pathToFileURL(hostMjs).href)
@@ -239,6 +275,7 @@ async function buildAndLoadJsCandidate(root, genDir, distDir, mode) {
     mode,
     bytes: sizes.raw,
     gzip_bytes: sizes.gz,
+    artifact_sha256,
     js_files: sizes.count,
     build_ms,
     instantiate_ms,
@@ -327,6 +364,8 @@ async function main() {
       loadavg_start: loadavg(),
       head_sha: headSha,
       baseline_sha: baselineSha,
+      config_label: opts.label,
+      extra_args: opts.extra,
       options: opts,
     }
 
@@ -358,7 +397,7 @@ async function main() {
           const bp = prepareWasmInstance(b.wasmBytes)
           candidates.push({ label: 'baseline', target: 'wasm', ...b, ...bp, wasmBytes: undefined })
         }
-        const cur = buildWasmCandidate('.', inputPath, join(tmp, `${w.name}_cur_wasm`))
+        const cur = buildWasmCandidate('.', inputPath, join(tmp, `${w.name}_cur_wasm`), opts.extra)
         const cp = prepareWasmInstance(cur.wasmBytes)
         candidates.push({ label: 'current', target: 'wasm', ...cur, ...cp, wasmBytes: undefined })
 
@@ -377,11 +416,23 @@ async function main() {
             sha256: w.sha256,
             target: 'wasm',
             label: c.label,
+            config_label: opts.label,
+            extra_args: opts.extra,
             checksum,
             bytes: c.bytes,
             gzip_bytes: c.gzip_bytes,
+            wasm_sha256: c.wasm_sha256 ?? (c.label === 'original' ? w.sha256 : null),
+            artifact_sha256: c.artifact_sha256 ?? c.wasm_sha256 ?? (c.label === 'original' ? w.sha256 : null),
             mbt_bytes: c.mbt_bytes ?? null,
+            mbt_gzip_bytes: c.mbt_gzip_bytes ?? null,
             mbt_files: c.mbt_files ?? null,
+            gen_bytes: c.gen_bytes ?? null,
+            gen_file_count: c.gen_file_count ?? null,
+            gen_sha256: c.gen_sha256 ?? null,
+            gen_files: c.gen_files ?? null,
+            gen_functions: c.gen_functions ?? null,
+            gen_chunk_functions: c.gen_chunk_functions ?? null,
+            cli: c.cli ?? null,
             transpile_ms: c.transpile_ms ?? null,
             build_ms: c.build_ms ?? null,
             instantiate_ms: c.instantiate_ms,
@@ -415,7 +466,7 @@ async function main() {
           },
         ]
         const jsGenDir = join(tmp, `${w.name}_cur_js_gen`)
-        const gen = transpile('.', inputPath, jsGenDir)
+        const gen = transpile('.', inputPath, jsGenDir, [], opts.extra)
         for (const mode of opts.jsModes) {
           const distDir = join(tmp, `${w.name}_cur_js_${mode}`)
           const built = await buildAndLoadJsCandidate('.', jsGenDir, distDir, mode)
@@ -439,11 +490,23 @@ async function main() {
             sha256: w.sha256,
             target: 'js',
             label: c.label,
+            config_label: opts.label,
+            extra_args: opts.extra,
             checksum,
             bytes: c.bytes,
             gzip_bytes: c.gzip_bytes,
+            wasm_sha256: null,
+            artifact_sha256: c.artifact_sha256 ?? (c.label === 'original_wasm' ? w.sha256 : null),
             mbt_bytes: c.mbt_bytes ?? null,
+            mbt_gzip_bytes: c.mbt_gzip_bytes ?? null,
             mbt_files: c.mbt_files ?? null,
+            gen_bytes: c.gen_bytes ?? null,
+            gen_file_count: c.gen_file_count ?? null,
+            gen_sha256: c.gen_sha256 ?? null,
+            gen_files: c.gen_files ?? null,
+            gen_functions: c.gen_functions ?? null,
+            gen_chunk_functions: c.gen_chunk_functions ?? null,
+            cli: c.cli ?? null,
             transpile_ms: c.transpile_ms ?? null,
             build_ms: c.build_ms ?? null,
             instantiate_ms: c.instantiate_ms,

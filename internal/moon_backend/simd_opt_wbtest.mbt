@@ -119,12 +119,15 @@ test "simd_opt: enable_expr unwraps @rt.b2i in select condition" {
     enable_bce: false,
     enable_licm: false,
     enable_expr: true,
+    enable_demand_i64: false,
     direct_callees: Map([]),
     enable_store_sink: false,
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    loop_guarded: false,
+    loop_factor: LoopFactor::One,
   }
   let on = p10_lower(sf, expr_opts)
   assert_true(on.contains("if p_0 < p_1 { p_0 } else { p_1 }"))
@@ -520,11 +523,15 @@ test "wave2: counted-loop versioning emits unchecked fast loop with slow fallbac
     mem_min_pages: 1,
     enable_bce: true,
     enable_expr: true,
+    loop_guarded: true,
+    loop_factor: LoopFactor::Adaptive,
   }
   let (mf, _) = lower_func_with_opts("counted_bce", [], f, opts)
   let rendered = @moon_ast.print_func(mf)
-  // Two copies of l0~ (fast unchecked + slow checked fallback).
-  assert_eq(p11_count(rendered, "l0~: while true {"), 2)
+  // Single loop transform: fast unchecked unrolled loop wrapped in `l0~: { ... }`
+  // plus the original checked slow loop `l0~: while true { ... }`.
+  assert_eq(p11_count(rendered, "l0~:"), 2)
+  assert_eq(p11_count(rendered, "l0~: while true {"), 1)
   assert_true(rendered.contains("load_i32_unchecked(v_2)"))
   // Only the slow loop contains the per-iteration out-of-bounds trap.
   assert_eq(p11_count(rendered, "wasm trap: out of bounds memory access"), 1)
@@ -537,12 +544,15 @@ test "simd_opt: enable_expr emits IfOnly, loop-tail inversion, Match br_table, a
     enable_bce: false,
     enable_licm: false,
     enable_expr: true,
+    enable_demand_i64: false,
     direct_callees: Map([]),
     enable_store_sink: false,
     mem_shared: false,
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    loop_guarded: false,
+    loop_factor: LoopFactor::One,
   }
   // Loop-tail br_if inversion: `if p_0 < 10 { continue l0~ }; break l0~` -> `if p_0 >= 10 { break l0~ }`.
   let loop_body : @ssa.Region = {
