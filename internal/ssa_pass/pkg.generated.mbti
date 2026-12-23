@@ -13,6 +13,8 @@ pub fn analyze_simd_rep(@ssa.Func) -> @moon_ast.SimdRepPlan
 
 pub fn analyze_simd_usage(@ssa.Func) -> SimdUsageReport
 
+pub fn analyze_sroa_d1(@ssa.Func, MemPlanInfo, Bool) -> SroaD1Analysis
+
 pub fn func_uses_simd(@ssa.Func) -> Bool
 
 pub fn plan_demand_i64(@ssa.Func, Bool) -> DemandI64Plan
@@ -170,6 +172,21 @@ pub(all) struct SimplifyResult {
   func : @ssa.Func
   applied : Array[(String, Int32)]
   rejected : Array[(String, Int32)]
+}
+
+pub(all) struct SroaD1Analysis {
+  forwards : Array[SroaD1Forward]
+  rejected : Array[(String, Int32)]
+}
+
+pub(all) struct SroaD1Forward {
+  load_pos : Int32
+  store_pos : Int32
+  value : @ssa.ValueId
+  width : Int32
+  base : Int32
+  disp : Int64
+  no_wrap : Bool
 }
 
 pub(all) struct ValueFact {
