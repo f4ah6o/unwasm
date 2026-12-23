@@ -222,7 +222,7 @@ fn wide_module(n : Int32) -> @w2m.WasmModule {
   let exports : Array[@w2m.Export] = []
   for i = 0; i < n; i = i + 1 {
     func_type_indices.push(0)
-    codes.push({ locals: [], body: [@w2m.LocalGet(0), @w2m.I32Const(i)], })
+    codes.push({ locals: [], body: [@w2m.LocalGet(0)], })
     exports.push({ name: "f_\{i}", kind: @w2m.Func, index: i, })
   }
   {
