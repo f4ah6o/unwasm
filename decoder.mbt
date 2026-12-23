@@ -257,7 +257,7 @@ fn Reader::read_lane(
 
 ///|
 fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
-  let (instrs, terminal) = self.read_instrs(0, 0)
+  let (instrs, terminal) = self.read_instrs(0)
   if terminal != 0x0B {
     raise DecodeError("unexpected else in expr at \{self.pos}")
   }
@@ -266,80 +266,146 @@ fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
 
 ///|
 /// 制御構造（block/loop/if/try）の入れ子の上限。
-/// デコーダ・検証・lower の一部は入れ子を再帰で辿るため、上限を設けて
-/// ネイティブスタックのオーバーフロー（SIGSEGV）を明示エラーに変える。
-/// 既存の正当なモジュール（DuckDB base を含む）はこの上限に達しない。
-const MAX_CONTROL_NESTING_DEPTH : Int32 = 512
+/// デコーダは反復走査にし、lower も構造 op の fast path でスタック消費を
+/// 抑えたが、SSA 検証・lower の一部は入れ子を再帰で辿る。1 MB スタックの
+/// debug ネイティブビルド（Windows 既定相当）で全制御形状が 288 段まで
+/// 完走し 304 段で落ちる実測に基づき、安全率を見て 256 を上限とする。
+/// DuckDB base の最大深さは 153 段なので既存モジュールは拒否しない。
+const MAX_CONTROL_NESTING_DEPTH : Int32 = 256
 
 ///|
+/// 反復デコーダの制御フレーム。
+priv enum DecodeFrameKind {
+  FRoot
+  FBlock(BlockType)
+  FLoop(BlockType)
+  FIfThen(BlockType)
+  FIfElse(BlockType, Array[Instr])
+  FTryBody(BlockType)
+  FTryCatch(BlockType, Array[Instr], Array[LegacyCatch], Int32)
+  FTryCatchAll(BlockType, Array[Instr], Array[LegacyCatch])
+}
+
+///|
+priv struct DecodeFrame {
+  out : Array[Instr]
+  stops : Int32
+  kind : DecodeFrameKind
+}
+
+///|
+/// 制御構造を明示的なフレームスタックで読む反復デコーダ。
+/// `stops` のビット: 1 = `else` で停止、2 = `catch`/`delegate`/`catch_all`
+/// で停止（try 本体・catch 本体用）。以前の再帰実装と同じ終端・エラー文言を
+/// 返し、入れ子の深さでネイティブスタックを消費しない。
 fn Reader::read_instrs(
   self : Reader,
   stops : Int32,
-  depth : Int32,
 ) -> (Array[Instr], Int32) raise DecodeError {
-  if depth > MAX_CONTROL_NESTING_DEPTH {
-    raise DecodeError(
-      "control nesting depth exceeds \{MAX_CONTROL_NESTING_DEPTH} at \{self.pos}",
-    )
-  }
-  let out : Array[Instr] = []
+  let frames : Array[DecodeFrame] = [{ out: [], stops, kind: FRoot, }]
   while true {
     let op = self.read_byte()
+    let top = frames[frames.length() - 1]
     if op == 0x0B {
-      return (out, op)
+      let done = frames.pop().unwrap()
+      match done.kind {
+        FRoot => return (done.out, 0x0B)
+        FBlock(bt) => frames[frames.length() - 1].out.push(Block(bt, done.out))
+        FLoop(bt) => frames[frames.length() - 1].out.push(Loop(bt, done.out))
+        FIfThen(bt) =>
+          frames[frames.length() - 1].out.push(If(bt, done.out, []))
+        FIfElse(bt, then_body) =>
+          frames[frames.length() - 1].out.push(If(bt, then_body, done.out))
+        FTryBody(bt) =>
+          frames[frames.length() - 1].out.push(
+            LegacyTry(bt, done.out, [], None),
+          )
+        FTryCatch(bt, body, catches, tag) => {
+          catches.push({ tag: Some(tag), body: done.out, })
+          frames[frames.length() - 1].out.push(
+            LegacyTry(bt, body, catches, None),
+          )
+        }
+        FTryCatchAll(bt, body, catches) => {
+          catches.push({ tag: None, body: done.out, })
+          frames[frames.length() - 1].out.push(
+            LegacyTry(bt, body, catches, None),
+          )
+        }
+      }
+      continue
     }
-    if (op == 0x05 && (stops & 1) != 0) ||
-      ((op == 0x07 || op == 0x18 || op == 0x19) && (stops & 2) != 0) {
-      return (out, op)
+    if op == 0x05 && (top.stops & 1) != 0 {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        FIfThen(bt) =>
+          frames.push({ out: [], stops: 0, kind: FIfElse(bt, done.out), })
+        _ => raise DecodeError("unexpected else at \{self.pos}")
+      }
+      continue
+    }
+    if (op == 0x07 || op == 0x18 || op == 0x19) && (top.stops & 2) != 0 {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        FTryBody(bt) =>
+          if op == 0x18 {
+            let delegate = self.read_u32()
+            frames[frames.length() - 1].out.push(
+              LegacyTry(bt, done.out, [], Some(delegate)),
+            )
+          } else if op == 0x07 {
+            let tag = self.read_u32()
+            frames.push({
+              out: [],
+              stops: 2,
+              kind: FTryCatch(bt, done.out, [], tag),
+            })
+          } else {
+            frames.push({
+              out: [],
+              stops: 0,
+              kind: FTryCatchAll(bt, done.out, []),
+            })
+          }
+        FTryCatch(bt, body, catches, tag) =>
+          if op == 0x07 {
+            catches.push({ tag: Some(tag), body: done.out, })
+            let next_tag = self.read_u32()
+            frames.push({
+              out: [],
+              stops: 2,
+              kind: FTryCatch(bt, body, catches, next_tag),
+            })
+          } else if op == 0x19 {
+            catches.push({ tag: Some(tag), body: done.out, })
+            frames.push({
+              out: [],
+              stops: 0,
+              kind: FTryCatchAll(bt, body, catches),
+            })
+          } else {
+            raise DecodeError("invalid delegate after catch at \{self.pos}")
+          }
+        _ => raise DecodeError("unexpected control terminator at \{self.pos}")
+      }
+      continue
+    }
+    if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 {
+      let bt = self.read_blocktype()
+      if op == 0x02 {
+        frames.push({ out: [], stops: 0, kind: FBlock(bt), })
+      } else if op == 0x03 {
+        frames.push({ out: [], stops: 0, kind: FLoop(bt), })
+      } else if op == 0x04 {
+        frames.push({ out: [], stops: 1, kind: FIfThen(bt), })
+      } else {
+        frames.push({ out: [], stops: 2, kind: FTryBody(bt), })
+      }
+      continue
     }
     let instr : Instr = match op {
       0x00 => Unreachable
       0x01 => Nop
-      0x02 => {
-        let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(0, depth + 1)
-        Block(bt, body)
-      }
-      0x03 => {
-        let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(0, depth + 1)
-        Loop(bt, body)
-      }
-      0x04 => {
-        let bt = self.read_blocktype()
-        let (then_body, terminal) = self.read_instrs(1, depth + 1)
-        let else_body = if terminal == 0x05 {
-          let (eb, _) = self.read_instrs(0, depth + 1)
-          eb
-        } else {
-          []
-        }
-        If(bt, then_body, else_body)
-      }
-      0x06 => {
-        let bt = self.read_blocktype()
-        let (body, initial_end) = self.read_instrs(2, depth + 1)
-        let catches : Array[LegacyCatch] = []
-        let mut terminal = initial_end
-        let mut delegate = None
-        if terminal == 0x18 {
-          delegate = Some(self.read_u32())
-        } else {
-          while terminal == 0x07 {
-            let tag = self.read_u32()
-            let (handler, next) = self.read_instrs(2, depth + 1)
-            catches.push({ tag: Some(tag), body: handler, })
-            terminal = next
-          }
-          if terminal == 0x19 {
-            let (handler, _) = self.read_instrs(0, depth + 1)
-            catches.push({ tag: None, body: handler, })
-          } else if terminal != 0x0B {
-            raise DecodeError("invalid delegate after catch at \{self.pos}")
-          }
-        }
-        LegacyTry(bt, body, catches, delegate)
-      }
       0x08 => Throw(self.read_u32())
       0x09 => Rethrow(self.read_u32())
       0x0C => Br(self.read_u32())
@@ -1057,9 +1123,9 @@ fn Reader::read_instrs(
       }
       _ => raise DecodeError("unsupported opcode 0x\{op} at \{self.pos}")
     }
-    out.push(instr)
+    frames[frames.length() - 1].out.push(instr)
   }
-  (out, 0x0B)
+  ([], 0x0B)
 }
 
 ///|
