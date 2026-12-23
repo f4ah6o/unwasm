@@ -134,7 +134,7 @@ function oracleQ6() {
 // ---- SQL statements -------------------------------------------------------
 const LINEITEM_DDL = `CREATE TABLE lineitem AS
   SELECT
-    CAST(DATE '1993-01-01' + (i % 2200) AS DATE) AS l_shipdate,
+    CAST(DATE '1993-01-01' + CAST((i % 2200) AS INTEGER) AS DATE) AS l_shipdate,
     CASE WHEN i % 3 = 0 THEN 'A' WHEN i % 3 = 1 THEN 'N' ELSE 'R' END AS l_returnflag,
     CASE WHEN i % 2 = 0 THEN 'F' ELSE 'O' END AS l_linestatus,
     CAST((i % 50) + 1 AS DOUBLE) AS l_quantity,
@@ -321,9 +321,9 @@ try {
       const rows = rowsOf(c.query(`EXPLAIN ${q.sql}`))
       const text = rows.map((r) => Object.values(r).join(' ')).join('\n')
       plans[id] = {
-        uses_hash_join: /HASH_JOIN/.test(text),
-        uses_aggregate: /AGGREGATE/.test(text),
-        uses_order_by: /ORDER_BY/.test(text),
+        uses_hash_join: /Hash Join|HASH_JOIN/i.test(text),
+        uses_aggregate: /Aggregate|AGGREGATE/i.test(text),
+        uses_order_by: /Order By|ORDER_BY/i.test(text),
         explain_tail: text.slice(0, 2500),
       }
     } catch (err) {

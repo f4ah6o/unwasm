@@ -306,7 +306,7 @@ if (opts.profile && existsSync(join(splitDir, 'index.mjs'))) {
     pkgDir,
     join(profileDir, 'profile_sql_results.json'),
     '--iters',
-    String(Math.max(opts.iters, 20)),
+    String(Math.max(3, Math.min(opts.iters, 5))),
     '--warmup',
     String(opts.warmup),
   ]
