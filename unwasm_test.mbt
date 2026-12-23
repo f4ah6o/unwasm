@@ -434,7 +434,7 @@ test "spec compliance: keyword escaping, mem_addr, table_maxs, drop eval, f32_co
   let out = @unwasm.transpile_with_ssa(
     m,
     @unwasm.TranspileConfig::default("test/spec_fixes"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let boot_mod = find_file(out.files, "boot/module.mbt").unwrap()
   assert_true(boot_mod.contains("pub fn Module::w_and("))
@@ -951,6 +951,7 @@ test "phase18 P1-2 & P1-4: shared memory SIMD reloads view and restore avoids ge
       "addr", "bce", "licm", "expr", "constprop", "cse", "dce", "load-fwd", "store-elim",
       "range",
     ],
+    verify_each_pass: false,
   }
   let out = @unwasm.transpile_with_ssa(
     m,
@@ -984,7 +985,10 @@ test "phase18 P1-3: scalar BCE reloads mem_len at catch handler entry" {
     b'\x0b', b'\x0b',
   ])
   let m = @unwasm.decode(wasm)
-  let ssa_opts : @unwasm.SsaOptions = { simplify: ["bce"], }
+  let ssa_opts : @unwasm.SsaOptions = {
+    simplify: ["bce"],
+    verify_each_pass: false,
+  }
   let out = @unwasm.transpile_with_ssa(
     m,
     @unwasm.TranspileConfig::default("test/p1_3"),

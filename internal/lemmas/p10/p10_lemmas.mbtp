@@ -122,3 +122,17 @@ lemma p10_store_elim_trap_free(
   proof_ensure: p10_store_elim_safe(addr_a, width_a, addr_b, width_b, pages),
 } {
 }
+
+///|
+lemma p10_disjoint_no_wrap_sound(
+  addr : Int64,
+  umax : Int64,
+  off_a : Int64,
+  width_a : Int64,
+  off_b : Int64,
+  width_b : Int64,
+) where {
+  proof_require: p10_disjoint_no_wrap(addr, umax, off_a, width_a, off_b, width_b),
+  proof_ensure: p10_disjoint_no_wrap_result(addr, off_a, width_a, off_b, width_b),
+} {
+}

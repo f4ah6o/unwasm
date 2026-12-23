@@ -283,7 +283,10 @@ fn ssa_test_unsupported_wasm() -> Bytes {
 ///|
 test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let m = decode(ssa_test_add_mul_wasm())
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
   assert_eq(out.stats.ssa_functions, 1)
   assert_eq(out.stats.ssa_op_counts, [
     ("i32.add", 1),
@@ -303,7 +306,7 @@ test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
   let out2 = transpile_with_ssa(
     decode(ssa_test_add_mul_wasm()),
     ssa_test_cfg(),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(ssa_test_find(out2.files, "chunk_000/funcs.mbt"), funcs)
   assert_eq(out2.ssa_dump, out.ssa_dump)
@@ -313,7 +316,10 @@ test "ssa: strict add+mul generates typed code, stats and deterministic dump" {
 test "ssa: strict mode rejects unsupported instruction" {
   let m = decode(ssa_test_unsupported_wasm())
   try {
-    let _ = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
+    let _ = transpile_with_ssa(m, ssa_test_cfg(), {
+      simplify: [],
+      verify_each_pass: false,
+    })
     assert_true(false)
   } catch {
     e => {
@@ -329,7 +335,10 @@ test "ssa: strict mode rejects unsupported instruction" {
 test "ssa: dead code after return does not force fallback" {
   // () -> i32: const 1, return, const 2, drop (到達不能)
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x41, 1, 0x0F, 0x41, 2, 0x1A]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
   assert_eq(out.stats.ssa_functions, 1)
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -340,7 +349,10 @@ test "ssa: dead code after return does not force fallback" {
 ///|
 test "ssa: unreachable terminator lowers to the wasm trap abort" {
   let m = decode(ssa_test_wasm([], [0x7F], [0], [0x00]))
-  let out = transpile_with_ssa(m, ssa_test_cfg(), { simplify: [], })
+  let out = transpile_with_ssa(m, ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
   let funcs = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   assert_eq(
     funcs, "///|\npub fn f_0(rt : @rt.Runtime) -> Int {\n  abort(\"wasm trap: unreachable\")\n}\n",
@@ -350,13 +362,19 @@ test "ssa: unreachable terminator lowers to the wasm trap abort" {
 ///|
 test "ssa: unit function and i64 identity function" {
   let unit_m = decode(ssa_test_wasm([], [], [0], []))
-  let unit_out = transpile_with_ssa(unit_m, ssa_test_cfg(), { simplify: [], })
+  let unit_out = transpile_with_ssa(unit_m, ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
   assert_eq(
     ssa_test_find(unit_out.files, "chunk_000/funcs.mbt"),
     "///|\npub fn f_0(rt : @rt.Runtime) -> Unit {\n  return\n}\n",
   )
   let i64_m = decode(ssa_test_wasm([0x7E], [0x7E], [0], [0x20, 0]))
-  let i64_out = transpile_with_ssa(i64_m, ssa_test_cfg(), { simplify: [], })
+  let i64_out = transpile_with_ssa(i64_m, ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
   assert_eq(
     ssa_test_find(i64_out.files, "chunk_000/funcs.mbt"),
     "///|\npub fn f_0(rt : @rt.Runtime, p_0 : Int64) -> Int64 {\n  return p_0\n}\n",
@@ -434,7 +452,10 @@ fn ssa_test_ssa(
   bytes : Bytes,
   _strict : Bool,
 ) -> TranspileOutput raise TranspileError {
-  transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), { simplify: [], })
+  transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
+    simplify: [],
+    verify_each_pass: false,
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -597,7 +618,7 @@ test "ssa: A10 multi-function DCE on/off" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(on.stats.ssa_functions, 1)
   assert_eq(on.stats.num_dropped_funcs, 1)
@@ -613,7 +634,7 @@ test "ssa: A10 multi-function DCE on/off" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(off.stats.ssa_functions, 2)
   assert_eq(off.stats.num_dropped_funcs, 0)
@@ -928,7 +949,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let on = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg(),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(
     on.ssa_dump,
@@ -937,7 +958,7 @@ test "ssa: D06 multi-function dump order with DCE" {
   let off = transpile_with_ssa(
     ssa_test_decode(ssa_test_two_funcs_wasm()),
     ssa_test_cfg_no_dce(),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let expected = "// func #0 f_0\nfunc params=[] results=[i32] locals=[]\n" +
     "  v0 = const 42 : i32\n  yield v0\n\n" +
@@ -973,9 +994,11 @@ test "ssa: D08 generated package is deterministic" {
   for bytes in cases {
     let first = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       simplify: [],
+      verify_each_pass: false,
     })
     let second = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       simplify: [],
+      verify_each_pass: false,
     })
     assert_true(ssa_test_files_equal(second.files, first.files))
     assert_eq(second.data_bin is None, first.data_bin is None)
@@ -2193,6 +2216,7 @@ fn ssa_test_ssa_rules(
 ) -> TranspileOutput raise TranspileError {
   transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: rules,
+    verify_each_pass: false,
   })
 }
 
@@ -2529,6 +2553,7 @@ test "ssa: A41 SIMD const/xor/extract_lane IR and generated golden" {
   // SsaOff も同じ SSA 経路（最適化パスの有無だけが違う）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(off.stats.ssa_functions, 1)
 }
@@ -2663,6 +2688,7 @@ test "ssa: A44 v128 globals are supported in SSA and rejected in legacy" {
     }
     let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       simplify: [],
+      verify_each_pass: false,
     })
     assert_eq(off.stats.ssa_functions, 1)
   }
@@ -2715,6 +2741,7 @@ test "ssa: A42 v128 parameter/return IR, dump and generated golden" {
   // SsaOff も同じ SSA 経路（生成コードは同一）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(off.stats.ssa_functions, 1)
   assert_eq(
@@ -3017,6 +3044,7 @@ test "ssa: A48 non-SIMD output is byte-identical to the S1 golden" {
   let on = ssa_test_ssa(bytes, true)
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(
     ssa_test_find(on.files, "chunk_000/moon.pkg"),
@@ -11409,6 +11437,7 @@ test "ssa: A96 v128 global init/get/set/SIMD dump, stats and generated golden" {
   // SsaOff も同じ SSA 出力。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(off.ssa_dump, out.ssa_dump)
   assert_true(ssa_test_files_equal(off.files, out.files))
@@ -11496,6 +11525,7 @@ fn ssa_test_ssa_strict_error(bytes : Bytes, _strict : Bool) -> String {
   try {
     let _ = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
       simplify: [],
+      verify_each_pass: false,
     })
     "no error"
   } catch {
@@ -12574,6 +12604,7 @@ test "ssa: A98 direct calls carry i32/i64/f32/f64/v128 and match dump and genera
   assert_true(ssa_test_files_equal(nonstrict.files, out.files))
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(off.ssa_dump, out.ssa_dump)
   assert_true(ssa_test_files_equal(off.files, out.files))
@@ -12889,6 +12920,7 @@ test "ssa: A99 call effects survive DCE and R01-R05 non-rewrite" {
   // call/drop は R01-R05 のいずれにも書き換えられない。
   let simp = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: ["r01", "r02", "r03", "r04", "r05"],
+    verify_each_pass: false,
   })
   assert_eq(simp.stats.ssa_functions, 3)
   assert_eq(simp.stats.ssa_simplify_applied, [("r04", 1)])
@@ -13433,6 +13465,7 @@ test "ssa: A101 call_indirect carries i32/i64/f32/f64/v128 with dump and generat
   assert_eq(nonstrict.ssa_dump, out.ssa_dump)
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_true(ssa_test_files_equal(off.files, out.files))
   assert_eq(off.ssa_dump, out.ssa_dump)
@@ -15351,7 +15384,7 @@ test "ssa: P10-5 cross-chunk call stays on fn_sig while intra-chunk call is dire
   let out = transpile_with_ssa(
     ssa_test_decode(bytes),
     { ..ssa_test_cfg(), chunk_size: 1, },
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(out.stats.num_chunks, 2)
   assert_eq(out.stats.direct_intra_chunk_calls, 0)
@@ -15378,7 +15411,7 @@ test "ssa: P10-5 override target stays on fn_sig even intra-chunk" {
   let out = transpile_with_ssa(
     ssa_test_decode(bytes),
     { ..ssa_test_cfg(), override_funcs: ["helper"], },
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   assert_eq(out.stats.num_overridden_funcs, 1)
   assert_eq(out.stats.direct_intra_chunk_calls, 0)
@@ -15412,6 +15445,7 @@ test "ssa: P10-6 loop store is sunk to a single post-loop store" {
   )
   let on = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: ["load-fwd", "store-elim", "bce", "addr"],
+    verify_each_pass: false,
   })
   assert_eq(on.stats.ssa_functions, 1)
   let code_on = ssa_test_find(on.files, "chunk_000/funcs.mbt")
@@ -15424,6 +15458,7 @@ test "ssa: P10-6 loop store is sunk to a single post-loop store" {
   // store-elim 無効: store はループ本体に残る（末尾化しない）。
   let off = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: ["load-fwd", "bce", "addr"],
+    verify_each_pass: false,
   })
   let code_off = ssa_test_find(off.files, "chunk_000/funcs.mbt")
   let break_pos_off = code_off.find("break l0~").unwrap()
@@ -15452,6 +15487,7 @@ test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in 
   )
   let out = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: ["store-elim", "bce", "addr"],
+    verify_each_pass: false,
   })
   let code = ssa_test_find(out.files, "chunk_000/funcs.mbt")
   let break_pos = code.find("break l0~").unwrap()
@@ -15471,6 +15507,7 @@ test "ssa: P10-6 loop store sink keeps OOB-trapping and shared-memory stores in 
   )
   let out2 = transpile_with_ssa(ssa_test_decode(bytes2), ssa_test_cfg(), {
     simplify: ["store-elim", "bce", "addr"],
+    verify_each_pass: false,
   })
   let code2 = ssa_test_find(out2.files, "chunk_000/funcs.mbt")
   let break_pos2 = code2.find("break l0~").unwrap()
@@ -15773,6 +15810,7 @@ test "ssa phase14: default options are strict SSA with all 15 simplify rules" {
   assert_true(with_default.stats.ssa_simplify_applied.length() > 0)
   let none = transpile_with_ssa(ssa_test_decode(bytes), ssa_test_cfg(), {
     simplify: [],
+    verify_each_pass: false,
   })
   assert_eq(none.stats.ssa_simplify_applied, [])
   let msg = try {
@@ -16135,6 +16173,7 @@ test "ssa: A97 immutable global.set is rejected in SSA and legacy behavior is un
   let off_msg = try {
     let _ = transpile_with_ssa(ssa_test_decode(imm_bytes), ssa_test_cfg(), {
       simplify: [],
+      verify_each_pass: false,
     })
     "no error"
   } catch {
@@ -16412,7 +16451,7 @@ test "ssa: A104 unused function type and stack errors are rejected before DCE" {
     let _ = transpile_with_ssa(
       ssa_test_decode(bad_type_bytes),
       ssa_test_cfg_no_dce(),
-      { simplify: [], },
+      { simplify: [], verify_each_pass: false, },
     )
     "no error"
   } catch {

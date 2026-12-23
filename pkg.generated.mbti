@@ -614,6 +614,7 @@ pub(all) enum SimdMode {
 
 pub(all) struct SsaOptions {
   simplify : Array[String]
+  verify_each_pass : Bool
 }
 pub fn SsaOptions::default() -> Self
 

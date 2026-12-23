@@ -186,7 +186,10 @@ pub fn run_verify_bytes(
     drop_overridden_bodies: false,
   }
   // Phase 14: override 検証も strict SSA 経路（simplify 空）で行う。
-  let out = @w2m.transpile_with_ssa(m, tcfg, { simplify: [], }) catch {
+  let out = @w2m.transpile_with_ssa(m, tcfg, {
+    simplify: [],
+    verify_each_pass: false,
+  }) catch {
     @w2m.TranspileError(msg) =>
       return {
         passed: false,

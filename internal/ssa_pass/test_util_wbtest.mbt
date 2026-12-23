@@ -166,7 +166,10 @@ fn t_applied_keys(result : SimplifyResult) -> String {
 ///|
 /// 規則 1 個だけを有効にした PassConfig。
 fn t_only(rule : String) -> PassConfig {
+  // whitebox テストでは各パス後の Verifier を維持する（既定 false の経路は
+  // 通常ビルド用で、集約検証との同値性は専用テストで確認する）。
   let mut cfg = PassConfig::default()
+  cfg = { ..cfg, verify_each_pass: true, }
   match rule {
     "r01" => cfg = { ..cfg, enable_r01: true, }
     "r02" => cfg = { ..cfg, enable_r02: true, }

@@ -963,15 +963,21 @@ fn fact_select(cond : ValueFact, a : ValueFact, b : ValueFact) -> ValueFact {
 /// 範囲解析の結果。`facts` は「⊤ でない」整数値の事実だけを持つ
 /// （無い値は `ValueFact::top` として扱う）。
 pub(all) struct RangeAnalysis {
-  facts : Map[Int32, ValueFact]
+  /// ValueId の index で直接引く稠密配列（長さは解析対象関数の値数）。
+  /// 範囲外・未解析の値は `None`。
+  facts : FixedArray[ValueFact?]
   applied : Int32
   rejected : Array[(String, Int32)]
 }
 
 ///|
-/// 値 `v` の非自明な事実。未知・非整数は `None`。
+/// 値 `v` の非自明な事実。未知・非整数・範囲外の ValueId は `None`。
 pub fn RangeAnalysis::get(self : RangeAnalysis, v : @ssa.ValueId) -> ValueFact? {
-  self.facts.get(v.index)
+  let i = v.index
+  if i < 0 || i >= self.facts.length() {
+    return None
+  }
+  self.facts[i]
 }
 
 ///|
@@ -981,7 +987,7 @@ pub fn RangeAnalysis::fact_or_top(
   f : @ssa.Func,
   v : @ssa.ValueId,
 ) -> ValueFact {
-  match self.facts.get(v.index) {
+  match self.get(v) {
     Some(fact) => fact
     None => {
       let ty = if v.index >= 0 && v.index < f.values.length() {
@@ -1020,7 +1026,12 @@ pub fn RangeAnalysis::dump(self : RangeAnalysis, f : @ssa.Func) -> String {
     sb.write_string(i.to_string())
     sb.write_string(" : ")
     sb.write_string(range_type_name(ty))
-    match self.facts.get(i) {
+    let stored : ValueFact? = if i >= 0 && i < self.facts.length() {
+      self.facts[i]
+    } else {
+      None
+    }
+    match stored {
       Some(fact) =>
         if fact.is_top() {
           sb.write_string(" ?")
@@ -1060,23 +1071,38 @@ pub fn RangeAnalysis::dump(self : RangeAnalysis, f : @ssa.Func) -> String {
 ///|
 priv struct RangeCtx {
   f : @ssa.Func
-  facts : Map[Int32, ValueFact]
+  facts : FixedArray[ValueFact?]
   mut applied : Int32
   rejected : Map[String, Int32]
 }
 
 ///|
 fn range_ctx_fact(ctx : RangeCtx, v : @ssa.ValueId) -> ValueFact {
-  match ctx.facts.get(v.index) {
-    Some(fact) => fact
-    None => {
-      let ty = if v.index >= 0 && v.index < ctx.f.values.length() {
-        ctx.f.values[v.index]
-      } else {
-        @ssa.I32
-      }
-      ValueFact::top(ty)
+  let i = v.index
+  if i >= 0 && i < ctx.facts.length() {
+    match ctx.facts[i] {
+      Some(fact) => return fact
+      None => ()
     }
+  }
+  let ty = if i >= 0 && i < ctx.f.values.length() {
+    ctx.f.values[i]
+  } else {
+    @ssa.I32
+  }
+  ValueFact::top(ty)
+}
+
+///|
+/// 事実の記録。範囲外の ValueId は無視する（解析は保守的に ⊤ のまま）。
+fn range_ctx_set_fact(
+  ctx : RangeCtx,
+  v : @ssa.ValueId,
+  fact : ValueFact,
+) -> Unit {
+  let i = v.index
+  if i >= 0 && i < ctx.facts.length() {
+    ctx.facts[i] = Some(fact)
   }
 }
 
@@ -1122,13 +1148,15 @@ fn range_analyze_int_op(
   ty : @ssa.SType,
 ) -> Unit {
   match op.kind {
-    @ssa.Const(@ssa.I32(c), _) => ctx.facts[out.index] = fact_const_i32(c)
-    @ssa.Const(@ssa.I64(c), _) => ctx.facts[out.index] = fact_const_i64(c)
+    @ssa.Const(@ssa.I32(c), _) =>
+      range_ctx_set_fact(ctx, out, fact_const_i32(c))
+    @ssa.Const(@ssa.I64(c), _) =>
+      range_ctx_set_fact(ctx, out, fact_const_i64(c))
     @ssa.Const(_, _) => ()
     @ssa.LocalTee(_, src, _) => {
       let f = range_ctx_fact(ctx, src)
       if !f.is_top() {
-        ctx.facts[out.index] = f
+        range_ctx_set_fact(ctx, out, f)
       }
     }
     @ssa.Bin(binop, lhs, rhs, _) =>
@@ -1141,7 +1169,7 @@ fn range_analyze_int_op(
         if fact.is_top() {
           range_ctx_reject(ctx, "range:unbounded")
         } else {
-          ctx.facts[out.index] = fact
+          range_ctx_set_fact(ctx, out, fact)
           ctx.applied = ctx.applied + 1
         }
       }
@@ -1155,7 +1183,7 @@ fn range_analyze_int_op(
         if fact.is_top() {
           range_ctx_reject(ctx, "range:unbounded")
         } else {
-          ctx.facts[out.index] = fact
+          range_ctx_set_fact(ctx, out, fact)
           ctx.applied = ctx.applied + 1
         }
       }
@@ -1170,7 +1198,7 @@ fn range_analyze_int_op(
         if fact.is_top() {
           range_ctx_reject(ctx, "range:unbounded")
         } else {
-          ctx.facts[out.index] = fact
+          range_ctx_set_fact(ctx, out, fact)
           ctx.applied = ctx.applied + 1
         }
       }
@@ -1182,7 +1210,7 @@ fn range_analyze_int_op(
       if fact.is_top() {
         range_ctx_reject(ctx, "range:unbounded")
       } else {
-        ctx.facts[out.index] = fact
+        range_ctx_set_fact(ctx, out, fact)
         ctx.applied = ctx.applied + 1
       }
     }
@@ -1236,7 +1264,8 @@ fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
 ///|
 /// 範囲解析の入口（独立・解析のみ）。IR は変更しない。
 pub fn analyze_ranges(f : @ssa.Func) -> RangeAnalysis {
-  let ctx : RangeCtx = { f, facts: Map([]), applied: 0, rejected: Map([]), }
+  let facts : FixedArray[ValueFact?] = FixedArray::make(f.values.length(), None)
+  let ctx : RangeCtx = { f, facts, applied: 0, rejected: Map([]), }
   range_analyze_region(ctx, f.body)
   {
     facts: ctx.facts,

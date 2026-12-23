@@ -92,3 +92,46 @@ predicate p10_store_elim_safe(
   addr_a + width_a <= pages * 65536L &&
   addr_a <= p10_mem_addr_limit()
 }
+
+///|
+/// Base+offset disjoint alias model (`load-fwd` / `store-elim`).
+///
+/// Two accesses on the same base (`addr` bounded by `umax`) with non-negative
+/// offsets, widths 1..16, non-overlapping byte intervals and both effective
+/// ends under the `mem_addr` limit (`0x7FFFFFF0`) do not wrap in u32.
+predicate p10_disjoint_no_wrap(
+  addr : Int64,
+  umax : Int64,
+  off_a : Int64,
+  width_a : Int64,
+  off_b : Int64,
+  width_b : Int64,
+) {
+  0L <= addr &&
+  addr <= umax &&
+  p10_in_u32(umax) &&
+  0L <= off_a &&
+  0L <= off_b &&
+  1L <= width_a &&
+  1L <= width_b &&
+  width_a <= 16L &&
+  width_b <= 16L &&
+  umax + off_a + width_a <= p10_mem_addr_limit() &&
+  umax + off_b + width_b <= p10_mem_addr_limit() &&
+  (off_a + width_a <= off_b || off_b + width_b <= off_a)
+}
+
+///|
+/// Soundness conclusion of `p10_disjoint_no_wrap_sound`: both effective ends
+/// do not wrap and the two byte intervals stay disjoint in real addresses.
+predicate p10_disjoint_no_wrap_result(
+  addr : Int64,
+  off_a : Int64,
+  width_a : Int64,
+  off_b : Int64,
+  width_b : Int64,
+) {
+  p10_wrap32(addr + off_a + width_a) == addr + off_a + width_a &&
+  p10_wrap32(addr + off_b + width_b) == addr + off_b + width_b &&
+  (addr + off_a + width_a <= addr + off_b || addr + off_b + width_b <= addr + off_a)
+}

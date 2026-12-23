@@ -81,13 +81,13 @@ jobs:
           z3 --version
           result=$(moon prove 2>&1) || { echo "$result"; exit 1; }
           echo "$result"
-          # Ratchet: require at least 48 proved goals
-          # (div_guard 1 + lemmas 11 + lemmas/p5 15 + lemmas/p9 15 + lemmas/p10 6).
+          # Ratchet: require at least 49 proved goals
+          # (div_guard 1 + lemmas 11 + lemmas/p5 15 + lemmas/p9 15 + lemmas/p10 7).
           # Increase this threshold when new proofs are added; never lower it.
           # Use the final summary line only ("N goals proved"); package lines would double count.
           goals=$(grep -oE '[0-9]+ goals? proved' <<< "$result" | tail -1 | grep -oE '^[0-9]+')
-          if [ "${goals:-0}" -lt 48 ]; then
-            echo "error: expected at least 48 proved goals, got ${goals:-0}"
+          if [ "${goals:-0}" -lt 49 ]; then
+            echo "error: expected at least 49 proved goals, got ${goals:-0}"
             exit 1
           fi
 

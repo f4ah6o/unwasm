@@ -17,9 +17,19 @@
 ///   - **観測・effect**: 間に Load/LoadLane（読み取り）、`may_trap`・
 ///     `writes_memory`・`calls`・`host_reentry`・`sync`・`control` を持つ演算
 ///     （store/grow/bulk/call/call_indirect/atomic/table/trap 演算/制御）が
-///     入る場合。別名の可能性がある store も含む。`phase10_op_transparent`
-///     が true の純粋演算・local 状態・global get/set・非 trap 参照/SIMD
-///     演算だけを跨いで pending を保持する。
+///     入る場合。`phase10_op_transparent` が true の純粋演算・local 状態・
+///     global get/set・非 trap 参照/SIMD 演算だけを跨いで pending を保持する。
+///   - **store 境界の別名解析**: trap しないと証明できた新しい store は、
+///     pending のうち (a) 同じベース・同じ offset・`width(new) >= width(p)` で
+///     完全に上書きされるものを削除し、(b) `phase10_mem_disjoint` で
+///     非エイリアスと証明できたもの（同じベース SSA 値/同じ i32 定数アドレス、
+///     両オフセット非負で `addr + offset + width <= 0x7FFFFFF0` の no-wrap、
+///     バイト区間非交差）は pending のまま保持し、(c) それ以外（重なるが
+///     完全上書きでない・別名の可能性がある）は `store-elim:barrier` で flush
+///     する。trap し得る新しい store は従来どおり全 pending を
+///     `store-elim:trap-preserved` で flush する（trap 時の書き込みを守る）。
+///   - ガード（先行 Load/LoadLane）は store では無効化しない。メモリは縮小
+///     しないため、一度成功した load の範囲はその後の store でも trap しない。
 ///   - StoreLane は部分書き込みで trap し得るため対象外（`store-elim:lane-unsupported`）。
 ///     また、後続の読み書きの別名の可能性があるため pending を無効化する。
 /// - store は出力を持たないため、削除は `RuleCtx.removed`（pos 指定）で行い、
@@ -127,22 +137,36 @@ fn store_elim_region(
           store_elim_flush(ctx, pending, "trap-preserved")
           ctx.reject_with("store-elim", "trap-preserved")
         } else {
-          let mut found = -1
-          for i, p in pending {
+          // trap しない store だけが pending を削除・維持できる。
+          // - 完全上書き: 削除（新しい store が trap しないので旧 store も
+          //   trap せず、書き込みは新しい store に置き換わる）。
+          // - 非エイリアス: pending のまま保持。
+          // - それ以外: 重なる/別名の可能性があるため barrier で flush。
+          let kept : Array[StoreElimPending] = []
+          for p in pending {
             if p.offset == memarg.offset &&
               phase10_addr_equal(ranges, p.addr, addr) &&
               width >= p.width {
-              found = i
-              break
+              ctx.removed[p.pos] = true
+              ctx.apply()
+            } else if phase10_mem_disjoint(
+                ranges,
+                p.addr,
+                p.offset,
+                p.width,
+                addr,
+                memarg.offset,
+                width,
+              ) {
+              kept.push(p)
+            } else {
+              ctx.reject_with("store-elim", "barrier")
             }
           }
-          if found >= 0 {
-            let p = pending.remove(found)
-            ctx.removed[p.pos] = true
-            ctx.apply()
+          pending.clear()
+          for p in kept {
+            pending.push(p)
           }
-          // 別名の可能性がある書き込みは他の pending を無効化する。
-          store_elim_flush(ctx, pending, "barrier")
           pending.push({ pos: op.pos, addr, offset: memarg.offset, width, })
         }
       }
@@ -168,9 +192,13 @@ fn store_elim_region(
 }
 
 ///|
-fn store_elim_pass(f : @ssa.Func, config : PassConfig) -> RuleOutcome {
+/// 事前計算済みの `RangeAnalysis` を使う内部入口（`simplify` のキャッシュ用）。
+fn store_elim_pass_with_ranges(
+  f : @ssa.Func,
+  config : PassConfig,
+  ranges : RangeAnalysis,
+) -> RuleOutcome {
   let ctx = RuleCtx::new(f)
-  let ranges = analyze_ranges(f)
   let info = mem_plan_info_of(config)
   store_elim_region(ctx, f.body, ranges, info)
   let rejected = rejected_list(ctx.rejected)

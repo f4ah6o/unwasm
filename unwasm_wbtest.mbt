@@ -86,6 +86,7 @@ test "emitter: scalar globals keep rt/boot packages and runtime unchanged" {
   }
   let out = transpile_with_ssa(wm, TranspileConfig::default("emitter/scalar"), {
     simplify: [],
+    verify_each_pass: false,
   })
   let get = fn(suffix : String) -> String {
     match emitter_wb_file(out.files, suffix) {
@@ -149,6 +150,7 @@ test "emitter: v128 globals emit @simd runtime and bin pkg settings" {
   }
   let out = transpile_with_ssa(wm, TranspileConfig::default("emitter/v128"), {
     simplify: [],
+    verify_each_pass: false,
   })
   let get = fn(suffix : String) -> String {
     match emitter_wb_file(out.files, suffix) {
@@ -381,7 +383,7 @@ test "emitter: f32x4.min chunk gets f32 quiet helper and @simd import" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/quiet_f32"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -414,7 +416,7 @@ test "emitter: both shapes add f32 then f64 helpers only once" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/quiet_both"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -448,7 +450,7 @@ test "emitter: pmin chunk gets compare+bitselect helper and @simd import" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/pmin_f32"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -484,7 +486,7 @@ test "emitter: all four pmin/pmax helpers are emitted once in fixed order" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/pmax_all"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   let body = "///|\n" +
@@ -538,7 +540,7 @@ test "emitter: helper order is fixed independent of body order" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/helper_order"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   let expected_prefix = simd_helpers_source(
@@ -575,7 +577,7 @@ test "emitter: non-target SIMD chunk gets no helper and is byte-identical" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/quiet_none"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -619,7 +621,7 @@ test "emitter: dropped target op leaves chunk without helper or @simd import" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/quiet_dce"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(
@@ -643,7 +645,7 @@ test "emitter: helper detection ignores custom function name comments" {
   let out = transpile_with_ssa(
     wm,
     TranspileConfig::default("emitter/quiet_comment"),
-    { simplify: [], },
+    { simplify: [], verify_each_pass: false, },
   )
   let funcs = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
   assert_eq(

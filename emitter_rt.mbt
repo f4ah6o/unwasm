@@ -43,12 +43,15 @@ pub(all) struct SsaOptions {
   /// 既定は全 15 規則。空配列は「全パス OFF」（明示指定時）。
   /// 並び順に意味は持たせず、重複は無視する（実行順は固定）。
   simplify : Array[String]
+  /// 各 SSA 簡約パスの直後に `@ssa.verify` を実行するか（デバッグ・テスト用）。
+  /// 既定 false。`true` にするとパスごとに全 IR を検証するため遅い。
+  verify_each_pass : Bool
 }
 
 ///|
 /// 既定は strict SSA ＋全 15 簡約規則（Phase 13 で既定化、Phase 14 で Legacy 撤去）。
 pub fn SsaOptions::default() -> SsaOptions {
-  { simplify: ssa_simplify_all_rules(), }
+  { simplify: ssa_simplify_all_rules(), verify_each_pass: false, }
 }
 
 ///|

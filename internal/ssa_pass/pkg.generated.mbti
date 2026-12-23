@@ -99,12 +99,13 @@ pub(all) struct PassConfig {
   enable_expr : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  verify_each_pass : Bool
 }
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self
 
 pub(all) struct RangeAnalysis {
-  facts : Map[Int32, ValueFact]
+  facts : FixedArray[ValueFact?]
   applied : Int32
   rejected : Array[(String, Int32)]
 }

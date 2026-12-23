@@ -70,6 +70,8 @@ priv struct LicmCtx {
   hoists : Map[Int32, Array[Int32]]
   mut applied : Int32
   rejected : Map[String, Int32]
+  /// 値 ID で引く可用性配列の長さ（= 関数の値数）。
+  n_values : Int32
 }
 
 ///|
@@ -82,26 +84,44 @@ fn licm_reject(ctx : LicmCtx, reason : String) -> Unit {
 }
 
 ///|
-fn licm_mark_outputs(defined : Map[Int32, Bool], kind : @ssa.OpKind) -> Unit {
+fn licm_mark_id(defined : FixedArray[Bool], v : @ssa.ValueId) -> Unit {
+  let i = v.index
+  if i >= 0 && i < defined.length() {
+    defined[i] = true
+  }
+}
+
+///|
+fn licm_copy_bool(src : FixedArray[Bool]) -> FixedArray[Bool] {
+  let n = src.length()
+  let dst : FixedArray[Bool] = FixedArray::make(n, false)
+  for i = 0; i < n; i = i + 1 {
+    dst[i] = src[i]
+  }
+  dst
+}
+
+///|
+fn licm_mark_outputs(defined : FixedArray[Bool], kind : @ssa.OpKind) -> Unit {
   match kind {
     @ssa.Call(_, _, _, _, _, _, results) =>
       for v in results {
-        defined[v.index] = true
+        licm_mark_id(defined, v)
       }
     @ssa.CallIndirect(_, _, _, _, _, _, _, results) =>
       for v in results {
-        defined[v.index] = true
+        licm_mark_id(defined, v)
       }
     @ssa.Block(_, _, outs)
     | @ssa.Loop(_, _, outs)
     | @ssa.If(_, _, _, _, outs)
     | @ssa.LegacyTry(_, _, _, _, outs) =>
       for v in outs {
-        defined[v.index] = true
+        licm_mark_id(defined, v)
       }
     _ =>
       match op_output(kind) {
-        Some(out) => defined[out.index] = true
+        Some(out) => licm_mark_id(defined, out)
         None => ()
       }
   }
@@ -110,18 +130,18 @@ fn licm_mark_outputs(defined : Map[Int32, Bool], kind : @ssa.OpKind) -> Unit {
 ///|
 fn licm_inputs_all_in(
   inputs : Array[@ssa.ValueId],
-  available : Map[Int32, Bool],
-  hoisted : Map[Int32, Bool],
+  available : FixedArray[Bool],
+  hoisted : FixedArray[Bool],
 ) -> Bool {
   for v in inputs {
-    match available.get(v.index) {
-      Some(true) => continue
-      _ =>
-        match hoisted.get(v.index) {
-          Some(true) => continue
-          _ => return false
-        }
+    let i = v.index
+    if i >= 0 && i < available.length() && available[i] {
+      continue
     }
+    if i >= 0 && i < hoisted.length() && hoisted[i] {
+      continue
+    }
+    return false
   }
   true
 }
@@ -129,15 +149,15 @@ fn licm_inputs_all_in(
 ///|
 fn licm_plan_loop(
   ctx : LicmCtx,
-  available_before : Map[Int32, Bool],
+  available_before : FixedArray[Bool],
   child : @ssa.Region,
   loop_pos : Int32,
 ) -> Unit {
-  let hoisted_ids : Map[Int32, Bool] = Map([])
+  let hoisted_ids : FixedArray[Bool] = FixedArray::make(ctx.n_values, false)
   let positions : Array[Int32] = []
-  let child_defined = available_before.copy()
+  let child_defined = licm_copy_bool(available_before)
   for v in child.param_values {
-    child_defined[v.index] = true
+    licm_mark_id(child_defined, v)
   }
   for op in child.ops {
     if op.pos < 0 {
@@ -149,7 +169,7 @@ fn licm_plan_loop(
       if licm_inputs_all_in(inputs, available_before, hoisted_ids) {
         match op_output(op.kind) {
           Some(out) => {
-            hoisted_ids[out.index] = true
+            licm_mark_id(hoisted_ids, out)
             positions.push(op.pos)
             ctx.applied = ctx.applied + 1
           }
@@ -178,7 +198,7 @@ fn licm_plan_loop(
         licm_mark_outputs(child_defined, op.kind)
       }
       @ssa.Loop(_, nested, _) => {
-        licm_plan_loop(ctx, child_defined.copy(), nested, op.pos)
+        licm_plan_loop(ctx, licm_copy_bool(child_defined), nested, op.pos)
         licm_mark_outputs(child_defined, op.kind)
       }
       @ssa.If(_, _, then_region, else_region, _) => {
@@ -204,12 +224,12 @@ fn licm_plan_loop(
 ///|
 fn licm_walk_region(
   ctx : LicmCtx,
-  defined_in : Map[Int32, Bool],
+  defined_in : FixedArray[Bool],
   region : @ssa.Region,
 ) -> Unit {
-  let defined = defined_in.copy()
+  let defined = licm_copy_bool(defined_in)
   for v in region.param_values {
-    defined[v.index] = true
+    licm_mark_id(defined, v)
   }
   for op in region.ops {
     if op.pos < 0 {
@@ -234,7 +254,7 @@ fn licm_walk_region(
         licm_mark_outputs(defined, op.kind)
       }
       @ssa.Loop(_, child, _) => {
-        licm_plan_loop(ctx, defined.copy(), child, op.pos)
+        licm_plan_loop(ctx, licm_copy_bool(defined), child, op.pos)
         licm_mark_outputs(defined, op.kind)
       }
       _ => licm_mark_outputs(defined, op.kind)
@@ -248,13 +268,21 @@ pub fn plan_licm(f : @ssa.Func, enable : Bool) -> LicmPlan {
   if !enable {
     return { hoists: Map([]), applied: 0, rejected: [], }
   }
-  let ctx : LicmCtx = { hoists: Map([]), applied: 0, rejected: Map([]), }
-  let base : Map[Int32, Bool] = Map([])
+  let n_values = f.values.length()
+  let ctx : LicmCtx = {
+    hoists: Map([]),
+    applied: 0,
+    rejected: Map([]),
+    n_values,
+  }
+  let base : FixedArray[Bool] = FixedArray::make(n_values, false)
   for i = 0; i < f.params.length(); i = i + 1 {
-    base[i] = true
+    if i >= 0 && i < n_values {
+      base[i] = true
+    }
   }
   for entry in f.local_inits {
-    base[entry.1.index] = true
+    licm_mark_id(base, entry.1)
   }
   licm_walk_region(ctx, base, f.body)
   {

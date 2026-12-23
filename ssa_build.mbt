@@ -3024,6 +3024,7 @@ fn build_ssa_func(
   fb : FuncBody,
   simplify : Array[String],
   stats : SsaBuildStats,
+  verify_each : Bool,
 ) -> @ssa.Func raise TranspileError {
   let f = try {
     let params : Array[@ssa.SType] = []
@@ -3064,6 +3065,7 @@ fn build_ssa_func(
     stats,
     plan.has_memory,
     plan.mem_min,
+    verify_each,
   )
   let errors_after = @ssa.verify(simplified)
   if errors_after.length() > 0 {
@@ -3084,11 +3086,14 @@ fn ssa_apply_simplify(
   stats : SsaBuildStats,
   has_memory : Bool,
   mem_min_pages : Int32,
+  verify_each_pass : Bool,
 ) -> @ssa.Func raise TranspileError {
   if simplify.length() == 0 {
     return f
   }
-  let cfg = ssa_pass_config(simplify, has_memory, mem_min_pages)
+  let cfg = ssa_pass_config(
+    simplify, has_memory, mem_min_pages, verify_each_pass,
+  )
   let result = @ssa_pass.simplify(f, cfg) catch {
     e =>
       raise TranspileError("internal error: SSA simplify verifier failed: \{e}")
@@ -3103,11 +3108,13 @@ fn ssa_pass_config(
   simplify : Array[String],
   has_memory : Bool,
   mem_min_pages : Int32,
+  verify_each_pass : Bool,
 ) -> @ssa_pass.PassConfig {
   let mut cfg : @ssa_pass.PassConfig = {
     ..@ssa_pass.PassConfig::default(),
     has_memory,
     mem_min_pages,
+    verify_each_pass,
   }
   for rule in simplify {
     match rule {
@@ -3181,6 +3188,7 @@ fn emit_ssa_function(
   fast_memory : Bool,
   enable_inline : Bool,
   want_scalar : Bool,
+  verify_each : Bool,
 ) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
@@ -3197,7 +3205,7 @@ fn emit_ssa_function(
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
-  let f = build_ssa_func(m, plan, ft, fb, simplify, stats)
+  let f = build_ssa_func(m, plan, ft, fb, simplify, stats, verify_each)
   stats.functions += 1
   if stats.emit_dump {
     stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
@@ -3295,6 +3303,7 @@ fn emit_function(
   fast_memory : Bool,
   enable_inline : Bool,
   want_scalar : Bool,
+  verify_each : Bool,
 ) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
@@ -3314,7 +3323,7 @@ fn emit_function(
     None =>
       emit_ssa_function(
         m, plan, def_idx, simplify, stats, direct_callees, fast_memory, enable_inline,
-        want_scalar,
+        want_scalar, verify_each,
       )
   }
 }

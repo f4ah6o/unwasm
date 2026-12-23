@@ -2187,7 +2187,7 @@ fn main {
   }
 
   // Phase 14: Legacy 経路を撤去したため、spec_runner は strict SSA（簡約 OFF）固定。
-  let ssa_opts : @w2m.SsaOptions = { simplify: [], }
+  let ssa_opts : @w2m.SsaOptions = { simplify: [], verify_each_pass: false, }
   let t0 = @sys.now_ms()
   let filter_set : Map[String, Bool] = Map([])
   for f in args.filter {
