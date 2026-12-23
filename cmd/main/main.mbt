@@ -170,6 +170,9 @@ fn print_usage() -> Unit {
     "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
   )
   println(
+    "  --verify-each-pass        Verify the SSA IR after every simplify pass (slow, debug)",
+  )
+  println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
   )
 }
@@ -297,6 +300,7 @@ fn main {
   let mut help_requested = false
   let ssa_simplify_ref : Array[String] = []
   let mut explicit_simplify = false
+  let mut verify_each_pass = false
   let mut dump_ssa_path : String? = None
   let override_funcs : Array[String] = []
   let mut drop_overridden_bodies = false
@@ -396,6 +400,8 @@ fn main {
       if !set_ssa_simplify_checked(a[15:].to_owned(), ssa_simplify_ref) {
         cli_parse_error = true
       }
+    } else if a == "--verify-each-pass" {
+      verify_each_pass = true
     } else if a == "--dump-ssa" {
       if i + 1 >= args.length() {
         println("error: --dump-ssa requires a value")
@@ -472,7 +478,10 @@ fn main {
       enable_inline,
       simd_mode,
     }
-    let ssa_opts : @w2m.SsaOptions = { simplify: ssa_simplify_ref.copy(), }
+    let ssa_opts : @w2m.SsaOptions = {
+      simplify: ssa_simplify_ref.copy(),
+      verify_each_pass,
+    }
     let mut file_count = 0
     let mut data_bin_bytes = 0
     match dump_ssa_path {

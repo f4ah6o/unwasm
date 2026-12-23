@@ -34,6 +34,89 @@ fn phase10_addr_equal(
 }
 
 ///|
+/// アドレス値 `addr` に非負オフセット `offset`・幅 `width` のアクセスが、
+/// u32 ラップせず `mem_addr` の上限 `0x7FFFFFF0` 以下に収まると証明できるか。
+///
+/// `RangeAnalysis` の符号なし上界 `umax` を使い、`umax + offset + width` を
+/// UInt64 で計算して `<= 0x7FFFFFF0` を要求する。`umax <= 0xFFFFFFFF`、
+/// `offset < 2^31`、`width <= 16` の和は UInt64 に収まる。
+/// - 定数アドレスは `ValueFact.umax` に定数値が入るため、この条件で扱える。
+/// - 範囲事実が無い（⊤）・非 i32・負オフセットは false（別名の可能性あり）。
+fn phase10_addr_span_no_wrap(
+  ranges : RangeAnalysis,
+  addr : @ssa.ValueId,
+  offset : Int32,
+  width : Int32,
+) -> Bool {
+  if offset < 0 || width < 0 {
+    return false
+  }
+  match ranges.get(addr) {
+    None => false
+    Some(fact) =>
+      if fact.ty != @ssa.I32 {
+        false
+      } else {
+        let end = fact.umax + offset.to_uint64() + width.to_uint64()
+        end <= 0x7FFFFFF0UL
+      }
+  }
+}
+
+///|
+/// 2 つのバイト区間 `[off_a, off_a + width_a)` と
+/// `[off_b, off_b + width_b)` が交差しないか。負オフセットは u32 で巨大な
+/// オフセットになり得るため false（交差の可能性あり）。
+fn phase10_byte_intervals_disjoint(
+  off_a : Int32,
+  width_a : Int32,
+  off_b : Int32,
+  width_b : Int32,
+) -> Bool {
+  if off_a < 0 || off_b < 0 || width_a < 0 || width_b < 0 {
+    return false
+  }
+  let a_end = off_a.to_int64() + width_a.to_int64()
+  let b_end = off_b.to_int64() + width_b.to_int64()
+  a_end <= off_b.to_int64() || b_end <= off_a.to_int64()
+}
+
+///|
+/// 2 つのメモリアクセスが異なるバイトを触ると証明できるか（非エイリアス）。
+///
+/// 次のすべてを満たすときだけ true:
+/// 1. 同じベース SSA 値、または同じ i32 定数アドレス（`phase10_addr_equal`）。
+/// 2. 両オフセットが非負で、両アクセスとも u32 ラップせず
+///    `addr + offset + width <= 0x7FFFFFF0`（`phase10_addr_span_no_wrap`）。
+/// 3. バイト区間が交差しない（`phase10_byte_intervals_disjoint`）。
+///
+/// 1 つでも証明できなければ false を返し、呼び出し側は従来どおり
+/// 「別名の可能性あり」としてキャッシュを無効化する。
+fn phase10_mem_disjoint(
+  ranges : RangeAnalysis,
+  addr_a : @ssa.ValueId,
+  off_a : Int32,
+  width_a : Int32,
+  addr_b : @ssa.ValueId,
+  off_b : Int32,
+  width_b : Int32,
+) -> Bool {
+  if !phase10_byte_intervals_disjoint(off_a, width_a, off_b, width_b) {
+    return false
+  }
+  if !phase10_addr_equal(ranges, addr_a, addr_b) {
+    return false
+  }
+  if !phase10_addr_span_no_wrap(ranges, addr_a, off_a, width_a) {
+    return false
+  }
+  if !phase10_addr_span_no_wrap(ranges, addr_b, off_b, width_b) {
+    return false
+  }
+  true
+}
+
+///|
 /// メモリの観測・変更・trap・同期・制御を一切行わない演算か。
 ///
 /// load-fwd / store-elim が「間接 effect のない区間」を判定するために使う。

@@ -14,8 +14,15 @@
 ///   `control`（block/loop/if/br_if）、trap し得る演算・読み取り（load 以外）
 ///   が入る場合はキャッシュを無効化する。透過とみなすのは純粋演算・local 状態
 ///   更新・global get/set・参照/SIMD の非 trap 演算だけ
-///   （`phase10_op_transparent`）。したがって call / grow / atomic / 別名
-///   store を跨いだ転送は起きない。
+///   （`phase10_op_transparent`）。したがって call / grow / atomic / 制御境界を
+///   跨いだ転送は起きない。
+/// - store 境界の別名解析: 新たな store は、キャッシュ済みの load / store の
+///   うち **非エイリアスと証明できたものだけ** を残す。証明は
+///   `phase10_mem_disjoint`（同じベース SSA 値または同じ i32 定数アドレス、
+///   両オフセットが非負で `addr + offset + width <= 0x7FFFFFF0` の no-wrap、
+///   バイト区間の非交差）による。証明できない entry は従来どおり全て無効化
+///   する。同一ベースの異なるフィールド offset への store は、互いの
+///   キャッシュを壊さない（構造体のフィールド store→load 転送が効く）。
 /// - trap 保存: store→load では「store が成功して到達したなら同じ幅・同じ
 ///   実効アドレスの load は必ず境界内」であり、load→load でも前の load が
 ///   成功して到達したなら後の同一 load は trap しない（メモリは縮小しない）。
@@ -64,8 +71,8 @@ fn load_fwd_region(
   region : @ssa.Region,
   ranges : RangeAnalysis,
 ) -> Unit {
-  let loads : Array[LoadFwdLoad] = []
-  let stores : Array[LoadFwdStore] = []
+  let mut loads : Array[LoadFwdLoad] = []
+  let mut stores : Array[LoadFwdStore] = []
   for op in region.ops {
     if op.pos < 0 {
       continue
@@ -111,12 +118,41 @@ fn load_fwd_region(
         }
       }
       @ssa.Store(kind, memarg, addr, val) => {
-        // 任意の store は別名の可能性があるため既存キャッシュを全て無効化し、
-        // この store だけを直近の書き込みとして記録する。
+        // 非エイリアスと証明できた entry だけを残し、それ以外は無効化する。
+        // この store 自身は直近の書き込みとして記録する。
         let addr = ctx.resolve(addr)
         let val = ctx.resolve(val)
-        loads.clear()
-        stores.clear()
+        let width = kind.width()
+        let kept_loads : Array[LoadFwdLoad] = []
+        for l in loads {
+          if phase10_mem_disjoint(
+              ranges,
+              l.addr,
+              l.offset,
+              l.kind.width(),
+              addr,
+              memarg.offset,
+              width,
+            ) {
+            kept_loads.push(l)
+          }
+        }
+        let kept_stores : Array[LoadFwdStore] = []
+        for st in stores {
+          if phase10_mem_disjoint(
+              ranges,
+              st.addr,
+              st.offset,
+              st.kind.width(),
+              addr,
+              memarg.offset,
+              width,
+            ) {
+            kept_stores.push(st)
+          }
+        }
+        loads = kept_loads
+        stores = kept_stores
         stores.push({ addr, offset: memarg.offset, kind, value: val, })
       }
       @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
@@ -148,9 +184,12 @@ fn load_fwd_region(
 }
 
 ///|
-fn load_fwd_pass(f : @ssa.Func) -> RuleOutcome {
+/// 事前計算済みの `RangeAnalysis` を使う内部入口（`simplify` のキャッシュ用）。
+fn load_fwd_pass_with_ranges(
+  f : @ssa.Func,
+  ranges : RangeAnalysis,
+) -> RuleOutcome {
   let ctx = RuleCtx::new(f)
-  let ranges = analyze_ranges(f)
   load_fwd_region(ctx, f.body, ranges)
   let rejected = rejected_list(ctx.rejected)
   if ctx.applied == 0 {

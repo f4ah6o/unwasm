@@ -2103,6 +2103,7 @@ fn transpile_core(
 ) -> (TranspileStats, String) raise TranspileError {
   // 簡約設定の検証（未知の規則名は明示エラー）。
   let simplify_rules = ssa_simplify_rules(ssa)
+  let verify_each_pass = ssa.verify_each_pass
   let plan = build_module_plan(m, cfg)
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
@@ -2215,6 +2216,7 @@ fn transpile_core(
         cfg.fast_memory,
         cfg.enable_inline,
         want_scalar,
+        verify_each_pass,
       )
       match sca_s {
         Some(sc) => {

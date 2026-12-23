@@ -181,7 +181,7 @@ fn e2e_simplify_transpile(
   let res : Result[@w2m.TranspileOutput, String] = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { simplify: rules, }
+    let ssa : @w2m.SsaOptions = { simplify: rules, verify_each_pass: false, }
     Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
   } catch {
     e => Err("\{e}")

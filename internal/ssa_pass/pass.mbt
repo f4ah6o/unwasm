@@ -25,10 +25,20 @@
 /// - `range` は解析のみで IR を変更しない。
 ///
 /// Verifier:
-/// - 有効化されたパスの後ごとに `@ssa.verify` を通し、DCE は直前に前検査も行う。
-///   違反はバグとして `SimplifyError` を raise し、握り潰さない（design §1-6）。
-///   root は前後でも verify してよい（二重検査は許容）。
+/// - `verify_each_pass = true`（テスト・`--verify-each-pass`）では、有効化された
+///   パスの後ごとに `@ssa.verify` を通し、DCE / store-elim は直前に前検査も
+///   行う。違反はバグとして `SimplifyError` を raise し、握り潰さない
+///   （design §1-6）。root は前後でも verify してよい（二重検査は許容）。
+/// - `verify_each_pass = false`（通常ビルドの既定）では、パスごとの全走査を
+///   省き、`simplify` の入口（前検査）と出口で 1 回ずつ集約して検証する。
+///   DCE / store-elim の直前検査は安全のため通常モードでも残す。
 /// - 無効化された規則のパスは存在しないため、全規則 OFF では何もしない（恒等）。
+///
+/// 解析キャッシュ:
+/// - `simplify` 内で `analyze_ranges` の結果を共有し、IR が変わらない連続パス
+///   （range → load-fwd → store-elim → addr/bce）では再計算しない。IR を実際に
+///   変更したパス（`applied > 0`）の後だけ破棄する。
+/// - `plan_licm` の結果は licm と expr で共有する（IR 不変のため 1 回だけ）。
 
 ///|
 /// 簡約パス・解析の個別 ON/OFF。既定は全 OFF（既存経路の出力を変えない）。
@@ -67,6 +77,9 @@ pub(all) struct PassConfig {
   enable_expr : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  /// 各パスの直後に `@ssa.verify` を実行するか。既定 false（入口・出口で集約）。
+  /// テスト（`PassConfig::all` / `t_only`）と CLI `--verify-each-pass` で true。
+  verify_each_pass : Bool
 }
 
 ///|
@@ -89,6 +102,7 @@ pub fn PassConfig::default() -> PassConfig {
     enable_expr: false,
     has_memory: false,
     mem_min_pages: 0,
+    verify_each_pass: false,
   }
 }
 
@@ -116,6 +130,7 @@ pub fn PassConfig::all() -> PassConfig {
     enable_expr: true,
     has_memory: false,
     mem_min_pages: 0,
+    verify_each_pass: true,
   }
 }
 
@@ -157,40 +172,76 @@ pub fn simplify(
   let applied_totals : Map[String, Int32] = Map([])
   let rejected_totals : Map[String, Int32] = Map([])
   let mut current = f
+  let verify_each = config.verify_each_pass
+  let any_enabled = config.enable_r01 ||
+    config.enable_r02 ||
+    config.enable_r03 ||
+    config.enable_r04 ||
+    config.enable_r05 ||
+    config.enable_constprop ||
+    config.enable_cse ||
+    config.enable_dce ||
+    config.enable_range ||
+    config.enable_load_fwd ||
+    config.enable_store_elim ||
+    config.enable_addr ||
+    config.enable_bce ||
+    config.enable_licm ||
+    config.enable_expr
+  // 通常モード（verify_each_pass=false）は入口で 1 回検証する（不正 IR を
+  // 最初のパスで隠さない）。verify_each_pass=true では各パスの直後に検証し、
+  // 既存の「パス後 Verifier」メッセージを維持する。
+  if any_enabled && !verify_each {
+    check_verified_before("simplify", current)
+  }
+  // 連続する非変更パスで共有する解析キャッシュ。IR を変更したパスの後だけ
+  // 破棄する。
+  let mut cached_ranges : RangeAnalysis? = None
+  let mut cached_licm : LicmPlan? = None
   if config.enable_r01 {
     let outcome = scan_rule(current, R01)
     current = outcome.func
     accumulate(applied_totals, "r01", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("r01", current)
+    if verify_each {
+      check_verified("r01", current)
+    }
   }
   if config.enable_r02 {
     let outcome = scan_rule(current, R02)
     current = outcome.func
     accumulate(applied_totals, "r02", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("r02", current)
+    if verify_each {
+      check_verified("r02", current)
+    }
   }
   if config.enable_r03 {
     let outcome = scan_rule(current, R03)
     current = outcome.func
     accumulate(applied_totals, "r03", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("r03", current)
+    if verify_each {
+      check_verified("r03", current)
+    }
   }
   if config.enable_r04 {
     let outcome = scan_rule(current, R04)
     current = outcome.func
     accumulate(applied_totals, "r04", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("r04", current)
+    if verify_each {
+      check_verified("r04", current)
+    }
   }
   if config.enable_r05 {
     let outcome = scan_rule(current, R05)
     current = outcome.func
     accumulate(applied_totals, "r05", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("r05", current)
+    if verify_each {
+      check_verified("r05", current)
+    }
   }
   // Phase 9: 独立パス（r01..r05 の後、固定順で 1 回ずつ走査する）。
   if config.enable_constprop {
@@ -198,14 +249,18 @@ pub fn simplify(
     current = outcome.func
     accumulate(applied_totals, "constprop", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("constprop", current)
+    if verify_each {
+      check_verified("constprop", current)
+    }
   }
   if config.enable_cse {
     let outcome = cse_pass(current)
     current = outcome.func
     accumulate(applied_totals, "cse", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("cse", current)
+    if verify_each {
+      check_verified("cse", current)
+    }
   }
   if config.enable_dce {
     // DCE 前の検証を維持する（不正 IR を DCE で隠さない）。
@@ -214,58 +269,124 @@ pub fn simplify(
     current = outcome.func
     accumulate(applied_totals, "dce", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("dce", current)
+    if verify_each {
+      check_verified("dce", current)
+    }
   }
   if config.enable_range {
     // 範囲解析は解析のみ（IR 不変）。事実は analyze_ranges(f) の公開 API から引く。
-    let analysis = analyze_ranges(current)
+    // 結果は後続の load-fwd / store-elim / addr・bce と共有する。
+    let analysis = match cached_ranges {
+      Some(a) => a
+      None => {
+        let a = analyze_ranges(current)
+        cached_ranges = Some(a)
+        a
+      }
+    }
     accumulate(applied_totals, "range", analysis.applied)
     accumulate_rejected(rejected_totals, analysis.rejected)
-    check_verified("range", current)
+    if verify_each {
+      check_verified("range", current)
+    }
   }
   // Phase 10: SSA レベルのメモリ最適化（固定順）。
   if config.enable_load_fwd {
-    let outcome = load_fwd_pass(current)
+    let ranges = match cached_ranges {
+      Some(a) => a
+      None => {
+        let a = analyze_ranges(current)
+        cached_ranges = Some(a)
+        a
+      }
+    }
+    let outcome = load_fwd_pass_with_ranges(current, ranges)
     current = outcome.func
     accumulate(applied_totals, "load-fwd", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("load-fwd", current)
+    if outcome.applied > 0 {
+      // IR が変わったので範囲キャッシュを破棄する。
+      cached_ranges = None
+    }
+    if verify_each {
+      check_verified("load-fwd", current)
+    }
   }
   if config.enable_store_elim {
     check_verified_before("store-elim", current)
-    let outcome = store_elim_pass(current, config)
+    let ranges = match cached_ranges {
+      Some(a) => a
+      None => {
+        let a = analyze_ranges(current)
+        cached_ranges = Some(a)
+        a
+      }
+    }
+    let outcome = store_elim_pass_with_ranges(current, config, ranges)
     current = outcome.func
     accumulate(applied_totals, "store-elim", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
-    check_verified("store-elim", current)
+    if outcome.applied > 0 {
+      cached_ranges = None
+    }
+    if verify_each {
+      check_verified("store-elim", current)
+    }
   }
   // Phase 10: addr / bce / licm は lower 時の解析・コード生成フラグ。
   // simplify では計画・適用件数を観測する（IR は解析のみで不変）。
   if config.enable_addr || config.enable_bce {
-    let plan = plan_memory(current, mem_plan_info_of(config))
+    let ranges = match cached_ranges {
+      Some(a) => a
+      None => {
+        let a = analyze_ranges(current)
+        cached_ranges = Some(a)
+        a
+      }
+    }
+    let plan = plan_memory_with_ranges(
+      current,
+      mem_plan_info_of(config),
+      ranges,
+    )
     accumulate(applied_totals, "addr", plan.addr_applied)
     accumulate(applied_totals, "bce", plan.bce_applied)
     accumulate_rejected(rejected_totals, plan.rejected)
-    check_verified("addr/bce", current)
+    if verify_each {
+      check_verified("addr/bce", current)
+    }
   }
   if config.enable_licm {
     let plan = plan_licm(current, true)
+    cached_licm = Some(plan)
     accumulate(applied_totals, "licm", plan.applied)
     accumulate_rejected(rejected_totals, plan.rejected)
-    check_verified("licm", current)
+    if verify_each {
+      check_verified("licm", current)
+    }
   }
   // Phase 11: 式復元は lower 時のコード生成計画（IR は不変）。
   // LICM が有効なら hoist 対象を式展開から除外し、LICM の効果を保つ。
   if config.enable_expr {
     let hoist_excluded = if config.enable_licm {
-      plan_licm(current, true).hoisted_positions()
+      let plan = match cached_licm {
+        Some(p) => p
+        None => plan_licm(current, true)
+      }
+      plan.hoisted_positions()
     } else {
       Map([])
     }
     let plan = plan_expr(current, true, hoist_excluded)
     accumulate(applied_totals, "expr", plan.applied)
     accumulate_rejected(rejected_totals, plan.rejected)
-    check_verified("expr", current)
+    if verify_each {
+      check_verified("expr", current)
+    }
+  }
+  // 通常モードは出口で集約検証する（入口と合わせて 2 回の全走査）。
+  if any_enabled && !verify_each {
+    check_verified("simplify", current)
   }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []

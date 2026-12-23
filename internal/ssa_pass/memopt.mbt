@@ -277,9 +277,27 @@ pub fn plan_memory(f : @ssa.Func, info : MemPlanInfo) -> MemoryPlan {
       rejected: [],
     }
   }
+  plan_memory_with_ranges(f, info, analyze_ranges(f))
+}
+
+///|
+/// 事前計算済みの `RangeAnalysis` を使う内部入口（`simplify` のキャッシュ用）。
+fn plan_memory_with_ranges(
+  f : @ssa.Func,
+  info : MemPlanInfo,
+  ranges : RangeAnalysis,
+) -> MemoryPlan {
+  if !info.enable_addr && !info.enable_bce {
+    return {
+      decisions: Map([]),
+      addr_applied: 0,
+      bce_applied: 0,
+      rejected: [],
+    }
+  }
   let ctx : MemPlanCtx = {
     f,
-    ranges: analyze_ranges(f),
+    ranges,
     info,
     decisions: Map([]),
     addr_applied: 0,

@@ -1086,7 +1086,7 @@ fn e2e_run_reject(c : E2eCase, o : CaseOutcome, case_dir : String) -> Unit {
   let reject_msg : String? = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { simplify: [], }
+    let ssa : @w2m.SsaOptions = { simplify: [], verify_each_pass: false, }
     let _ = @w2m.transpile_with_ssa(m, cfg, ssa)
     None
   } catch {
@@ -3483,7 +3483,7 @@ fn e2e_run_exec(
   let out_res : Result[@w2m.TranspileOutput, String] = try {
     let m = @w2m.decode(c.bytes)
     let cfg : @w2m.TranspileConfig = @w2m.TranspileConfig::default(mod_name)
-    let ssa : @w2m.SsaOptions = { simplify: [], }
+    let ssa : @w2m.SsaOptions = { simplify: [], verify_each_pass: false, }
     Ok(@w2m.transpile_with_ssa(m, cfg, ssa))
   } catch {
     e => Err("\{e}")
