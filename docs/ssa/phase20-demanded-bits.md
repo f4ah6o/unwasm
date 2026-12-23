@@ -1,7 +1,7 @@
 # Phase 20 (B): Advanced Demanded Bits（`demand-i64` 拡張）
 
 - BASE: `3a6ad82bd97108cebaa1b2e99df7f8ed7414fb09`
-- 対象: `internal/ssa_pass/demand_i64.mbt`（解析・計画）と whitebox テスト、lower/wiring は Parent 適用パッチ
+- 対象: `internal/ssa_pass/demand_i64.mbt`（解析・計画）と whitebox テスト、lower/wiring は同ブランチの `1b77743`、printer 修正は `e1e9ec8` に含まれる（作業中は Parent 適用パッチとして分離していた）
 - 既定は **opt-in のまま**（`--ssa-simplify=...,demand-i64`）。実アプリ（DuckDB / unkernel）の実 wasm は手元に無く未確認。
 - 参照: `docs/ssa/phase19-selection.md`（Phase 19 の 6.1x は専用 `hash_mix` 20M、core4/K1-K4 は no_effect）。
 
@@ -54,7 +54,7 @@ Phase 19 の 2bit マスク（bit0=下位 32bit、bit1=上位 32bit）と単調�
 ## 3. 正当性検証
 
 - whitebox: 解析テスト 14 本（既存 12 更新 + 新規 8 追加、計 220 tests in `internal/ssa_pass` PASS）。stats 不変条件、select/local/loop/if、partial load/store、extend、動的 shl の range 証明、shr/rot 0、Int slot、拒否分類を固定。
-- lower whitebox（Parent パッチ側）: partial load が `load_i32` になり `i64.load` は `load_i64` のまま、store32/8 の `.to_int64().to_int()`、narrowed select の Int `if` を固定。
+- lower whitebox（同ブランチに含まれる）: partial load が `load_i32` になり `i64.load` は `load_i64` のまま、store32/8 の `.to_int64().to_int()`、narrowed select の Int `if` を固定。
 - E2E（`.local/phase20-b/e2e/`）: 35 関数 610 ケースの V8 生 wasm オラクル比較。ON / OFF / オラクルが **610/610 一致**。
 - trap E2E: 27 ケース × ON/OFF = 54 実行。load32/16/8/64 と offset=1 の境界（ちょうど収まる／1B はみ出す）、store32/16/8/64 の同境界、`div_chain` / `div_drop` / `rem_chain` が **54/54 オラクル一致**（trap は trap、非 trap は値一致）。narrowed add の入力に div があっても div 文と trap は残る。
 - 評価順序: 狭小化は各 SSA 値の元の定義位置で 1 回だけ Int として評価し、wrap や select・分岐へ複製しない。select の両辺は評価済みの値（または pure 式のみ）として保持。
@@ -83,13 +83,13 @@ Phase 19 の 2bit マスク（bit0=下位 32bit、bit1=上位 32bit）と単調�
 | コマンド | 結果 |
 |---|---|
 | `moon check --deny-warn` | PASS |
-| `moon test --target native`（Parent パッチ適用時） | PASS 1,450 / 1,450（うち `internal/ssa_pass` 220、`internal/moon_backend` 310） |
+| `moon test --target native`（lower/wiring 込み） | PASS 1,450 / 1,450（うち `internal/ssa_pass` 220、`internal/moon_backend` 310） |
 | E2E V8 オラクル（610 ケース、ON/OFF） | PASS 610/610 |
 | trap E2E（27 ケース × ON/OFF） | PASS 54/54 |
 | `moon test --target all --release` | PASS（解析コミット単体: native 1,447 / wasm 1,400 / wasm-gc 1,400 / js 1,400、failed 0） |
 | DuckDB / unkernel 実アプリ | 未実行（実 wasm が手元に無い） |
 
-## 6. Parent 適用パッチ
+## 6. lower/wiring の分離と統合
 
 `.local/phase20-b/parent-patch.diff` に次を含む（作業 worktree では一時適用して検証後、元に戻した）:
 - `internal/moon_backend/lower_codegen.mbt`: `demand_i64_i64_operand`（Int→i64 符号拡張）、Int state slot の宣言・代入、select/load/store/extend/shr-rot0/dynamic shl の lower、分岐・領域引数・return 相当の変換。
@@ -106,3 +106,9 @@ Phase 19 の 2bit マスク（bit0=下位 32bit、bit1=上位 32bit）と単調�
 - 動的 `i64.shl` の range 証明は `analyze_ranges` の fact に依存し、証明不能なら full に落ちる（安全側）。
 - 64bit `i64.load` は trap 幅が 8B のため対象外。partial load は同じバイト幅の i32 load のみ。
 - 測定は他エージェントと共有のホストで負荷が高く、短いカーネルの絶対値はノイズを含む。`acc_full` のように生成物同一のケースは差を改善として扱わない。
+
+
+## 7. 独立レビュー指摘
+
+- P1（修正済み）: narrowed i64 定数が式へ inline されると printer が `11.to_int64()` を生成し、MoonBit が Double リテラルとして字句解析してビルド不能になっていた。`MethodCall` のレシーバ描画を既存 `recv_str` に変更し、`(11).to_int64()` を生成するよう修正（`e1e9ec8`）。最小 WAT で生成物の JS ビルドと V8 実行値一致を確認。
+- P3（未修正・既知）: `ssa_rejected` に `demand-i64:i64-ops` 等の非拒否統計も混ざる。CLI の可視化用であり、拒否理由だけを機械集計する場合はキー名で区別する必要がある。
