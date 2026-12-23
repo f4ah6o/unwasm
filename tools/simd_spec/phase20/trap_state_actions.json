@@ -1,0 +1,144 @@
+[
+ {
+  "name": "write_at",
+  "args": [
+   0,
+   42
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   0
+  ]
+ },
+ {
+  "name": "store_then_trap",
+  "args": []
+ },
+ {
+  "name": "read_at",
+  "args": [
+   0
+  ]
+ },
+ {
+  "name": "store_then_trap_f32",
+  "args": []
+ },
+ {
+  "name": "read_at",
+  "args": [
+   0
+  ]
+ },
+ {
+  "name": "write_at",
+  "args": [
+   65520,
+   287454020
+  ]
+ },
+ {
+  "name": "store_v128_at_65521",
+  "args": []
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65532
+  ]
+ },
+ {
+  "name": "write_v128_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65524
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65532
+  ]
+ },
+ {
+  "name": "sel_oob_f32_cond1",
+  "args": [
+   1
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "if_load_cond",
+  "args": [
+   1
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "loop_oob",
+  "args": [
+   4
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65520
+  ]
+ },
+ {
+  "name": "grow_one_then_store_load",
+  "args": []
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65536
+  ]
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65548
+  ]
+ },
+ {
+  "name": "grow_then_oob",
+  "args": []
+ },
+ {
+  "name": "read_at",
+  "args": [
+   65536
+  ]
+ }
+]
