@@ -41,8 +41,17 @@
 ///|
 priv struct SroaFrame {
   base_map : Map[Int32, Int32]
+  // 正規化基底 index -> 由来する global index。
+  base_global : Map[Int32, Int32]
   sp_globals : Map[Int32, Bool]
   has_frame : Bool
+}
+
+///|
+/// 現在の単一基底セグメント。異なる基底のアクセスは境界として区切る。
+priv struct SroaSegment {
+  entries : Array[SroaSegEntry]
+  mut base : Int32
 }
 
 ///|
@@ -215,36 +224,36 @@ fn sroa_discover_frame(
     }
   }
   let base_map : Map[Int32, Int32] = Map([])
-  let canonical : Map[Int32, Int32] = Map([])
+  let base_global : Map[Int32, Int32] = Map([])
   let set_seen : Map[Int32, Bool] = Map([])
   let mut has_frame = false
   for op in f.body.ops {
     match op.kind {
       @ssa.GlobalSet(g, @ssa.I32, _) =>
-        if sroa_is_sp({ base_map, sp_globals: sp, has_frame, }, g) {
-          set_seen[g] = true
+        match sp.get(g) {
+          Some(true) => set_seen[g] = true
+          _ => ()
         }
       @ssa.GlobalGet(g, @ssa.I32, out) =>
-        if sroa_is_sp({ base_map, sp_globals: sp, has_frame, }, g) {
-          match set_seen.get(g) {
-            Some(true) => ()
-            _ => {
-              let canon = match canonical.get(g) {
-                Some(c) => c
-                None => {
-                  canonical[g] = out.index
-                  out.index
-                }
+        match sp.get(g) {
+          Some(true) =>
+            match set_seen.get(g) {
+              Some(true) => ()
+              _ => {
+                // 呼び出しや入れ子制御内の global.set を挟むと同じ global でも
+                // 値が変わり得るため、global.get 出力ごとに独立した基底とする
+                // （複数 get を同一基底へ統合しない）。
+                base_map[out.index] = out.index
+                base_global[out.index] = g
+                has_frame = true
               }
-              base_map[out.index] = canon
-              has_frame = true
             }
-          }
+          _ => ()
         }
       _ => ()
     }
   }
-  { base_map, sp_globals: sp, has_frame, }
+  { base_map, base_global, sp_globals: sp, has_frame, }
 }
 
 ///|
@@ -298,6 +307,66 @@ fn sroa_origin(
 }
 
 ///|
+/// `global.set g, val` が正当な SP 更新（`global.get g` の復元、または
+/// `global.get g ± 定数`）か。任意のフレーム派生値を global へ書き出す操作は
+/// エスケープとして拒否する。
+fn sroa_is_sp_update_value(
+  ctx : RuleCtx,
+  ranges : RangeAnalysis,
+  frame : SroaFrame,
+  g : Int32,
+  val : @ssa.ValueId,
+) -> Bool {
+  if !sroa_is_sp(frame, g) {
+    return false
+  }
+  let v = sroa_strip_tee(ctx, val)
+  // 保存しておいた元の SP 値（global.get g そのもの）の復元は許可する。
+  match sroa_global_prov(ctx, v) {
+    Some(gg) => if gg == g { return true }
+    None => ()
+  }
+  let origin_matches = fn(c : Int32) -> Bool {
+    match frame.base_global.get(c) {
+      Some(gg) => gg == g
+      None => false
+    }
+  }
+  match ctx.def_kind(v) {
+    Some(@ssa.Bin(@ssa.I32Add, a, b, _)) => {
+      let a = ctx.resolve(a)
+      let b = ctx.resolve(b)
+      if alias_const_bits(ctx, ranges, b) is Some(_) {
+        match sroa_origin(ctx, ranges, frame.base_map, a) {
+          Some(c) => origin_matches(c)
+          None => false
+        }
+      } else if alias_const_bits(ctx, ranges, a) is Some(_) {
+        match sroa_origin(ctx, ranges, frame.base_map, b) {
+          Some(c) => origin_matches(c)
+          None => false
+        }
+      } else {
+        false
+      }
+    }
+    Some(@ssa.Bin(@ssa.I32Sub, a, b, _)) => {
+      let a = ctx.resolve(a)
+      let b = ctx.resolve(b)
+      if alias_const_bits(ctx, ranges, b) is Some(_) {
+        match sroa_origin(ctx, ranges, frame.base_map, a) {
+          Some(c) => origin_matches(c)
+          None => false
+        }
+      } else {
+        false
+      }
+    }
+    _ => false
+  }
+}
+
+///|
 /// フレーム基底由来の値の使用がエスケープしないか。
 fn sroa_use_allowed(
   ctx : RuleCtx,
@@ -345,7 +414,8 @@ fn sroa_use_allowed(
       let vv = ctx.resolve(v)
       vv.index == a.index && alias_const_bits(ctx, ranges, b) is Some(_)
     }
-    @ssa.GlobalSet(g, @ssa.I32, _) => sroa_is_sp(frame, g)
+    @ssa.GlobalSet(g, @ssa.I32, val) =>
+      sroa_is_sp_update_value(ctx, ranges, frame, g, val)
     @ssa.LocalGet(_, _)
     | @ssa.LocalSet(_, _)
     | @ssa.LocalTee(_, _, _)
@@ -609,6 +679,18 @@ fn sroa_finalize_segment(
 }
 
 ///|
+/// 現在の単一基底セグメントを確定し、次のセグメントへ移る。
+fn sroa_seg_finalize(
+  ctx : RuleCtx,
+  seg : SroaSegment,
+  pending_subs : Array[(@ssa.ValueId, @ssa.ValueId)],
+) -> Unit {
+  sroa_finalize_segment(ctx, seg.entries, pending_subs)
+  seg.entries.clear()
+  seg.base = -1
+}
+
+///|
 fn sroa_region(
   ctx : RuleCtx,
   ranges : RangeAnalysis,
@@ -694,7 +776,7 @@ fn sroa_region(
     i = i + 1
   }
   let guards : Array[AliasGuard] = []
-  let entries : Array[SroaSegEntry] = []
+  let seg : SroaSegment = { entries: [], base: -1, }
   for op in region.ops {
     if op.pos < 0 {
       continue
@@ -711,9 +793,14 @@ fn sroa_region(
             alias_mem_add_guard(guards, akey)
             if g == 0 {
               ctx.reject_with("stack-sroa", "partial-width")
-              sroa_finalize_segment(ctx, entries, pending_subs)
-              entries.clear()
+              sroa_seg_finalize(ctx, seg, pending_subs)
             } else {
+              // 異なる基底は同一実アドレスになり得る（MayAlias）ため、
+              // 単一基底セグメントに限定し、基底が変わったら境界とする。
+              if seg.base != -1 && seg.base != c {
+                ctx.reject_with("stack-sroa", "different-base")
+                sroa_seg_finalize(ctx, seg, pending_subs)
+              }
               let key : SroaSlotKey = {
                 base: c,
                 disp: akey.disp,
@@ -722,10 +809,12 @@ fn sroa_region(
               }
               if sroa_conflicted(conflicts, key) {
                 ctx.reject_with("stack-sroa", "overlap-conflict")
-                sroa_finalize_segment(ctx, entries, pending_subs)
-                entries.clear()
+                sroa_seg_finalize(ctx, seg, pending_subs)
               } else {
-                entries.push({
+                if seg.entries.length() == 0 {
+                  seg.base = c
+                }
+                seg.entries.push({
                   pos: op.pos,
                   is_store: false,
                   key,
@@ -737,8 +826,7 @@ fn sroa_region(
           }
           None => {
             ctx.reject_with("stack-sroa", "unknown-access")
-            sroa_finalize_segment(ctx, entries, pending_subs)
-            entries.clear()
+            sroa_seg_finalize(ctx, seg, pending_subs)
           }
         }
       }
@@ -759,9 +847,12 @@ fn sroa_region(
             alias_mem_add_guard(guards, akey)
             if g == 0 {
               ctx.reject_with("stack-sroa", "partial-width")
-              sroa_finalize_segment(ctx, entries, pending_subs)
-              entries.clear()
+              sroa_seg_finalize(ctx, seg, pending_subs)
             } else {
+              if seg.base != -1 && seg.base != c {
+                ctx.reject_with("stack-sroa", "different-base")
+                sroa_seg_finalize(ctx, seg, pending_subs)
+              }
               let key : SroaSlotKey = {
                 base: c,
                 disp: akey.disp,
@@ -770,10 +861,12 @@ fn sroa_region(
               }
               if sroa_conflicted(conflicts, key) {
                 ctx.reject_with("stack-sroa", "overlap-conflict")
-                sroa_finalize_segment(ctx, entries, pending_subs)
-                entries.clear()
+                sroa_seg_finalize(ctx, seg, pending_subs)
               } else {
-                entries.push({
+                if seg.entries.length() == 0 {
+                  seg.base = c
+                }
+                seg.entries.push({
                   pos: op.pos,
                   is_store: true,
                   key,
@@ -785,14 +878,12 @@ fn sroa_region(
           }
           None => {
             ctx.reject_with("stack-sroa", "unknown-access")
-            sroa_finalize_segment(ctx, entries, pending_subs)
-            entries.clear()
+            sroa_seg_finalize(ctx, seg, pending_subs)
           }
         }
       }
       @ssa.LoadLane(kind, memarg, _, addr, _, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         match
           sroa_frame_key(ctx, ranges, frame, addr, memarg.offset, kind.width()) {
           Some(_) => ctx.reject_with("stack-sroa", "partial-width")
@@ -800,8 +891,7 @@ fn sroa_region(
         }
       }
       @ssa.StoreLane(kind, memarg, _, addr, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         match
           sroa_frame_key(ctx, ranges, frame, addr, memarg.offset, kind.width()) {
           Some(_) => ctx.reject_with("stack-sroa", "partial-width")
@@ -809,21 +899,18 @@ fn sroa_region(
         }
       }
       @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "control")
         sroa_region(ctx, ranges, info, frame, child, pending_subs)
       }
       @ssa.If(_, _, then_region, else_region, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "control")
         sroa_region(ctx, ranges, info, frame, then_region, pending_subs)
         sroa_region(ctx, ranges, info, frame, else_region, pending_subs)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "control")
         sroa_region(ctx, ranges, info, frame, body, pending_subs)
         for c in catches {
@@ -831,14 +918,12 @@ fn sroa_region(
         }
       }
       @ssa.BrIf(_, _, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "control")
       }
       @ssa.Call(_, _, _, _, _, _, _)
       | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "call")
       }
       @ssa.AtomicLoad(_, _, _, _)
@@ -848,8 +933,7 @@ fn sroa_region(
       | @ssa.AtomicWait(_, _, _, _, _, _)
       | @ssa.AtomicNotify(_, _, _, _)
       | @ssa.AtomicFence => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "atomic")
       }
       @ssa.MemorySize(_, _)
@@ -858,20 +942,18 @@ fn sroa_region(
       | @ssa.DataDrop(_)
       | @ssa.MemoryCopy(_, _, _, _, _)
       | @ssa.MemoryFill(_, _, _, _) => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         ctx.reject_with("stack-sroa", "memory-barrier")
       }
       kind => {
-        sroa_finalize_segment(ctx, entries, pending_subs)
-        entries.clear()
+        sroa_seg_finalize(ctx, seg, pending_subs)
         // trap し得る純粋演算（div/rem/trunc 等）やその他の effect。
         ignore(kind)
         ctx.reject_with("stack-sroa", "trap-or-effect")
       }
     }
   }
-  sroa_finalize_segment(ctx, entries, pending_subs)
+  sroa_seg_finalize(ctx, seg, pending_subs)
 }
 
 ///|

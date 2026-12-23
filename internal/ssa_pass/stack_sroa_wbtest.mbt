@@ -35,6 +35,139 @@ fn sroa_prologue(
 }
 
 ///|
+test "phase19 stack-sroa: global.get outputs across a call are independent bases (regression)" {
+  // global.get g (v1) → call f() → global.get g (v4)。call は g を変更し得るため
+  // v1 と v4 を同一基底へ統合してはならない。
+  let ops : Array[@ssa.Op] = []
+  sroa_push(ops, @ssa.GlobalGet(0, @ssa.I32, t_v(1)))
+  sroa_push(ops, @ssa.Call(0, 0, 0, [], [], [], []))
+  sroa_push(ops, @ssa.GlobalGet(0, @ssa.I32, t_v(4)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(4), t_v(0)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops, @ssa.Load(@ssa.I32Load, sroa_memarg(0), t_v(1), t_v(5)))
+  // g を SP として確定させる read-modify-write（最初の set より前の get が基底）。
+  sroa_push(ops, @ssa.Const(@ssa.I32(-32), t_v(2)))
+  sroa_push(ops, @ssa.Bin(@ssa.I32Sub, t_v(1), t_v(2), t_v(3)))
+  sroa_push(ops, @ssa.GlobalSet(0, @ssa.I32, t_v(3)))
+  let f = t_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    ops,
+    @ssa.Yield([t_v(5)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let r = simplify(f, sroa_cfg())
+  assert_eq(t_error_codes(r.func), "")
+  // どの store も消さず、load も置換しない（v4 の store が挟まるため）。
+  assert_eq(t_applied(r, "stack-sroa"), 0)
+  assert_eq(t_positions(r.func), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  match r.func.body.term {
+    @ssa.Yield(args) => assert_eq(args, [t_v(5)])
+    _ => abort("stack-sroa: expected Yield")
+  }
+  assert_true(t_rejected(r, "stack-sroa:different-base") >= 2)
+  assert_eq(t_rejected(r, "stack-sroa:call"), 1)
+}
+
+///|
+test "phase19 stack-sroa: two SP globals may alias (different bases are never disjoint)" {
+  // g0 と g1 が同じ実効アドレスを指す場合でも、異なる基底を互いに素とみなして
+  // store 転送・削除をしてはならない。
+  let ops : Array[@ssa.Op] = []
+  sroa_push(ops, @ssa.GlobalGet(0, @ssa.I32, t_v(1)))
+  sroa_push(ops, @ssa.GlobalGet(1, @ssa.I32, t_v(2)))
+  sroa_push(ops, @ssa.Const(@ssa.I32(-32), t_v(3)))
+  sroa_push(ops, @ssa.Bin(@ssa.I32Sub, t_v(1), t_v(3), t_v(4)))
+  sroa_push(ops, @ssa.GlobalSet(0, @ssa.I32, t_v(4)))
+  sroa_push(ops, @ssa.Bin(@ssa.I32Sub, t_v(2), t_v(3), t_v(5)))
+  sroa_push(ops, @ssa.GlobalSet(1, @ssa.I32, t_v(5)))
+  sroa_push(ops, @ssa.Load(@ssa.I32Load, sroa_memarg(0), t_v(1), t_v(6)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(2), t_v(0)))
+  sroa_push(ops, @ssa.Load(@ssa.I32Load, sroa_memarg(0), t_v(1), t_v(7)))
+  let f = t_func(
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    [
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+      @ssa.I32,
+    ],
+    ops,
+    @ssa.Yield([t_v(6), t_v(7)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let r = simplify(f, sroa_cfg())
+  assert_eq(t_error_codes(r.func), "")
+  // base v1 の区間で中間 store pos9 だけを削除する。v2 の store pos10 は
+  // 別基底アクセスとして境界になり、load pos11 は v1 の値へ置換されない。
+  assert_eq(t_applied(r, "stack-sroa"), 1)
+  assert_eq(t_positions(r.func), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11])
+  match r.func.body.term {
+    @ssa.Yield(args) => assert_eq(args, [t_v(6), t_v(7)])
+    _ => abort("stack-sroa: expected Yield")
+  }
+  assert_true(t_rejected(r, "stack-sroa:different-base") >= 2)
+}
+
+///|
+test "phase19 stack-sroa: SP global write only accepts its own get/update; cross-global pointer write escapes" {
+  // g0 の SP 更新（自分の get - 32）と g1 の SP 更新は許可。
+  // その後に g1 由来の基底 v2 を g0 へ直接書くのはエスケープ。
+  let ops : Array[@ssa.Op] = []
+  sroa_push(ops, @ssa.GlobalGet(0, @ssa.I32, t_v(1)))
+  sroa_push(ops, @ssa.GlobalGet(1, @ssa.I32, t_v(2)))
+  sroa_push(ops, @ssa.Const(@ssa.I32(-32), t_v(3)))
+  sroa_push(ops, @ssa.Bin(@ssa.I32Sub, t_v(1), t_v(3), t_v(4)))
+  sroa_push(ops, @ssa.GlobalSet(0, @ssa.I32, t_v(4)))
+  sroa_push(ops, @ssa.Bin(@ssa.I32Sub, t_v(2), t_v(3), t_v(5)))
+  sroa_push(ops, @ssa.GlobalSet(1, @ssa.I32, t_v(5)))
+  sroa_push(ops, @ssa.GlobalSet(0, @ssa.I32, t_v(2)))
+  let f = t_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    ops,
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let r = simplify(f, sroa_cfg())
+  assert_eq(t_applied(r, "stack-sroa"), 0)
+  assert_eq(t_positions(r.func), [0, 1, 2, 3, 4, 5, 6, 7])
+  assert_eq(t_rejected(r, "stack-sroa:base-escapes"), 1)
+  assert_eq(t_error_codes(r.func), "")
+
+  // 自分の基底の復元（global.set g0, base0）は正当な SP 更新として許可し、
+  // SROA も通常どおり適用される。
+  let ops2 : Array[@ssa.Op] = []
+  sroa_prologue(ops2, 0, 1, 2, 3)
+  sroa_push(ops2, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops2, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops2, @ssa.Store(@ssa.I32Store, sroa_memarg(0), t_v(1), t_v(0)))
+  sroa_push(ops2, @ssa.GlobalSet(0, @ssa.I32, t_v(1)))
+  let g = t_func(
+    [@ssa.I32],
+    [],
+    [@ssa.I32, @ssa.I32, @ssa.I32, @ssa.I32],
+    ops2,
+    @ssa.Yield([]),
+  )
+  assert_eq(t_error_codes(g), "")
+  let rg = simplify(g, sroa_cfg())
+  assert_eq(t_applied(rg, "stack-sroa"), 1)
+  assert_eq(t_positions(rg.func), [0, 1, 2, 3, 4, 6, 7])
+  assert_eq(t_error_codes(rg.func), "")
+}
+
+///|
 test "phase19 stack-sroa: single store->load is not counted as SROA; two unsafe-first stores are rejected" {
   // store 1 回 + load 1 回の隣接転送は SROA と数えない。
   let ops : Array[@ssa.Op] = []
