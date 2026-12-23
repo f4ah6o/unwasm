@@ -2379,7 +2379,49 @@ fn lower_ops(
         )
       }
     }
-    if !lower_op(ctx, op, dests, out_stmts) {
+    // 構造 op は lower_op の大きなフレームを経由せず直接 lower する。
+    // 深い block/if の入れ子で debug ビルドのネイティブスタック消費を抑える。
+    let mut continues = true
+    match kind {
+      @ssa.Block(entry_args, child, outs) =>
+        continues = lower_block(
+          ctx,
+          op.pos,
+          entry_args,
+          child,
+          outs,
+          dests,
+          out_stmts,
+        )
+      @ssa.Loop(entry_args, child, outs) =>
+        continues = lower_loop(
+          ctx,
+          op.pos,
+          entry_args,
+          child,
+          outs,
+          dests,
+          out_stmts,
+        )
+      @ssa.If(cond, entry_args, then_region, else_region, outs) =>
+        continues = lower_if(
+          ctx,
+          op.pos,
+          cond,
+          entry_args,
+          then_region,
+          else_region,
+          outs,
+          dests,
+          out_stmts,
+        )
+      @ssa.LegacyTry(entry_args, body, catches, delegate_skip, outs) =>
+        continues = lower_legacy_try(
+          ctx, op, entry_args, body, catches, delegate_skip, outs, dests, out_stmts,
+        )
+      _ => continues = lower_op(ctx, op, dests, out_stmts)
+    }
+    if !continues {
       return false
     }
     // SIMD S7b / Phase 7-bulk: call/call_indirect と同一関数内の memory.grow
