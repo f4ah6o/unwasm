@@ -1,3 +1,4 @@
 import {
+  "f4ah6o/unwasm/internal/moon_ast",
   "f4ah6o/unwasm/internal/ssa",
 }

@@ -1,12 +1,18 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "f4ah6o/unwasm/internal/moon_ast"
 
+import {
+  "moonbitlang/core/debug",
+}
+
 // Values
 pub fn func_uses_simd(MFunc) -> Bool
 
 pub fn print_func(MFunc) -> String
 
 pub fn print_func_scalar(MFunc, String?) -> String
+
+pub fn print_func_scalar_with_plan(MFunc, String?, SimdRepPlan) -> String
 
 pub fn print_func_with_raise(MFunc, String?) -> String
 
@@ -536,6 +542,33 @@ pub(all) enum MV128NarrowKind {
   I16x8I32x4S
   I16x8I32x4U
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SimdRep {
+  RepI32x4
+  RepF32x4
+  RepF64x2
+  RepPacked
+}
+pub fn SimdRep::full_mask(Self) -> Int32
+pub fn SimdRep::is_typed(Self) -> Bool
+pub fn SimdRep::lane_count(Self) -> Int32
+
+pub(all) struct SimdRepPlan {
+  value_reps : Map[Int32, SimdRep]
+  value_demands : Map[Int32, Int32]
+  local_reps : Map[Int32, SimdRep]
+  local_demands : Map[Int32, Int32]
+  name_reps : Map[String, SimdRep]
+  name_demands : Map[String, Int32]
+}
+pub fn SimdRepPlan::demand_of_name(Self, String) -> Int32?
+pub fn SimdRepPlan::empty() -> Self
+pub fn SimdRepPlan::local_demand(Self, Int32) -> Int32
+pub fn SimdRepPlan::local_rep(Self, Int32) -> SimdRep
+pub fn SimdRepPlan::rep_of_name(Self, String) -> SimdRep?
+pub fn SimdRepPlan::value_demand(Self, Int32) -> Int32
+pub fn SimdRepPlan::value_rep(Self, Int32) -> SimdRep
 
 // Type aliases
 
