@@ -551,6 +551,7 @@ fn make_ctx(
   fname : String,
   f : @ssa.Func,
   opts : LowerMemOpts,
+  plans : @ssa_pass.PrecomputedPlans,
 ) -> LowerCtx raise LowerError {
   let p_count = f.params.length()
   let n_values = f.values.length()
@@ -605,6 +606,7 @@ fn make_ctx(
   }
   // local_inits の形（昇順・一意・型一致）と、合成 init 演算の対応検査。
   let init_local = FixedArray::make(n_values, -1)
+  let has_local_init = FixedArray::make(n_locals, false)
   let mut prev_init_idx : Int32 = -1
   for entry in f.local_inits {
     let (idx, vid) = entry
@@ -628,23 +630,16 @@ fn make_ctx(
       local_type_at(f, p_count, idx),
       "local init value",
     )
+    has_local_init[idx] = true
     if f.is_mutable_local(idx) {
       init_local[vid.index] = idx
     }
   }
   for idx in f.mutable_locals {
-    if idx >= p_count {
-      let mut found = false
-      for entry in f.local_inits {
-        if entry.0 == idx {
-          found = true
-        }
-      }
-      if !found {
-        raise LowerError(
-          "invalid func shape: mutable local l_\{idx} has no synthetic zero-init in local_inits (\{shape})",
-        )
-      }
+    if idx >= p_count && !has_local_init[idx] {
+      raise LowerError(
+        "invalid func shape: mutable local l_\{idx} has no synthetic zero-init in local_inits (\{shape})",
+      )
     }
   }
   // 本体先頭の合成 init 演算（pos<0）が local_inits と 1:1 対応することを検査する。
@@ -700,20 +695,29 @@ fn make_ctx(
   for idx in f.mutable_locals {
     slot_read[idx] = true
   }
-  let memory_plan = @ssa_pass.plan_memory(f, {
-    has_memory: opts.has_memory,
-    mem_min_pages: opts.mem_min_pages,
-    enable_addr: opts.enable_addr,
-    enable_bce: opts.enable_bce,
-  })
-  let licm_plan = @ssa_pass.plan_licm(f, opts.enable_licm)
-  let demand_i64_plan = @ssa_pass.plan_demand_i64(f, opts.enable_demand_i64)
+  let memory_plan = match plans.memory {
+    Some(p) if opts.enable_addr || opts.enable_bce => p
+    _ =>
+      @ssa_pass.plan_memory(f, {
+        has_memory: opts.has_memory,
+        mem_min_pages: opts.mem_min_pages,
+        enable_addr: opts.enable_addr,
+        enable_bce: opts.enable_bce,
+      })
+  }
+  let licm_plan = match plans.licm {
+    Some(p) if opts.enable_licm => p
+    _ => @ssa_pass.plan_licm(f, opts.enable_licm)
+  }
+  let demand_i64_plan = match plans.demand_i64 {
+    Some(p) if opts.enable_demand_i64 => p
+    _ => @ssa_pass.plan_demand_i64(f, opts.enable_demand_i64)
+  }
   // Phase 11: 式復元は LICM の hoist 対象を除外して計画する（LICM 優先）。
-  let expr_plan = @ssa_pass.plan_expr(
-    f,
-    opts.enable_expr,
-    licm_plan.hoisted_positions(),
-  )
+  let expr_plan = match plans.expr {
+    Some(p) if opts.enable_expr => p
+    _ => @ssa_pass.plan_expr(f, opts.enable_expr, licm_plan.hoisted_positions())
+  }
   // Phase 12 (P10-6): ループ内 store の末尾 1 回化計画。IR は変更しない。
   let loop_store_sink_plan = @ssa_pass.plan_loop_store_sink(
     f,

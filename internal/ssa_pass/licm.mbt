@@ -70,8 +70,13 @@ priv struct LicmCtx {
   hoists : Map[Int32, Array[Int32]]
   mut applied : Int32
   rejected : Map[String, Int32]
-  /// 値 ID で引く可用性配列の長さ（= 関数の値数）。
-  n_values : Int32
+  /// 値 ID ごとの定義深さ（0 = 未定義、1.. = 定義されたスコープ深さ）。
+  /// 領域・ループごとの配列コピーを避け、undo-trail で O(V + ops) に保つ。
+  defined_depth : FixedArray[Int32]
+  defined_trail : Array[Int32]
+  /// 現在処理中ループ内で hoist 済みの値 ID フラグ（undo-trail で復元）。
+  hoisted : FixedArray[Bool]
+  hoisted_trail : Array[Int32]
 }
 
 ///|
@@ -84,44 +89,60 @@ fn licm_reject(ctx : LicmCtx, reason : String) -> Unit {
 }
 
 ///|
-fn licm_mark_id(defined : FixedArray[Bool], v : @ssa.ValueId) -> Unit {
+fn licm_mark_defined(ctx : LicmCtx, v : @ssa.ValueId, depth : Int32) -> Unit {
   let i = v.index
-  if i >= 0 && i < defined.length() {
-    defined[i] = true
+  if i >= 0 && i < ctx.defined_depth.length() && ctx.defined_depth[i] == 0 {
+    ctx.defined_depth[i] = depth
+    ctx.defined_trail.push(i)
   }
 }
 
 ///|
-fn licm_copy_bool(src : FixedArray[Bool]) -> FixedArray[Bool] {
-  let n = src.length()
-  let dst : FixedArray[Bool] = FixedArray::make(n, false)
-  for i = 0; i < n; i = i + 1 {
-    dst[i] = src[i]
+fn licm_unwind_defined(ctx : LicmCtx, mark : Int32) -> Unit {
+  while ctx.defined_trail.length() > mark {
+    let idx = ctx.defined_trail.unsafe_pop()
+    ctx.defined_depth[idx] = 0
   }
-  dst
 }
 
 ///|
-fn licm_mark_outputs(defined : FixedArray[Bool], kind : @ssa.OpKind) -> Unit {
+fn licm_mark_hoisted(ctx : LicmCtx, v : @ssa.ValueId) -> Unit {
+  let i = v.index
+  if i >= 0 && i < ctx.hoisted.length() && !ctx.hoisted[i] {
+    ctx.hoisted[i] = true
+    ctx.hoisted_trail.push(i)
+  }
+}
+
+///|
+fn licm_unwind_hoisted(ctx : LicmCtx, mark : Int32) -> Unit {
+  while ctx.hoisted_trail.length() > mark {
+    let idx = ctx.hoisted_trail.unsafe_pop()
+    ctx.hoisted[idx] = false
+  }
+}
+
+///|
+fn licm_mark_outputs(ctx : LicmCtx, kind : @ssa.OpKind, depth : Int32) -> Unit {
   match kind {
     @ssa.Call(_, _, _, _, _, _, results) =>
       for v in results {
-        licm_mark_id(defined, v)
+        licm_mark_defined(ctx, v, depth)
       }
     @ssa.CallIndirect(_, _, _, _, _, _, _, results) =>
       for v in results {
-        licm_mark_id(defined, v)
+        licm_mark_defined(ctx, v, depth)
       }
     @ssa.Block(_, _, outs)
     | @ssa.Loop(_, _, outs)
     | @ssa.If(_, _, _, _, outs)
     | @ssa.LegacyTry(_, _, _, _, outs) =>
       for v in outs {
-        licm_mark_id(defined, v)
+        licm_mark_defined(ctx, v, depth)
       }
     _ =>
       match op_output(kind) {
-        Some(out) => licm_mark_id(defined, out)
+        Some(out) => licm_mark_defined(ctx, out, depth)
         None => ()
       }
   }
@@ -129,17 +150,18 @@ fn licm_mark_outputs(defined : FixedArray[Bool], kind : @ssa.OpKind) -> Unit {
 
 ///|
 fn licm_inputs_all_in(
+  ctx : LicmCtx,
   inputs : Array[@ssa.ValueId],
-  available : FixedArray[Bool],
-  hoisted : FixedArray[Bool],
+  loop_depth : Int32,
 ) -> Bool {
+  let n = ctx.defined_depth.length()
   for v in inputs {
     let i = v.index
-    if i >= 0 && i < available.length() && available[i] {
-      continue
-    }
-    if i >= 0 && i < hoisted.length() && hoisted[i] {
-      continue
+    if i >= 0 && i < n {
+      let d = ctx.defined_depth[i]
+      if (d > 0 && d < loop_depth) || ctx.hoisted[i] {
+        continue
+      }
     }
     return false
   }
@@ -149,27 +171,27 @@ fn licm_inputs_all_in(
 ///|
 fn licm_plan_loop(
   ctx : LicmCtx,
-  available_before : FixedArray[Bool],
   child : @ssa.Region,
   loop_pos : Int32,
+  loop_depth : Int32,
 ) -> Unit {
-  let hoisted_ids : FixedArray[Bool] = FixedArray::make(ctx.n_values, false)
+  let def_mark = ctx.defined_trail.length()
+  let hoist_mark = ctx.hoisted_trail.length()
   let positions : Array[Int32] = []
-  let child_defined = licm_copy_bool(available_before)
   for v in child.param_values {
-    licm_mark_id(child_defined, v)
+    licm_mark_defined(ctx, v, loop_depth)
   }
   for op in child.ops {
     if op.pos < 0 {
-      licm_mark_outputs(child_defined, op.kind)
+      licm_mark_outputs(ctx, op.kind, loop_depth)
       continue
     }
     if phase10_op_hoistable(op.kind) {
       let inputs = op_inputs(op.kind)
-      if licm_inputs_all_in(inputs, available_before, hoisted_ids) {
+      if licm_inputs_all_in(ctx, inputs, loop_depth) {
         match op_output(op.kind) {
           Some(out) => {
-            licm_mark_id(hoisted_ids, out)
+            licm_mark_hoisted(ctx, out)
             positions.push(op.pos)
             ctx.applied = ctx.applied + 1
           }
@@ -181,11 +203,7 @@ fn licm_plan_loop(
     } else {
       match phase10_licm_exclusion_reason(op.kind) {
         Some(reason) =>
-          if licm_inputs_all_in(
-              op_inputs(op.kind),
-              available_before,
-              hoisted_ids,
-            ) {
+          if licm_inputs_all_in(ctx, op_inputs(op.kind), loop_depth) {
             licm_reject(ctx, reason)
           }
         None => ()
@@ -194,72 +212,71 @@ fn licm_plan_loop(
     // ネストした構造 op の中の Loop も個別に計画する。
     match op.kind {
       @ssa.Block(_, nested, _) => {
-        licm_walk_region(ctx, child_defined, nested)
-        licm_mark_outputs(child_defined, op.kind)
+        licm_walk_region(ctx, nested, loop_depth + 1)
+        licm_mark_outputs(ctx, op.kind, loop_depth)
       }
       @ssa.Loop(_, nested, _) => {
-        licm_plan_loop(ctx, licm_copy_bool(child_defined), nested, op.pos)
-        licm_mark_outputs(child_defined, op.kind)
+        licm_plan_loop(ctx, nested, op.pos, loop_depth + 1)
+        licm_mark_outputs(ctx, op.kind, loop_depth)
       }
       @ssa.If(_, _, then_region, else_region, _) => {
-        licm_walk_region(ctx, child_defined, then_region)
-        licm_walk_region(ctx, child_defined, else_region)
-        licm_mark_outputs(child_defined, op.kind)
+        licm_walk_region(ctx, then_region, loop_depth + 1)
+        licm_walk_region(ctx, else_region, loop_depth + 1)
+        licm_mark_outputs(ctx, op.kind, loop_depth)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        licm_walk_region(ctx, child_defined, body)
+        licm_walk_region(ctx, body, loop_depth + 1)
         for c in catches {
-          licm_walk_region(ctx, child_defined, c.region)
+          licm_walk_region(ctx, c.region, loop_depth + 1)
         }
-        licm_mark_outputs(child_defined, op.kind)
+        licm_mark_outputs(ctx, op.kind, loop_depth)
       }
-      _ => licm_mark_outputs(child_defined, op.kind)
+      _ => licm_mark_outputs(ctx, op.kind, loop_depth)
     }
   }
   if positions.length() > 0 {
     ctx.hoists[loop_pos] = positions
   }
+  licm_unwind_hoisted(ctx, hoist_mark)
+  licm_unwind_defined(ctx, def_mark)
 }
 
 ///|
-fn licm_walk_region(
-  ctx : LicmCtx,
-  defined_in : FixedArray[Bool],
-  region : @ssa.Region,
-) -> Unit {
-  let defined = licm_copy_bool(defined_in)
+fn licm_walk_region(ctx : LicmCtx, region : @ssa.Region, depth : Int32) -> Unit {
+  let def_mark = ctx.defined_trail.length()
   for v in region.param_values {
-    licm_mark_id(defined, v)
+    licm_mark_defined(ctx, v, depth)
   }
   for op in region.ops {
     if op.pos < 0 {
-      licm_mark_outputs(defined, op.kind)
+      licm_mark_outputs(ctx, op.kind, depth)
       continue
     }
     match op.kind {
       @ssa.Block(_, child, _) => {
-        licm_walk_region(ctx, defined, child)
-        licm_mark_outputs(defined, op.kind)
+        licm_walk_region(ctx, child, depth + 1)
+        licm_mark_outputs(ctx, op.kind, depth)
       }
       @ssa.If(_, _, then_region, else_region, _) => {
-        licm_walk_region(ctx, defined, then_region)
-        licm_walk_region(ctx, defined, else_region)
-        licm_mark_outputs(defined, op.kind)
+        licm_walk_region(ctx, then_region, depth + 1)
+        licm_walk_region(ctx, else_region, depth + 1)
+        licm_mark_outputs(ctx, op.kind, depth)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        licm_walk_region(ctx, defined, body)
+        licm_walk_region(ctx, body, depth + 1)
         for c in catches {
-          licm_walk_region(ctx, defined, c.region)
+          licm_walk_region(ctx, c.region, depth + 1)
         }
-        licm_mark_outputs(defined, op.kind)
+        licm_mark_outputs(ctx, op.kind, depth)
       }
       @ssa.Loop(_, child, _) => {
-        licm_plan_loop(ctx, licm_copy_bool(defined), child, op.pos)
-        licm_mark_outputs(defined, op.kind)
+        licm_plan_loop(ctx, child, op.pos, depth + 1)
+        licm_mark_outputs(ctx, op.kind, depth)
       }
-      _ => licm_mark_outputs(defined, op.kind)
+      _ => licm_mark_outputs(ctx, op.kind, depth)
     }
   }
+  licm_unwind_defined(ctx, def_mark)
 }
 
 ///|
@@ -273,18 +290,20 @@ pub fn plan_licm(f : @ssa.Func, enable : Bool) -> LicmPlan {
     hoists: Map([]),
     applied: 0,
     rejected: Map([]),
-    n_values,
+    defined_depth: FixedArray::make(n_values, 0),
+    defined_trail: [],
+    hoisted: FixedArray::make(n_values, false),
+    hoisted_trail: [],
   }
-  let base : FixedArray[Bool] = FixedArray::make(n_values, false)
   for i = 0; i < f.params.length(); i = i + 1 {
     if i >= 0 && i < n_values {
-      base[i] = true
+      ctx.defined_depth[i] = 1
     }
   }
   for entry in f.local_inits {
-    licm_mark_id(base, entry.1)
+    licm_mark_defined(ctx, entry.1, 1)
   }
-  licm_walk_region(ctx, base, f.body)
+  licm_walk_region(ctx, f.body, 2)
   {
     hoists: ctx.hoists,
     applied: ctx.applied,
