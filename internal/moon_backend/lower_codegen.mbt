@@ -873,6 +873,252 @@ fn emit_atomic_result(
 }
 
 ///|
+/// Phase 19 Agent A: 需要計画でスカラー表現へ狭めた値の定義を、通常の
+/// v128/i64 計算として出力しない（式は使用箇所で需要式として再構成する）。
+fn demand_skips_op(ctx : LowerCtx, kind : @ssa.OpKind) -> Bool {
+  match kind {
+    @ssa.Const(@ssa.I64(_), out) => ctx.demand_plan.narrows_i64(out)
+    @ssa.Const(@ssa.V128(_, _), out) => ctx.demand_plan.scalarizes_vec(out)
+    @ssa.Bin(_, _, _, out) =>
+      ctx.demand_plan.narrows_i64(out) || ctx.demand_plan.scalarizes_vec(out)
+    @ssa.Un(@ssa.I64ExtendI32S, _, out) | @ssa.Un(@ssa.I64ExtendI32U, _, out) =>
+      ctx.demand_plan.narrows_i64(out)
+    @ssa.Splat(@ssa.I32x4, _, out)
+    | @ssa.ReplaceLane(@ssa.I32x4, _, _, _, out)
+    | @ssa.F32x4Splat(_, out)
+    | @ssa.F32x4ReplaceLane(_, _, _, out)
+    | @ssa.F32x4Bin(_, _, _, out) => ctx.demand_plan.scalarizes_vec(out)
+    _ => false
+  }
+}
+
+///|
+/// i64 値の下位 32bit を Int 式で計算する。計画で狭めた値はその定義を
+/// 再帰的にたどり、狭めていない値（引数・load・call 等）は `.to_int()` で
+/// 下位 32bit を取り出す。i64 の加減乗算・ビット演算は mod 2^32 で下位
+/// 32bit が保存されるため、同じ Int 演算へ写せる。
+fn demand_i64_expr(
+  ctx : LowerCtx,
+  v : @ssa.ValueId,
+) -> @moon_ast.MExpr raise LowerError {
+  if ctx.demand_plan.narrows_i64(v) {
+    match ctx.demand_plan.def_of(v) {
+      Some(op) =>
+        match op.kind {
+          @ssa.Const(@ssa.I64(c), _) =>
+            @moon_ast.Lit(@moon_ast.MI32(c.to_int()))
+          @ssa.Bin(binop, a, b, _) =>
+            match binop {
+              @ssa.I64Add =>
+                lower_bin_expr(
+                  @ssa.I32Add,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64Sub =>
+                lower_bin_expr(
+                  @ssa.I32Sub,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64Mul =>
+                lower_bin_expr(
+                  @ssa.I32Mul,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64And =>
+                lower_bin_expr(
+                  @ssa.I32And,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64Or =>
+                lower_bin_expr(
+                  @ssa.I32Or,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64Xor =>
+                lower_bin_expr(
+                  @ssa.I32Xor,
+                  demand_i64_expr(ctx, a),
+                  demand_i64_expr(ctx, b),
+                )
+              @ssa.I64Shl =>
+                match ctx.demand_plan.def_of(b) {
+                  Some(shift_def) =>
+                    match shift_def.kind {
+                      @ssa.Const(@ssa.I64(c), _) => {
+                        let s = c.to_int() & 63
+                        if s == 0 {
+                          demand_i64_expr(ctx, a)
+                        } else if s < 32 {
+                          lower_bin_expr(
+                            @ssa.I32Shl,
+                            demand_i64_expr(ctx, a),
+                            @moon_ast.Lit(@moon_ast.MI32(s)),
+                          )
+                        } else {
+                          @moon_ast.Bin(
+                            // 左 32〜63: 下位 32bit は 0 だが入力の評価は残す。
+                            @moon_ast.And,
+                            demand_i64_expr(ctx, a),
+                            @moon_ast.Lit(@moon_ast.MI32(0)),
+                          )
+                        }
+                      }
+                      _ =>
+                        raise LowerError(
+                          "internal demand: non-constant i64.shl was not narrowed in \{ctx.fname}",
+                        )
+                    }
+                  None =>
+                    raise LowerError(
+                      "internal demand: missing i64.shl amount in \{ctx.fname}",
+                    )
+                }
+              _ =>
+                raise LowerError(
+                  "internal demand: unsupported i64 bin was not narrowed in \{ctx.fname}",
+                )
+            }
+          @ssa.Un(@ssa.I64ExtendI32S, x, _)
+          | @ssa.Un(@ssa.I64ExtendI32U, x, _) =>
+            use_expr(ctx, x, "demand i64.extend_i32 input")
+          _ =>
+            raise LowerError(
+              "internal demand: unsupported i64 op was not narrowed in \{ctx.fname}",
+            )
+        }
+      None =>
+        raise LowerError(
+          "internal demand: narrowed i64 value has no definition in \{ctx.fname}",
+        )
+    }
+  } else {
+    @moon_ast.MethodCall(use_expr(ctx, v, "demand i64 operand"), "to_int", [])
+  }
+}
+
+///|
+/// v128 の 1 レーン（32bit ワード）を取り出す。`kind` は 1 = i32x4、
+/// 2 = f32x4（f32 はビット列を Float 定数として保持し、再解釈しない）。
+fn demand_lane_word(w0 : Int64, w1 : Int64, lane : Int32) -> Int32 {
+  match lane {
+    0 => w0.to_int()
+    1 => (w0 >> 32).to_int()
+    2 => w1.to_int()
+    _ => (w1 >> 32).to_int()
+  }
+}
+
+///|
+/// 需要のある 1 レーンだけをスカラー式で計算する。計画で狭めた v128 値は
+/// 定義を再帰的にたどり、狭めていない値は `@simd.*_extract_lane` で必要な
+/// レーンだけを取り出す（元の値の計算・trap はそのまま残る）。
+fn demand_lane_expr(
+  ctx : LowerCtx,
+  v : @ssa.ValueId,
+  lane : Int32,
+  kind : Int32,
+) -> @moon_ast.MExpr raise LowerError {
+  if ctx.demand_plan.scalarizes_vec(v) {
+    match ctx.demand_plan.def_of(v) {
+      Some(op) =>
+        match op.kind {
+          @ssa.Const(@ssa.V128(w0, w1), _) => {
+            let word = demand_lane_word(w0, w1, lane)
+            if kind == 1 {
+              @moon_ast.Lit(@moon_ast.MI32(word))
+            } else {
+              @moon_ast.Lit(@moon_ast.MF32Bits(word))
+            }
+          }
+          @ssa.Splat(@ssa.I32x4, scalar, _) =>
+            use_expr(ctx, scalar, "demand i32x4.splat scalar")
+          @ssa.F32x4Splat(scalar, _) =>
+            use_expr(ctx, scalar, "demand f32x4.splat scalar")
+          @ssa.ReplaceLane(@ssa.I32x4, l, vec, scalar, _) =>
+            if l == lane {
+              use_expr(ctx, scalar, "demand i32x4.replace_lane scalar")
+            } else {
+              demand_lane_expr(ctx, vec, lane, 1)
+            }
+          @ssa.F32x4ReplaceLane(l, vec, scalar, _) =>
+            if l == lane {
+              use_expr(ctx, scalar, "demand f32x4.replace_lane scalar")
+            } else {
+              demand_lane_expr(ctx, vec, lane, 2)
+            }
+          @ssa.Bin(@ssa.I32x4Add, a, b, _) =>
+            lower_bin_expr(
+              @ssa.I32Add,
+              demand_lane_expr(ctx, a, lane, 1),
+              demand_lane_expr(ctx, b, lane, 1),
+            )
+          @ssa.Bin(@ssa.I32x4Sub, a, b, _) =>
+            lower_bin_expr(
+              @ssa.I32Sub,
+              demand_lane_expr(ctx, a, lane, 1),
+              demand_lane_expr(ctx, b, lane, 1),
+            )
+          @ssa.Bin(@ssa.I32x4Mul, a, b, _) =>
+            lower_bin_expr(
+              @ssa.I32Mul,
+              demand_lane_expr(ctx, a, lane, 1),
+              demand_lane_expr(ctx, b, lane, 1),
+            )
+          @ssa.F32x4Bin(@ssa.Add, a, b, _) =>
+            lower_bin_expr(
+              @ssa.F32Add,
+              demand_lane_expr(ctx, a, lane, 2),
+              demand_lane_expr(ctx, b, lane, 2),
+            )
+          @ssa.F32x4Bin(@ssa.Sub, a, b, _) =>
+            lower_bin_expr(
+              @ssa.F32Sub,
+              demand_lane_expr(ctx, a, lane, 2),
+              demand_lane_expr(ctx, b, lane, 2),
+            )
+          @ssa.F32x4Bin(@ssa.Mul, a, b, _) =>
+            lower_bin_expr(
+              @ssa.F32Mul,
+              demand_lane_expr(ctx, a, lane, 2),
+              demand_lane_expr(ctx, b, lane, 2),
+            )
+          @ssa.F32x4Bin(@ssa.Div, a, b, _) =>
+            lower_bin_expr(
+              @ssa.F32Div,
+              demand_lane_expr(ctx, a, lane, 2),
+              demand_lane_expr(ctx, b, lane, 2),
+            )
+          _ =>
+            raise LowerError(
+              "internal demand: unsupported v128 op was not scalarized in \{ctx.fname}",
+            )
+        }
+      None =>
+        raise LowerError(
+          "internal demand: narrowed v128 value has no definition in \{ctx.fname}",
+        )
+    }
+  } else if kind == 1 {
+    @moon_ast.SimdExtract(
+      @moon_ast.I32x4,
+      use_expr(ctx, v, "demand i32x4 lane input"),
+      lane,
+    )
+  } else {
+    @moon_ast.SimdFloatExtractLane(
+      @moon_ast.F32x4,
+      use_expr(ctx, v, "demand f32x4 lane input"),
+      lane,
+    )
+  }
+}
+
+///|
 /// 1 演算を lower する。戻り値は「後続へ抜けるか」。
 fn lower_op(
   ctx : LowerCtx,
@@ -880,6 +1126,9 @@ fn lower_op(
   dests : Array[BranchDest],
   out_stmts : Array[@moon_ast.MStmt],
 ) -> Bool raise LowerError {
+  if demand_skips_op(ctx, op.kind) {
+    return true
+  }
   match op.kind {
     @ssa.Const(lit, out) => {
       if ctx.needed[out.index] {
@@ -922,6 +1171,12 @@ fn lower_op(
     // - eqz は Bool を返すため、i32 値として `@rt.b2i(...)` で 0/1 にする
     //   （Legacy と同じ）。
     @ssa.Un(unop, input, out) => {
+      if unop == @ssa.I32WrapI64 && ctx.demand_plan.narrows_wrap(out) {
+        if ctx.needed[out.index] {
+          define_value(ctx, out_stmts, out, demand_i64_expr(ctx, input))
+        }
+        return true
+      }
       let keep = un_may_trap(unop) || ctx.needed[out.index]
       if keep {
         let raw = lower_un_expr(unop, use_expr(ctx, input, "un input"))
@@ -1026,6 +1281,22 @@ fn lower_op(
     // ビット表現へ再解釈する。純粋演算なので未使用なら値を落とす
     // （入力も要求しない）。
     @ssa.ExtractLane(kind, lane, input, out) => {
+      match ctx.demand_plan.extract_lane_of(out) {
+        Some(dlane) => {
+          if ctx.needed[out.index] {
+            let expr = if kind == @ssa.I32x4 {
+              demand_lane_expr(ctx, input, dlane, 1)
+            } else {
+              raise LowerError(
+                "internal demand: only i32x4 extract_lane is scalarized in \{ctx.fname}",
+              )
+            }
+            define_value(ctx, out_stmts, out, expr)
+          }
+          return true
+        }
+        None => ()
+      }
       if ctx.needed[out.index] {
         let expr : @moon_ast.MExpr = @moon_ast.SimdExtract(
           lower_extract_kind(kind),
@@ -1242,6 +1513,16 @@ fn lower_op(
       true
     }
     @ssa.F32x4ExtractLane(lane, v, out) => {
+      match ctx.demand_plan.extract_lane_of(out) {
+        Some(dlane) => {
+          if ctx.needed[out.index] {
+            let expr = demand_lane_expr(ctx, v, dlane, 2)
+            define_value(ctx, out_stmts, out, expr)
+          }
+          return true
+        }
+        None => ()
+      }
       if ctx.needed[out.index] {
         let expr : @moon_ast.MExpr = lower_f32x4_extract_expr(
           use_expr(ctx, v, "f32x4.extract_lane input"),

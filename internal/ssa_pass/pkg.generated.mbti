@@ -8,6 +8,8 @@ import {
 // Values
 pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
 
+pub fn plan_demand(@ssa.Func, Bool) -> DemandPlan
+
 pub fn plan_expr(@ssa.Func, Bool, Map[Int32, Bool]) -> ExprPlan
 
 pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
@@ -25,6 +27,21 @@ pub(all) suberror SimplifyError {
 pub impl Show for SimplifyError
 
 // Types and methods
+pub(all) struct DemandPlan {
+  defs : Map[Int32, @ssa.Op]
+  narrow_i64 : Map[Int32, Bool]
+  narrow_wrap : Map[Int32, Bool]
+  lane_vec : Map[Int32, Bool]
+  lane_root : Map[Int32, Int32]
+  applied : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn DemandPlan::def_of(Self, @ssa.ValueId) -> @ssa.Op?
+pub fn DemandPlan::extract_lane_of(Self, @ssa.ValueId) -> Int32?
+pub fn DemandPlan::narrows_i64(Self, @ssa.ValueId) -> Bool
+pub fn DemandPlan::narrows_wrap(Self, @ssa.ValueId) -> Bool
+pub fn DemandPlan::scalarizes_vec(Self, @ssa.ValueId) -> Bool
+
 pub(all) struct ExprPlan {
   inlines : Map[Int32, Bool]
   applied : Int32

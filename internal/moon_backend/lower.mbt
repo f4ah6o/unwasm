@@ -461,6 +461,8 @@ priv struct LowerCtx {
   // `inline_expr[v]` があれば use_expr は Var ではなくその式を返す。
   expr_plan : @ssa_pass.ExprPlan
   inline_expr : Map[Int32, @moon_ast.MExpr]
+  // Phase 19 Agent A: 需要ビット・レーンに基づくスカラー表現計画。
+  demand_plan : @ssa_pass.DemandPlan
   // Phase 12 (P10-5): 直接 call 対象（func_idx -> true）と適用件数。
   direct_callees : Map[Int32, Bool]
   mut direct_calls : Int32
@@ -714,6 +716,7 @@ fn make_ctx(
   loop_store_sink_plan.entries.each(fn(_loop_pos, entry) {
     sink_skip[entry.store_pos] = true
   })
+  let demand_plan = @ssa_pass.plan_demand(f, opts.enable_demand)
   {
     f,
     fname,
@@ -736,6 +739,7 @@ fn make_ctx(
     hoist_skip: Map([]),
     expr_plan,
     inline_expr: Map([]),
+    demand_plan,
     direct_callees: opts.direct_callees,
     direct_calls: 0,
     indirect_calls: 0,
