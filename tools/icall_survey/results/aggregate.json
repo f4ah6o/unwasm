@@ -1,0 +1,1214 @@
+{
+  "aggregate": {
+    "binaries": 6,
+    "bytes": 71591721,
+    "functions": 117656,
+    "tables": 9,
+    "importedTables": 0,
+    "tablesWithAnyWrite": 3,
+    "tablesWithReachableWrite": 3,
+    "tablesExported": 3,
+    "hostSealedTables": 3,
+    "binariesWithAnyTableWrite": [
+      "moon_cove.wasm",
+      "moon_new.wasm",
+      "mooncram.wasm"
+    ],
+    "callIndirectTotal": 187399,
+    "buckets": {
+      "0": 43,
+      "1": 69,
+      "2-4": 223,
+      "5+": 187064
+    }
+  },
+  "results": [
+    {
+      "file": "sqlite3.wasm",
+      "bytes": 909466,
+      "sha256": "179b9ead9276152427a51ff88a9e670fb35a13ff432713f9fdf0a4788ecdb3b5",
+      "features": {
+        "types": 92,
+        "importedFunctions": 36,
+        "definedFunctions": 2742,
+        "importedTables": 0,
+        "definedTables": 1,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 269,
+        "startFunction": 37
+      },
+      "reachability": {
+        "roots": 906,
+        "reachableDefinedFunctions": 2742
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": true,
+          "exportNames": [
+            "__indirect_function_table"
+          ],
+          "reftype": "70",
+          "min": 641,
+          "max": null,
+          "activeElemSegments": 1,
+          "staticSlots": 640,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": false
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 0,
+        "anyReachable": 0
+      },
+      "callIndirect": {
+        "total": 630,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t0": 630
+        },
+        "byTypeIndex": {
+          "0": 108,
+          "1": 116,
+          "2": 93,
+          "3": 46,
+          "4": 21,
+          "5": 14,
+          "6": 66,
+          "7": 26,
+          "8": 6,
+          "9": 57,
+          "10": 13,
+          "11": 11,
+          "12": 30,
+          "13": 3,
+          "14": 2,
+          "15": 4,
+          "17": 3,
+          "20": 3,
+          "29": 1,
+          "31": 1,
+          "36": 1,
+          "38": 1,
+          "45": 2,
+          "52": 1,
+          "64": 1
+        },
+        "buckets": {
+          "0": 32,
+          "1": 7,
+          "2-4": 9,
+          "5+": 582
+        },
+        "bucketsByTable": {
+          "t0": {
+            "0": 32,
+            "1": 7,
+            "2-4": 9,
+            "5+": 582
+          }
+        },
+        "maxCandidates": 147,
+        "distinctTypeIndices": 25
+      },
+      "allTablesImportedOrMutable": false
+    },
+    {
+      "file": "duckdb-base.wasm",
+      "bytes": 33733211,
+      "sha256": "76be1121c0115a2fc5b383541c037d4d5ac379c1564e0d0ddc2b9d6fabe89119",
+      "features": {
+        "types": 521,
+        "importedFunctions": 144,
+        "definedFunctions": 54897,
+        "importedTables": 0,
+        "definedTables": 1,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 60224,
+        "startFunction": null
+      },
+      "reachability": {
+        "roots": 48397,
+        "reachableDefinedFunctions": 54897
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": true,
+          "exportNames": [
+            "__indirect_function_table"
+          ],
+          "reftype": "70",
+          "min": 25162,
+          "max": null,
+          "activeElemSegments": 1,
+          "staticSlots": 25161,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": false
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 0,
+        "anyReachable": 0
+      },
+      "callIndirect": {
+        "total": 91833,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t0": 91833
+        },
+        "byTypeIndex": {
+          "0": 60600,
+          "1": 15093,
+          "2": 6329,
+          "3": 1672,
+          "4": 1681,
+          "5": 1323,
+          "6": 1790,
+          "7": 299,
+          "8": 26,
+          "9": 556,
+          "10": 534,
+          "11": 126,
+          "12": 75,
+          "13": 490,
+          "14": 36,
+          "15": 171,
+          "16": 42,
+          "17": 5,
+          "18": 52,
+          "19": 34,
+          "20": 44,
+          "21": 46,
+          "22": 77,
+          "23": 5,
+          "25": 42,
+          "26": 24,
+          "27": 11,
+          "28": 7,
+          "29": 20,
+          "30": 20,
+          "31": 48,
+          "32": 13,
+          "34": 1,
+          "36": 12,
+          "37": 19,
+          "38": 68,
+          "39": 1,
+          "40": 2,
+          "42": 28,
+          "43": 15,
+          "44": 5,
+          "45": 4,
+          "46": 2,
+          "47": 4,
+          "48": 10,
+          "49": 20,
+          "51": 2,
+          "53": 1,
+          "54": 6,
+          "55": 10,
+          "56": 16,
+          "57": 14,
+          "58": 1,
+          "59": 19,
+          "61": 25,
+          "63": 18,
+          "64": 1,
+          "65": 1,
+          "66": 9,
+          "69": 1,
+          "70": 3,
+          "71": 5,
+          "73": 4,
+          "74": 9,
+          "75": 10,
+          "77": 7,
+          "78": 16,
+          "79": 15,
+          "80": 5,
+          "81": 6,
+          "82": 2,
+          "83": 15,
+          "84": 2,
+          "85": 3,
+          "87": 19,
+          "88": 5,
+          "92": 1,
+          "99": 5,
+          "102": 2,
+          "104": 2,
+          "105": 1,
+          "106": 1,
+          "107": 10,
+          "110": 1,
+          "111": 5,
+          "117": 1,
+          "118": 3,
+          "122": 3,
+          "125": 6,
+          "126": 3,
+          "127": 2,
+          "129": 2,
+          "130": 11,
+          "131": 2,
+          "132": 2,
+          "135": 4,
+          "136": 4,
+          "139": 2,
+          "142": 1,
+          "147": 1,
+          "151": 1,
+          "155": 6,
+          "156": 1,
+          "159": 2,
+          "174": 2,
+          "176": 2,
+          "185": 1,
+          "227": 1,
+          "235": 2,
+          "236": 1,
+          "242": 2,
+          "272": 2,
+          "273": 2,
+          "336": 1
+        },
+        "buckets": {
+          "0": 0,
+          "1": 21,
+          "2-4": 82,
+          "5+": 91730
+        },
+        "bucketsByTable": {
+          "t0": {
+            "0": 0,
+            "1": 21,
+            "2-4": 82,
+            "5+": 91730
+          }
+        },
+        "maxCandidates": 6182,
+        "distinctTypeIndices": 114
+      },
+      "allTablesImportedOrMutable": false
+    },
+    {
+      "file": "duckdb-threads.wasm",
+      "bytes": 33748435,
+      "sha256": "a5d97cd38500219dcd2b446d29c37988193103c93944441a2714d8c663facee3",
+      "features": {
+        "types": 537,
+        "importedFunctions": 163,
+        "definedFunctions": 55312,
+        "importedTables": 0,
+        "definedTables": 1,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 60378,
+        "startFunction": 166
+      },
+      "reachability": {
+        "roots": 48740,
+        "reachableDefinedFunctions": 55312
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": true,
+          "exportNames": [
+            "__indirect_function_table"
+          ],
+          "reftype": "70",
+          "min": 25225,
+          "max": null,
+          "activeElemSegments": 1,
+          "staticSlots": 25224,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": false
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 0,
+          "grow": 0,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 0,
+        "anyReachable": 0
+      },
+      "callIndirect": {
+        "total": 91954,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t0": 91954
+        },
+        "byTypeIndex": {
+          "0": 60664,
+          "1": 15112,
+          "2": 6333,
+          "3": 1675,
+          "4": 1683,
+          "5": 1324,
+          "6": 1791,
+          "7": 300,
+          "8": 26,
+          "9": 557,
+          "10": 534,
+          "11": 127,
+          "12": 76,
+          "13": 489,
+          "14": 37,
+          "15": 171,
+          "16": 42,
+          "17": 6,
+          "18": 53,
+          "19": 34,
+          "20": 44,
+          "21": 46,
+          "22": 77,
+          "23": 5,
+          "24": 13,
+          "26": 42,
+          "27": 24,
+          "28": 20,
+          "29": 8,
+          "30": 20,
+          "31": 14,
+          "32": 48,
+          "34": 1,
+          "36": 13,
+          "37": 20,
+          "38": 68,
+          "39": 1,
+          "40": 2,
+          "42": 28,
+          "43": 15,
+          "44": 5,
+          "45": 4,
+          "46": 2,
+          "47": 4,
+          "48": 10,
+          "49": 20,
+          "51": 2,
+          "53": 1,
+          "54": 6,
+          "55": 16,
+          "56": 10,
+          "57": 14,
+          "58": 19,
+          "60": 25,
+          "62": 18,
+          "63": 1,
+          "64": 2,
+          "65": 1,
+          "66": 9,
+          "69": 1,
+          "70": 4,
+          "72": 5,
+          "73": 4,
+          "74": 9,
+          "75": 10,
+          "77": 7,
+          "78": 16,
+          "79": 15,
+          "80": 3,
+          "81": 5,
+          "82": 6,
+          "83": 2,
+          "84": 15,
+          "85": 3,
+          "87": 19,
+          "89": 5,
+          "92": 1,
+          "99": 5,
+          "102": 2,
+          "104": 2,
+          "105": 1,
+          "106": 10,
+          "109": 6,
+          "110": 1,
+          "111": 1,
+          "115": 1,
+          "118": 1,
+          "119": 3,
+          "122": 3,
+          "124": 3,
+          "125": 2,
+          "127": 11,
+          "129": 6,
+          "130": 2,
+          "131": 2,
+          "132": 2,
+          "135": 4,
+          "136": 4,
+          "139": 2,
+          "142": 1,
+          "147": 1,
+          "151": 1,
+          "154": 6,
+          "155": 1,
+          "159": 2,
+          "174": 2,
+          "177": 2,
+          "181": 2,
+          "186": 1,
+          "187": 1,
+          "214": 1,
+          "230": 1,
+          "237": 2,
+          "238": 1,
+          "272": 2,
+          "273": 2,
+          "276": 1,
+          "337": 1,
+          "484": 1,
+          "485": 1,
+          "486": 1,
+          "487": 1,
+          "488": 1,
+          "489": 1,
+          "490": 1
+        },
+        "buckets": {
+          "0": 11,
+          "1": 24,
+          "2-4": 83,
+          "5+": 91836
+        },
+        "bucketsByTable": {
+          "t0": {
+            "0": 11,
+            "1": 24,
+            "2-4": 83,
+            "5+": 91836
+          }
+        },
+        "maxCandidates": 6220,
+        "distinctTypeIndices": 125
+      },
+      "allTablesImportedOrMutable": false
+    },
+    {
+      "file": "moon_cove.wasm",
+      "bytes": 948565,
+      "sha256": "0e1dc2f9c8f6067a69afa1e54d2c2438279e2e7e8c278436ade96c199fa5023b",
+      "features": {
+        "types": 124,
+        "importedFunctions": 119,
+        "definedFunctions": 1494,
+        "importedTables": 0,
+        "definedTables": 2,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 2,
+        "startFunction": 1611
+      },
+      "reachability": {
+        "roots": 551,
+        "reachableDefinedFunctions": 1494
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "6f",
+          "min": 0,
+          "max": null,
+          "activeElemSegments": 0,
+          "staticSlots": 0,
+          "tableOps": {
+            "set": {
+              "all": 2,
+              "reachable": 2
+            },
+            "grow": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 1,
+              "reachable": 1
+            },
+            "size": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 3,
+          "writesReachable": 3,
+          "staticallyImmutable": false,
+          "immutableIfReachableOnly": false,
+          "hostSealed": false
+        },
+        {
+          "index": 1,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "70",
+          "min": 646,
+          "max": 646,
+          "activeElemSegments": 1,
+          "staticSlots": 645,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": true
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 3,
+        "anyReachable": 3
+      },
+      "callIndirect": {
+        "total": 927,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t1": 927
+        },
+        "byTypeIndex": {
+          "1": 713,
+          "3": 99,
+          "5": 47,
+          "6": 6,
+          "7": 12,
+          "10": 12,
+          "12": 1,
+          "13": 6,
+          "14": 1,
+          "17": 4,
+          "22": 4,
+          "25": 3,
+          "26": 3,
+          "27": 4,
+          "30": 3,
+          "32": 1,
+          "36": 1,
+          "41": 1,
+          "51": 1,
+          "52": 2,
+          "58": 1,
+          "66": 1,
+          "75": 1
+        },
+        "buckets": {
+          "0": 0,
+          "1": 12,
+          "2-4": 17,
+          "5+": 898
+        },
+        "bucketsByTable": {
+          "t1": {
+            "0": 0,
+            "1": 12,
+            "2-4": 17,
+            "5+": 898
+          }
+        },
+        "maxCandidates": 403,
+        "distinctTypeIndices": 23
+      },
+      "allTablesImportedOrMutable": true
+    },
+    {
+      "file": "moon_new.wasm",
+      "bytes": 908293,
+      "sha256": "88c93b970d61cf85631f4d4564ad847704ce9ef93d2eef1923e8119d563f6989",
+      "features": {
+        "types": 134,
+        "importedFunctions": 150,
+        "definedFunctions": 1652,
+        "importedTables": 0,
+        "definedTables": 2,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 2,
+        "startFunction": null
+      },
+      "reachability": {
+        "roots": 619,
+        "reachableDefinedFunctions": 1652
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "6f",
+          "min": 0,
+          "max": null,
+          "activeElemSegments": 0,
+          "staticSlots": 0,
+          "tableOps": {
+            "set": {
+              "all": 2,
+              "reachable": 2
+            },
+            "grow": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 1,
+              "reachable": 1
+            },
+            "size": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 3,
+          "writesReachable": 3,
+          "staticallyImmutable": false,
+          "immutableIfReachableOnly": false,
+          "hostSealed": false
+        },
+        {
+          "index": 1,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "70",
+          "min": 767,
+          "max": 767,
+          "activeElemSegments": 1,
+          "staticSlots": 766,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": true
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 3,
+        "anyReachable": 3
+      },
+      "callIndirect": {
+        "total": 1158,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t1": 1158
+        },
+        "byTypeIndex": {
+          "1": 872,
+          "4": 107,
+          "5": 7,
+          "6": 50,
+          "7": 36,
+          "8": 18,
+          "9": 9,
+          "11": 9,
+          "15": 9,
+          "16": 9,
+          "18": 8,
+          "23": 5,
+          "26": 6,
+          "28": 6,
+          "33": 1,
+          "51": 1,
+          "52": 2,
+          "64": 1,
+          "73": 1,
+          "75": 1
+        },
+        "buckets": {
+          "0": 0,
+          "1": 4,
+          "2-4": 15,
+          "5+": 1139
+        },
+        "bucketsByTable": {
+          "t1": {
+            "0": 0,
+            "1": 4,
+            "2-4": 15,
+            "5+": 1139
+          }
+        },
+        "maxCandidates": 506,
+        "distinctTypeIndices": 20
+      },
+      "allTablesImportedOrMutable": true
+    },
+    {
+      "file": "mooncram.wasm",
+      "bytes": 1343751,
+      "sha256": "3beb1bc3b5815fc1398711787aac0e66b66ff680ee71ac7daaec522f2d51de82",
+      "features": {
+        "types": 127,
+        "importedFunctions": 113,
+        "definedFunctions": 1559,
+        "importedTables": 0,
+        "definedTables": 2,
+        "elemSegments": 1,
+        "activeElemSegments": 1,
+        "passiveElemSegments": 0,
+        "declarativeElemSegments": 0,
+        "exports": 2,
+        "startFunction": 1670
+      },
+      "reachability": {
+        "roots": 486,
+        "reachableDefinedFunctions": 1559
+      },
+      "tables": [
+        {
+          "index": 0,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "6f",
+          "min": 0,
+          "max": null,
+          "activeElemSegments": 0,
+          "staticSlots": 0,
+          "tableOps": {
+            "set": {
+              "all": 2,
+              "reachable": 2
+            },
+            "grow": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 1,
+              "reachable": 1
+            },
+            "size": {
+              "all": 1,
+              "reachable": 1
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 3,
+          "writesReachable": 3,
+          "staticallyImmutable": false,
+          "immutableIfReachableOnly": false,
+          "hostSealed": false
+        },
+        {
+          "index": 1,
+          "imported": false,
+          "exported": false,
+          "exportNames": [],
+          "reftype": "70",
+          "min": 602,
+          "max": 602,
+          "activeElemSegments": 1,
+          "staticSlots": 601,
+          "tableOps": {
+            "set": {
+              "all": 0,
+              "reachable": 0
+            },
+            "grow": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copy": {
+              "all": 0,
+              "reachable": 0
+            },
+            "init": {
+              "all": 0,
+              "reachable": 0
+            },
+            "fill": {
+              "all": 0,
+              "reachable": 0
+            },
+            "get": {
+              "all": 0,
+              "reachable": 0
+            },
+            "size": {
+              "all": 0,
+              "reachable": 0
+            },
+            "copyRead": {
+              "all": 0,
+              "reachable": 0
+            }
+          },
+          "writesAll": 0,
+          "writesReachable": 0,
+          "staticallyImmutable": true,
+          "immutableIfReachableOnly": true,
+          "hostSealed": true
+        }
+      ],
+      "tableWrites": {
+        "all": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "reachable": {
+          "set": 2,
+          "grow": 1,
+          "copy": 0,
+          "init": 0,
+          "fill": 0
+        },
+        "anyAll": 3,
+        "anyReachable": 3
+      },
+      "callIndirect": {
+        "total": 897,
+        "returnCallIndirect": 0,
+        "byTable": {
+          "t1": 897
+        },
+        "byTypeIndex": {
+          "1": 691,
+          "4": 86,
+          "5": 56,
+          "6": 6,
+          "7": 12,
+          "9": 18,
+          "14": 6,
+          "22": 6,
+          "25": 4,
+          "28": 1,
+          "30": 4,
+          "37": 2,
+          "50": 1,
+          "52": 1,
+          "53": 2,
+          "63": 1
+        },
+        "buckets": {
+          "0": 0,
+          "1": 1,
+          "2-4": 17,
+          "5+": 879
+        },
+        "bucketsByTable": {
+          "t1": {
+            "0": 0,
+            "1": 1,
+            "2-4": 17,
+            "5+": 879
+          }
+        },
+        "maxCandidates": 400,
+        "distinctTypeIndices": 16
+      },
+      "allTablesImportedOrMutable": true
+    }
+  ]
+}
