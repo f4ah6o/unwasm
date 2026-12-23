@@ -24,8 +24,22 @@ export function quantile(sorted, p) {
 
 export function summarize(samples) {
   const a = [...samples].filter((v) => typeof v === 'number' && Number.isFinite(v)).sort((x, y) => x - y)
-  if (a.length === 0) return { n: 0, min: null, p25: null, median: null, p75: null, p95: null, max: null, mean: null }
+  if (a.length === 0) {
+    return {
+      n: 0,
+      min: null,
+      p25: null,
+      median: null,
+      p75: null,
+      p95: null,
+      max: null,
+      mean: null,
+      variance: null,
+      stddev: null,
+    }
+  }
   const mean = a.reduce((s, v) => s + v, 0) / a.length
+  const variance = a.length >= 2 ? a.reduce((s, v) => s + (v - mean) ** 2, 0) / (a.length - 1) : 0
   return {
     n: a.length,
     min: a[0],
@@ -35,6 +49,8 @@ export function summarize(samples) {
     p95: quantile(a, 0.95),
     max: a[a.length - 1],
     mean,
+    variance,
+    stddev: Math.sqrt(variance),
   }
 }
 
@@ -113,7 +129,7 @@ export function classifyHotspot({ functionName = '', url = '' } = {}) {
 // Aggregate a V8 .cpuprofile (as written by `node --cpu-prof`) by self time.
 // `samples[i]` is a node id and `timeDeltas[i]` is the microseconds since the
 // previous sample. Returns raw function rows and category totals.
-export function aggregateProfile(profile, { limit = 40 } = {}) {
+export function aggregateProfile(profile, { limit = 40, resolveWasmFunc = null } = {}) {
   const nodes = new Map()
   for (const n of profile?.nodes ?? []) nodes.set(n.id, n)
   const samples = profile?.samples ?? []
@@ -147,7 +163,12 @@ export function aggregateProfile(profile, { limit = 40 } = {}) {
         .sort((a, b) => b[1] - a[1])
         .map(([k, v]) => [k, { self_us: v, percent: pct(v) }]),
     ),
-    functions: functions.slice(0, limit).map((f) => ({ ...f, percent: pct(f.self_us) })),
+    functions: functions.slice(0, limit).map((f) => {
+      const mapped = typeof resolveWasmFunc === 'function' ? resolveWasmFunc({ functionName: f.function, url: f.url }) : null
+      return mapped
+        ? { ...f, percent: pct(f.self_us), wasm_func_index: mapped.wasm_func_index, wasm_name: mapped.wasm_name, chunk: mapped.chunk }
+        : { ...f, percent: pct(f.self_us) }
+    }),
   }
 }
 

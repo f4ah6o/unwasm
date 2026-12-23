@@ -281,28 +281,50 @@ try {
 
   for (const q of QUERIES) {
     if (opts.only && !opts.only.includes(q.id)) continue
-    const rec = { id: q.id, sql: q.sql, status: 'fail', checks: [], samples_ms: [] }
+    const rec = {
+      id: q.id,
+      sql: q.sql,
+      status: 'fail',
+      checks: [],
+      warmup_ms: [],
+      exec_samples_ms: [],
+      fetch_samples_ms: [],
+      samples_ms: [],
+    }
     try {
       const expected = typeof q.expected === 'function' ? q.expected() : q.expected
+      let lastRowCount = 0
       // Warm-up runs also act as the correctness oracle check.
       for (let i = 0; i < opts.warmup; i++) {
+        const tw0 = performance.now()
         const rows = rowsOf(c.query(q.sql))
+        rec.warmup_ms.push(performance.now() - tw0)
+        lastRowCount = rows.length
         rec.checks.push(q.approx ? approxEqual(rows, expected) : deepEqual(rows, expected))
         if (rec.expected === undefined) rec.expected = encode(expected)
         rec.actual = encode(rows)
       }
       for (let i = 0; i < opts.iters; i++) {
         const t0 = performance.now()
-        const rows = rowsOf(c.query(q.sql))
-        rec.samples_ms.push(performance.now() - t0)
+        const stmtRes = c.query(q.sql)
+        const tExec = performance.now()
+        const rows = rowsOf(stmtRes)
+        const tFetch = performance.now()
+        rec.exec_samples_ms.push(tExec - t0)
+        rec.fetch_samples_ms.push(tFetch - tExec)
+        rec.samples_ms.push(tFetch - t0)
+        lastRowCount = rows.length
         rec.checks.push(q.approx ? approxEqual(rows, expected) : deepEqual(rows, expected))
         if (rec.expected === undefined) rec.expected = encode(expected)
         rec.actual = encode(rows)
       }
-      rec.rows = rowsOf(c.query(q.sql)).length
+      rec.rows = lastRowCount
+      rec.insufficient_samples = opts.iters < 5
       rec.pass = rec.checks.every(Boolean)
       rec.status = rec.pass ? 'pass' : 'mismatch'
       rec.stats = summarize(rec.samples_ms)
+      rec.exec_stats = summarize(rec.exec_samples_ms)
+      rec.fetch_stats = summarize(rec.fetch_samples_ms)
       if (!rec.pass) failures.push({ id: q.id, reason: 'result mismatch', expected: rec.expected, actual: rec.actual })
     } catch (err) {
       rec.status = 'error'
@@ -332,9 +354,11 @@ try {
   }
   setup.plans = plans
 } finally {
+  const tClose0 = performance.now()
   try {
     c.close()
   } catch {}
+  globalThis.__unwasmTeardownMs = performance.now() - tClose0
 }
 
 const resource = process.resourceUsage()
@@ -352,6 +376,7 @@ const result = {
     runtime_init_ms,
     connect_ms,
     setup,
+    teardown_ms: globalThis.__unwasmTeardownMs ?? null,
     script_until_ready_ms: performance.now() - tModuleStart,
   },
   engine_calls: bindings?.calls ?? null,
