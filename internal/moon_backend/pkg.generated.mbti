@@ -18,17 +18,39 @@ pub(all) suberror LowerError {
 pub impl Show for LowerError
 
 // Types and methods
+pub(all) enum LoopFactor {
+  One
+  Two
+  Four
+  Adaptive
+}
+pub fn LoopFactor::fixed_copies(Self) -> Int32?
+pub fn LoopFactor::from_copies(Int32) -> Self?
+
+pub(all) struct LoopOptPlan {
+  guarded : Bool
+  factor : LoopFactor
+}
+pub fn LoopOptPlan::checked_unroll(LoopFactor) -> Self
+pub fn LoopOptPlan::current() -> Self
+pub fn LoopOptPlan::guard_only() -> Self
+pub fn LoopOptPlan::new(Bool, LoopFactor) -> Self
+pub fn LoopOptPlan::off() -> Self
+
 pub(all) struct LowerMemOpts {
   enable_addr : Bool
   enable_bce : Bool
   enable_licm : Bool
   enable_expr : Bool
+  enable_demand_i64 : Bool
   direct_callees : Map[Int32, Bool]
   enable_store_sink : Bool
   mem_shared : Bool
   has_memory : Bool
   mem_min_pages : Int32
   fast_memory : Bool
+  loop_guarded : Bool
+  loop_factor : LoopFactor
 }
 pub fn LowerMemOpts::none() -> Self
 
@@ -37,9 +59,13 @@ pub(all) struct LowerStats {
   bce_applied : Int32
   licm_applied : Int32
   expr_applied : Int32
+  demand_i64_applied : Int32
   direct_calls : Int32
   indirect_calls : Int32
   store_sink_applied : Int32
+  loop_guard_applied : Int32
+  loop_unroll_applied : Int32
+  loop_copies : Int32
   rejected : Array[(String, Int32)]
 }
 

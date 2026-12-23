@@ -1,0 +1,201 @@
+///|
+/// Phase 19 (B): i64 demanded-bits の lower 統合テスト。
+/// OFF 恒等・ON の生成コード差分・統計・trap 保持・複数 use・シフト境界を固定する。
+
+///|
+fn demand_i64_opts(on : Bool) -> LowerMemOpts {
+  { ..LowerMemOpts::none(), enable_demand_i64: on, }
+}
+
+///|
+test "demand-i64 lower: OFF is identical to none and reports zero" {
+  let f = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let base = p10_lower(f, LowerMemOpts::none())
+  let off = p10_lower(f, demand_i64_opts(false))
+  assert_eq(off, base)
+  assert_eq(p10_lower_stats(f, demand_i64_opts(false)).demand_i64_applied, 0)
+  // ON: i64.add が Int の加算になり、wrap が消える。
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("let v_2 = p_0.to_int() + p_1.to_int()"))
+  assert_false(on.contains("p_0 + p_1"))
+  assert_false(on.contains("L"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 2)
+}
+
+///|
+test "demand-i64 lower: mul/add chain emits Int ops and no L literal" {
+  // ((a * b) + c) ^ (a - b) を wrap。
+  let f = p10_func(
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I64,
+      @ssa.I32,
+    ],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Mul, p10_v(0), p10_v(1), p10_v(3))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(3), p10_v(2), p10_v(4))),
+      p10_op(2, @ssa.Bin(@ssa.I64Sub, p10_v(0), p10_v(1), p10_v(5))),
+      p10_op(3, @ssa.Bin(@ssa.I64Xor, p10_v(4), p10_v(5), p10_v(6))),
+      p10_op(4, @ssa.Un(@ssa.I32WrapI64, p10_v(6), p10_v(7))),
+    ],
+    @ssa.Yield([p10_v(7)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("p_0.to_int() * p_1.to_int()"))
+  assert_true(on.contains("+ p_2.to_int()"))
+  assert_true(on.contains("^"))
+  assert_false(on.contains("L"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 5)
+}
+
+///|
+test "demand-i64 lower: constant chain has no BigInt literal and uses Int constants" {
+  let f = p10_func(
+    [@ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(0x100000001L), p10_v(1))),
+      p10_op(1, @ssa.Bin(@ssa.I64Mul, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(2, @ssa.Const(@ssa.I64(-1L), p10_v(3))),
+      p10_op(3, @ssa.Bin(@ssa.I64Add, p10_v(2), p10_v(3), p10_v(4))),
+      p10_op(4, @ssa.Un(@ssa.I32WrapI64, p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("let v_1 = 1"))
+  assert_true(on.contains("p_0.to_int() * v_1"))
+  assert_true(on.contains("let v_3 = -1"))
+  assert_true(on.contains("v_2 + v_3"))
+  assert_false(on.contains("L"))
+  assert_false(on.contains("4294967297"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 5)
+}
+
+///|
+test "demand-i64 lower: constant shl embeds Int shift count and elides the i64 const" {
+  for c in [0L, 1L, 3L, 31L, 32L, 40L, 63L, 64L, -1L] {
+    let f = p10_func(
+      [@ssa.I64],
+      [@ssa.I32],
+      [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+      [
+        p10_op(0, @ssa.Const(@ssa.I64(c), p10_v(1))),
+        p10_op(1, @ssa.Bin(@ssa.I64Shl, p10_v(0), p10_v(1), p10_v(2))),
+        p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+      ],
+      @ssa.Yield([p10_v(3)]),
+    )
+    let on = p10_lower(f, demand_i64_opts(true))
+    assert_false(on.contains("L"))
+    let s = c.to_int() & 63
+    if s == 0 {
+      assert_true(on.contains("let v_2 = p_0.to_int()"))
+      assert_false(on.contains("@rt.i32_shl"))
+    } else if s < 32 {
+      assert_true(on.contains("@rt.i32_shl(p_0.to_int(), \{s})"))
+    } else {
+      assert_true(on.contains("p_0.to_int() & 0"))
+    }
+    assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 2)
+  }
+}
+
+///|
+test "demand-i64 lower: multi-use shared Int value is emitted once" {
+  let f = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+      p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(4))),
+      p10_op(3, @ssa.Bin(@ssa.I32Add, p10_v(3), p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  // let v_2 = p_0.to_int() + p_1.to_int(); を 1 回だけ出し、wrap 2 個は参照。
+  assert_true(on.contains("let v_2 = p_0.to_int() + p_1.to_int()"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 3)
+  let count = fn(hay : String, needle : String) -> Int32 {
+    let mut n = 0
+    let mut i = 0
+    while i + needle.length() <= hay.length() {
+      if hay[i:i + needle.length()] == needle {
+        n = n + 1
+      }
+      i = i + 1
+    }
+    n
+  }
+  assert_eq(count(on, "let v_2 ="), 1)
+}
+
+///|
+test "demand-i64 lower: upper-bit uses keep the i64 computation and trap ops stay" {
+  // wrap と比較の両方で使う加算は i64 のまま。
+  let cmp = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Un(@ssa.I32WrapI64, p10_v(2), p10_v(3))),
+      p10_op(2, @ssa.Cmp(@ssa.I64LtS, p10_v(2), p10_v(0), p10_v(4))),
+      p10_op(3, @ssa.Bin(@ssa.I32Add, p10_v(3), p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on = p10_lower(cmp, demand_i64_opts(true))
+  assert_true(on.contains("p_0 + p_1"))
+  assert_true(on.contains("to_int()"))
+  assert_eq(p10_lower_stats(cmp, demand_i64_opts(true)).demand_i64_applied, 0)
+  // 狭められる加算の入力に除算があっても、除算の文と trap は残る。
+  let div = p10_func(
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64DivS, p10_v(0), p10_v(1), p10_v(3))),
+      p10_op(1, @ssa.Bin(@ssa.I64Add, p10_v(3), p10_v(2), p10_v(4))),
+      p10_op(2, @ssa.Un(@ssa.I32WrapI64, p10_v(4), p10_v(5))),
+    ],
+    @ssa.Yield([p10_v(5)]),
+  )
+  let on2 = p10_lower(div, demand_i64_opts(true))
+  assert_true(on2.contains("@rt.i64_div_s"))
+  assert_true(on2.contains("v_3.to_int() + p_2.to_int()"))
+  assert_eq(p10_lower_stats(div, demand_i64_opts(true)).demand_i64_applied, 2)
+  // 除算結果が未使用でも trap を残す。
+  let div_drop = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I32],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I32],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64DivS, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Const(@ssa.I32(7), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let on3 = p10_lower(div_drop, demand_i64_opts(true))
+  assert_true(on3.contains("@rt.i64_div_s"))
+}

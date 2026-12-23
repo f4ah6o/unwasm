@@ -51,6 +51,93 @@ let lu_unroll_max_expr_nodes : Int32 = 96
 let lu_version_max_stmts : Int32 = 48
 
 ///|
+/// ループ本体の複製倍率。`One` は複製なし、`Two`/`Four` は明示倍率、
+/// `Adaptive` は現行の適応選択（SIMD リダクションは 2x、それ以外は本体が
+/// 小さいとき 4x、大きいとき 1x）を表す。
+pub(all) enum LoopFactor {
+  One
+  Two
+  Four
+  Adaptive
+}
+
+///|
+/// ループ変換の計画。ガード付きバージョニング（fast/slow 分岐）の有無と
+/// 複製倍率を独立に指定する。
+/// - `guard = true`: 入口ガードが成り立てば境界検査を除いた fast ループを実行し、
+///   成り立たなければ元の checked ループ（slow）をそのまま実行する。
+/// - `guard = false`: fast/slow 分岐を作らず、元の checked ループを複製するだけ。
+///   各コピーは元の検査・制御フローを保持する（`One` なら無変換）。
+pub(all) struct LoopOptPlan {
+  guarded : Bool
+  factor : LoopFactor
+}
+
+///|
+pub fn LoopOptPlan::new(guarded : Bool, factor : LoopFactor) -> LoopOptPlan {
+  { guarded, factor, }
+}
+
+///|
+/// 現行の既定動作: ガード付きバージョニング＋適応アンロール。
+pub fn LoopOptPlan::current() -> LoopOptPlan {
+  { guarded: true, factor: LoopFactor::Adaptive, }
+}
+
+///|
+/// 完全に無効（元ループを一切変更しない）。
+pub fn LoopOptPlan::off() -> LoopOptPlan {
+  { guarded: false, factor: LoopFactor::One, }
+}
+
+///|
+/// ガード付きバージョニングのみ（1x の fast/slow、複製なし）。
+pub fn LoopOptPlan::guard_only() -> LoopOptPlan {
+  { guarded: true, factor: LoopFactor::One, }
+}
+
+///|
+/// ガードなし・指定倍率の checked アンロール。
+pub fn LoopOptPlan::checked_unroll(factor : LoopFactor) -> LoopOptPlan {
+  { guarded: false, factor, }
+}
+
+///|
+/// Counted-loop pass が実際に適用した件数（lower 統計へ渡す）。
+priv struct LoopTransformStats {
+  mut guard_applied : Int32
+  mut unroll_applied : Int32
+  mut copies : Int32
+}
+
+///|
+fn loop_transform_stats_empty() -> LoopTransformStats {
+  { guard_applied: 0, unroll_applied: 0, copies: 0, }
+}
+
+///|
+/// 明示倍率を数値から引く（1/2/4 以外は None）。`Adaptive` は別途指定する。
+pub fn LoopFactor::from_copies(copies : Int32) -> LoopFactor? {
+  match copies {
+    1 => Some(LoopFactor::One)
+    2 => Some(LoopFactor::Two)
+    4 => Some(LoopFactor::Four)
+    _ => None
+  }
+}
+
+///|
+/// 明示倍率のコピー数。`Adaptive` は None。
+pub fn LoopFactor::fixed_copies(self : LoopFactor) -> Int32? {
+  match self {
+    LoopFactor::One => Some(1)
+    LoopFactor::Two => Some(2)
+    LoopFactor::Four => Some(4)
+    LoopFactor::Adaptive => None
+  }
+}
+
+///|
 priv struct LuCtx {
   letmut_names : Map[String, Bool]
   v128_mut_names : Map[String, Bool]
@@ -79,11 +166,18 @@ priv struct LuPlan {
   iv_slot : String
   limit_expr : @moon_ast.MExpr
   step : Int32
-  core : Array[@moon_ast.MStmt]
+  fast_core : Array[@moon_ast.MStmt]
   exit_target : String
   wrapper_label : String?
   reqs : Array[LuReq]
   simd_pressure : Bool
+  /// 0 = Shape A（入口/先頭 exit + 末尾 continue）、1 = Shape B（末尾 continue-if + break）、
+  /// 2 = Shape C（末尾 break-if）。
+  shape : Int32
+  /// Shape B の末尾 continue 条件（元の向きのまま）。
+  bottom_cond : @moon_ast.MExpr?
+  /// Shape B の末尾 break 先。
+  bottom_exit : String
 }
 
 ///|
@@ -289,6 +383,50 @@ fn lu_expr_is_pure_invariant(
       lu_expr_is_pure_invariant(x, assigned, env_keys)
     @moon_ast.SimdSplat(_, x) =>
       lu_expr_is_pure_invariant(x, assigned, env_keys)
+    _ => false
+  }
+}
+
+///|
+/// メモリ読み書き・呼び出し・trap を起こさず、評価順を動かしても観測できない式。
+/// Shape A で exit 検査より前に現れる `let` 束縛（例: `let v = l_iv`）を、
+/// fast ループの先頭検査へ安全に持ち上げられるか判定するために使う。
+fn lu_expr_is_pure_readonly(expr : @moon_ast.MExpr) -> Bool {
+  match expr {
+    @moon_ast.Lit(_) | @moon_ast.Var(_) | @moon_ast.GlobalGet(_, _) => true
+    @moon_ast.Bin(op, l, r) =>
+      match op {
+        @moon_ast.Div | @moon_ast.Rem => false
+        _ => lu_expr_is_pure_readonly(l) && lu_expr_is_pure_readonly(r)
+      }
+    @moon_ast.Un(_, x) => lu_expr_is_pure_readonly(x)
+    @moon_ast.Cmp(_, l, r) =>
+      lu_expr_is_pure_readonly(l) && lu_expr_is_pure_readonly(r)
+    @moon_ast.If(c, t, e) =>
+      lu_expr_is_pure_readonly(c) &&
+      lu_expr_is_pure_readonly(t) &&
+      lu_expr_is_pure_readonly(e)
+    @moon_ast.MethodCall(recv, name, args) => {
+      if !lu_is_pure_method(name) || !lu_expr_is_pure_readonly(recv) {
+        return false
+      }
+      for a in args {
+        if !lu_expr_is_pure_readonly(a) {
+          return false
+        }
+      }
+      true
+    }
+    @moon_ast.SimdExtract(_, x, _) | @moon_ast.SimdSplat(_, x) =>
+      lu_expr_is_pure_readonly(x)
+    @moon_ast.Tuple(xs) => {
+      for x in xs {
+        if !lu_expr_is_pure_readonly(x) {
+          return false
+        }
+      }
+      true
+    }
     _ => false
   }
 }
@@ -782,6 +920,9 @@ fn lu_plan_loop(
   let mut exit_idx : Int32 = -1
   let mut do_while = false
   let mut cond_is_continue = false
+  let mut shape : Int32 = -1
+  let mut bottom_cond : @moon_ast.MExpr? = None
+  let mut bottom_exit = ""
   // Shape B: 末尾が `if cond { continue lbl~ } else {} ; break T`（do-while）。
   match lu_if_parts(body[n - 2]) {
     Some((cond, then_s, else_s)) =>
@@ -794,6 +935,9 @@ fn lu_plan_loop(
             do_while = true
             cond_is_continue = true
             exit_target = t
+            shape = 1
+            bottom_cond = Some(cond)
+            bottom_exit = t
             core_end = n - 2
             if t == lbl {
               wrapper_label = Some(lbl)
@@ -814,6 +958,7 @@ fn lu_plan_loop(
               exit_cond_opt = Some(unwrap_b2i_cond(cond))
               do_while = true
               exit_target = t
+              shape = 2
               core_end = n - 1
               if t == lbl {
                 wrapper_label = Some(lbl)
@@ -850,8 +995,19 @@ fn lu_plan_loop(
     if found < 0 {
       return None
     }
+    // fast ループは exit 検査を本体先頭へ移すため、それより前の文が純粋な
+    // 読み取り専用 `let` だけであることを要求する（load/store/call/代入を
+    // 飛ばしたり先に trap させたりしない）。通常の lower 出力は
+    // `let v = l_iv; let v2 = l_limit; if ... break` の形をしている。
+    for i = 0; i < found; i = i + 1 {
+      match body[i] {
+        @moon_ast.Let(_, e) => if !lu_expr_is_pure_readonly(e) { return None }
+        _ => return None
+      }
+    }
     exit_idx = found
     core_end = n - 1
+    shape = 0
     if exit_target == lbl {
       wrapper_label = Some(lbl)
     }
@@ -1153,7 +1309,7 @@ fn lu_plan_loop(
       fast_core.push(core[i])
     }
   }
-  if fast_core.length() > lu_version_max_stmts {
+  if core.length() > lu_version_max_stmts {
     return None
   }
   let mut v128_carried = false
@@ -1182,11 +1338,14 @@ fn lu_plan_loop(
     iv_slot: iv,
     limit_expr,
     step,
-    core: fast_core,
+    fast_core,
     exit_target,
     wrapper_label,
     reqs,
     simd_pressure,
+    shape,
+    bottom_cond,
+    bottom_exit,
   })
 }
 
@@ -1394,15 +1553,133 @@ fn lu_make_copy(ctx : LuCtx, core : Array[@moon_ast.MStmt]) -> @moon_ast.MStmt {
 }
 
 ///|
+/// ガードなしアンロール用: 元の checked ループ本体を `copies` 回複製する。
+/// 合成の exit 検査は作らず、元の制御フロー（continue/break）をそのまま保持する。
+/// - Shape A: 末尾 `continue lbl` を除いた本体を `copies` 回並べる。
+/// - Shape B: 末尾の `if cond { continue }` を「cond が真なら次のコピーへ、
+///   偽なら元の break 先へ抜ける」ネストに変える。最後のコピーは原文のまま。
+/// - Shape C: 末尾 `if cond { break T }` を含む本体を `copies` 回並べる。
+/// 各コピーは `let` 名衝突を避けるため新鮮なラベル付きブロックで包む。
+fn lu_replicate_checked_loop(
+  ctx : LuCtx,
+  lbl : String,
+  body : Array[@moon_ast.MStmt],
+  plan : LuPlan,
+  copies : Int32,
+) -> Array[@moon_ast.MStmt] {
+  let out : Array[@moon_ast.MStmt] = []
+  let n = body.length()
+  match plan.shape {
+    0 =>
+      for k = 0; k < copies; k = k + 1 {
+        let one : Array[@moon_ast.MStmt] = []
+        for i = 0; i < n - 1; i = i + 1 {
+          one.push(body[i])
+        }
+        out.push(lu_make_copy(ctx, one))
+      }
+    1 => {
+      let cond = match plan.bottom_cond {
+        Some(c) => c
+        None => return body
+      }
+      let last : Array[@moon_ast.MStmt] = []
+      for i = 0; i < n; i = i + 1 {
+        last.push(body[i])
+      }
+      let mut rest : Array[@moon_ast.MStmt] = [lu_make_copy(ctx, last)]
+      for k = 1; k < copies; k = k + 1 {
+        let core_copy : Array[@moon_ast.MStmt] = []
+        for i = 0; i < n - 2; i = i + 1 {
+          core_copy.push(body[i])
+        }
+        // The bottom condition may reference `let` bindings defined in the
+        // copied core. Keep both the copy and the condition inside the same
+        // fresh labeled block so those bindings stay in scope.
+        let block : Array[@moon_ast.MStmt] = []
+        for s in core_copy {
+          block.push(s)
+        }
+        block.push(
+          @moon_ast.If(cond, rest, [
+            @moon_ast.Expr(@moon_ast.Break(plan.bottom_exit, None)),
+          ]),
+        )
+        rest = [@moon_ast.LabeledBlock(lu_fresh_label(ctx, "c"), block)]
+      }
+      for stmt in rest {
+        out.push(stmt)
+      }
+    }
+    2 =>
+      for k = 0; k < copies; k = k + 1 {
+        let one : Array[@moon_ast.MStmt] = []
+        for i = 0; i < n; i = i + 1 {
+          one.push(body[i])
+        }
+        out.push(lu_make_copy(ctx, one))
+      }
+    _ => {
+      let one : Array[@moon_ast.MStmt] = []
+      for i = 0; i < n; i = i + 1 {
+        one.push(body[i])
+      }
+      out.push(lu_make_copy(ctx, one))
+    }
+  }
+  let _ = lbl
+  out
+}
+
+///|
+/// 計画から実際のコピー数を決める。明示倍率（Two/Four）は本体サイズに関わらず
+/// その倍率を使う。Adaptive は現行と同じく SIMD リダクションは 2x、それ以外は
+/// 本体が小さいとき 4x、大きいとき 1x。
+fn lu_plan_copies(plan : LoopOptPlan, p : LuPlan) -> Int32 {
+  match plan.factor {
+    LoopFactor::One => 1
+    LoopFactor::Two => 2
+    LoopFactor::Four => 4
+    LoopFactor::Adaptive =>
+      if p.fast_core.length() <= lu_unroll_max_stmts &&
+        lu_count_core_nodes(p.fast_core) <= lu_unroll_max_expr_nodes {
+        if p.simd_pressure {
+          lu_unroll_reduction_factor
+        } else {
+          lu_unroll_factor
+        }
+      } else {
+        1
+      }
+  }
+}
+
+///|
 /// ガード条件と fast-path を生成し、ループ文を `if guard { fast } else { slow }` に置換する。
+/// `plan.guarded = false` のときはガードを作らず checked ループを複製するだけ。
 fn lu_try_rewrite_loop(
   ctx : LuCtx,
   lbl : String,
   body : Array[@moon_ast.MStmt],
+  plan_opt : LoopOptPlan,
+  stats : LoopTransformStats,
 ) -> Array[@moon_ast.MStmt]? {
   let plan = match lu_plan_loop(ctx, lbl, body) {
     Some(p) => p
     None => return None
+  }
+  if !plan_opt.guarded {
+    if plan_opt.factor is LoopFactor::One {
+      return None
+    }
+    let copies = lu_plan_copies(plan_opt, plan)
+    if copies <= 1 {
+      return None
+    }
+    stats.unroll_applied = stats.unroll_applied + 1
+    stats.copies = stats.copies + copies
+    let replicated = lu_replicate_checked_loop(ctx, lbl, body, plan, copies)
+    return Some([@moon_ast.LabeledWhile(lbl, replicated)])
   }
   let pre : Array[@moon_ast.MStmt] = []
   // limit が単純な変数でなければ、ガード前に 1 回だけ評価して let に束縛する。
@@ -1525,61 +1802,47 @@ fn lu_try_rewrite_loop(
     iv_expr,
     lim_var,
   )
-  let unroll = plan.core.length() <= lu_unroll_max_stmts &&
-    lu_count_core_nodes(plan.core) <= lu_unroll_max_expr_nodes
+  let copies = lu_plan_copies(plan_opt, plan)
+  stats.guard_applied = stats.guard_applied + 1
+  if copies > 1 {
+    stats.unroll_applied = stats.unroll_applied + 1
+    stats.copies = stats.copies + copies
+  }
   let fast_body : Array[@moon_ast.MStmt] = []
-  if unroll {
+  if copies > 1 {
     // F コピーを実行できるのは iv + (F-1)*step < limit のとき。
-    // V128 リダクションを運搬するループはレジスタ圧を避けて 2x、それ以外は 4x。
-    let factor = if plan.simd_pressure {
-      lu_unroll_reduction_factor
-    } else {
-      lu_unroll_factor
-    }
+    // ガードが iv >= 0 かつ limit <= 0x7FFF0000 を保証するので i32 加算は wrap しない。
     let u_lbl = lu_fresh_label(ctx, "u")
     let unrolled_body : Array[@moon_ast.MStmt] = []
-    let four_cond : @moon_ast.MExpr = @moon_ast.Cmp(
+    let group_cond : @moon_ast.MExpr = @moon_ast.Cmp(
       @moon_ast.I32GeS,
       @moon_ast.Bin(
         @moon_ast.Add,
         iv_expr,
-        @moon_ast.Lit(@moon_ast.MI32(plan.step * (factor - 1))),
+        @moon_ast.Lit(@moon_ast.MI32(plan.step * (copies - 1))),
       ),
       lim_var,
     )
     unrolled_body.push(
-      @moon_ast.If(four_cond, [@moon_ast.Expr(@moon_ast.Break(u_lbl, None))], []),
+      @moon_ast.If(group_cond, [@moon_ast.Expr(@moon_ast.Break(u_lbl, None))], []),
     )
-    for k = 0; k < factor; k = k + 1 {
-      unrolled_body.push(lu_make_copy(ctx, plan.core))
+    for k = 0; k < copies; k = k + 1 {
+      unrolled_body.push(lu_make_copy(ctx, plan.fast_core))
     }
     fast_body.push(@moon_ast.LabeledWhile(u_lbl, unrolled_body))
-    // 残余 1x ループ。
-    let r_lbl = lu_fresh_label(ctx, "u")
-    let rem_body : Array[@moon_ast.MStmt] = []
-    rem_body.push(
-      @moon_ast.If(
-        exit_cond_fast,
-        [@moon_ast.Expr(@moon_ast.Break(plan.exit_target, None))],
-        [],
-      ),
-    )
-    rem_body.push(lu_make_copy(ctx, plan.core))
-    fast_body.push(@moon_ast.LabeledWhile(r_lbl, rem_body))
-  } else {
-    // 大きい本体は 1x のまま検査だけ外す。
-    let r_lbl = lu_fresh_label(ctx, "u")
-    let rem_body : Array[@moon_ast.MStmt] = []
-    rem_body.push(
-      @moon_ast.If(
-        exit_cond_fast,
-        [@moon_ast.Expr(@moon_ast.Break(plan.exit_target, None))],
-        [],
-      ),
-    )
-    rem_body.push(lu_make_copy(ctx, plan.core))
-    fast_body.push(@moon_ast.LabeledWhile(r_lbl, rem_body))
   }
+  // 残余 1x ループ（copies == 1 のときはこれが fast 本体全体）。
+  let r_lbl = lu_fresh_label(ctx, "u")
+  let rem_body : Array[@moon_ast.MStmt] = []
+  rem_body.push(
+    @moon_ast.If(
+      exit_cond_fast,
+      [@moon_ast.Expr(@moon_ast.Break(plan.exit_target, None))],
+      [],
+    ),
+  )
+  rem_body.push(lu_make_copy(ctx, plan.fast_core))
+  fast_body.push(@moon_ast.LabeledWhile(r_lbl, rem_body))
   let fast_stmts : Array[@moon_ast.MStmt] = match plan.wrapper_label {
     Some(w) => {
       // 元の break が while 自身のラベルを指していた場合は、fast-path 全体を
@@ -1605,42 +1868,62 @@ fn lu_try_rewrite_loop(
 fn lu_transform_stmts(
   ctx : LuCtx,
   stmts : Array[@moon_ast.MStmt],
+  plan : LoopOptPlan,
+  stats : LoopTransformStats,
 ) -> Array[@moon_ast.MStmt] {
   let out : Array[@moon_ast.MStmt] = []
   for stmt in stmts {
     match stmt {
       @moon_ast.LabeledWhile(lbl, body) =>
-        match lu_try_rewrite_loop(ctx, lbl, body) {
+        match lu_try_rewrite_loop(ctx, lbl, body, plan, stats) {
           Some(repl) =>
             for s in repl {
               out.push(s)
             }
           None =>
-            out.push(@moon_ast.LabeledWhile(lbl, lu_transform_stmts(ctx, body)))
+            out.push(
+              @moon_ast.LabeledWhile(
+                lbl,
+                lu_transform_stmts(ctx, body, plan, stats),
+              ),
+            )
         }
       @moon_ast.IfOnly(cond, then_s) =>
-        out.push(@moon_ast.IfOnly(cond, lu_transform_stmts(ctx, then_s)))
+        out.push(
+          @moon_ast.IfOnly(cond, lu_transform_stmts(ctx, then_s, plan, stats)),
+        )
       @moon_ast.While(cond, body) =>
-        out.push(@moon_ast.While(cond, lu_transform_stmts(ctx, body)))
+        out.push(
+          @moon_ast.While(cond, lu_transform_stmts(ctx, body, plan, stats)),
+        )
       @moon_ast.LabeledBlock(lbl, body) =>
-        out.push(@moon_ast.LabeledBlock(lbl, lu_transform_stmts(ctx, body)))
+        out.push(
+          @moon_ast.LabeledBlock(
+            lbl,
+            lu_transform_stmts(ctx, body, plan, stats),
+          ),
+        )
       @moon_ast.Match(scrut, arms, default_s) => {
         let new_arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
         for arm in arms {
-          new_arms.push((arm.0, lu_transform_stmts(ctx, arm.1)))
+          new_arms.push((arm.0, lu_transform_stmts(ctx, arm.1, plan, stats)))
         }
         out.push(
-          @moon_ast.Match(scrut, new_arms, lu_transform_stmts(ctx, default_s)),
+          @moon_ast.Match(
+            scrut,
+            new_arms,
+            lu_transform_stmts(ctx, default_s, plan, stats),
+          ),
         )
       }
       @moon_ast.TryThrown(body, tv, av, sv, handler) =>
         out.push(
           @moon_ast.TryThrown(
-            lu_transform_stmts(ctx, body),
+            lu_transform_stmts(ctx, body, plan, stats),
             tv,
             av,
             sv,
-            lu_transform_stmts(ctx, handler),
+            lu_transform_stmts(ctx, handler, plan, stats),
           ),
         )
       _ =>
@@ -1649,8 +1932,8 @@ fn lu_transform_stmts(
             out.push(
               @moon_ast.If(
                 cond,
-                lu_transform_stmts(ctx, then_s),
-                lu_transform_stmts(ctx, else_s),
+                lu_transform_stmts(ctx, then_s, plan, stats),
+                lu_transform_stmts(ctx, else_s, plan, stats),
               ),
             )
           None => out.push(stmt)
@@ -1661,18 +1944,26 @@ fn lu_transform_stmts(
 }
 
 ///|
-/// `optimize_simd_mfunc` の `rewrite_stmts` 直後に呼ぶ後段パス。
+/// 単一のループ変換入口。`optimize_simd_mfunc_with_plan` の `rewrite_stmts` 直後に
+/// 1 回だけ呼ばれる。simd_opt 側はループのバージョニングを行わないので、
+/// 同じループが二重にガード／複製されることはない。
 /// `_w2m_mem_len` が存在しない関数（メモリなし・BCE 無効）は無変更で返す。
-fn unroll_counted_loops(
+/// `transform_counted_loops` の統計付き入口。
+fn transform_counted_loops_with_stats(
   body : Array[@moon_ast.MStmt],
-) -> Array[@moon_ast.MStmt] {
+  plan : LoopOptPlan,
+) -> (Array[@moon_ast.MStmt], LoopTransformStats) {
+  let stats = loop_transform_stats_empty()
+  if !plan.guarded && plan.factor is LoopFactor::One {
+    return (body, stats)
+  }
   let letmut_names : Map[String, Bool] = Map([])
   let v128_mut_names : Map[String, Bool] = Map([])
   let defined : Map[String, Bool] = Map([])
   let labels : Map[String, Bool] = Map([])
   lu_collect_names(body, letmut_names, v128_mut_names, defined, labels)
   if !defined.contains("_w2m_mem_len") {
-    return body
+    return (body, stats)
   }
   let ctx : LuCtx = {
     letmut_names,
@@ -1681,5 +1972,6 @@ fn unroll_counted_loops(
     labels,
     next_id: 0,
   }
-  lu_transform_stmts(ctx, body)
+  let out = lu_transform_stmts(ctx, body, plan, stats)
+  (out, stats)
 }

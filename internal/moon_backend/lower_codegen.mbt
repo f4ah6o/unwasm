@@ -996,6 +996,108 @@ fn emit_atomic_result(
 }
 
 ///|
+/// Phase 19 (B): i64 demanded-bits。狭めた i64 値は Int として出力済みなので
+/// そのまま参照し、狭めていない i64 値は `.to_int()` で下位 32bit を取る。
+fn demand_i64_operand(
+  ctx : LowerCtx,
+  v : @ssa.ValueId,
+  what : String,
+) -> @moon_ast.MExpr raise LowerError {
+  if ctx.demand_i64_plan.narrows_i64(v) {
+    use_expr(ctx, v, what)
+  } else {
+    @moon_ast.MethodCall(use_expr(ctx, v, what), "to_int", [])
+  }
+}
+
+///|
+/// Phase 19 (B): 狭めた i64 二項演算の下位 32bit を Int 式で計算する。
+/// add/sub/mul/and/or/xor は mod 2^32 で下位 32bit が保存されるので同じ
+/// Int 演算へ写す。定数 shl は s<32 なら Int の shl、s>=32 は下位 32bit が
+/// 0 になる（入力の評価は `a & 0` で残す）。
+fn demand_i64_bin_expr(
+  ctx : LowerCtx,
+  binop : @ssa.BinOp,
+  lhs : @ssa.ValueId,
+  rhs : @ssa.ValueId,
+) -> @moon_ast.MExpr raise LowerError {
+  match binop {
+    @ssa.I64Add =>
+      lower_bin_expr(
+        @ssa.I32Add,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64Sub =>
+      lower_bin_expr(
+        @ssa.I32Sub,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64Mul =>
+      lower_bin_expr(
+        @ssa.I32Mul,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64And =>
+      lower_bin_expr(
+        @ssa.I32And,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64Or =>
+      lower_bin_expr(
+        @ssa.I32Or,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64Xor =>
+      lower_bin_expr(
+        @ssa.I32Xor,
+        demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+        demand_i64_operand(ctx, rhs, "demand-i64 rhs"),
+      )
+    @ssa.I64Shl =>
+      match ctx.demand_i64_plan.def_of(rhs) {
+        Some(op) =>
+          match op.kind {
+            @ssa.Const(@ssa.I64(c), _) => {
+              let s = c.to_int() & 63
+              if s == 0 {
+                demand_i64_operand(ctx, lhs, "demand-i64 lhs")
+              } else if s < 32 {
+                lower_bin_expr(
+                  @ssa.I32Shl,
+                  demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+                  @moon_ast.Lit(@moon_ast.MI32(s)),
+                )
+              } else {
+                @moon_ast.Bin(
+                  @moon_ast.And,
+                  demand_i64_operand(ctx, lhs, "demand-i64 lhs"),
+                  @moon_ast.Lit(@moon_ast.MI32(0)),
+                )
+              }
+            }
+            _ =>
+              raise LowerError(
+                "internal demand-i64: non-constant i64.shl was not narrowed in \{ctx.fname}",
+              )
+          }
+        None =>
+          raise LowerError(
+            "internal demand-i64: missing i64.shl amount in \{ctx.fname}",
+          )
+      }
+    _ =>
+      raise LowerError(
+        "internal demand-i64: unsupported i64 bin was not narrowed in \{ctx.fname}",
+      )
+  }
+}
+
+///|
 /// 1 演算を lower する。戻り値は「後続へ抜けるか」。
 fn lower_op(
   ctx : LowerCtx,
@@ -1005,6 +1107,28 @@ fn lower_op(
 ) -> Bool raise LowerError {
   match op.kind {
     @ssa.Const(lit, out) => {
+      if ctx.demand_i64_plan.elides_i64(out) {
+        // 狭めた i64.shl の定数シフト量。定数は shl の式へ直接埋め込んだ。
+        return true
+      }
+      if ctx.demand_i64_plan.narrows_i64(out) {
+        if ctx.needed[out.index] {
+          let c = match lit {
+            @ssa.I64(c) => c
+            _ =>
+              raise LowerError(
+                "internal demand-i64: narrowed const is not i64 in \{ctx.fname}",
+              )
+          }
+          define_value(
+            ctx,
+            out_stmts,
+            out,
+            @moon_ast.Lit(@moon_ast.MI32(c.to_int())),
+          )
+        }
+        return true
+      }
       if ctx.needed[out.index] {
         let expr : @moon_ast.MExpr = if op.pos < 0 {
           // 合成ゼロ初期化（可変 local は slot に吸収済み、不変 local は定数）。
@@ -1021,6 +1145,19 @@ fn lower_op(
       true
     }
     @ssa.Bin(binop, lhs, rhs, out) => {
+      if ctx.demand_i64_plan.narrows_i64(out) {
+        // 下位 32bit だけが需要される純粋・非 trap の i64 演算。元の位置で
+        // Int として 1 回だけ評価する（評価順序と複数 use の共有を保つ）。
+        if ctx.needed[out.index] {
+          define_value(
+            ctx,
+            out_stmts,
+            out,
+            demand_i64_bin_expr(ctx, binop, lhs, rhs),
+          )
+        }
+        return true
+      }
       let keep = bin_may_trap(binop) || ctx.needed[out.index]
       if keep {
         let expr = lower_bin_expr(
@@ -1045,6 +1182,30 @@ fn lower_op(
     // - eqz は Bool を返すため、i32 値として `@rt.b2i(...)` で 0/1 にする
     //   （Legacy と同じ）。
     @ssa.Un(unop, input, out) => {
+      if ctx.demand_i64_plan.narrows_i64(out) {
+        // i64.extend_i32_s/u の下位 32bit は入力 i32 のビット列そのもの。
+        if ctx.needed[out.index] {
+          define_value(
+            ctx,
+            out_stmts,
+            out,
+            use_expr(ctx, input, "demand-i64 extend input"),
+          )
+        }
+        return true
+      }
+      if unop == @ssa.I32WrapI64 && ctx.demand_i64_plan.narrows_wrap(out) {
+        // 入力は Int として定義済みなので wrap は恒等。
+        if ctx.needed[out.index] {
+          define_value(
+            ctx,
+            out_stmts,
+            out,
+            use_expr(ctx, input, "demand-i64 wrap input"),
+          )
+        }
+        return true
+      }
       let keep = un_may_trap(unop) || ctx.needed[out.index]
       if keep {
         let raw = lower_un_expr(unop, use_expr(ctx, input, "un input"))
@@ -2444,17 +2605,22 @@ pub fn lower_func_with_opts(
     ctx.licm_plan.rejected,
     ctx.expr_plan.rejected,
   )
+  let (optimized, loop_stats) = optimize_simd_mfunc_with_stats(mf, opts)
   let stats : LowerStats = {
     addr_applied: ctx.memory_plan.addr_applied,
     bce_applied: ctx.memory_plan.bce_applied,
     licm_applied: ctx.licm_plan.applied,
     expr_applied: ctx.expr_plan.applied,
+    demand_i64_applied: ctx.demand_i64_plan.applied,
     direct_calls: ctx.direct_calls,
     indirect_calls: ctx.indirect_calls,
     store_sink_applied: ctx.loop_store_sink_plan.applied,
+    loop_guard_applied: loop_stats.guard_applied,
+    loop_unroll_applied: loop_stats.unroll_applied,
+    loop_copies: loop_stats.copies,
     rejected,
   }
-  (optimize_simd_mfunc(mf, opts), stats)
+  (optimized, stats)
 }
 
 ///|

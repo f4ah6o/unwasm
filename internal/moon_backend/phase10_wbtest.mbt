@@ -58,12 +58,15 @@ fn p10_opts(
     enable_bce: bce,
     enable_licm: licm,
     enable_expr: false,
+    enable_demand_i64: false,
     direct_callees: Map([]),
     enable_store_sink: false,
     mem_shared: false,
     has_memory,
     mem_min_pages,
     fast_memory: false,
+    loop_guarded: false,
+    loop_factor: LoopFactor::One,
   }
 }
 

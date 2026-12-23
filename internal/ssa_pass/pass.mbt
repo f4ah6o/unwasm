@@ -75,6 +75,8 @@ pub(all) struct PassConfig {
   enable_store_elim : Bool
   enable_licm : Bool
   enable_expr : Bool
+  /// Phase 19 B 候補: i64 demanded-bits 計画（lower 時、既定 OFF）。
+  enable_demand_i64 : Bool
   has_memory : Bool
   mem_min_pages : Int32
   /// 各パスの直後に `@ssa.verify` を実行するか。既定 false（入口・出口で集約）。
@@ -100,6 +102,7 @@ pub fn PassConfig::default() -> PassConfig {
     enable_store_elim: false,
     enable_licm: false,
     enable_expr: false,
+    enable_demand_i64: false,
     has_memory: false,
     mem_min_pages: 0,
     verify_each_pass: false,
@@ -128,6 +131,7 @@ pub fn PassConfig::all() -> PassConfig {
     enable_store_elim: true,
     enable_licm: true,
     enable_expr: true,
+    enable_demand_i64: false,
     has_memory: false,
     mem_min_pages: 0,
     verify_each_pass: true,
@@ -187,7 +191,8 @@ pub fn simplify(
     config.enable_addr ||
     config.enable_bce ||
     config.enable_licm ||
-    config.enable_expr
+    config.enable_expr ||
+    config.enable_demand_i64
   // 通常モード（verify_each_pass=false）は入口で 1 回検証する（不正 IR を
   // 最初のパスで隠さない）。verify_each_pass=true では各パスの直後に検証し、
   // 既存の「パス後 Verifier」メッセージを維持する。
@@ -384,17 +389,31 @@ pub fn simplify(
       check_verified("expr", current)
     }
   }
+  // Phase 19 (B): i64 demanded-bits は lower 時計画（IR は不変）。
+  // IR を変更する全パスの後に置き、lower が最終 IR から再計算する計画と
+  // 同じ適用件数・拒否理由を統計へ出す。
+  if config.enable_demand_i64 {
+    let plan = plan_demand_i64(current, true)
+    accumulate(applied_totals, "demand-i64", plan.applied)
+    accumulate_rejected(rejected_totals, plan.rejected)
+    if verify_each {
+      check_verified("demand-i64", current)
+    }
+  }
   // 通常モードは出口で集約検証する（入口と合わせて 2 回の全走査）。
   if any_enabled && !verify_each {
     check_verified("simplify", current)
   }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []
-  for
-    key in [
-      "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-      "store-elim", "licm", "addr", "bce", "expr",
-    ] {
+  let keys : Array[String] = [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce", "expr",
+  ]
+  if config.enable_demand_i64 {
+    keys.push("demand-i64")
+  }
+  for key in keys {
     let count = match applied_totals.get(key) {
       Some(n) => n
       None => 0
