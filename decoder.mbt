@@ -257,7 +257,7 @@ fn Reader::read_lane(
 
 ///|
 fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
-  let (instrs, terminal) = self.read_instrs(0)
+  let (instrs, terminal) = self.read_instrs(0, 0)
   if terminal != 0x0B {
     raise DecodeError("unexpected else in expr at \{self.pos}")
   }
@@ -265,10 +265,23 @@ fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
 }
 
 ///|
+/// 制御構造（block/loop/if/try）の入れ子の上限。
+/// デコーダ・検証・lower の一部は入れ子を再帰で辿るため、上限を設けて
+/// ネイティブスタックのオーバーフロー（SIGSEGV）を明示エラーに変える。
+/// 既存の正当なモジュール（DuckDB base を含む）はこの上限に達しない。
+const MAX_CONTROL_NESTING_DEPTH : Int32 = 512
+
+///|
 fn Reader::read_instrs(
   self : Reader,
   stops : Int32,
+  depth : Int32,
 ) -> (Array[Instr], Int32) raise DecodeError {
+  if depth > MAX_CONTROL_NESTING_DEPTH {
+    raise DecodeError(
+      "control nesting depth exceeds \{MAX_CONTROL_NESTING_DEPTH} at \{self.pos}",
+    )
+  }
   let out : Array[Instr] = []
   while true {
     let op = self.read_byte()
@@ -284,19 +297,19 @@ fn Reader::read_instrs(
       0x01 => Nop
       0x02 => {
         let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(0)
+        let (body, _) = self.read_instrs(0, depth + 1)
         Block(bt, body)
       }
       0x03 => {
         let bt = self.read_blocktype()
-        let (body, _) = self.read_instrs(0)
+        let (body, _) = self.read_instrs(0, depth + 1)
         Loop(bt, body)
       }
       0x04 => {
         let bt = self.read_blocktype()
-        let (then_body, terminal) = self.read_instrs(1)
+        let (then_body, terminal) = self.read_instrs(1, depth + 1)
         let else_body = if terminal == 0x05 {
-          let (eb, _) = self.read_instrs(0)
+          let (eb, _) = self.read_instrs(0, depth + 1)
           eb
         } else {
           []
@@ -305,7 +318,7 @@ fn Reader::read_instrs(
       }
       0x06 => {
         let bt = self.read_blocktype()
-        let (body, initial_end) = self.read_instrs(2)
+        let (body, initial_end) = self.read_instrs(2, depth + 1)
         let catches : Array[LegacyCatch] = []
         let mut terminal = initial_end
         let mut delegate = None
@@ -314,12 +327,12 @@ fn Reader::read_instrs(
         } else {
           while terminal == 0x07 {
             let tag = self.read_u32()
-            let (handler, next) = self.read_instrs(2)
+            let (handler, next) = self.read_instrs(2, depth + 1)
             catches.push({ tag: Some(tag), body: handler, })
             terminal = next
           }
           if terminal == 0x19 {
-            let (handler, _) = self.read_instrs(0)
+            let (handler, _) = self.read_instrs(0, depth + 1)
             catches.push({ tag: None, body: handler, })
           } else if terminal != 0x0B {
             raise DecodeError("invalid delegate after catch at \{self.pos}")

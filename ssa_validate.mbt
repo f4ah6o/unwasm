@@ -1,4 +1,39 @@
 ///|
+/// 制御構造の入れ子の深さを反復走査で検査する。
+/// `decode` を通らずに組み立てられた `WasmModule` も `transpile_with_ssa`
+/// 経由で同じ上限を受けるようにするための入口チェック。再帰を使わない。
+fn ssa_validate_control_nesting(m : WasmModule) -> Unit raise TranspileError {
+  let stack : Array[(Array[Instr], Int32)] = []
+  for def_idx = 0; def_idx < m.codes.length(); def_idx = def_idx + 1 {
+    stack.push((m.codes[def_idx].body, 0))
+  }
+  while stack.length() > 0 {
+    let (instrs, depth) = stack.pop().unwrap()
+    if depth > MAX_CONTROL_NESTING_DEPTH {
+      raise TranspileError(
+        "invalid wasm: control nesting depth exceeds \{MAX_CONTROL_NESTING_DEPTH} (function body)",
+      )
+    }
+    for instr in instrs {
+      match instr {
+        Block(_, body) | Loop(_, body) => stack.push((body, depth + 1))
+        If(_, then_b, else_b) => {
+          stack.push((then_b, depth + 1))
+          stack.push((else_b, depth + 1))
+        }
+        LegacyTry(_, body, catches, _) => {
+          stack.push((body, depth + 1))
+          for c in catches {
+            stack.push((c.body, depth + 1))
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
 /// Phase 7-validation: SSA 経路のモジュール事前検証。
 ///
 /// DCE・emission の前に全定義関数（到達不能・DCE 対象を含む）を検証する。
