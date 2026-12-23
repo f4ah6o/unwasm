@@ -215,7 +215,9 @@ effective = (base i32) +wrap (i32.add/sub の定数列)   // mod 2^32
 ### R10. Memory model
 
 - 単一の非共有 memory 0 を前提。shared memory・atomic・threads・memory64・
-  multi-memory は対象外（安全側に拒否）。
+  multi-memory は対象外（安全側に拒否）。`analyze_sroa_d1` は `MemPlanInfo` に
+  共有フラグが無いため `shared : Bool` を必須引数で受け取り、true なら
+  `sroa-d1:shared-memory` で全候補を拒否する。
 - `memory.grow` はサイズを増やすだけで縮小しないため、モジュール初期
   `mem_min_pages` は関数実行中の有効な下限。ただし grow は
   `memory.size` の値とバッファ再確保を変え、ホスト観測点にもなるため barrier。
@@ -291,13 +293,18 @@ pointer、部分重複、部分幅、未知の memory model、未知の effect�
 
 `internal/ssa_pass/phase20_sroa_analysis.mbt`:
 
-- `pub fn analyze_sroa_d1(f : @ssa.Func, info : MemPlanInfo) -> SroaD1Analysis`
+- `pub fn analyze_sroa_d1(f : @ssa.Func, info : MemPlanInfo, shared : Bool) -> SroaD1Analysis`
+  - `MemPlanInfo` には共有メモリのフラグが無いため、`shared` を必須引数として
+    明示的に受け取る。`shared == true` なら `sroa-d1:shared-memory` で全候補を
+    拒否する（atomic/同期・ホスト再入の意味論を安全に扱えないため）。
 - `SroaD1Analysis { forwards : Array[SroaD1Forward], rejected : Array[(String, Int32)] }`
 - `SroaD1Forward { load_pos, store_pos, value, width, base, disp, no_wrap }`
 
 動作:
 
-- `info.has_memory == false` なら `sroa-d1:unknown-memory-model` で全体拒否。
+- `shared == true` なら `sroa-d1:shared-memory` で全候補を拒否（`has_memory` の
+  有無より優先）。`info.has_memory == false` なら `sroa-d1:unknown-memory-model`
+  で全体拒否。
 - 全メモリアクセスの address から `i32.add/sub const` と `local.tee` を剥がし、
   派生値集合を作る。派生値が許可された使われ方（address、add/sub const、
   local.tee、drop）以外（call 引数、store 値、term 引数、select 等）に現れれば
@@ -313,7 +320,7 @@ pointer、部分重複、部分幅、未知の memory model、未知の effect�
 - **IR は変更しない**。`PassConfig` / `simplify` / CLI / lowering への参照はない。
   `pkg.generated.mbti` には解析 API の追加だけが現れる。
 
-テスト（`phase20_sroa_analysis_wbtest.mbt`、8 件）:
+テスト（`phase20_sroa_analysis_wbtest.mbt`、9 件）:
 
 - exact match（範囲事実なし）で候補 1 件。
 - masked base で `store [v2 offset=4]` と `load [(v2+4) offset=0]` が no-wrap
@@ -323,6 +330,8 @@ pointer、部分重複、部分幅、未知の memory model、未知の effect�
   `partial-overlap`。
 - call 引数へ escape → `escaped-base`、escape しない call も barrier。
 - 未知 memory model は全体拒否、解析の純粋性・決定性。
+- `shared = true` では非共有なら候補になる store→load でも候補 0 件・
+  `sroa-d1:shared-memory` 1 件（`has_memory` が false でも同じ）。
 
 ## 5. Differential harness（`tools/phase20_sroa/`）
 
@@ -432,7 +441,7 @@ call/grow barrier、OOB trap 等）に対して BASE の既存解析が保守的
    IR 不変、転送・削除なし。
 
 既存 `phase19_alias_counterexample_wbtest.mbt` も維持されている
-（`moon test --target native internal/ssa_pass` 226/226 PASS）。
+（`moon test --target native internal/ssa_pass` 227/227 PASS）。
 
 ## 7. 形式補題と `moon prove` の扱い
 
@@ -469,7 +478,7 @@ D2–D4 や BASE 全体の正当性を証明するものではない。
 | `node tools/phase20_sroa/harness.mjs --cases 10000 --seed 20261223 --batch-size 128 --inputs 3 --jobs 8` | **PASS 10,000 cases / 30,000 実行、BASE 0 失敗、candidate 0 失敗、compile error 0** |
 | 同上、PR #98 `alias-mem` を candidate に指定（`--cases 256 --batch-size 64 --jobs 4 --candidate-args "--ssa-simplify=all,alias-mem" --shrink 1 --max-shrink-failures 1`） | **検出 PASS: candidate 3 失敗 / 768 実行、BASE 0 失敗**。縮小器が 1 件を再現可能な小 WAT へ削減（trial 40 で 16 削減、`memory,global1` 差分等） |
 | `moon check --deny-warn` | **PASS**（`Finished, 0 errors`） |
-| `moon test --target native internal/ssa_pass` | **PASS 226 / 226**（既存 212 + Phase 20 回帰 6 + D1 解析 8 = 新規 14 件を含む） |
+| `moon test --target native internal/ssa_pass` | **PASS 227 / 227**（既存 212 + Phase 20 回帰 6 + D1 解析 9 = 新規 15 件を含む） |
 | `moon info` / `moon fmt` | 実行済み。`.mbti` 差分は `analyze_sroa_d1` / `SroaD1Analysis` / `SroaD1Forward` の追加のみ |
 | `moon prove` / Z3 | **未実行**（`z3` が手元に無い） |
 | `moon test --target all --release` | 未実行（対象パッケージの native テストのみ実行） |

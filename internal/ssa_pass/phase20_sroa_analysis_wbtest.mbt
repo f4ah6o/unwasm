@@ -34,7 +34,7 @@ test "phase20 d1 analysis: exact same base/offset/width forwards without range f
     @ssa.Yield([t_v(2)]),
   )
   assert_eq(t_error_codes(f), "")
-  let a = analyze_sroa_d1(f, p20_d1_info(true))
+  let a = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(a.forwards.length(), 1)
   assert_eq(a.forwards[0].load_pos, 2)
   assert_eq(a.forwards[0].store_pos, 1)
@@ -64,7 +64,7 @@ test "phase20 d1 analysis: no-wrap normalization matches base+4 offset=4 with ba
     @ssa.Yield([t_v(6)]),
   )
   assert_eq(t_error_codes(f), "")
-  let a = analyze_sroa_d1(f, p20_d1_info(true))
+  let a = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(a.forwards.length(), 1)
   assert_eq(a.forwards[0].store_pos, 3)
   assert_eq(a.forwards[0].load_pos, 6)
@@ -91,7 +91,7 @@ test "phase20 d1 analysis: wrap counterexample is rejected as wrap-unproven" {
     @ssa.Yield([t_v(4)]),
   )
   assert_eq(t_error_codes(f), "")
-  let a = analyze_sroa_d1(f, p20_d1_info(true))
+  let a = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(a.forwards.length(), 0)
   assert_true(p20_d1_rejected(a, "sroa-d1:wrap-unproven") >= 1)
 }
@@ -112,7 +112,7 @@ test "phase20 d1 analysis: partial-width store and partial overlap are rejected"
     ],
     @ssa.Yield([t_v(4)]),
   )
-  let wa = analyze_sroa_d1(wf, p20_d1_info(true))
+  let wa = analyze_sroa_d1(wf, p20_d1_info(true), false)
   assert_eq(wa.forwards.length(), 0)
   assert_true(p20_d1_rejected(wa, "sroa-d1:width-mismatch") >= 1)
 
@@ -132,7 +132,7 @@ test "phase20 d1 analysis: partial-width store and partial overlap are rejected"
     ],
     @ssa.Yield([t_v(6)]),
   )
-  let pa = analyze_sroa_d1(pf, p20_d1_info(true))
+  let pa = analyze_sroa_d1(pf, p20_d1_info(true), false)
   assert_eq(pa.forwards.length(), 0)
   assert_true(p20_d1_rejected(pa, "sroa-d1:partial-overlap") >= 1)
 }
@@ -152,7 +152,7 @@ test "phase20 d1 analysis: escaped base is rejected globally" {
     ],
     @ssa.Yield([t_v(2)]),
   )
-  let a = analyze_sroa_d1(f, p20_d1_info(true))
+  let a = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(a.forwards.length(), 0)
   assert_eq(p20_d1_rejected(a, "sroa-d1:escaped-base"), 1)
 }
@@ -173,7 +173,7 @@ test "phase20 d1 analysis: call without pointer escape is still a barrier" {
     ],
     @ssa.Yield([t_v(3)]),
   )
-  let a = analyze_sroa_d1(f, p20_d1_info(true))
+  let a = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(a.forwards.length(), 0)
   assert_eq(p20_d1_rejected(a, "sroa-d1:escaped-base"), 0)
 }
@@ -191,9 +191,38 @@ test "phase20 d1 analysis: unknown memory model rejects the whole analysis" {
     ],
     @ssa.Yield([t_v(2)]),
   )
-  let a = analyze_sroa_d1(f, p20_d1_info(false))
+  let a = analyze_sroa_d1(f, p20_d1_info(false), false)
   assert_eq(a.forwards.length(), 0)
   assert_eq(p20_d1_rejected(a, "sroa-d1:unknown-memory-model"), 1)
+}
+
+///|
+test "phase20 d1 analysis: shared memory rejects every candidate" {
+  // 非共有なら 1 件転送候補になる store p[0]=7; load p[0] でも、
+  // shared = true では全候補を拒否し sroa-d1:shared-memory を記録する。
+  let f = t_func(
+    [@ssa.I32],
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32, @ssa.I32],
+    [
+      p10_c_i32(0, 7, 1),
+      t_op(1, @ssa.Store(@ssa.I32Store, p10_memarg(2, 0), t_v(0), t_v(1))),
+      t_op(2, @ssa.Load(@ssa.I32Load, p10_memarg(2, 0), t_v(0), t_v(2))),
+    ],
+    @ssa.Yield([t_v(2)]),
+  )
+  assert_eq(t_error_codes(f), "")
+  let nonshared = analyze_sroa_d1(f, p20_d1_info(true), false)
+  assert_eq(nonshared.forwards.length(), 1)
+  assert_eq(p20_d1_rejected(nonshared, "sroa-d1:shared-memory"), 0)
+  let shared = analyze_sroa_d1(f, p20_d1_info(true), true)
+  assert_eq(shared.forwards.length(), 0)
+  assert_eq(p20_d1_rejected(shared, "sroa-d1:shared-memory"), 1)
+  assert_eq(shared.rejected.length(), 1)
+  // 共有メモリでは has_memory の有無にかかわらず全候補を拒否する。
+  let shared_no_mem = analyze_sroa_d1(f, p20_d1_info(false), true)
+  assert_eq(shared_no_mem.forwards.length(), 0)
+  assert_eq(p20_d1_rejected(shared_no_mem, "sroa-d1:shared-memory"), 1)
 }
 
 ///|
@@ -210,8 +239,8 @@ test "phase20 d1 analysis: analysis is pure (IR unchanged and deterministic)" {
     @ssa.Yield([t_v(2)]),
   )
   let before = t_dump(f)
-  let a1 = analyze_sroa_d1(f, p20_d1_info(true))
-  let a2 = analyze_sroa_d1(f, p20_d1_info(true))
+  let a1 = analyze_sroa_d1(f, p20_d1_info(true), false)
+  let a2 = analyze_sroa_d1(f, p20_d1_info(true), false)
   assert_eq(t_dump(f), before)
   assert_eq(a1.forwards.length(), a2.forwards.length())
   assert_eq(a1.forwards[0].load_pos, a2.forwards[0].load_pos)

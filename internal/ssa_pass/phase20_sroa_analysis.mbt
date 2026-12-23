@@ -552,9 +552,23 @@ fn d1_region(ctx : D1Ctx, region : @ssa.Region) -> Unit {
 ///|
 /// D1（store→load forwarding）の独立解析。IR は変更しない。
 /// 安全と証明できた候補だけを `forwards` に返す。
-pub fn analyze_sroa_d1(f : @ssa.Func, info : MemPlanInfo) -> SroaD1Analysis {
+///
+/// `shared` は対象モジュールのメモリが共有メモリ（threads/atomic 用）か。
+/// `MemPlanInfo` には共有フラグが無いため明示的な引数で受け取り、true の場合は
+/// atomic/同期・ホスト再入の意味論を安全に扱えないので全候補を拒否する
+/// （`sroa-d1:shared-memory`）。未配線の解析 API だが、将来の配線時に
+/// 呼び出し側が共有メモリを渡し忘れないよう必須引数にしている。
+pub fn analyze_sroa_d1(
+  f : @ssa.Func,
+  info : MemPlanInfo,
+  shared : Bool,
+) -> SroaD1Analysis {
   let rejected : Map[String, Int32] = Map([])
   let empty : Array[SroaD1Forward] = []
+  if shared {
+    rejected["sroa-d1:shared-memory"] = 1
+    return { forwards: empty, rejected: rejected_list(rejected), }
+  }
   if !info.has_memory {
     rejected["sroa-d1:unknown-memory-model"] = 1
     return { forwards: empty, rejected: rejected_list(rejected), }
