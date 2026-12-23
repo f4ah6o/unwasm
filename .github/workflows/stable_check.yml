@@ -105,7 +105,9 @@ jobs:
       - name: format diff
         run: |
           moon fmt
-          git diff --exit-code
+          # Toolchain latest rewrites the generated .mbti header line; ignore only
+          # that header drift while still failing on any interface or format change.
+          git diff --exit-code -I '^// Generated '
 
       - name: moon test
         run: |
