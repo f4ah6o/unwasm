@@ -58,6 +58,18 @@ fn use_expr(
 }
 
 ///|
+/// Phase 19 Agent C: そのアクセスに適用するメモリ計画。
+/// loop-bce の fast 版を生成している間だけ、loop-bce が被覆したアクセスを
+/// `AddrDirect` + `AccessUnchecked` にする。slow 版・通常コードは既存の
+/// `memory_plan` のまま。
+fn lower_mem_plan_at(ctx : LowerCtx, pos : Int32) -> @ssa_pass.MemOpPlan {
+  if ctx.loop_bce_fast && ctx.loop_bce_plan.is_fast_access(pos) {
+    return { elide_addr: true, unchecked: true, }
+  }
+  ctx.memory_plan.get(pos)
+}
+
+///|
 /// 値の let 定義を 1 つ出す。二重定義は LowerError。
 fn emit_let(
   ctx : LowerCtx,
@@ -567,8 +579,50 @@ fn lower_loop(
     Some(label) => label_is_used(ctx, label)
     None => false
   }
+  let plan_entry = ctx.loop_bce_plan.get(pos)
+  let versioned = labeled && plan_entry is Some(_)
   let body : Array[@moon_ast.MStmt] = []
-  if labeled {
+  if versioned {
+    // Phase 19 Agent C: ループ BCE の versioning。
+    //   入口ガード成立 → 対象アクセスを unchecked にした fast ループ
+    //   ガード不成立   → 従来の checked ループ（意味・trap 順序を保存）
+    // ガードは trap しない純粋な 32bit 演算だけで、Loop に到達しない実行や
+    // ゼロ回ループでも安全。結果 slot は If の外で宣言し、両版が同じ slot に
+    // 書く。値 ID の `defined` は版ごとに複製・復元する。
+    let entry = match plan_entry {
+      Some(e) => e
+      None => abort("lower_loop: missing loop-bce entry")
+    }
+    let rbinds = result_slot_binds(ctx, child.results, value_slots)
+    if rbinds.length() > 0 {
+      out_stmts.push(@moon_ast.LetMut(rbinds))
+    }
+    let ok_name = emit_loop_bce_guard(ctx, pos, entry, out_stmts)
+    let saved = lbc_copy_defined(ctx.defined)
+    let fast_stmts : Array[@moon_ast.MStmt] = []
+    ctx.loop_bce_fast = true
+    lower_loop_labeled_into(
+      ctx, child, entry_args, value_slots, dests, fast_stmts,
+    )
+    ctx.loop_bce_fast = false
+    lbc_restore_defined(ctx.defined, saved)
+    let slow_stmts : Array[@moon_ast.MStmt] = []
+    lower_loop_labeled_into(
+      ctx, child, entry_args, value_slots, dests, slow_stmts,
+    )
+    lbc_restore_defined(ctx.defined, saved)
+    out_stmts.push(
+      @moon_ast.If(
+        @moon_ast.Bin(
+          @moon_ast.Ne,
+          @moon_ast.Var(ok_name),
+          @moon_ast.Lit(@moon_ast.MI32(0)),
+        ),
+        fast_stmts,
+        slow_stmts,
+      ),
+    )
+  } else if labeled {
     let label_id = match label {
       Some(label) => label.index
       None => -1
@@ -683,6 +737,281 @@ fn lower_loop(
     }
   }
   completes
+}
+
+///|
+fn lbc_copy_defined(src : FixedArray[Bool]) -> FixedArray[Bool] {
+  let dst = FixedArray::make(src.length(), false)
+  for i = 0; i < src.length(); i = i + 1 {
+    dst[i] = src[i]
+  }
+  dst
+}
+
+///|
+fn lbc_restore_defined(dst : FixedArray[Bool], src : FixedArray[Bool]) -> Unit {
+  for i = 0; i < src.length(); i = i + 1 {
+    dst[i] = src[i]
+  }
+}
+
+///|
+/// labeled loop 1 版分（`lp_` param slot 宣言 + `while true`）を `out_stmts`
+/// へ出力する。versioning の fast/slow 両版で使う。
+fn lower_loop_labeled_into(
+  ctx : LowerCtx,
+  child : @ssa.Region,
+  entry_args : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests : Array[BranchDest],
+  out_stmts : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let vpc = child.value_param_count
+  let label = match child.label {
+    Some(label) => label
+    None => abort("lower_loop_labeled_into: unlabeled loop")
+  }
+  let label_id = label.index
+  let moon_label = "l" + label_id.to_string()
+  let param_slots : Array[String] = []
+  let lp_binds : Array[@moon_ast.MBind] = []
+  for i = 0; i < vpc; i = i + 1 {
+    if ctx.needed[child.param_values[i].index] {
+      let slot = "lp_" + label_id.to_string() + "_" + i.to_string()
+      param_slots.push(slot)
+      let ty = child.params[i]
+      lp_binds.push({
+        name: slot,
+        ty: lower_type(ctx.fname, "loop param \{i}", ty),
+        expr: use_expr(ctx, entry_args[i], "loop entry argument"),
+      })
+    } else {
+      param_slots.push("")
+    }
+  }
+  if lp_binds.length() > 0 {
+    out_stmts.push(@moon_ast.LetMut(lp_binds))
+  }
+  let body : Array[@moon_ast.MStmt] = []
+  let dests2 = dests.copy()
+  dests2.push({
+    label: label_id,
+    kind: KLoop,
+    value_slots: param_slots,
+    moon_label,
+  })
+  bind_params(ctx, child, entry_args, param_slots, false, body)
+  let body_completes = lower_ops(ctx, child, dests2, body)
+  if body_completes {
+    match child.term {
+      @ssa.Yield(args) => {
+        emit_exit_copies(ctx, value_slots, args, body)
+        body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
+      }
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
+      | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
+    }
+  }
+  out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
+}
+
+///|
+/// Phase 19 Agent C: ループ入口ガードを `out_stmts` へ出力し、成立フラグを
+/// 保持する変数名を返す。ガードは trap しない 32bit 演算だけで、
+///   - 反復が存在しない（`bound <= start`、符号付きガードでは `bound <= 0` も）
+///     ならフラグ 1（fast ループは 0 回で抜けるので安全）
+///   - 反復が存在すれば最終反復値 `last` を求め、各アクセスの実効アドレスが
+///     オーバーフローせず `byte_len - width` 以下であることを確認する。
+fn emit_loop_bce_guard(
+  ctx : LowerCtx,
+  pos : Int32,
+  entry : @ssa_pass.LoopBceEntry,
+  out_stmts : Array[@moon_ast.MStmt],
+) -> String raise LowerError {
+  let s_expr : @moon_ast.MExpr = match entry.start_const {
+    Some(k) => @moon_ast.Lit(@moon_ast.MI32(k))
+    None =>
+      match entry.start {
+        Some(id) =>
+          use_expr(ctx, @ssa.ValueId::{ index: id, }, "loop-bce start")
+        None => @moon_ast.Lit(@moon_ast.MI32(0))
+      }
+  }
+  let b_expr : @moon_ast.MExpr = match entry.bound_const {
+    Some(k) => @moon_ast.Lit(@moon_ast.MI32(k))
+    None =>
+      match entry.bound {
+        Some(id) =>
+          use_expr(ctx, @ssa.ValueId::{ index: id, }, "loop-bce bound")
+        None => @moon_ast.Lit(@moon_ast.MI32(0))
+      }
+  }
+  let mut next_id = 0
+  let fresh : () -> String = fn() {
+    let name = "_w2m_lbce_" + pos.to_string() + "_" + next_id.to_string()
+    next_id = next_id + 1
+    name
+  }
+  let false_bool : @moon_ast.MExpr = @moon_ast.Cmp(
+    @moon_ast.I32Ne,
+    @moon_ast.Lit(@moon_ast.MI32(0)),
+    @moon_ast.Lit(@moon_ast.MI32(0)),
+  )
+  let gt_u : @moon_ast.MExpr = @moon_ast.Cmp(@moon_ast.I32GtU, b_expr, s_expr)
+  // 反復が存在するか（Bool）。値返し if を条件位置に直接置くと括弧が
+  // 足りないので、必ず let に束縛してから Var で参照する。
+  let exists_name = fresh()
+  out_stmts.push(
+    @moon_ast.Let(
+      exists_name,
+      if entry.signed_guard {
+        @moon_ast.If(
+          @moon_ast.Cmp(
+            @moon_ast.I32LeS,
+            b_expr,
+            @moon_ast.Lit(@moon_ast.MI32(0)),
+          ),
+          false_bool,
+          gt_u,
+        )
+      } else {
+        gt_u
+      },
+    ),
+  )
+  let exists : @moon_ast.MExpr = @moon_ast.Var(exists_name)
+  // last = start + ((bound - 1 - start) /u step) * step
+  let diff1 : @moon_ast.MExpr = @moon_ast.Bin(
+    @moon_ast.Sub,
+    @moon_ast.Bin(@moon_ast.Sub, b_expr, @moon_ast.Lit(@moon_ast.MI32(1))),
+    s_expr,
+  )
+  let quot : @moon_ast.MExpr = @moon_ast.Call(@moon_ast.Var("@rt.i32_div_u"), [
+    diff1,
+    @moon_ast.Lit(@moon_ast.MI32(entry.step)),
+  ])
+  let prod : @moon_ast.MExpr = @moon_ast.Bin(
+    @moon_ast.Mul,
+    quot,
+    @moon_ast.Lit(@moon_ast.MI32(entry.step)),
+  )
+  let formula : @moon_ast.MExpr = @moon_ast.Bin(@moon_ast.Add, s_expr, prod)
+  let last_name = fresh()
+  out_stmts.push(
+    @moon_ast.Let(last_name, @moon_ast.If(exists, formula, s_expr)),
+  )
+  let checks : Array[@moon_ast.MExpr] = []
+  for acc in entry.accesses {
+    let mut cur : @moon_ast.MExpr = @moon_ast.Var(last_name)
+    if acc.scale_shift > 0 {
+      let max_last : Int64 = 0xFFFFFFFFL >> acc.scale_shift
+      checks.push(
+        @moon_ast.Cmp(
+          @moon_ast.I32LeU,
+          cur,
+          @moon_ast.Lit(@moon_ast.MI32(max_last.to_int())),
+        ),
+      )
+      let scaled = fresh()
+      out_stmts.push(
+        @moon_ast.Let(
+          scaled,
+          @moon_ast.Call(@moon_ast.Var("@rt.i32_shl"), [
+            cur,
+            @moon_ast.Lit(@moon_ast.MI32(acc.scale_shift)),
+          ]),
+        ),
+      )
+      cur = @moon_ast.Var(scaled)
+    }
+    match acc.base {
+      Some(bid) => {
+        let base_expr = use_expr(
+          ctx,
+          @ssa.ValueId::{ index: bid, },
+          "loop-bce base",
+        )
+        checks.push(
+          @moon_ast.Cmp(
+            @moon_ast.I32LeU,
+            cur,
+            @moon_ast.Bin(
+              @moon_ast.Sub,
+              @moon_ast.Lit(@moon_ast.MI32(-1)),
+              base_expr,
+            ),
+          ),
+        )
+        let sum_name = fresh()
+        out_stmts.push(
+          @moon_ast.Let(sum_name, @moon_ast.Bin(@moon_ast.Add, cur, base_expr)),
+        )
+        cur = @moon_ast.Var(sum_name)
+      }
+      None => ()
+    }
+    if acc.const_add > 0UL {
+      let k_i64 = acc.const_add.reinterpret_as_int64()
+      let max_t : Int64 = 0xFFFFFFFFL - k_i64
+      checks.push(
+        @moon_ast.Cmp(
+          @moon_ast.I32LeU,
+          cur,
+          @moon_ast.Lit(@moon_ast.MI32(max_t.to_int())),
+        ),
+      )
+      let sum_name = fresh()
+      out_stmts.push(
+        @moon_ast.Let(
+          sum_name,
+          @moon_ast.Bin(
+            @moon_ast.Add,
+            cur,
+            @moon_ast.Lit(@moon_ast.MI32(k_i64.to_int())),
+          ),
+        ),
+      )
+      cur = @moon_ast.Var(sum_name)
+    }
+    let lim_name = fresh()
+    out_stmts.push(
+      @moon_ast.Let(
+        lim_name,
+        @moon_ast.Bin(
+          @moon_ast.Sub,
+          @moon_ast.Field(
+            @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+            "byte_len",
+          ),
+          @moon_ast.Lit(@moon_ast.MI32(acc.width)),
+        ),
+      ),
+    )
+    checks.push(
+      @moon_ast.Cmp(
+        @moon_ast.I32GeS,
+        @moon_ast.Var(lim_name),
+        @moon_ast.Lit(@moon_ast.MI32(0)),
+      ),
+    )
+    checks.push(@moon_ast.Cmp(@moon_ast.I32LeU, cur, @moon_ast.Var(lim_name)))
+  }
+  let mut chain : @moon_ast.MExpr = @moon_ast.Lit(@moon_ast.MI32(1))
+  for i = checks.length() - 1; i >= 0; i = i - 1 {
+    chain = @moon_ast.If(checks[i], chain, @moon_ast.Lit(@moon_ast.MI32(0)))
+  }
+  let ok_name = fresh()
+  out_stmts.push(
+    @moon_ast.Let(
+      ok_name,
+      @moon_ast.If(exists, chain, @moon_ast.Lit(@moon_ast.MI32(1))),
+    ),
+  )
+  ok_name
 }
 
 ///|
@@ -1654,7 +1983,11 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoad(
         lower_load_kind(kind),
-        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos), ctx.fast_memory),
+        lower_memarg_plan(
+          memarg,
+          lower_mem_plan_at(ctx, op.pos),
+          ctx.fast_memory,
+        ),
         use_expr(ctx, addr, "\{name} address"),
       )
       if ctx.needed[out.index] {
@@ -1676,7 +2009,7 @@ fn lower_op(
             lower_store_kind(kind),
             lower_memarg_plan(
               memarg,
-              ctx.memory_plan.get(op.pos),
+              lower_mem_plan_at(ctx, op.pos),
               ctx.fast_memory,
             ),
             use_expr(ctx, addr, "\{name} address"),
@@ -1694,7 +2027,11 @@ fn lower_op(
       let name = kind.mnemonic()
       let expr : @moon_ast.MExpr = @moon_ast.MemLoadLane(
         lower_load_lane_kind(kind),
-        lower_memarg_plan(memarg, ctx.memory_plan.get(op.pos), ctx.fast_memory),
+        lower_memarg_plan(
+          memarg,
+          lower_mem_plan_at(ctx, op.pos),
+          ctx.fast_memory,
+        ),
         lane,
         use_expr(ctx, addr, "\{name} address"),
         use_expr(ctx, vec, "\{name} vector"),
@@ -1718,7 +2055,7 @@ fn lower_op(
             lower_store_lane_kind(kind),
             lower_memarg_plan(
               memarg,
-              ctx.memory_plan.get(op.pos),
+              lower_mem_plan_at(ctx, op.pos),
               ctx.fast_memory,
             ),
             lane,
@@ -2508,6 +2845,14 @@ pub fn lower_func_with_opts(
   validate_func(ctx)
   scan_labels_func(ctx)
   analyze(ctx)
+  // Phase 19 Agent C: 入口ガードが参照する外側の値を liveness に載せ、
+  // 生成コードで確実に定義済みにする（通常の SSA use には現れないため）。
+  if ctx.loop_bce_plan.guard_values.length() > 0 {
+    for id in ctx.loop_bce_plan.guard_values {
+      ctx.mark_needed(@ssa.ValueId::{ index: id, }, "loop-bce guard value")
+    }
+    analyze(ctx)
+  }
   let (has_v128_mem, has_call) = region_mem_data_needs(f.body)
   let mem_data_mode = if has_v128_mem {
     if has_call || ctx.mem_shared {

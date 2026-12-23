@@ -14,6 +14,8 @@ pub fn plan_expr(@ssa.Func, Bool, Map[Int32, Bool]) -> ExprPlan
 
 pub fn plan_licm(@ssa.Func, Bool) -> LicmPlan
 
+pub fn plan_loop_bce(@ssa.Func, LoopBceInfo, MemoryPlan) -> LoopBcePlan
+
 pub fn plan_loop_store_sink(@ssa.Func, Bool, Bool, Int32, Bool) -> LoopStoreSinkPlan
 
 pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
@@ -56,6 +58,42 @@ pub(all) struct LicmPlan {
 }
 pub fn LicmPlan::hoist_positions(Self, Int32) -> Array[Int32]
 pub fn LicmPlan::hoisted_positions(Self) -> Map[Int32, Bool]
+
+pub(all) struct LoopBceAccess {
+  pos : Int32
+  base : Int32?
+  scale_shift : Int32
+  const_add : UInt64
+  width : Int32
+}
+
+pub(all) struct LoopBceEntry {
+  loop_pos : Int32
+  start : Int32?
+  start_const : Int32?
+  bound : Int32?
+  bound_const : Int32?
+  step : Int32
+  signed_guard : Bool
+  accesses : Array[LoopBceAccess]
+}
+
+pub(all) struct LoopBceInfo {
+  has_memory : Bool
+  mem_shared : Bool
+}
+
+pub(all) struct LoopBcePlan {
+  entries : Map[Int32, LoopBceEntry]
+  covered : Map[Int32, Bool]
+  guard_values : Array[Int32]
+  applied : Int32
+  loops : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn LoopBcePlan::empty() -> Self
+pub fn LoopBcePlan::get(Self, Int32) -> LoopBceEntry?
+pub fn LoopBcePlan::is_fast_access(Self, Int32) -> Bool
 
 pub(all) struct LoopStoreSink {
   store_pos : Int32
@@ -131,10 +169,31 @@ pub fn RangeAnalysis::dump(Self, @ssa.Func) -> String
 pub fn RangeAnalysis::fact_or_top(Self, @ssa.Func, @ssa.ValueId) -> ValueFact
 pub fn RangeAnalysis::get(Self, @ssa.ValueId) -> ValueFact?
 
+pub(all) struct ScopedFacts {
+  ranges : RangeAnalysis
+  facts : Map[Int32, ValueFact]
+  relations : Array[UpperRelation]
+}
+pub fn ScopedFacts::from_ranges(RangeAnalysis) -> Self
+pub fn ScopedFacts::get(Self, @ssa.Func, @ssa.ValueId) -> ValueFact
+pub fn ScopedFacts::refine(Self, @ssa.Func, @ssa.ValueId, Bool) -> Self
+pub fn ScopedFacts::refine_br_if_continue(Self, @ssa.Func, @ssa.ValueId) -> Self
+pub fn ScopedFacts::refine_br_if_taken(Self, @ssa.Func, @ssa.ValueId) -> Self
+pub fn ScopedFacts::refine_if(Self, @ssa.Func, @ssa.ValueId, Bool) -> Self
+pub fn ScopedFacts::upper_relations(Self) -> Array[UpperRelation]
+pub fn ScopedFacts::with_fact(Self, @ssa.ValueId, ValueFact) -> Self
+
 pub(all) struct SimplifyResult {
   func : @ssa.Func
   applied : Array[(String, Int32)]
   rejected : Array[(String, Int32)]
+}
+
+pub(all) struct UpperRelation {
+  lhs : Int32
+  rhs : Int32
+  signed : Bool
+  strict : Bool
 }
 
 pub(all) struct ValueFact {

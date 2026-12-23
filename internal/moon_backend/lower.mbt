@@ -472,6 +472,11 @@ priv struct LowerCtx {
   sink_skip : Map[Int32, Bool]
   mem_shared : Bool
   fast_memory : Bool
+  // Phase 19 Agent C: ループ BCE の versioning 計画。
+  // `loop_bce_fast` が true の間だけ、対象ループの fast 版で
+  // `loop_bce_plan` の unchecked/AddrDirect 決定を使う。
+  loop_bce_plan : @ssa_pass.LoopBcePlan
+  mut loop_bce_fast : Bool
 }
 
 ///|
@@ -717,6 +722,20 @@ fn make_ctx(
     sink_skip[entry.store_pos] = true
   })
   let demand_plan = @ssa_pass.plan_demand(f, opts.enable_demand)
+  // Phase 19 Agent C: ループ BCE 計画。fast 版のアクセスだけを unchecked に
+  // するため、既存 memory_plan とは別に持ち、fast 版生成時だけ重ねる。
+  let loop_bce_plan = if opts.enable_loop_bce &&
+    !opts.fast_memory &&
+    !opts.mem_shared &&
+    opts.has_memory {
+    @ssa_pass.plan_loop_bce(
+      f,
+      { has_memory: opts.has_memory, mem_shared: opts.mem_shared, },
+      memory_plan,
+    )
+  } else {
+    @ssa_pass.LoopBcePlan::empty()
+  }
   {
     f,
     fname,
@@ -747,6 +766,8 @@ fn make_ctx(
     sink_skip,
     mem_shared: opts.mem_shared,
     fast_memory: opts.fast_memory,
+    loop_bce_plan,
+    loop_bce_fast: false,
   }
 }
 
