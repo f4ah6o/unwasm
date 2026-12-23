@@ -749,6 +749,12 @@ fn lbc_analyze_loop(
         if already {
           continue
         }
+        if memarg.offset < 0 {
+          // u32 の上位ビットが立つ memarg.offset は AddrDirect の即値加算に
+          // 向かないため、初版では対象外（負の即値で wrap を招かない）。
+          lbc_reject(ctx, "loop-bce:offset-overflow")
+          return
+        }
         match lbc_affine(f, addr, phi, inner, inv_entry, 0) {
           Some(aff) => {
             let off_u = memarg.offset.reinterpret_as_uint().to_uint64()
@@ -815,8 +821,10 @@ fn lbc_walk_region(
     match op.kind {
       @ssa.Loop(entry_args, child, _) => {
         lbc_analyze_loop(ctx, op.pos, entry_args, child, outer_bind)
-        let next = lbc_extend_bind(outer_bind, child.param_values, entry_args)
-        lbc_walk_region(ctx, child, next)
+        // 外側ループの param は反復ごとに変わるので、内側ループの
+        // 入口値解決では外側の Block/If 引数だけを辿る（Loop param は
+        // そのまま「外側ループ内で定義済みの値」として扱う）。
+        lbc_walk_region(ctx, child, outer_bind)
       }
       @ssa.Block(entry_args, child, _) => {
         let next = lbc_extend_bind(outer_bind, child.param_values, entry_args)

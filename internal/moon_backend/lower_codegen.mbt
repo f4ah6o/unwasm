@@ -852,7 +852,9 @@ fn lower_loop_body_copies(
     if copy > 0 {
       lbc_restore_defined(ctx.defined, saved)
       ctx.rename_base = entry.rename_base
-      ctx.value_suffix = "_u" + copy.to_string()
+      // 外側ループの複製中なら、その接尾辞を保ったまま内側の複製番号を足す
+      // （入れ子展開でも名前が衝突しない）。
+      ctx.value_suffix = prev_suffix + "_u" + copy.to_string()
     }
     bind_params(ctx, child, entry_args, param_slots, false, body)
     let body_completes = lower_ops(ctx, child, dests2, body)
