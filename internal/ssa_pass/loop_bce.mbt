@@ -283,6 +283,7 @@ fn lbc_affine(
   phi : @ssa.ValueId,
   inner : Map[Int32, @ssa.Op],
   inv_entry : Map[Int32, Int32],
+  loop_params : Map[Int32, Bool],
   depth : Int32,
 ) -> LbcAffine? {
   if depth > 24 {
@@ -293,26 +294,35 @@ fn lbc_affine(
   }
   match inner.get(v.index) {
     None =>
-      // ループ内で定義されていない = 外側の値。
+      // ループ内で定義されていない値。不変ループ引数なら入口の外側値へ
+      // 写せる。それ以外のループ引数（反復ごとに変わる値）を base にすると
+      // 入口ガードから参照できない（未定義値）ので、非アフィンとして拒否する。
       match inv_entry.get(v.index) {
         Some(entry) => Some({ base: Some(entry), shift: 0, c: 0UL, })
-        None => Some({ base: Some(v.index), shift: 0, c: 0UL, })
+        None =>
+          match loop_params.get(v.index) {
+            Some(true) => None
+            _ => Some({ base: Some(v.index), shift: 0, c: 0UL, })
+          }
       }
     Some(op) =>
       match op.kind {
         @ssa.Const(@ssa.I32(k), _) =>
           Some({ base: None, shift: 0, c: k.reinterpret_as_uint().to_uint64(), })
         @ssa.Bin(@ssa.I32Add, a, b, _) =>
-          match lbc_affine(f, a, phi, inner, inv_entry, depth + 1) {
+          match
+            lbc_affine(f, a, phi, inner, inv_entry, loop_params, depth + 1) {
             Some(xa) =>
-              match lbc_affine(f, b, phi, inner, inv_entry, depth + 1) {
+              match
+                lbc_affine(f, b, phi, inner, inv_entry, loop_params, depth + 1) {
                 Some(xb) => lbc_affine_add(xa, xb)
                 None => None
               }
             None => None
           }
         @ssa.Bin(@ssa.I32Sub, a, b, _) =>
-          match lbc_affine(f, a, phi, inner, inv_entry, depth + 1) {
+          match
+            lbc_affine(f, a, phi, inner, inv_entry, loop_params, depth + 1) {
             Some(xa) =>
               match lbc_const_i32(f, b) {
                 Some(k) =>
@@ -332,7 +342,8 @@ fn lbc_affine(
             None => None
           }
         @ssa.Bin(@ssa.I32Shl, a, b, _) =>
-          match lbc_affine(f, a, phi, inner, inv_entry, depth + 1) {
+          match
+            lbc_affine(f, a, phi, inner, inv_entry, loop_params, depth + 1) {
             Some(xa) =>
               match lbc_const_i32(f, b) {
                 Some(k) =>
@@ -353,16 +364,20 @@ fn lbc_affine(
         @ssa.Bin(@ssa.I32Mul, a, b, _) =>
           match lbc_const_i32(f, a) {
             Some(k) =>
-              lbc_affine_mul_const(f, b, k, phi, inner, inv_entry, depth)
+              lbc_affine_mul_const(
+                f, b, k, phi, inner, inv_entry, loop_params, depth,
+              )
             None =>
               match lbc_const_i32(f, b) {
                 Some(k) =>
-                  lbc_affine_mul_const(f, a, k, phi, inner, inv_entry, depth)
+                  lbc_affine_mul_const(
+                    f, a, k, phi, inner, inv_entry, loop_params, depth,
+                  )
                 None => None
               }
           }
         @ssa.LocalTee(_, value, _) =>
-          lbc_affine(f, value, phi, inner, inv_entry, depth + 1)
+          lbc_affine(f, value, phi, inner, inv_entry, loop_params, depth + 1)
         _ => None
       }
   }
@@ -376,12 +391,13 @@ fn lbc_affine_mul_const(
   phi : @ssa.ValueId,
   inner : Map[Int32, @ssa.Op],
   inv_entry : Map[Int32, Int32],
+  loop_params : Map[Int32, Bool],
   depth : Int32,
 ) -> LbcAffine? {
   if k < 0 {
     return None
   }
-  match lbc_affine(f, v, phi, inner, inv_entry, depth + 1) {
+  match lbc_affine(f, v, phi, inner, inv_entry, loop_params, depth + 1) {
     Some(xa) =>
       if xa.base is Some(_) {
         None
@@ -448,6 +464,10 @@ fn lbc_analyze_loop(
     for idx in lbc_op_outputs(op.kind) {
       inner[idx] = op
     }
+  }
+  let loop_params : Map[Int32, Bool] = Map([])
+  for pv in child.param_values {
+    loop_params[pv.index] = true
   }
   // 不変ループ引数（backedge が同じ値を渡す）→ 入口値。
   let inv_entry : Map[Int32, Int32] = Map([])
@@ -755,7 +775,7 @@ fn lbc_analyze_loop(
           lbc_reject(ctx, "loop-bce:offset-overflow")
           return
         }
-        match lbc_affine(f, addr, phi, inner, inv_entry, 0) {
+        match lbc_affine(f, addr, phi, inner, inv_entry, loop_params, 0) {
           Some(aff) => {
             let off_u = memarg.offset.reinterpret_as_uint().to_uint64()
             let total = aff.c + off_u
@@ -920,7 +940,7 @@ fn loop_bce_pass(f : @ssa.Func, config : PassConfig) -> RuleOutcome {
   }
   let plan = plan_loop_bce(
     f,
-    { has_memory: config.has_memory, mem_shared: false, },
+    { has_memory: config.has_memory, mem_shared: config.mem_shared, },
     base,
   )
   { func: f, applied: plan.applied, rejected: plan.rejected, }

@@ -260,3 +260,75 @@ test "unroll lower: factor 1 is always recoverable by disabling unroll" {
   let no_unroll : LowerMemOpts = { ..lbcb_opts_unroll(), enable_unroll: false, }
   assert_eq(p10_lower(f, no_unroll), base)
 }
+
+///|
+/// ポインタ走査ループ: i は `i <u n` で進むが、load のアドレスには別の
+/// 非不変ループ引数 p（`p += 4`）を使う。以前は p を入口ガードの base と
+/// みなし、ループ入口で未定義の p を参照して LowerError になっていた。
+fn lbcb_ptr_scan_func() -> @ssa.Func {
+  let loop_region : @ssa.Region = {
+    label: Some({ index: 2, }),
+    params: [@ssa.I32, @ssa.I32],
+    param_values: [p10_v(7), p10_v(8)],
+    results: [@ssa.I32, @ssa.I32],
+    value_param_count: 2,
+    value_result_count: 2,
+    ops: [
+      p10_op(12, @ssa.Cmp(@ssa.I32GeU, p10_v(7), p10_v(0), p10_v(9))),
+      p10_op(
+        13,
+        @ssa.BrIf(p10_v(9), @ssa.Label({ index: 1, }), [p10_v(7), p10_v(8)]),
+      ),
+      p10_op(14, @ssa.Load(@ssa.I32Load, p10_ma(2, 0), p10_v(8), p10_v(10))),
+      p10_op(15, @ssa.Bin(@ssa.I32Add, p10_v(7), p10_v(3), p10_v(11))),
+      p10_op(16, @ssa.Bin(@ssa.I32Add, p10_v(8), p10_v(4), p10_v(12))),
+    ],
+    term: @ssa.Br({ index: 2, }, [p10_v(11), p10_v(12)]),
+  }
+  let block_region : @ssa.Region = {
+    label: Some({ index: 1, }),
+    params: [@ssa.I32, @ssa.I32],
+    param_values: [p10_v(5), p10_v(6)],
+    results: [@ssa.I32, @ssa.I32],
+    value_param_count: 2,
+    value_result_count: 2,
+    ops: [
+      p10_op(
+        11,
+        @ssa.Loop([p10_v(5), p10_v(6)], loop_region, [p10_v(13), p10_v(14)]),
+      ),
+    ],
+    term: @ssa.Yield([p10_v(13), p10_v(14)]),
+  }
+  let values : Array[@ssa.SType] = []
+  for _i = 0; _i < 17; _i = _i + 1 {
+    values.push(@ssa.I32)
+  }
+  p10_func(
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    values,
+    [
+      p10_op(0, @ssa.Const(@ssa.I32(0), p10_v(1))),
+      p10_op(1, @ssa.Const(@ssa.I32(0), p10_v(2))),
+      p10_op(2, @ssa.Const(@ssa.I32(1), p10_v(3))),
+      p10_op(3, @ssa.Const(@ssa.I32(4), p10_v(4))),
+      p10_op(
+        10,
+        @ssa.Block([p10_v(1), p10_v(2)], block_region, [p10_v(15), p10_v(16)]),
+      ),
+    ],
+    @ssa.Yield([p10_v(15), p10_v(16)]),
+  )
+}
+
+///|
+test "loop-bce lower: non-invariant pointer loop param as address base is not versioned (no LowerError)" {
+  let f = lbcb_ptr_scan_func()
+  let off = p10_lower(f, p10_opts(false, false, false, true, 1))
+  let on = p10_lower(f, lbcb_opts_loop_bce())
+  // 以前はここで LowerError: value v_8 is used before its definition。
+  assert_eq(on, off)
+  assert_false(on.contains("_w2m_lbce_"))
+  assert_eq(lbcb_count(on, "rt.mem.load_i32("), 1)
+}

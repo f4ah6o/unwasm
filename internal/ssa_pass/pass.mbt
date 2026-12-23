@@ -75,9 +75,9 @@ pub(all) struct PassConfig {
   enable_unroll : Bool
   has_memory : Bool
   mem_min_pages : Int32
-  // Phase 19 Agent B: 共有メモリ（threads）では別スレッドが任意の store を
-  // 観測・変更し得るため、alias-mem / stack-sroa は共有メモリを丸ごと除外する。
-  // 既定 false（不明も保守的に非共有として扱わないよう root が plan.mem_shared を渡す）。
+  // Phase 19: 共有メモリ（threads）では別スレッドが任意の store を
+  // 観測・変更し得るため、alias-mem / stack-sroa / loop-bce は共有メモリを
+  // 丸ごと除外する。既定 false。root は plan.mem_shared を渡す。
   mem_shared : Bool
 }
 

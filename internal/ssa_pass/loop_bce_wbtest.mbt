@@ -720,3 +720,104 @@ test "unroll: simplify rule reports applied and leaves IR unchanged" {
   assert_eq(off.applied.length(), 15)
   assert_eq(t_dump(off.func), t_dump(f))
 }
+
+///|
+/// ポインタ走査ループ: 誘導変数 i は step 1 で n と比較されるが、アドレスには
+/// 別の非不変ループ引数 p（`p += 4`）を使う。p は入口ガードから参照できない
+/// ので、非アフィンアクセスとして拒否されなければならない。
+/// 値: v0 = param n、v1 = const 0（i 開始）、v2 = const 0（p 開始）、
+/// v3 = const 1、v4 = const 4、v5/v6 = block params、v7/v8 = loop params、
+/// v9 = cmp、v10 = load、v11 = i+1、v12 = p+4、v13/v14 = loop outs、
+/// v15/v16 = block outs。
+fn lbc_ptr_scan_loop() -> @ssa.Func {
+  let loop_region = t_region(
+    Some(t_l(2)),
+    [@ssa.I32, @ssa.I32],
+    [t_v(7), t_v(8)],
+    [@ssa.I32, @ssa.I32],
+    2,
+    2,
+    [
+      t_op(12, @ssa.Cmp(@ssa.I32GeU, t_v(7), t_v(0), t_v(9))),
+      t_op(13, @ssa.BrIf(t_v(9), @ssa.Label(t_l(1)), [t_v(7), t_v(8)])),
+      t_op(
+        14,
+        @ssa.Load(
+          @ssa.I32Load,
+          @ssa.MemArg::{ align: 2, offset: 0, },
+          t_v(8),
+          t_v(10),
+        ),
+      ),
+      t_op(15, @ssa.Bin(@ssa.I32Add, t_v(7), t_v(3), t_v(11))),
+      t_op(16, @ssa.Bin(@ssa.I32Add, t_v(8), t_v(4), t_v(12))),
+    ],
+    @ssa.Br(t_l(2), [t_v(11), t_v(12)]),
+  )
+  let block_region = t_region(
+    Some(t_l(1)),
+    [@ssa.I32, @ssa.I32],
+    [t_v(5), t_v(6)],
+    [@ssa.I32, @ssa.I32],
+    2,
+    2,
+    [t_op(11, @ssa.Loop([t_v(5), t_v(6)], loop_region, [t_v(13), t_v(14)]))],
+    @ssa.Yield([t_v(13), t_v(14)]),
+  )
+  let values : Array[@ssa.SType] = []
+  for _i = 0; _i < 17; _i = _i + 1 {
+    values.push(@ssa.I32)
+  }
+  t_func(
+    [@ssa.I32],
+    [@ssa.I32, @ssa.I32],
+    values,
+    [
+      t_op(0, @ssa.Const(@ssa.I32(0), t_v(1))),
+      t_op(1, @ssa.Const(@ssa.I32(0), t_v(2))),
+      t_op(2, @ssa.Const(@ssa.I32(1), t_v(3))),
+      t_op(3, @ssa.Const(@ssa.I32(4), t_v(4))),
+      t_op(10, @ssa.Block([t_v(1), t_v(2)], block_region, [t_v(15), t_v(16)])),
+    ],
+    @ssa.Yield([t_v(15), t_v(16)]),
+  )
+}
+
+///|
+test "loop-bce: non-invariant loop param used as address base is rejected (no undefined guard value)" {
+  let f = lbc_ptr_scan_loop()
+  assert_eq(t_error_codes(f), "")
+  let plan = lbc_plan_of(f)
+  assert_eq(plan.applied, 0)
+  assert_eq(plan.loops, 0)
+  assert_eq(lbc_rejected_count(plan, "loop-bce:non-affine-access"), 1)
+  assert_eq(plan.entries.length(), 0)
+  // simplify 経由でも適用 0、IR 不変、拒否理由が観測できる。
+  let cfg : PassConfig = {
+    ..PassConfig::default(),
+    enable_loop_bce: true,
+    has_memory: true,
+  }
+  let r = simplify(f, cfg)
+  assert_eq(t_applied(r, "loop-bce"), 0)
+  assert_eq(t_rejected(r, "loop-bce:non-affine-access"), 1)
+  assert_eq(t_dump(r.func), t_dump(f))
+}
+
+///|
+test "loop-bce: shared memory is rejected in simplify stats too (matches lower)" {
+  let f = lbc_simple_loop()
+  let cfg : PassConfig = {
+    ..PassConfig::default(),
+    enable_loop_bce: true,
+    has_memory: true,
+    mem_shared: true,
+  }
+  let r = simplify(f, cfg)
+  assert_eq(t_applied(r, "loop-bce"), 0)
+  assert_eq(t_rejected(r, "loop-bce:shared-memory"), 1)
+  assert_eq(t_dump(r.func), t_dump(f))
+  // 非共有なら従来どおり適用される。
+  let r2 = simplify(f, { ..cfg, mem_shared: false, })
+  assert_eq(t_applied(r2, "loop-bce"), 1)
+}
