@@ -469,6 +469,42 @@ fn eval_float_lanes(
       }
       out
     }
+    Lit(V128Bits(lo, hi)) =>
+      if target == RepF32x4 {
+        let w0 = lo.to_int()
+        let w1 = (lo >> 32).to_int()
+        let w2 = hi.to_int()
+        let w3 = (hi >> 32).to_int()
+        for k = 0; k < count; k = k + 1 {
+          if (demand & (1 << k)) != 0 {
+            let w = if k == 0 {
+              w0
+            } else if k == 1 {
+              w1
+            } else if k == 2 {
+              w2
+            } else {
+              w3
+            }
+            out.push("Float::reinterpret_from_int(" + w.to_string() + ")")
+          } else {
+            out.push("0.0")
+          }
+        }
+        out
+      } else if target == RepF64x2 {
+        for k = 0; k < count; k = k + 1 {
+          if (demand & (1 << k)) != 0 {
+            let d = if k == 0 { lo } else { hi }
+            out.push("(" + d.to_string() + "L).reinterpret_as_double()")
+          } else {
+            out.push("0.0")
+          }
+        }
+        out
+      } else {
+        packed_extract_lane(sb, ctx, e, pad, target, demand)
+      }
     If(cond, then_e, else_e) => {
       let lt = eval_float_lanes(sb, ctx, then_e, pad, target, demand)
       let lf = eval_float_lanes(sb, ctx, else_e, pad, target, demand)
