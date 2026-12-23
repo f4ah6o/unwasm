@@ -791,10 +791,14 @@ fn simd_rep_replace_keep(
           }
         }
       } else {
-        // A 32-bit replace into an f64x2-held value affects the double lane
-        // containing that word; conservatively demand it.
-        let keep = out_mask & ((1 << (lane / 2)) ^ -1)
-        keep
+        // A 32-bit replace into an f64x2-held value overwrites one word of a
+        // double lane. `out_mask` is in f64 lane space, so widen it to words
+        // first, drop the overwritten word, then map back to the vector
+        // input's own representation.
+        let out_words = (if (out_mask & 1) != 0 { 0x3 } else { 0 }) |
+          (if (out_mask & 2) != 0 { 0xC } else { 0 })
+        let keep_words = out_words & ((1 << lane) ^ -1)
+        simd_rep_word_mask_to_rep(vec_rep, keep_words)
       }
     _ => {
       let keep_words = out_mask & (word_mask ^ -1)
@@ -1026,9 +1030,18 @@ fn SimdRepCtx::demand_region(
           }
         }
       @ssa.V128Bitselect(a, b, mask, _) => {
-        self.demand_word_input(a, out_mask)
-        self.demand_word_input(b, out_mask)
-        self.demand_word_input(mask, out_mask)
+        // `out_mask` is in the output representation's lane space. Widen it to
+        // a 4-word mask before asking for word-wise demands, otherwise an
+        // f64x2 output (two double lanes) would be misread as word bits.
+        let word_mask = match self.reps[out_id.index] {
+          @moon_ast.RepF64x2 =>
+            (if (out_mask & 1) != 0 { 0x3 } else { 0 }) |
+            (if (out_mask & 2) != 0 { 0xC } else { 0 })
+          _ => out_mask
+        }
+        self.demand_word_input(a, word_mask)
+        self.demand_word_input(b, word_mask)
+        self.demand_word_input(mask, word_mask)
       }
       @ssa.I8x16Shuffle(lanes, a, b, _) => {
         let mut ma = 0
@@ -1082,9 +1095,10 @@ fn SimdRepCtx::demand_region(
         self.demand_word_input(b, out_mask)
       }
       @ssa.F64x2Cmp(_, a, b, _) => {
-        let m = simd_rep_word_mask_to_rep(@moon_ast.RepF64x2, out_mask)
-        self.demand_word_input(a, m)
-        self.demand_word_input(b, m)
+        // The comparison result is RepPacked, so `out_mask` is already a word
+        // mask; `demand_word_input` maps it to each operand's representation.
+        self.demand_word_input(a, out_mask)
+        self.demand_word_input(b, out_mask)
       }
       @ssa.Bitmask(_, v, _) | @ssa.AllTrue(_, v, _) | @ssa.AnyTrue(v, _) =>
         self.demand_full(v)
