@@ -1989,11 +1989,17 @@ fn optimize_simd_mfunc(
     next_id: 0,
   }
   let new_body = rewrite_stmts(ctx, body_with_hoist, false)
+  // Step 2: 検査付きカウントループのガード付きバージョニング＋アンロール（loop_unroll.mbt）。
+  let final_body = if !opts.mem_shared {
+    unroll_counted_loops(new_body)
+  } else {
+    new_body
+  }
   {
     doc: mf.doc,
     name: mf.name,
     params: mf.params,
     result: mf.result,
-    body: new_body,
+    body: final_body,
   }
 }
