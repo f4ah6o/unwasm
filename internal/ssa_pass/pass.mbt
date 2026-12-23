@@ -65,6 +65,14 @@ pub(all) struct PassConfig {
   enable_store_elim : Bool
   enable_licm : Bool
   enable_expr : Bool
+  // Phase 19: 実験的最適化（既定 OFF。明示指定時のみ有効）。
+  // demand = Agent A（需要ビット・レーン）、alias-mem / stack-sroa = Agent B、
+  // loop-bce / unroll = Agent C。
+  enable_demand : Bool
+  enable_alias_mem : Bool
+  enable_stack_sroa : Bool
+  enable_loop_bce : Bool
+  enable_unroll : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }
@@ -87,6 +95,11 @@ pub fn PassConfig::default() -> PassConfig {
     enable_store_elim: false,
     enable_licm: false,
     enable_expr: false,
+    enable_demand: false,
+    enable_alias_mem: false,
+    enable_stack_sroa: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -114,6 +127,11 @@ pub fn PassConfig::all() -> PassConfig {
     enable_store_elim: true,
     enable_licm: true,
     enable_expr: true,
+    enable_demand: false,
+    enable_alias_mem: false,
+    enable_stack_sroa: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
     has_memory: false,
     mem_min_pages: 0,
   }
@@ -223,6 +241,22 @@ pub fn simplify(
     accumulate_rejected(rejected_totals, analysis.rejected)
     check_verified("range", current)
   }
+  // Phase 19: 実験的最適化（既定 OFF・明示指定時のみ）。
+  // 実行順は range の事実 → 別名解析・スロット昇格 → 需要解析 → ループ解析。
+  if config.enable_alias_mem {
+    let outcome = alias_mem_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "alias-mem", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("alias-mem", current)
+  }
+  if config.enable_stack_sroa {
+    let outcome = stack_sroa_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "stack-sroa", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("stack-sroa", current)
+  }
   // Phase 10: SSA レベルのメモリ最適化（固定順）。
   if config.enable_load_fwd {
     let outcome = load_fwd_pass(current)
@@ -267,13 +301,50 @@ pub fn simplify(
     accumulate_rejected(rejected_totals, plan.rejected)
     check_verified("expr", current)
   }
+  // Phase 19: 実験的パス（需要・ループ）は addr/bce/expr の後段で実行する。
+  if config.enable_demand {
+    let outcome = demand_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "demand", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("demand", current)
+  }
+  if config.enable_loop_bce {
+    let outcome = loop_bce_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "loop-bce", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("loop-bce", current)
+  }
+  if config.enable_unroll {
+    let outcome = loop_unroll_pass(current, config)
+    current = outcome.func
+    accumulate(applied_totals, "unroll", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    check_verified("unroll", current)
+  }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []
-  for
-    key in [
-      "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
-      "store-elim", "licm", "addr", "bce", "expr",
-    ] {
+  let keys : Array[String] = [
+    "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "range", "load-fwd",
+    "store-elim", "licm", "addr", "bce", "expr",
+  ]
+  if config.enable_demand {
+    keys.push("demand")
+  }
+  if config.enable_alias_mem {
+    keys.push("alias-mem")
+  }
+  if config.enable_stack_sroa {
+    keys.push("stack-sroa")
+  }
+  if config.enable_loop_bce {
+    keys.push("loop-bce")
+  }
+  if config.enable_unroll {
+    keys.push("unroll")
+  }
+  for key in keys {
     let count = match applied_totals.get(key) {
       Some(n) => n
       None => 0

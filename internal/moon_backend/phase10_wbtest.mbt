@@ -64,6 +64,9 @@ fn p10_opts(
     has_memory,
     mem_min_pages,
     fast_memory: false,
+    enable_demand: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
   }
 }
 

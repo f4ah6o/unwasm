@@ -361,7 +361,19 @@ fn ssa_simplify_all_rules() -> Array[String] {
 }
 
 ///|
+/// Phase 19: 実験的最適化の規則名（既定の `all` には含めない）。
+/// A: demand / B: alias-mem, stack-sroa / C: loop-bce, unroll。
+fn ssa_experimental_rules() -> Array[String] {
+  ["demand", "alias-mem", "stack-sroa", "loop-bce", "unroll"]
+}
+
+///|
 fn ssa_simplify_rule_known(rule : String) -> Bool {
+  for r in ssa_experimental_rules() {
+    if r == rule {
+      return true
+    }
+  }
   match rule {
     "r01"
     | "r02"
@@ -403,6 +415,12 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   }
   let out : Array[String] = []
   for rule in ssa_simplify_all_rules() {
+    match enabled.get(rule) {
+      Some(true) => out.push(rule)
+      _ => ()
+    }
+  }
+  for rule in ssa_experimental_rules() {
     match enabled.get(rule) {
       Some(true) => out.push(rule)
       _ => ()
@@ -3126,6 +3144,11 @@ fn ssa_pass_config(
       "addr" => cfg = { ..cfg, enable_addr: true, }
       "bce" => cfg = { ..cfg, enable_bce: true, }
       "expr" => cfg = { ..cfg, enable_expr: true, }
+      "demand" => cfg = { ..cfg, enable_demand: true, }
+      "alias-mem" => cfg = { ..cfg, enable_alias_mem: true, }
+      "stack-sroa" => cfg = { ..cfg, enable_stack_sroa: true, }
+      "loop-bce" => cfg = { ..cfg, enable_loop_bce: true, }
+      "unroll" => cfg = { ..cfg, enable_unroll: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }
@@ -3146,6 +3169,9 @@ fn ssa_lower_mem_opts(
   let mut enable_licm = false
   let mut enable_expr = false
   let mut enable_store_sink = false
+  let mut enable_demand = false
+  let mut enable_loop_bce = false
+  let mut enable_unroll = false
   for rule in simplify {
     match rule {
       "addr" => enable_addr = true
@@ -3153,6 +3179,9 @@ fn ssa_lower_mem_opts(
       "licm" => enable_licm = true
       "expr" => enable_expr = true
       "store-elim" => enable_store_sink = true
+      "demand" => enable_demand = true
+      "loop-bce" => enable_loop_bce = true
+      "unroll" => enable_unroll = true
       _ => ()
     }
   }
@@ -3161,6 +3190,9 @@ fn ssa_lower_mem_opts(
     enable_bce,
     enable_licm,
     enable_expr,
+    enable_demand,
+    enable_loop_bce,
+    enable_unroll,
     direct_callees: Map([]),
     enable_store_sink,
     mem_shared: plan.mem_shared,

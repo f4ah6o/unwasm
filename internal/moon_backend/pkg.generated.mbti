@@ -29,6 +29,9 @@ pub(all) struct LowerMemOpts {
   has_memory : Bool
   mem_min_pages : Int32
   fast_memory : Bool
+  enable_demand : Bool
+  enable_loop_bce : Bool
+  enable_unroll : Bool
 }
 pub fn LowerMemOpts::none() -> Self
 

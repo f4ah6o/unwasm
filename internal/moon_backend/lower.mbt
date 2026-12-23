@@ -494,6 +494,10 @@ pub(all) struct LowerMemOpts {
   // Opt-in unchecked memory mode for trusted workloads: skips bounds checks
   // and lowers non-negative offsets to direct address addition.
   fast_memory : Bool
+  // Phase 19 experimental passes (default false; preserve output when off).
+  enable_demand : Bool
+  enable_loop_bce : Bool
+  enable_unroll : Bool
 }
 
 ///|
@@ -509,6 +513,9 @@ pub fn LowerMemOpts::none() -> LowerMemOpts {
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    enable_demand: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
   }
 }
 

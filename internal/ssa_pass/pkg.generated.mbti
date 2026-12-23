@@ -93,6 +93,11 @@ pub(all) struct PassConfig {
   enable_store_elim : Bool
   enable_licm : Bool
   enable_expr : Bool
+  enable_demand : Bool
+  enable_alias_mem : Bool
+  enable_stack_sroa : Bool
+  enable_loop_bce : Bool
+  enable_unroll : Bool
   has_memory : Bool
   mem_min_pages : Int32
 }

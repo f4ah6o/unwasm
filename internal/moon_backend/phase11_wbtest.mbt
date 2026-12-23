@@ -54,6 +54,9 @@ fn p11_opts(expr : Bool) -> LowerMemOpts {
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    enable_demand: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
   }
 }
 
@@ -70,6 +73,9 @@ fn p11_opts_licm(expr : Bool, licm : Bool) -> LowerMemOpts {
     has_memory: false,
     mem_min_pages: 0,
     fast_memory: false,
+    enable_demand: false,
+    enable_loop_bce: false,
+    enable_unroll: false,
   }
 }
 

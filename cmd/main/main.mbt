@@ -163,7 +163,7 @@ fn print_usage() -> Unit {
   )
   println("  --no-dce                  Disable dead code elimination")
   println(
-    "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr",
+    "  --ssa-simplify <spec>     SSA passes: all (default), none, or r01,r02,... / constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr / experimental: demand,alias-mem,stack-sroa,loop-bce,unroll",
   )
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
@@ -182,7 +182,17 @@ fn ssa_simplify_rule_names() -> Array[String] {
 }
 
 ///|
+fn ssa_experimental_rule_names() -> Array[String] {
+  ["demand", "alias-mem", "stack-sroa", "loop-bce", "unroll"]
+}
+
+///|
 fn ssa_simplify_rule_known(rule : String) -> Bool {
+  for r in ssa_experimental_rule_names() {
+    if r == rule {
+      return true
+    }
+  }
   match rule {
     "r01"
     | "r02"
@@ -212,24 +222,36 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
     return true
   }
   holder.clear()
-  if value == "all" {
-    for rule in ssa_simplify_rule_names() {
-      holder.push(rule)
-    }
-    return true
-  }
   let items : Array[String] = []
-  push_csv(items, value)
+  if value == "all" {
+    items.push("all")
+  } else {
+    push_csv(items, value)
+  }
   if items.length() == 0 {
     println(
-      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr",
+      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand, alias-mem, stack-sroa, loop-bce, unroll",
     )
     return false
   }
   for item in items {
+    if item == "all" {
+      for rule in ssa_simplify_rule_names() {
+        let mut seen_all = false
+        for seen in holder {
+          if seen == rule {
+            seen_all = true
+          }
+        }
+        if !seen_all {
+          holder.push(rule)
+        }
+      }
+      continue
+    }
     if !ssa_simplify_rule_known(item) {
       println(
-        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, all, or none)",
+        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand, alias-mem, stack-sroa, loop-bce, unroll, all, or none)",
       )
       return false
     }
@@ -260,6 +282,21 @@ fn ssa_simplify_summary(list : Array[(String, Int32)]) -> String {
       }
     }
     parts.push(rule + "=" + count.to_string())
+  }
+  // 実験的規則は統計に現れたときだけ既定 15 項目の後ろへ表示する。
+  for rule in ssa_experimental_rule_names() {
+    let mut present = false
+    let mut count = 0
+    for pair in list {
+      let (key, n) = pair
+      if key == rule {
+        present = true
+        count = n
+      }
+    }
+    if present {
+      parts.push(rule + "=" + count.to_string())
+    }
   }
   let sb = StringBuilder()
   for i = 0; i < parts.length(); i = i + 1 {
