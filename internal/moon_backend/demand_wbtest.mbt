@@ -485,6 +485,27 @@ test "demand lanes: f32x4.const lanes keep exact bits (negative zero)" {
 }
 
 ///|
+test "demand lanes: f32x4.const NaN payload bits survive the bitcast boundary" {
+  // lane 0 = 0x7FC00001 (quiet NaN with payload 1), 他の lane は 0。
+  let f = p10_func(
+    [@ssa.F32],
+    [@ssa.F32],
+    [@ssa.F32, @ssa.V128, @ssa.V128, @ssa.F32],
+    [
+      p10_op(0, @ssa.Const(@ssa.V128(2143289345L, 0L), p10_v(1))),
+      p10_op(1, @ssa.F32x4Splat(p10_v(0), p10_v(2))),
+      p10_op(2, @ssa.F32x4ExtractLane(0, p10_v(1), p10_v(3))),
+    ],
+    @ssa.Yield([p10_v(3)]),
+  )
+  let off = demand_lower(f, false)
+  let on = demand_lower(f, true)
+  assert_true(off.contains("@simd.f32x4_extract_lane"))
+  assert_false(on.contains("@simd"))
+  assert_true(on.contains("Float::reinterpret_from_int(2143289345)"))
+}
+
+///|
 test "demand lanes: unsupported f32x4 op and mixed lane widths are rejected" {
   // f32x4.sqrt は対象外。
   let sqrt = p10_func(
