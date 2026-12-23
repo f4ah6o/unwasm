@@ -520,6 +520,12 @@ test "printer: statement if, while, tuple, field, index and method call" {
     render_expr(MethodCall(Bin(Add, Var("p_0"), Var("p_1")), "f", [])),
     "  (p_0 + p_1).f()",
   )
+  // 数値リテラルのレシーバは `11.to_int64()` が Double リテラルとして
+  // 字句解析されないよう常に括弧で包む（demand-i64 の inline 定数）。
+  assert_eq(
+    render_expr(MethodCall(Lit(MI32(11)), "to_int64", [])),
+    "  (11).to_int64()",
+  )
   // タプルは式文としても原子的に描画できる。
   assert_eq(
     render_stmt(Let("v_0", Tuple([Var("p_0"), Var("p_1")]))),
