@@ -477,6 +477,11 @@ priv struct LowerCtx {
   // `loop_bce_plan` の unchecked/AddrDirect 決定を使う。
   loop_bce_plan : @ssa_pass.LoopBcePlan
   mut loop_bce_fast : Bool
+  // Phase 19 Agent C: ループ展開計画。複製コピー j>0 では rename_base 以上の
+  // 値名に value_suffix を付けて再定義を避ける。
+  unroll_plan : @ssa_pass.LoopUnrollPlan
+  mut value_suffix : String
+  mut rename_base : Int32
 }
 
 ///|
@@ -736,6 +741,11 @@ fn make_ctx(
   } else {
     @ssa_pass.LoopBcePlan::empty()
   }
+  let unroll_plan = if opts.enable_unroll {
+    @ssa_pass.plan_loop_unroll(f, true, 4)
+  } else {
+    @ssa_pass.LoopUnrollPlan::empty()
+  }
   {
     f,
     fname,
@@ -768,12 +778,20 @@ fn make_ctx(
     fast_memory: opts.fast_memory,
     loop_bce_plan,
     loop_bce_fast: false,
+    unroll_plan,
+    value_suffix: "",
+    rename_base: 0,
   }
 }
 
 ///|
 fn LowerCtx::value_name(self : LowerCtx, id : @ssa.ValueId) -> String {
-  value_name(id, self.p_count)
+  let base = value_name(id, self.p_count)
+  if self.value_suffix != "" && id.index >= self.rename_base {
+    base + self.value_suffix
+  } else {
+    base
+  }
 }
 
 ///|

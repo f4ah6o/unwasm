@@ -17,6 +17,19 @@ fn lbcb_func(
   shift : Int32,
   with_grow : Bool,
 ) -> @ssa.Func {
+  lbcb_func_extra(cmp_op, aligned, step, shift, with_grow, 0)
+}
+
+///|
+/// 本体に `extra` 個の純粋な `i32.add` を追加した版（コード増加上限の確認用）。
+fn lbcb_func_extra(
+  cmp_op : @ssa.CmpOp,
+  aligned : Bool,
+  step : Int32,
+  shift : Int32,
+  with_grow : Bool,
+  extra : Int32,
+) -> @ssa.Func {
   let bound = if aligned { p10_v(4) } else { p10_v(1) }
   let loop_ops : Array[@ssa.Op] = [
     p10_op(12, @ssa.Cmp(cmp_op, p10_v(8), bound, p10_v(9))),
@@ -30,8 +43,13 @@ fn lbcb_func(
   if with_grow {
     loop_ops.push(p10_op(20, @ssa.MemoryGrow(0, p10_v(2), p10_v(16))))
   }
+  for i = 0; i < extra; i = i + 1 {
+    loop_ops.push(
+      p10_op(30 + i, @ssa.Bin(@ssa.I32Add, p10_v(8), p10_v(8), p10_v(30 + i))),
+    )
+  }
   loop_ops.push(
-    p10_op(19, @ssa.Bin(@ssa.I32Add, p10_v(8), p10_v(6), p10_v(13))),
+    p10_op(60 + extra, @ssa.Bin(@ssa.I32Add, p10_v(8), p10_v(6), p10_v(13))),
   )
   let loop_region : @ssa.Region = {
     label: Some({ index: 2, }),
@@ -60,7 +78,7 @@ fn lbcb_func(
   }
   top_ops.push(p10_op(10, @ssa.Block([p10_v(2)], block_region, [p10_v(15)])))
   let values : Array[@ssa.SType] = []
-  for _i = 0; _i < 17; _i = _i + 1 {
+  for _i = 0; _i < 30 + extra; _i = _i + 1 {
     values.push(@ssa.I32)
   }
   p10_func(
@@ -160,4 +178,85 @@ test "loop-bce lower: zero-trip and tail handled by runtime guard, guard has no 
   let f = lbcb_func(@ssa.I32GeS, true, 4, 2, false)
   let on = p10_lower(f, lbcb_opts_loop_bce())
   assert_true(on.contains("<= 0"))
+}
+
+// ============================================================================
+// unroll（lower の本体複製）
+// ============================================================================
+
+///|
+fn lbcb_opts_unroll() -> LowerMemOpts {
+  { ..p10_opts(false, false, false, true, 1), enable_unroll: true, }
+}
+
+///|
+test "unroll lower: OFF is identical to baseline (1x), and a large body stays 1x even when ON" {
+  let f = lbcb_func(@ssa.I32GeU, false, 1, 2, false)
+  let off = p10_lower(f, p10_opts(false, false, false, true, 1))
+  assert_eq(lbcb_count(off, "rt.mem.load_i32("), 1)
+  assert_false(off.contains("_u1"))
+  assert_true(off.contains("while true"))
+  // 本体が大きすぎるループ（純粋 add を 24 個追加）は unroll ON でも 1x のまま。
+  let big = lbcb_func_extra(@ssa.I32GeU, false, 1, 2, false, 24)
+  let big_on = p10_lower(big, lbcb_opts_unroll())
+  assert_false(big_on.contains("_u1"))
+  assert_eq(lbcb_count(big_on, "rt.mem.load_i32("), 1)
+  assert_eq(lbcb_count(big_on, "while true"), 1)
+}
+
+///|
+test "unroll lower: ON emits 4 copies of the loop body in one while loop" {
+  let f = lbcb_func(@ssa.I32GeU, false, 1, 2, false)
+  let off = p10_lower(f, p10_opts(false, false, false, true, 1))
+  let on = p10_lower(f, lbcb_opts_unroll())
+  assert_false(on == off)
+  // 展開倍率 4: 本体の load が 4 回、while は 1 個のまま。
+  assert_eq(lbcb_count(on, "rt.mem.load_i32("), 4)
+  assert_eq(lbcb_count(on, "while true"), 1)
+  assert_true(on.contains("_u1"))
+  assert_true(on.contains("_u2"))
+  assert_true(on.contains("_u3"))
+  // 各複製は状態 slot を読み直し、元の値名は複製 0 だけが使う。
+  assert_eq(lbcb_count(on, "let v_8 = lp_2_0"), 1)
+  assert_eq(lbcb_count(on, "let v_8_u1 = lp_2_0"), 1)
+  assert_eq(lbcb_count(on, "let v_8_u3 = lp_2_0"), 1)
+}
+
+///|
+test "unroll lower: with bce on, each unrolled copy carries its own inline check" {
+  let f = lbcb_func(@ssa.I32GeU, false, 1, 2, false)
+  let bce_only = p10_lower(f, p10_opts(false, true, false, true, 1))
+  let both : LowerMemOpts = {
+    ..p10_opts(false, true, false, true, 1),
+    enable_unroll: true,
+  }
+  let on = p10_lower(f, both)
+  // bce のみ: ループ内検査 1、unchecked load 1。
+  assert_eq(lbcb_count(bce_only, "wasm trap: out of bounds memory access"), 1)
+  assert_eq(lbcb_count(bce_only, "rt.mem.load_i32_unchecked("), 1)
+  // bce + unroll: 4 複製それぞれに検査が入る（1 → 4）。
+  assert_eq(lbcb_count(on, "wasm trap: out of bounds memory access"), 4)
+  assert_eq(lbcb_count(on, "rt.mem.load_i32_unchecked("), 4)
+  assert_eq(lbcb_count(on, "while true"), 1)
+}
+
+///|
+test "unroll lower: combined with loop-bce, fast loop has 4 unchecked copies and slow has 4 checked" {
+  let f = lbcb_func(@ssa.I32GeU, false, 1, 2, false)
+  let both : LowerMemOpts = { ..lbcb_opts_unroll(), enable_loop_bce: true, }
+  let on = p10_lower(f, both)
+  assert_true(on.contains("_w2m_lbce_11_"))
+  assert_eq(lbcb_count(on, "while true"), 2)
+  assert_eq(lbcb_count(on, "rt.mem.load_i32_unchecked("), 4)
+  assert_eq(lbcb_count(on, "rt.mem.load_i32("), 4)
+  // ループ内検査は fast 版には無く、slow 版（checked wrapper）側にのみ残る。
+  assert_false(on.contains("abort("))
+}
+
+///|
+test "unroll lower: factor 1 is always recoverable by disabling unroll" {
+  let f = lbcb_func(@ssa.I32GeU, false, 1, 2, false)
+  let base = p10_lower(f, p10_opts(false, false, false, true, 1))
+  let no_unroll : LowerMemOpts = { ..lbcb_opts_unroll(), enable_unroll: false, }
+  assert_eq(p10_lower(f, no_unroll), base)
 }

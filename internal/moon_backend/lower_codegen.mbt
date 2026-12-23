@@ -602,13 +602,13 @@ fn lower_loop(
     let fast_stmts : Array[@moon_ast.MStmt] = []
     ctx.loop_bce_fast = true
     lower_loop_labeled_into(
-      ctx, child, entry_args, value_slots, dests, fast_stmts,
+      ctx, pos, child, entry_args, value_slots, dests, fast_stmts,
     )
     ctx.loop_bce_fast = false
     lbc_restore_defined(ctx.defined, saved)
     let slow_stmts : Array[@moon_ast.MStmt] = []
     lower_loop_labeled_into(
-      ctx, child, entry_args, value_slots, dests, slow_stmts,
+      ctx, pos, child, entry_args, value_slots, dests, slow_stmts,
     )
     lbc_restore_defined(ctx.defined, saved)
     out_stmts.push(
@@ -659,22 +659,10 @@ fn lower_loop(
       value_slots: param_slots,
       moon_label,
     })
-    bind_params(ctx, child, entry_args, param_slots, false, body)
-    let body_completes = lower_ops(ctx, child, dests2, body)
-    if body_completes {
-      match child.term {
-        @ssa.Yield(args) => {
-          emit_exit_copies(ctx, value_slots, args, body)
-          body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
-        }
-        @ssa.Br(_, _)
-        | @ssa.BrTable(_, _, _)
-        | @ssa.Return(_)
-        | @ssa.Throw(_, _, _)
-        | @ssa.Rethrow(_)
-        | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
-      }
-    }
+    lower_loop_body_copies(
+      ctx, pos, child, entry_args, param_slots, value_slots, dests2, moon_label,
+      body,
+    )
     out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
   } else {
     // 1 回だけ実行するインライン展開。param は入口引数から直接束縛する。
@@ -760,6 +748,7 @@ fn lbc_restore_defined(dst : FixedArray[Bool], src : FixedArray[Bool]) -> Unit {
 /// へ出力する。versioning の fast/slow 両版で使う。
 fn lower_loop_labeled_into(
   ctx : LowerCtx,
+  loop_pos : Int32,
   child : @ssa.Region,
   entry_args : Array[@ssa.ValueId],
   value_slots : Array[String],
@@ -800,23 +789,101 @@ fn lower_loop_labeled_into(
     value_slots: param_slots,
     moon_label,
   })
-  bind_params(ctx, child, entry_args, param_slots, false, body)
-  let body_completes = lower_ops(ctx, child, dests2, body)
-  if body_completes {
-    match child.term {
-      @ssa.Yield(args) => {
-        emit_exit_copies(ctx, value_slots, args, body)
-        body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
+  lower_loop_body_copies(
+    ctx, loop_pos, child, entry_args, param_slots, value_slots, dests2, moon_label,
+    body,
+  )
+  out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
+}
+
+///|
+/// Phase 19 Agent C: labeled loop の本体を `unroll_plan` の倍率だけ複製して
+/// `body` へ出力する。倍率 1（計画なし）は従来と完全に同一の出力。
+/// 複製 j>0 では状態 local slot を読み直す `bind_params` から再実行し、
+/// ループ内の値名には `_u<j>` を付けて再定義を避ける。途中の複製では
+/// 終端の backedge（continue）を省き、最後の複製だけが終端を出す。
+/// 各複製先頭のガードが `break` するので、端数反復は自然に処理される。
+fn lower_loop_body_copies(
+  ctx : LowerCtx,
+  loop_pos : Int32,
+  child : @ssa.Region,
+  entry_args : Array[@ssa.ValueId],
+  param_slots : Array[String],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  moon_label : String,
+  body : Array[@moon_ast.MStmt],
+) -> Unit raise LowerError {
+  let factor = match ctx.unroll_plan.get(loop_pos) {
+    Some(e) => e.factor
+    None => 1
+  }
+  if factor <= 1 {
+    bind_params(ctx, child, entry_args, param_slots, false, body)
+    let body_completes = lower_ops(ctx, child, dests2, body)
+    if body_completes {
+      match child.term {
+        @ssa.Yield(args) => {
+          emit_exit_copies(ctx, value_slots, args, body)
+          body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
+        }
+        @ssa.Br(_, _)
+        | @ssa.BrTable(_, _, _)
+        | @ssa.Return(_)
+        | @ssa.Throw(_, _, _)
+        | @ssa.Rethrow(_)
+        | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
       }
-      @ssa.Br(_, _)
-      | @ssa.BrTable(_, _, _)
-      | @ssa.Return(_)
-      | @ssa.Throw(_, _, _)
-      | @ssa.Rethrow(_)
-      | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
+    }
+    return
+  }
+  let entry = match ctx.unroll_plan.get(loop_pos) {
+    Some(e) => e
+    None => abort("lower_loop_body_copies: missing unroll entry")
+  }
+  let saved = lbc_copy_defined(ctx.defined)
+  let prev_suffix = ctx.value_suffix
+  let prev_base = ctx.rename_base
+  let mut stop = false
+  for copy = 0; copy < factor; copy = copy + 1 {
+    if stop {
+      break
+    }
+    if copy > 0 {
+      lbc_restore_defined(ctx.defined, saved)
+      ctx.rename_base = entry.rename_base
+      ctx.value_suffix = "_u" + copy.to_string()
+    }
+    bind_params(ctx, child, entry_args, param_slots, false, body)
+    let body_completes = lower_ops(ctx, child, dests2, body)
+    if !body_completes {
+      stop = true
+    } else if copy == factor - 1 {
+      match child.term {
+        @ssa.Yield(args) => {
+          emit_exit_copies(ctx, value_slots, args, body)
+          body.push(@moon_ast.Expr(@moon_ast.Break(moon_label, None)))
+        }
+        @ssa.Br(_, _)
+        | @ssa.BrTable(_, _, _)
+        | @ssa.Return(_)
+        | @ssa.Throw(_, _, _)
+        | @ssa.Rethrow(_)
+        | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
+      }
+    } else {
+      // 途中の複製: backedge の continue の代わりに、値 param slot
+      // （lp_<label>_<i>）だけを backedge 引数で更新して次の複製へ落ちる。
+      // 状態 param は本体の LocalSet が既に更新している。
+      match child.term {
+        @ssa.Br(_, args) => emit_exit_copies(ctx, param_slots, args, body)
+        _ => ()
+      }
     }
   }
-  out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
+  ctx.value_suffix = prev_suffix
+  ctx.rename_base = prev_base
+  lbc_restore_defined(ctx.defined, saved)
 }
 
 ///|

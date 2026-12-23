@@ -18,6 +18,8 @@ pub fn plan_loop_bce(@ssa.Func, LoopBceInfo, MemoryPlan) -> LoopBcePlan
 
 pub fn plan_loop_store_sink(@ssa.Func, Bool, Bool, Int32, Bool) -> LoopStoreSinkPlan
 
+pub fn plan_loop_unroll(@ssa.Func, Bool, Int32) -> LoopUnrollPlan
+
 pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
 
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
@@ -111,6 +113,23 @@ pub(all) struct LoopStoreSinkPlan {
 }
 pub fn LoopStoreSinkPlan::get(Self, Int32) -> LoopStoreSink?
 pub fn LoopStoreSinkPlan::rejected_count(Self, String) -> Int32
+
+pub(all) struct LoopUnrollEntry {
+  loop_pos : Int32
+  factor : Int32
+  rename_base : Int32
+  body_ops : Int32
+  live_values : Int32
+}
+
+pub(all) struct LoopUnrollPlan {
+  entries : Map[Int32, LoopUnrollEntry]
+  applied : Int32
+  extra_ops : Int32
+  rejected : Array[(String, Int32)]
+}
+pub fn LoopUnrollPlan::empty() -> Self
+pub fn LoopUnrollPlan::get(Self, Int32) -> LoopUnrollEntry?
 
 pub(all) struct MemOpPlan {
   elide_addr : Bool

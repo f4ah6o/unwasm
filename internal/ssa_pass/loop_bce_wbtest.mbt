@@ -602,3 +602,121 @@ test "scoped facts: equality with constant makes both sides constant" {
   assert_eq(s.get(f2, t_v(0)).umin, 10UL)
   assert_eq(s.get(f2, t_v(0)).umax, 10UL)
 }
+
+// ============================================================================
+// loop_unroll.mbt（展開計画）
+// ============================================================================
+
+///|
+/// 本体に `extra` 個の `i32.add` を追加した単純ループ。本体サイズ・live 値数に
+/// 応じて自動倍率が 4 → 2 → 1 に落ちることを確認する。
+fn lbu_body_loop(extra : Int32) -> @ssa.Func {
+  let extras : Array[@ssa.Op] = []
+  for i = 0; i < extra; i = i + 1 {
+    extras.push(
+      t_op(30 + i, @ssa.Bin(@ssa.I32Add, t_v(5), t_v(5), t_v(20 + i))),
+    )
+  }
+  lbc_std_func(
+    @ssa.I32GeU,
+    t_v(0),
+    1,
+    2,
+    [],
+    extras,
+    30 + extra,
+    20 + extra,
+    false,
+  )
+}
+
+///|
+fn lbu_rejected_count(plan : LoopUnrollPlan, key : String) -> Int32 {
+  for pair in plan.rejected {
+    if pair.0 == key {
+      return pair.1
+    }
+  }
+  0
+}
+
+///|
+test "unroll: 1x/2x/4x factors are selectable and bounded by body size" {
+  // extra=6: ops=12, live=12 → 4x
+  let f4 = lbu_body_loop(6)
+  assert_eq(t_error_codes(f4), "")
+  let p4 = plan_loop_unroll(f4, true, 4)
+  assert_eq(p4.applied, 1)
+  let e4 = match p4.get(21) {
+    Some(e) => e
+    None => abort("expected unroll entry")
+  }
+  assert_eq(e4.factor, 4)
+  assert_eq(e4.rename_base, 2)
+  assert_eq(e4.body_ops, 12)
+  assert_eq(e4.live_values, 12)
+  assert_eq(p4.extra_ops, 36)
+  // 同じループでも max_factor=2 なら 2x、1 なら展開なし（1x）。
+  let p2 = plan_loop_unroll(f4, true, 2)
+  assert_eq(p2.applied, 1)
+  assert_eq(
+    match p2.get(21) {
+      Some(e) => e.factor
+      None => -1
+    },
+    2,
+  )
+  let p1 = plan_loop_unroll(f4, true, 1)
+  assert_eq(p1.applied, 0)
+  assert_eq(p1.entries.length(), 0)
+  // extra=7: ops=13, live=13 → 2x
+  let f2 = lbu_body_loop(7)
+  let q2 = plan_loop_unroll(f2, true, 4)
+  assert_eq(q2.applied, 1)
+  assert_eq(
+    match q2.get(21) {
+      Some(e) => e.factor
+      None => -1
+    },
+    2,
+  )
+  // extra=19: ops=25, live=25 → 1x（本体が大きすぎる）
+  let f1 = lbu_body_loop(19)
+  let r1 = plan_loop_unroll(f1, true, 4)
+  assert_eq(r1.applied, 0)
+  assert_eq(r1.entries.length(), 0)
+  assert_eq(lbu_rejected_count(r1, "unroll:body-too-large-or-factor-1"), 1)
+  // enable=false は恒等。
+  let off = plan_loop_unroll(f4, false, 4)
+  assert_eq(off.applied, 0)
+  assert_eq(off.entries.length(), 0)
+  assert_eq(off.rejected.length(), 0)
+}
+
+///|
+test "unroll: loop with value params is planned and rename base covers params" {
+  // lbc_std_func の loop は value_param_count=1（i を値引数で運搬）。
+  // 複製間で lp_ slot を backedge 引数で更新するので展開可能。
+  let f = lbc_simple_loop()
+  let plan = plan_loop_unroll(f, true, 4)
+  assert_eq(plan.applied, 1)
+  let e = match plan.get(21) {
+    Some(e) => e
+    None => abort("expected unroll entry")
+  }
+  // ループ内で定義される値の最小は v2（shift の const）。
+  assert_eq(e.rename_base, 2)
+  assert_eq(e.factor, 4)
+}
+
+///|
+test "unroll: simplify rule reports applied and leaves IR unchanged" {
+  let f = lbu_body_loop(6)
+  let cfg : PassConfig = { ..PassConfig::default(), enable_unroll: true, }
+  let r = simplify(f, cfg)
+  assert_eq(t_applied(r, "unroll"), 1)
+  assert_eq(t_dump(r.func), t_dump(f))
+  let off = simplify(f, PassConfig::default())
+  assert_eq(off.applied.length(), 15)
+  assert_eq(t_dump(off.func), t_dump(f))
+}
