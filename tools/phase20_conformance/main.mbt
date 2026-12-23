@@ -126,6 +126,54 @@ fn deep_blocks_module(depth : Int32) -> @w2m.WasmModule {
 }
 
 ///|
+fn deep_loops_module(depth : Int32) -> @w2m.WasmModule {
+  let mut body : Array[@w2m.Instr] = [@w2m.LocalGet(0)]
+  for i = 0; i < depth; i = i + 1 {
+    body = [@w2m.Loop(@w2m.Val(@w2m.I32), body)]
+  }
+  {
+    types: [{ params: [@w2m.I32], results: [@w2m.I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "deep_loop", kind: @w2m.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [{ locals: [], body, }],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+}
+
+///|
+fn deep_tries_module(depth : Int32) -> @w2m.WasmModule {
+  let mut body : Array[@w2m.Instr] = [@w2m.LocalGet(0)]
+  for i = 0; i < depth; i = i + 1 {
+    body = [@w2m.LegacyTry(@w2m.Val(@w2m.I32), body, [], None)]
+  }
+  {
+    types: [{ params: [@w2m.I32], results: [@w2m.I32], }],
+    imports: [],
+    func_type_indices: [0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [],
+    exports: [{ name: "deep_try", kind: @w2m.Func, index: 0, }],
+    start: None,
+    elems: [],
+    codes: [{ locals: [], body, }],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+}
+
+///|
 fn deep_ifs_module(depth : Int32) -> @w2m.WasmModule {
   let mut body : Array[@w2m.Instr] = [@w2m.LocalGet(0)]
   for i = 0; i < depth; i = i + 1 {
@@ -248,7 +296,7 @@ fn main {
   let args = @env.args()
   if args.length() < 3 {
     println(
-      "usage: phase20_conformance <deep-blocks|deep-ifs|deep-adds|chain|wide|deep-blocks-bytes> <n>",
+      "usage: phase20_conformance <deep-blocks|deep-loops|deep-tries|deep-ifs|deep-adds|chain|wide|deep-blocks-bytes> <n>",
     )
     @env.exit(2)
   }
@@ -278,6 +326,8 @@ fn main {
   }
   let m = match shape {
     "deep-blocks" => deep_blocks_module(n)
+    "deep-loops" => deep_loops_module(n)
+    "deep-tries" => deep_tries_module(n)
     "deep-ifs" => deep_ifs_module(n)
     "deep-adds" => deep_adds_module(n)
     "chain" => chain_module(n)
