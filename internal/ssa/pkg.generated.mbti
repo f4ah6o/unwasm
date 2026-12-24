@@ -183,6 +183,8 @@ pub(all) struct Builder {
   mut term : Terminator?
   mut next_pos : Int32
   mut state : Array[ValueId]
+  is_mutable : FixedArray[Bool]
+  init_val_idx : FixedArray[Int32]
   mut init_values : Array[(Int32, ValueId)]
   mut frames : Array[BuilderFrame]
   mut escaped : Array[Bool]

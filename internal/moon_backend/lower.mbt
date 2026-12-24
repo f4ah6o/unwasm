@@ -438,6 +438,8 @@ priv struct LowerCtx {
   n_values : Int32
   n_locals : Int32
   state_types : Array[@ssa.SType]
+  // 可変 local 判定ビットマップ（O(1) 参照、Phase 22 R22-02）
+  is_mutable : FixedArray[Bool]
   // 合成ゼロ初期化の値 ID → 可変 local 添字（可変 local の init のみ。他は -1）
   init_local : FixedArray[Int32]
   // 解析結果（liveness / slot 読み）
@@ -591,7 +593,8 @@ fn make_ctx(
       )
     }
   }
-  // mutable_locals の範囲・昇順・一意。
+  // mutable_locals の範囲・昇順・一意。同時に O(1) 判定ビットマップを構築。
+  let is_mutable = FixedArray::make(n_locals, false)
   for i, idx in f.mutable_locals {
     check_local_index(fname, idx, n_locals)
     if i > 0 && f.mutable_locals[i - 1] >= idx {
@@ -599,6 +602,7 @@ fn make_ctx(
         "mutable_locals must be strictly ascending and unique (got \{idx} after \{f.mutable_locals[i - 1]}) in \{fname}",
       )
     }
+    is_mutable[idx] = true
   }
   let state_types : Array[@ssa.SType] = []
   for idx in f.mutable_locals {
@@ -631,7 +635,7 @@ fn make_ctx(
       "local init value",
     )
     has_local_init[idx] = true
-    if f.is_mutable_local(idx) {
+    if is_mutable[idx] {
       init_local[vid.index] = idx
     }
   }
@@ -695,9 +699,19 @@ fn make_ctx(
   for idx in f.mutable_locals {
     slot_read[idx] = true
   }
-  let memory_plan = match plans.memory {
-    Some(p) if opts.enable_addr || opts.enable_bce => p
-    _ =>
+  // Phase 22 (R22-07): Verify PrecomputedPlans provenance (IR fingerprint + config)
+  // before reusing any cached plan; fall back to fresh computation on any mismatch.
+  let plans_match_func = plans.matches_func(f)
+  let memory_plan = match
+    plans.valid_memory(
+      plans_match_func,
+      opts.has_memory,
+      opts.mem_min_pages,
+      opts.enable_addr,
+      opts.enable_bce,
+    ) {
+    Some(p) => p
+    None =>
       @ssa_pass.plan_memory(f, {
         has_memory: opts.has_memory,
         mem_min_pages: opts.mem_min_pages,
@@ -705,18 +719,21 @@ fn make_ctx(
         enable_bce: opts.enable_bce,
       })
   }
-  let licm_plan = match plans.licm {
-    Some(p) if opts.enable_licm => p
-    _ => @ssa_pass.plan_licm(f, opts.enable_licm)
+  let licm_plan = match plans.valid_licm(plans_match_func, opts.enable_licm) {
+    Some(p) => p
+    None => @ssa_pass.plan_licm(f, opts.enable_licm)
   }
-  let demand_i64_plan = match plans.demand_i64 {
-    Some(p) if opts.enable_demand_i64 => p
-    _ => @ssa_pass.plan_demand_i64(f, opts.enable_demand_i64)
+  let demand_i64_plan = match
+    plans.valid_demand_i64(plans_match_func, opts.enable_demand_i64) {
+    Some(p) => p
+    None => @ssa_pass.plan_demand_i64(f, opts.enable_demand_i64)
   }
   // Phase 11: 式復元は LICM の hoist 対象を除外して計画する（LICM 優先）。
-  let expr_plan = match plans.expr {
-    Some(p) if opts.enable_expr => p
-    _ => @ssa_pass.plan_expr(f, opts.enable_expr, licm_plan.hoisted_positions())
+  let expr_plan = match
+    plans.valid_expr(plans_match_func, opts.enable_expr, opts.enable_licm) {
+    Some(p) => p
+    None =>
+      @ssa_pass.plan_expr(f, opts.enable_expr, licm_plan.hoisted_positions())
   }
   // Phase 12 (P10-6): ループ内 store の末尾 1 回化計画。IR は変更しない。
   let loop_store_sink_plan = @ssa_pass.plan_loop_store_sink(
@@ -737,6 +754,7 @@ fn make_ctx(
     n_values,
     n_locals,
     state_types,
+    is_mutable,
     init_local,
     needed: FixedArray::make(n_values, false),
     slot_read,
@@ -2195,9 +2213,9 @@ fn require_mutable_local(
   fname : String,
   what : String,
   idx : Int32,
-  f : @ssa.Func,
+  is_mutable : FixedArray[Bool],
 ) -> Unit raise LowerError {
-  if !f.is_mutable_local(idx) {
+  if idx < 0 || idx >= is_mutable.length() || !is_mutable[idx] {
     raise LowerError(
       "phase 4 only lowers \{what} of mutable locals: local \{idx} is not in mutable_locals (in \{fname})",
     )

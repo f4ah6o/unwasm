@@ -613,7 +613,7 @@ fn validate_op(
     }
     @ssa.LocalGet(idx, out) => {
       check_local_index(ctx.fname, idx, ctx.n_locals)
-      require_mutable_local(ctx.fname, "local.get", idx, ctx.f)
+      require_mutable_local(ctx.fname, "local.get", idx, ctx.is_mutable)
       check_value_id(out, ctx.n_values, "local.get result in \{ctx.fname}")
       let ty = local_type_at(ctx.f, ctx.p_count, idx)
       check_value_type(ctx.fname, ctx.f, out, ty, "local.get result")
@@ -621,7 +621,7 @@ fn validate_op(
     }
     @ssa.LocalSet(idx, value) => {
       check_local_index(ctx.fname, idx, ctx.n_locals)
-      require_mutable_local(ctx.fname, "local.set", idx, ctx.f)
+      require_mutable_local(ctx.fname, "local.set", idx, ctx.is_mutable)
       check_value_id(value, ctx.n_values, "local.set value in \{ctx.fname}")
       let ty = local_type_at(ctx.f, ctx.p_count, idx)
       check_value_type(ctx.fname, ctx.f, value, ty, "local.set value")
@@ -629,7 +629,7 @@ fn validate_op(
     }
     @ssa.LocalTee(idx, value, out) => {
       check_local_index(ctx.fname, idx, ctx.n_locals)
-      require_mutable_local(ctx.fname, "local.tee", idx, ctx.f)
+      require_mutable_local(ctx.fname, "local.tee", idx, ctx.is_mutable)
       check_value_id(value, ctx.n_values, "local.tee value in \{ctx.fname}")
       check_value_id(out, ctx.n_values, "local.tee result in \{ctx.fname}")
       let ty = local_type_at(ctx.f, ctx.p_count, idx)

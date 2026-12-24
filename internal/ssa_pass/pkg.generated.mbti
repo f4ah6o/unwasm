@@ -15,6 +15,8 @@ pub fn analyze_simd_usage(@ssa.Func) -> SimdUsageReport
 
 pub fn analyze_sroa_d1(@ssa.Func, MemPlanInfo, Bool) -> SroaD1Analysis
 
+pub fn func_plan_fingerprint(@ssa.Func) -> (UInt64, Int32, Int32)
+
 pub fn func_uses_simd(@ssa.Func) -> Bool
 
 pub fn plan_demand_i64(@ssa.Func, Bool) -> DemandI64Plan
@@ -149,13 +151,32 @@ pub(all) struct PassConfig {
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self
 
+pub(all) struct PlanValidity {
+  func_fingerprint : UInt64
+  op_count : Int32
+  value_count : Int32
+  has_memory : Bool
+  mem_min_pages : Int32
+  enable_addr : Bool
+  enable_bce : Bool
+  enable_licm : Bool
+  enable_expr : Bool
+  enable_demand_i64 : Bool
+}
+
 pub(all) struct PrecomputedPlans {
   memory : MemoryPlan?
   licm : LicmPlan?
   expr : ExprPlan?
   demand_i64 : DemandI64Plan?
+  validity : PlanValidity?
 }
+pub fn PrecomputedPlans::matches_func(Self, @ssa.Func) -> Bool
 pub fn PrecomputedPlans::none() -> Self
+pub fn PrecomputedPlans::valid_demand_i64(Self, Bool, Bool) -> DemandI64Plan?
+pub fn PrecomputedPlans::valid_expr(Self, Bool, Bool, Bool) -> ExprPlan?
+pub fn PrecomputedPlans::valid_licm(Self, Bool, Bool) -> LicmPlan?
+pub fn PrecomputedPlans::valid_memory(Self, Bool, Bool, Int32, Bool, Bool) -> MemoryPlan?
 
 pub(all) struct RangeAnalysis {
   facts : FixedArray[ValueFact?]

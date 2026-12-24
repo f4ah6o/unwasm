@@ -225,7 +225,12 @@ test "phase21 simplify_with_plans: matches standalone plan_* outputs" {
   assert_true(plans.licm is Some(_))
   assert_true(plans.expr is Some(_))
   assert_true(plans.demand_i64 is Some(_))
-  let standalone_expr = plan_expr(res.func, true, Map([]))
+  let standalone_licm = plan_licm(res.func, true)
+  let standalone_expr = plan_expr(
+    res.func,
+    true,
+    standalone_licm.hoisted_positions(),
+  )
   match plans.expr {
     Some(ep) => assert_eq(ep.applied, standalone_expr.applied)
     None => abort("expected precomputed expr plan")
