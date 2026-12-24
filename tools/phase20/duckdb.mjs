@@ -160,7 +160,7 @@ process.on('SIGTERM', onSignal)
 
 try {
   const telemetryStart = collectSystemTelemetry(workDir)
-  const sourceIdentity = collectSourceIdentity(root)
+  const sourceIdentity = collectSourceIdentity(root, { excludePaths: [workDir, cache] })
   const moonVersion = run('moon', ['version']).stdout.trim()
   const mooncVersion = run('moonc', ['-v']).stdout.trim() || 'unknown'
 
@@ -315,9 +315,7 @@ try {
       stdout_tail: tr.stdout.trim().split('\n').slice(-4),
     }
     must(tr, 'DuckDB transpile')
-    const tree = hashDirectoryTree(generatedDir, {
-      requiredFiles: ['moon.mod', 'w2m_meta.json', 'boot/module.mbt', 'boot/register.mbt'],
-    })
+    const tree = hashDirectoryTree(generatedDir, { stage: 'transpile' })
     const written = writeStageManifest(workDir, 'transpile', {
       status: 'complete',
       completed_at_utc: new Date().toISOString(),
@@ -349,14 +347,14 @@ try {
         workDir,
         'moon-build',
         { ...commonExpected, dependencies: { upstream_manifest_sha256: transpileManifestSha } },
-        { stageDir: join(generatedDir, '_build', opts.target, 'release', 'build'), excludeDirs: [], stderrPath: compileStderrPath },
+        { stageDir: join(generatedDir, '_build', opts.target, 'release', 'build'), stderrPath: compileStderrPath },
       )
       if (compileCheck.ok) {
         const splitCheck = validateStageReuse(
           workDir,
           'split-esm',
           { ...commonExpected, dependencies: { upstream_manifest_sha256: compileCheck.manifest_sha256 } },
-          { stageDir: splitDir, excludeDirs: [], stderrPath: splitStderrPath },
+          { stageDir: splitDir, stderrPath: splitStderrPath },
         )
         if (splitCheck.ok) {
           splitValid = true
@@ -408,11 +406,7 @@ try {
       }
       must(compile, `moon build --target ${opts.target} --release`)
       const buildOutDir = join(generatedDir, '_build', opts.target, 'release', 'build')
-      const compileTree = hashDirectoryTree(buildOutDir, {
-        excludeDirs: [],
-        pred: (full) => full.endsWith('.core') || full.endsWith('.js') || full.endsWith('.wasm'),
-        requiredFiles: ['rt/rt.core'],
-      })
+      const compileTree = hashDirectoryTree(buildOutDir, { stage: 'moon-build' })
       const compileManifest = writeStageManifest(workDir, 'moon-build', {
         status: 'complete',
         completed_at_utc: new Date().toISOString(),
@@ -446,10 +440,7 @@ try {
         stdout_tail: split.stdout.trim().split('\n').slice(-4),
       }
       must(split, 'build_split_js')
-      const splitTree = hashDirectoryTree(splitDir, {
-        excludeDirs: [],
-        requiredFiles: ['index.mjs'],
-      })
+      const splitTree = hashDirectoryTree(splitDir, { stage: 'split-esm' })
       const splitManifest = writeStageManifest(workDir, 'split-esm', {
         status: 'complete',
         completed_at_utc: new Date().toISOString(),

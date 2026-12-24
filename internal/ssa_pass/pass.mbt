@@ -160,11 +160,12 @@ pub(all) struct PrecomputedPlans {
   licm : LicmPlan?
   expr : ExprPlan?
   demand_i64 : DemandI64Plan?
+  validity : PlanValidity?
 }
 
 ///|
 pub fn PrecomputedPlans::none() -> PrecomputedPlans {
-  { memory: None, licm: None, expr: None, demand_i64: None, }
+  { memory: None, licm: None, expr: None, demand_i64: None, validity: None, }
 }
 
 ///|
@@ -464,6 +465,14 @@ pub fn simplify_with_plans(
       licm: cached_licm,
       expr: cached_expr,
       demand_i64: cached_demand_i64,
+      validity: if cached_memory is Some(_) ||
+        cached_licm is Some(_) ||
+        cached_expr is Some(_) ||
+        cached_demand_i64 is Some(_) {
+        Some(make_plan_validity(current, config))
+      } else {
+        None
+      },
     },
   )
 }

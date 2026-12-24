@@ -227,3 +227,14 @@ regressions. The S8 record remains
 **未達** (see `docs/simd/s8.md` §7). Tests: wasm/wasm-gc/js 1,219; native 1,264;
 e2e 305 cases / 2,861 cells / self-check 1,323; `moon prove` 48 goals.
 See `docs/ssa/design.md` §12.34.
+
+## Phase 22 — Correctness, Complexity and Reproducibility
+
+Phase 22 resolves review findings R22-01 through R22-07 on top of baseline `683f96f`:
+
+- **SIMD Exact Bit Preservation (R22-01)**: `internal/ssa_pass/simd_rep.mbt` enforces a mandatory backward-propagated `must_preserve_bits` constraint so any `v128` value or local whose raw bit pattern is observed (`v128.store`, `i32x4.extract_lane`, bitmask/shuffle/bitwise ops) never selects `RepF32x4` (preventing JS float32 sNaN quietization), while keeping pure floating-point kernels on `RepF32x4`/`RepF64x2`. Verified bit-exact across all 9 `f32` bit patterns and `f64x2` sNaN on JS & Native vs `WebAssembly.Instance` (`tools/phase22/simd_bit_exact.test.mjs`).
+- **Compiler Algorithmic Complexity (R22-02)**: Eliminated O(L*M) `is_mutable_local` scans in `internal/moon_backend/lower.mbt` and `lower_analysis.mbt`, plus O(N²) mutable-local scans in `internal/ssa/builder.mbt` and `internal/ssa/verify.mbt`, achieving linear O(N) scaling (4.90× warm speedup at N=16,000 locals).
+- **Benchmark Integrity (R22-03..R22-06)**: `tools/phase20/manifest.mjs` unifies stage hash contracts (`STAGE_CONTRACTS`, schema `unwasm-phase22-stage-manifest-v2`), strictly rejects incomplete/missing-`tree_sha256` manifests, hashes tracked/staged/unstaged/untracked/binary source identity via streaming NUL-delimited Git inspection with `excludePaths`, and secures `acquireBenchLock` with atomic `linkSync` + UUID ownership tokens + serialized stale-lock recovery.
+- **Optimization Equivalence (R22-07)**: `internal/ssa_pass/plan_validity.mbt` guards `PrecomputedPlans` with `PlanValidity` (deterministic FNV-1a 64-bit `func_plan_fingerprint`, memory metadata, and pass flags), falling back to live recomputation on any mismatch.
+
+See `docs/phase22/review-resolution.md` and the companion documents under `docs/phase22/` for details.

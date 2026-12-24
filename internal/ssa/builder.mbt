@@ -245,6 +245,8 @@ pub(all) struct Builder {
   mut term : Terminator?
   mut next_pos : Int32
   mut state : Array[ValueId] // local_idx -> 現在値（未初期化は index=-1）
+  is_mutable : FixedArray[Bool]
+  init_val_idx : FixedArray[Int32]
   mut init_values : Array[(Int32, ValueId)] // (local_idx, 合成ゼロ値)
   // Phase 3: 構造化制御の領域フレーム（現在の領域は `stack`/`ops`/`term`/`state`）。
   mut frames : Array[BuilderFrame]
@@ -280,6 +282,13 @@ pub fn Builder::new_with_mutable_locals(
     values.push(p)
   }
   let num_locals = params.length() + locals.length()
+  let is_mutable = FixedArray::make(num_locals, false)
+  for idx in mutable_locals {
+    if idx >= 0 && idx < num_locals {
+      is_mutable[idx] = true
+    }
+  }
+  let init_val_idx = FixedArray::make(num_locals, -1)
   let state : Array[ValueId] = []
   for i = 0; i < num_locals; i = i + 1 {
     state.push({ index: -1, })
@@ -298,6 +307,8 @@ pub fn Builder::new_with_mutable_locals(
     term: None,
     next_pos: 0,
     state,
+    is_mutable,
+    init_val_idx,
     init_values: [],
     frames: [],
     escaped: [],
@@ -313,6 +324,7 @@ pub fn Builder::new_with_mutable_locals(
             Some(_) => {
               let out = b.fresh(ty)
               b.state[idx] = out
+              b.init_val_idx[idx] = out.index
               b.init_values.push((idx, out))
             }
             None => () // 参照型等。finish で BadLocal として表面化する。
@@ -348,19 +360,15 @@ fn Builder::local_type(self : Builder, idx : Int32) -> SType? {
 
 ///|
 fn Builder::is_mutable_local(self : Builder, idx : Int32) -> Bool {
-  for i in self.mutable_locals {
-    if i == idx {
-      return true
-    }
-  }
-  false
+  idx >= 0 && idx < self.is_mutable.length() && self.is_mutable[idx]
 }
 
 ///|
 fn Builder::init_value_for(self : Builder, idx : Int32) -> ValueId? {
-  for pair in self.init_values {
-    if pair.0 == idx {
-      return Some(pair.1)
+  if idx >= 0 && idx < self.init_val_idx.length() {
+    let v = self.init_val_idx[idx]
+    if v >= 0 {
+      return Some({ index: v, })
     }
   }
   None
@@ -378,6 +386,7 @@ fn Builder::materialize_zero(
     Some(_) => {
       let out = self.fresh(ty)
       self.state[idx] = out
+      self.init_val_idx[idx] = out.index
       self.init_values.push((idx, out))
       out
     }

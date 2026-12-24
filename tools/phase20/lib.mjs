@@ -1,10 +1,24 @@
 // Pure helpers shared by the Phase 20 real-world benchmark runners and by
 // node:test. Nothing here spawns processes or touches the network.
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { closeSync, openSync, readSync } from 'node:fs'
+
+const HASH_CHUNK_BYTES = 64 * 1024
 
 export function sha256File(path) {
-  return createHash('sha256').update(readFileSync(path)).digest('hex')
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'r')
+  const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+  try {
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null)
+      if (n <= 0) break
+      hash.update(n === buf.length ? buf : buf.subarray(0, n))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
 }
 
 export function sha256Hex(data) {
@@ -200,5 +214,5 @@ export function judgeResult({ checksum, expected, candidate }) {
 }
 
 function checksumMatches(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return a !== null && a !== undefined && b !== null && b !== undefined && String(a) === String(b)
 }

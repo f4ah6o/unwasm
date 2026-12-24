@@ -142,6 +142,8 @@ priv struct VerifyCtx {
   label_counts : Map[Int32, Int32]
   mut next_region_id : Int32
   mut last_effect_pos : Int32
+  // 可変 local 判定ビットマップ（O(1) 参照、Phase 22）
+  is_mutable : FixedArray[Bool]
   // 可変 local の現在値（データフロー事実）。未初期化は index=-1。
   local_state : Array[ValueId]
 }
@@ -157,6 +159,12 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
   }
   let defined : FixedArray[Bool] = FixedArray::make(n, false)
   let nlocals = f.params.length() + f.locals.length()
+  let is_mutable = FixedArray::make(nlocals, false)
+  for idx in f.mutable_locals {
+    if idx >= 0 && idx < nlocals {
+      is_mutable[idx] = true
+    }
+  }
   let local_state : Array[ValueId] = []
   for i = 0; i < nlocals; i = i + 1 {
     local_state.push({ index: -1, })
@@ -169,6 +177,7 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
     label_counts: Map([]),
     next_region_id: 1,
     last_effect_pos: -1,
+    is_mutable,
     local_state,
   }
 }
@@ -300,10 +309,8 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
   let num_params = f.params.length()
   let num_locals = f.local_count()
   let mut prev = -1
-  let seen : Array[Bool] = []
-  for i = 0; i < f.values.length(); i = i + 1 {
-    seen.push(false)
-  }
+  let seen = FixedArray::make(f.values.length(), false)
+  let has_init = FixedArray::make(num_locals, false)
   for i, pair in f.local_inits {
     let idx = pair.0
     let v = pair.1
@@ -325,6 +332,7 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
       )
       continue
     }
+    has_init[idx] = true
     if v.index >= 0 && v.index < num_params {
       ctx.add(
         Init,
@@ -366,13 +374,7 @@ fn check_local_inits_header(ctx : VerifyCtx) -> Unit {
   // 可変な非パラメータ local は必ずゼロ初期化を持つ（body が状態写像を始められる）。
   for idx in f.mutable_locals {
     if idx >= num_params && idx < num_locals {
-      let mut found = false
-      for pair in f.local_inits {
-        if pair.0 == idx {
-          found = true
-        }
-      }
-      if !found {
+      if !has_init[idx] {
         ctx.add(
           Init,
           [0],
@@ -1403,7 +1405,7 @@ fn check_mutable_local_target(
       None
     }
     Some(ty) =>
-      if ctx.f.is_mutable_local(idx) {
+      if idx >= 0 && idx < ctx.is_mutable.length() && ctx.is_mutable[idx] {
         Some(ty)
       } else {
         ctx.add(

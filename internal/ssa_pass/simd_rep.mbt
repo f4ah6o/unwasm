@@ -130,6 +130,16 @@ fn simd_rep_convert_input_rep(kind : @ssa.V128ConvertKind) -> @moon_ast.SimdRep 
 
 ///|
 /// Mutable analysis context shared by the collection and demand passes.
+
+///|
+pub(all) struct SimdRepStats {
+  v128_values : Int32
+  iterations : Int32
+  visited_ops : Int64
+  propagated_edges : Int64
+}
+
+///|
 priv struct SimdRepCtx {
   f : @ssa.Func
   n : Int32
@@ -137,12 +147,18 @@ priv struct SimdRepCtx {
   vf64 : Array[Int32]
   vi32 : Array[Int32]
   hard_packed : Array[Bool]
+  is_float_arith_def : Array[Bool]
+  must_preserve_bits : Array[Bool]
+  local_must_preserve_bits : Array[Bool]
   loop_params : Array[Bool]
   adj : Array[Array[Int32]]
   label_params : Map[Int32, Array[@ssa.ValueId]]
   label_results : Map[Int32, Array[@ssa.ValueId]]
   demand : Array[Int32]
   reps : Array[@moon_ast.SimdRep]
+  mut prop_iters : Int32
+  mut prop_visited_ops : Int64
+  mut prop_edges : Int64
 }
 
 ///|
@@ -152,6 +168,9 @@ fn SimdRepCtx::new(f : @ssa.Func) -> SimdRepCtx {
   let vf64 : Array[Int32] = []
   let vi32 : Array[Int32] = []
   let hard_packed : Array[Bool] = []
+  let is_float_arith_def : Array[Bool] = []
+  let must_preserve_bits : Array[Bool] = []
+  let local_must_preserve_bits : Array[Bool] = []
   let loop_params : Array[Bool] = []
   let adj : Array[Array[Int32]] = []
   let demand : Array[Int32] = []
@@ -161,10 +180,16 @@ fn SimdRepCtx::new(f : @ssa.Func) -> SimdRepCtx {
     vf64.push(0)
     vi32.push(0)
     hard_packed.push(false)
+    is_float_arith_def.push(false)
+    must_preserve_bits.push(false)
     loop_params.push(false)
     adj.push([])
     demand.push(0)
     reps.push(@moon_ast.RepI32x4)
+  }
+  let nlocals = f.local_count()
+  for _i = 0; _i < nlocals; _i = _i + 1 {
+    local_must_preserve_bits.push(false)
   }
   {
     f,
@@ -173,12 +198,18 @@ fn SimdRepCtx::new(f : @ssa.Func) -> SimdRepCtx {
     vf64,
     vi32,
     hard_packed,
+    is_float_arith_def,
+    must_preserve_bits,
+    local_must_preserve_bits,
     loop_params,
     adj,
     label_params: Map([]),
     label_results: Map([]),
     demand,
     reps,
+    prop_iters: 0,
+    prop_visited_ops: 0L,
+    prop_edges: 0L,
   }
 }
 
@@ -513,6 +544,441 @@ fn SimdRepCtx::add_branch_edges(
 }
 
 ///|
+/// Returns `true` when `kind` produces canonical IEEE-754 float arithmetic
+/// results (which already quieten sNaNs per Wasm spec), rather than preserving
+/// arbitrary raw input bit patterns.
+fn simd_rep_is_canonical_float_arith(kind : @ssa.OpKind) -> Bool {
+  match kind {
+    @ssa.F32x4Un(@ssa.Abs | @ssa.Neg, _, _)
+    | @ssa.F32x4Bin(@ssa.Pmin | @ssa.Pmax, _, _, _)
+    | @ssa.F64x2Un(@ssa.Abs | @ssa.Neg, _, _)
+    | @ssa.F64x2Bin(@ssa.Pmin | @ssa.Pmax, _, _, _) => false
+    @ssa.F32x4Un(_, _, _)
+    | @ssa.F32x4Bin(_, _, _, _)
+    | @ssa.F64x2Un(_, _, _)
+    | @ssa.F64x2Bin(_, _, _, _) => true
+    _ => false
+  }
+}
+
+///|
+fn SimdRepCtx::mark_float_arith_defs(
+  self : SimdRepCtx,
+  region : @ssa.Region,
+) -> Unit {
+  for op in region.ops {
+    if simd_rep_is_canonical_float_arith(op.kind) {
+      for out in simd_rep_op_outputs(op.kind) {
+        if simd_rep_is_v128(self.f, out) {
+          self.is_float_arith_def[out.index] = true
+        }
+      }
+    }
+    match op.kind {
+      @ssa.Block(_, inner, _) | @ssa.Loop(_, inner, _) =>
+        self.mark_float_arith_defs(inner)
+      @ssa.If(_, _, then_r, else_r, _) => {
+        self.mark_float_arith_defs(then_r)
+        self.mark_float_arith_defs(else_r)
+      }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        self.mark_float_arith_defs(body)
+        for c in catches {
+          self.mark_float_arith_defs(c.region)
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn SimdRepCtx::mark_must_preserve(self : SimdRepCtx, id : @ssa.ValueId) -> Bool {
+  if !simd_rep_is_v128(self.f, id) {
+    return false
+  }
+  if self.is_float_arith_def[id.index] || self.must_preserve_bits[id.index] {
+    return false
+  }
+  self.must_preserve_bits[id.index] = true
+  self.prop_edges = self.prop_edges + 1L
+  true
+}
+
+///|
+fn SimdRepCtx::mark_local_must_preserve(self : SimdRepCtx, idx : Int32) -> Bool {
+  if idx < 0 || idx >= self.local_must_preserve_bits.length() {
+    return false
+  }
+  match self.f.local_type(idx) {
+    Some(@ssa.V128) => ()
+    _ => return false
+  }
+  if self.local_must_preserve_bits[idx] {
+    return false
+  }
+  self.local_must_preserve_bits[idx] = true
+  self.prop_edges = self.prop_edges + 1L
+  true
+}
+
+///|
+/// Phase 22 (R22-01): Seed mandatory raw-bit preservation constraints from
+/// every op that observes raw v128 bit patterns (memory stores, integer/bitwise
+/// SIMD ops, lane extracts/replaces, shuffles, bitselect, bit-preserving f32x4
+/// ops, and ABI escape boundaries). Weighted voting can never override this.
+fn SimdRepCtx::seed_must_preserve_region(
+  self : SimdRepCtx,
+  region : @ssa.Region,
+  result_values : Array[@ssa.ValueId]?,
+) -> Unit {
+  for op in region.ops {
+    let kind = op.kind
+    match kind {
+      @ssa.Block(_, inner, out) | @ssa.Loop(_, inner, out) => {
+        self.seed_must_preserve_region(inner, Some(out))
+        continue
+      }
+      @ssa.If(_, _, then_r, else_r, out) => {
+        self.seed_must_preserve_region(then_r, Some(out))
+        self.seed_must_preserve_region(else_r, Some(out))
+        continue
+      }
+      @ssa.LegacyTry(_, body, catches, _, out) => {
+        self.seed_must_preserve_region(body, Some(out))
+        for c in catches {
+          self.seed_must_preserve_region(c.region, Some(out))
+        }
+        continue
+      }
+      // Bit-preserving f32x4 ops: inputs and outputs must never be held in RepF32x4.
+      @ssa.F32x4Splat(_, out) => ignore(self.mark_must_preserve(out))
+      @ssa.F32x4ExtractLane(_, vec, _) => ignore(self.mark_must_preserve(vec))
+      @ssa.F32x4ReplaceLane(_, vec, _, out) => {
+        ignore(self.mark_must_preserve(vec))
+        ignore(self.mark_must_preserve(out))
+      }
+      @ssa.F32x4Un(@ssa.Abs | @ssa.Neg, a, out) => {
+        ignore(self.mark_must_preserve(a))
+        ignore(self.mark_must_preserve(out))
+      }
+      @ssa.F32x4Bin(@ssa.Pmin | @ssa.Pmax, a, b, out) => {
+        ignore(self.mark_must_preserve(a))
+        ignore(self.mark_must_preserve(b))
+        ignore(self.mark_must_preserve(out))
+      }
+      // Memory stores and lane loads/stores observe raw bytes.
+      @ssa.Store(@ssa.V128Store, _, _, val) =>
+        ignore(self.mark_must_preserve(val))
+      @ssa.StoreLane(_, _, _, _, vec) => ignore(self.mark_must_preserve(vec))
+      @ssa.LoadLane(_, _, _, _, vec, out) => {
+        ignore(self.mark_must_preserve(vec))
+        ignore(self.mark_must_preserve(out))
+      }
+      // Raw bit observers / integer & bitwise SIMD ops.
+      @ssa.ExtractLane(_, _, vec, _) => ignore(self.mark_must_preserve(vec))
+      @ssa.ReplaceLane(_, _, vec, _, out) => {
+        ignore(self.mark_must_preserve(vec))
+        ignore(self.mark_must_preserve(out))
+      }
+      @ssa.Bitmask(_, vec, _)
+      | @ssa.AllTrue(_, vec, _)
+      | @ssa.AnyTrue(vec, _) => ignore(self.mark_must_preserve(vec))
+      @ssa.V128Bitselect(a, b, c, out) => {
+        ignore(self.mark_must_preserve(a))
+        ignore(self.mark_must_preserve(b))
+        ignore(self.mark_must_preserve(c))
+        ignore(self.mark_must_preserve(out))
+      }
+      @ssa.I8x16Shuffle(_, a, b, _) => {
+        ignore(self.mark_must_preserve(a))
+        ignore(self.mark_must_preserve(b))
+      }
+      @ssa.V128Cmp(_, a, b, _)
+      | @ssa.V128Dot(a, b, _)
+      | @ssa.V128Narrow(_, a, b, _)
+      | @ssa.V128ExtMul(_, a, b, _) => {
+        ignore(self.mark_must_preserve(a))
+        ignore(self.mark_must_preserve(b))
+      }
+      @ssa.V128Shift(_, _, a, _, _)
+      | @ssa.V128Extend(_, a, _)
+      | @ssa.V128ExtAddPairwise(_, a, _) => ignore(self.mark_must_preserve(a))
+      @ssa.Bin(binop, a, b, _) =>
+        if simd_rep_bin_is_v128(binop) {
+          ignore(self.mark_must_preserve(a))
+          ignore(self.mark_must_preserve(b))
+        }
+      @ssa.Un(unop, a, _) =>
+        if simd_rep_un_is_v128(unop) {
+          ignore(self.mark_must_preserve(a))
+        }
+      // ABI / external boundaries: values escaping the function may have raw bits observed.
+      @ssa.Call(_, _, _, _, _, args, _) =>
+        for a in args {
+          ignore(self.mark_must_preserve(a))
+        }
+      @ssa.CallIndirect(_, _, _, _, _, _, args, _) =>
+        for a in args {
+          ignore(self.mark_must_preserve(a))
+        }
+      @ssa.GlobalSet(_, _, val) => ignore(self.mark_must_preserve(val))
+      @ssa.BrIf(_, @ssa.Function, args) =>
+        for a in args {
+          ignore(self.mark_must_preserve(a))
+        }
+      _ => ()
+    }
+  }
+  match region.term {
+    @ssa.Return(args) | @ssa.Throw(_, _, args) =>
+      for a in args {
+        ignore(self.mark_must_preserve(a))
+      }
+    @ssa.Yield(args) =>
+      match result_values {
+        None =>
+          for a in args {
+            ignore(self.mark_must_preserve(a))
+          }
+        Some(_) => ()
+      }
+    @ssa.BrTable(_, targets, args) => {
+      let mut escapes = false
+      for t in targets {
+        match t {
+          @ssa.Function => escapes = true
+          @ssa.Label(_) => ()
+        }
+      }
+      if escapes {
+        for a in args {
+          ignore(self.mark_must_preserve(a))
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn SimdRepCtx::add_rev_dep_edge(
+  rev_deps : Array[Array[Int32]],
+  dst : Int32,
+  src : Int32,
+) -> Unit {
+  if dst >= 0 &&
+    dst < rev_deps.length() &&
+    src >= 0 &&
+    src < rev_deps.length() &&
+    dst != src {
+    rev_deps[dst].push(src)
+  }
+}
+
+///|
+fn SimdRepCtx::build_rev_deps_branch(
+  self : SimdRepCtx,
+  rev_deps : Array[Array[Int32]],
+  args : Array[@ssa.ValueId],
+  target : @ssa.BranchTarget,
+) -> Unit {
+  match target {
+    @ssa.Function =>
+      for a in args {
+        ignore(self.mark_must_preserve(a))
+      }
+    @ssa.Label(label) => {
+      let dst = match self.label_params.get(label.index) {
+        Some(v) => Some(v)
+        None => self.label_results.get(label.index)
+      }
+      match dst {
+        Some(values) =>
+          for i, arg in args {
+            if i < values.length() &&
+              simd_rep_is_v128(self.f, values[i]) &&
+              simd_rep_is_v128(self.f, arg) {
+              SimdRepCtx::add_rev_dep_edge(rev_deps, values[i].index, arg.index)
+            }
+          }
+        None => ()
+      }
+    }
+  }
+}
+
+///|
+/// Phase 22 (P2-01): Build reverse dependency graph in a single O(ops) pass.
+/// Nodes 0 .. n-1 are SSA values; nodes n .. n + nlocals - 1 are locals.
+/// An edge `dst -> src` means: if `dst` becomes `must_preserve_bits`, then
+/// `src` must also become `must_preserve_bits`.
+fn SimdRepCtx::build_rev_deps_region(
+  self : SimdRepCtx,
+  rev_deps : Array[Array[Int32]],
+  region : @ssa.Region,
+  result_values : Array[@ssa.ValueId]?,
+) -> Unit {
+  let n = self.n
+  let nlocals = self.local_must_preserve_bits.length()
+  for op in region.ops {
+    self.prop_visited_ops = self.prop_visited_ops + 1L
+    match op.kind {
+      @ssa.Select(_, a, b, out) =>
+        if simd_rep_is_v128(self.f, out) {
+          if simd_rep_is_v128(self.f, a) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, out.index, a.index)
+          }
+          if simd_rep_is_v128(self.f, b) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, out.index, b.index)
+          }
+        }
+      @ssa.LocalGet(idx, out) =>
+        if simd_rep_is_v128(self.f, out) && idx >= 0 && idx < nlocals {
+          SimdRepCtx::add_rev_dep_edge(rev_deps, out.index, n + idx)
+        }
+      @ssa.LocalSet(idx, v) =>
+        if idx >= 0 && idx < nlocals && simd_rep_is_v128(self.f, v) {
+          SimdRepCtx::add_rev_dep_edge(rev_deps, n + idx, v.index)
+        }
+      @ssa.LocalTee(idx, v, out) => {
+        if simd_rep_is_v128(self.f, out) && idx >= 0 && idx < nlocals {
+          SimdRepCtx::add_rev_dep_edge(rev_deps, out.index, n + idx)
+        }
+        if simd_rep_is_v128(self.f, out) && simd_rep_is_v128(self.f, v) {
+          SimdRepCtx::add_rev_dep_edge(rev_deps, out.index, v.index)
+        }
+        if idx >= 0 && idx < nlocals && simd_rep_is_v128(self.f, v) {
+          SimdRepCtx::add_rev_dep_edge(rev_deps, n + idx, v.index)
+        }
+      }
+      @ssa.Block(entry, inner, out) | @ssa.Loop(entry, inner, out) => {
+        for i, pv in inner.param_values {
+          if i < entry.length() &&
+            simd_rep_is_v128(self.f, pv) &&
+            simd_rep_is_v128(self.f, entry[i]) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, pv.index, entry[i].index)
+          }
+        }
+        self.build_rev_deps_region(rev_deps, inner, Some(out))
+      }
+      @ssa.If(_, entry, then_r, else_r, out) => {
+        for i, pv in then_r.param_values {
+          if i < entry.length() &&
+            simd_rep_is_v128(self.f, pv) &&
+            simd_rep_is_v128(self.f, entry[i]) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, pv.index, entry[i].index)
+          }
+        }
+        for i, pv in else_r.param_values {
+          if i < entry.length() &&
+            simd_rep_is_v128(self.f, pv) &&
+            simd_rep_is_v128(self.f, entry[i]) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, pv.index, entry[i].index)
+          }
+        }
+        self.build_rev_deps_region(rev_deps, then_r, Some(out))
+        self.build_rev_deps_region(rev_deps, else_r, Some(out))
+      }
+      @ssa.LegacyTry(entry, body, catches, _, out) => {
+        for i, pv in body.param_values {
+          if i < entry.length() &&
+            simd_rep_is_v128(self.f, pv) &&
+            simd_rep_is_v128(self.f, entry[i]) {
+            SimdRepCtx::add_rev_dep_edge(rev_deps, pv.index, entry[i].index)
+          }
+        }
+        self.build_rev_deps_region(rev_deps, body, Some(out))
+        for c in catches {
+          self.build_rev_deps_region(rev_deps, c.region, Some(out))
+        }
+      }
+      @ssa.BrIf(_, target, args) =>
+        self.build_rev_deps_branch(rev_deps, args, target)
+      _ => ()
+    }
+  }
+  match region.term {
+    @ssa.Yield(args) =>
+      match result_values {
+        Some(res) =>
+          for i, arg in args {
+            if i < res.length() &&
+              simd_rep_is_v128(self.f, res[i]) &&
+              simd_rep_is_v128(self.f, arg) {
+              SimdRepCtx::add_rev_dep_edge(rev_deps, res[i].index, arg.index)
+            }
+          }
+        None => ()
+      }
+    @ssa.Br(label, args) =>
+      self.build_rev_deps_branch(
+        rev_deps,
+        args,
+        @ssa.BranchTarget::Label(label),
+      )
+    @ssa.BrTable(_, targets, args) =>
+      for target in targets {
+        self.build_rev_deps_branch(rev_deps, args, target)
+      }
+    _ => ()
+  }
+}
+
+///|
+/// Phase 22 (P2-01): Linear O(ops + V + E) monotone backward fixpoint for
+/// `must_preserve_bits` via reverse dependency graph + worklist propagation.
+/// Only nodes transitioning `false -> true` are enqueued, so every node and
+/// reverse edge is processed at most once.
+fn SimdRepCtx::compute_must_preserve_bits(self : SimdRepCtx) -> Unit {
+  self.mark_float_arith_defs(self.f.body)
+  self.seed_must_preserve_region(self.f.body, None)
+  let n = self.n
+  let nlocals = self.local_must_preserve_bits.length()
+  let total = n + nlocals
+  let rev_deps : Array[Array[Int32]] = []
+  for _i = 0; _i < total; _i = _i + 1 {
+    rev_deps.push([])
+  }
+  // Parameter values initialize their matching mutable local slot.
+  for i = 0; i < self.f.params.length(); i = i + 1 {
+    if i < nlocals && self.f.params[i] == @ssa.V128 {
+      SimdRepCtx::add_rev_dep_edge(rev_deps, n + i, i)
+    }
+  }
+  self.prop_iters = 1
+  self.build_rev_deps_region(rev_deps, self.f.body, None)
+  let worklist : Array[Int32] = []
+  for i = 0; i < n; i = i + 1 {
+    if self.must_preserve_bits[i] {
+      worklist.push(i)
+    }
+  }
+  for i = 0; i < nlocals; i = i + 1 {
+    if self.local_must_preserve_bits[i] {
+      worklist.push(n + i)
+    }
+  }
+  let mut head = 0
+  while head < worklist.length() {
+    let u = worklist[head]
+    head = head + 1
+    for v in rev_deps[u] {
+      if v < n {
+        if self.mark_must_preserve({ index: v, }) {
+          worklist.push(v)
+        }
+      } else {
+        let local_idx = v - n
+        if self.mark_local_must_preserve(local_idx) {
+          worklist.push(v)
+        }
+      }
+    }
+  }
+}
+
+///|
 fn simd_rep_choose(f32 : Int32, f64 : Int32, i32 : Int32) -> @moon_ast.SimdRep? {
   if f32 == 0 && f64 == 0 && i32 == 0 {
     return None
@@ -542,6 +1008,15 @@ fn SimdRepCtx::decide_value_reps(self : SimdRepCtx) -> Unit {
       decided[i] = true
       continue
     }
+    if self.must_preserve_bits[i] {
+      // Mandatory raw-bit preservation: forbid RepF32x4 regardless of vote weights.
+      self.reps[i] = match simd_rep_choose(0, self.vf64[i], self.vi32[i]) {
+        Some(rep) => rep
+        None => @moon_ast.RepI32x4
+      }
+      decided[i] = true
+      continue
+    }
     match simd_rep_choose(self.vf32[i], self.vf64[i], self.vi32[i]) {
       Some(rep) => {
         self.reps[i] = rep
@@ -550,15 +1025,34 @@ fn SimdRepCtx::decide_value_reps(self : SimdRepCtx) -> Unit {
       None => ()
     }
   }
-  // Label propagation through neutral/flow edges. Values with their own votes
-  // stay fixed; neutral values adopt the deterministic majority of decided
-  // neighbours until a fixpoint (bounded by the value count).
-  for _iter = 0; _iter < self.n + 1; _iter = _iter + 1 {
-    let mut changed = false
-    for i = 0; i < self.n; i = i + 1 {
-      if self.f.values[i] != @ssa.V128 || decided[i] {
-        continue
+  // Phase 22 (P2-01): O(V + E) frontier worklist label propagation through
+  // neutral/flow edges. Only undecided neighbours of newly decided nodes are
+  // visited, preserving deterministic majority selection per wave.
+  let mut frontier : Array[Int32] = []
+  let in_candidates : Array[Bool] = []
+  for i = 0; i < self.n; i = i + 1 {
+    in_candidates.push(false)
+    if self.f.values[i] == @ssa.V128 && decided[i] {
+      frontier.push(i)
+    }
+  }
+  while frontier.length() > 0 {
+    let candidates : Array[Int32] = []
+    for u in frontier {
+      for nb in self.adj[u] {
+        if nb >= 0 &&
+          nb < self.n &&
+          self.f.values[nb] == @ssa.V128 &&
+          !decided[nb] &&
+          !in_candidates[nb] {
+          in_candidates[nb] = true
+          candidates.push(nb)
+        }
       }
+    }
+    let next_frontier : Array[Int32] = []
+    for i in candidates {
+      in_candidates[i] = false
       let mut c32 = 0
       let mut c64 = 0
       let mut ci = 0
@@ -576,14 +1070,12 @@ fn SimdRepCtx::decide_value_reps(self : SimdRepCtx) -> Unit {
         Some(rep) => {
           self.reps[i] = rep
           decided[i] = true
-          changed = true
+          next_frontier.push(i)
         }
         None => ()
       }
     }
-    if !changed {
-      break
-    }
+    frontier = next_frontier
   }
   for i = 0; i < self.n; i = i + 1 {
     if self.f.values[i] == @ssa.V128 && !decided[i] {
@@ -596,6 +1088,7 @@ fn SimdRepCtx::decide_value_reps(self : SimdRepCtx) -> Unit {
 fn simd_rep_decide_local_reps(
   f : @ssa.Func,
   value_reps : Array[@moon_ast.SimdRep],
+  local_must : Array[Bool],
 ) -> (Map[Int32, @moon_ast.SimdRep], Map[Int32, Int32]) {
   let nlocals = f.local_count()
   let lf32 : Array[Int32] = []
@@ -663,7 +1156,12 @@ fn simd_rep_decide_local_reps(
   for idx = 0; idx < nlocals; idx = idx + 1 {
     match f.local_type(idx) {
       Some(@ssa.V128) => {
-        let rep = match simd_rep_choose(lf32[idx], lf64[idx], li32[idx]) {
+        let eff_f32 = if idx < local_must.length() && local_must[idx] {
+          0
+        } else {
+          lf32[idx]
+        }
+        let rep = match simd_rep_choose(eff_f32, lf64[idx], li32[idx]) {
           Some(r) => r
           None => @moon_ast.RepI32x4
         }
@@ -834,10 +1332,54 @@ fn SimdRepCtx::demand_region(
   region : @ssa.Region,
   result_values : Array[@ssa.ValueId]?,
 ) -> Unit {
-  for op in region.ops {
+  // Terminator demand.
+  match region.term {
+    @ssa.Yield(args) =>
+      match result_values {
+        Some(res) =>
+          for i, arg in args {
+            if i < res.length() && simd_rep_is_v128(self.f, arg) {
+              if simd_rep_is_v128(self.f, res[i]) {
+                let m = simd_rep_propagate_mask(
+                  self.reps[res[i].index],
+                  self.reps[arg.index],
+                  self.demand[res[i].index],
+                )
+                self.demand[arg.index] = self.demand[arg.index] | m
+              } else {
+                self.demand_full(arg)
+              }
+            }
+          }
+        None =>
+          for arg in args {
+            self.demand_full(arg)
+          }
+      }
+    @ssa.Br(label, args) =>
+      self.demand_branch_args(args, @ssa.BranchTarget::Label(label))
+    @ssa.BrTable(_, targets, args) =>
+      for target in targets {
+        self.demand_branch_args(args, target)
+      }
+    @ssa.Return(args) =>
+      for arg in args {
+        self.demand_full(arg)
+      }
+    @ssa.Throw(_, _, args) =>
+      for arg in args {
+        self.demand_full(arg)
+      }
+    _ => ()
+  }
+
+  // Reverse-order backward traversal so acyclic chains converge in 1 pass.
+  for op_idx = region.ops.length() - 1; op_idx >= 0; op_idx = op_idx - 1 {
+    let op = region.ops[op_idx]
     let kind = op.kind
     match kind {
       @ssa.Block(entry, inner, out) => {
+        self.demand_region(inner, Some(out))
         for i, pv in inner.param_values {
           if i < entry.length() && simd_rep_is_v128(self.f, pv) {
             let m = simd_rep_propagate_mask(
@@ -850,10 +1392,10 @@ fn SimdRepCtx::demand_region(
             }
           }
         }
-        self.demand_region(inner, Some(out))
         continue
       }
       @ssa.Loop(entry, inner, out) => {
+        self.demand_region(inner, Some(out))
         for i, pv in inner.param_values {
           if i < entry.length() && simd_rep_is_v128(self.f, pv) {
             let m = simd_rep_propagate_mask(
@@ -866,10 +1408,11 @@ fn SimdRepCtx::demand_region(
             }
           }
         }
-        self.demand_region(inner, Some(out))
         continue
       }
       @ssa.If(_, entry, then_r, else_r, out) => {
+        self.demand_region(then_r, Some(out))
+        self.demand_region(else_r, Some(out))
         for r in [then_r, else_r] {
           for i, pv in r.param_values {
             if i < entry.length() && simd_rep_is_v128(self.f, pv) {
@@ -884,11 +1427,13 @@ fn SimdRepCtx::demand_region(
             }
           }
         }
-        self.demand_region(then_r, Some(out))
-        self.demand_region(else_r, Some(out))
         continue
       }
       @ssa.LegacyTry(entry, body, catches, _, out) => {
+        for c in catches {
+          self.demand_region(c.region, Some(out))
+        }
+        self.demand_region(body, Some(out))
         for i, pv in body.param_values {
           if i < entry.length() && simd_rep_is_v128(self.f, pv) {
             let m = simd_rep_propagate_mask(
@@ -900,10 +1445,6 @@ fn SimdRepCtx::demand_region(
               self.demand[entry[i].index] = self.demand[entry[i].index] | m
             }
           }
-        }
-        self.demand_region(body, Some(out))
-        for c in catches {
-          self.demand_region(c.region, Some(out))
         }
         continue
       }
@@ -1121,46 +1662,6 @@ fn SimdRepCtx::demand_region(
       _ => ()
     }
   }
-  // Terminator demand.
-  match region.term {
-    @ssa.Yield(args) =>
-      match result_values {
-        Some(res) =>
-          for i, arg in args {
-            if i < res.length() && simd_rep_is_v128(self.f, arg) {
-              if simd_rep_is_v128(self.f, res[i]) {
-                let m = simd_rep_propagate_mask(
-                  self.reps[res[i].index],
-                  self.reps[arg.index],
-                  self.demand[res[i].index],
-                )
-                self.demand[arg.index] = self.demand[arg.index] | m
-              } else {
-                self.demand_full(arg)
-              }
-            }
-          }
-        None =>
-          for arg in args {
-            self.demand_full(arg)
-          }
-      }
-    @ssa.Br(label, args) =>
-      self.demand_branch_args(args, @ssa.BranchTarget::Label(label))
-    @ssa.BrTable(_, targets, args) =>
-      for target in targets {
-        self.demand_branch_args(args, target)
-      }
-    @ssa.Return(args) =>
-      for arg in args {
-        self.demand_full(arg)
-      }
-    @ssa.Throw(_, _, args) =>
-      for arg in args {
-        self.demand_full(arg)
-      }
-    _ => ()
-  }
 }
 
 ///|
@@ -1234,11 +1735,59 @@ fn SimdRepCtx::compute_demands(self : SimdRepCtx) -> Unit {
 ///|
 /// Analyze SIMD representation selection and lane demand for an SSA function.
 pub fn analyze_simd_rep(f : @ssa.Func) -> @moon_ast.SimdRepPlan {
+  analyze_simd_rep_with_stats(f).0
+}
+
+///|
+pub fn analyze_simd_rep_with_stats(
+  f : @ssa.Func,
+) -> (@moon_ast.SimdRepPlan, SimdRepStats) {
+  // Phase 22 (P2-01): Fast-path early return for non-SIMD functions to avoid
+  // all analysis array allocations and AST walks when no V128 exists.
+  let mut v128_count = 0
+  for ty in f.values {
+    if ty == @ssa.V128 {
+      v128_count = v128_count + 1
+    }
+  }
+  let mut has_v128_local = false
+  if v128_count == 0 {
+    for ty in f.params {
+      if ty == @ssa.V128 {
+        has_v128_local = true
+        break
+      }
+    }
+    if !has_v128_local {
+      for ty in f.locals {
+        if ty == @ssa.V128 {
+          has_v128_local = true
+          break
+        }
+      }
+    }
+    if !has_v128_local {
+      return (
+        @moon_ast.SimdRepPlan::empty(),
+        {
+          v128_values: 0,
+          iterations: 0,
+          visited_ops: 0L,
+          propagated_edges: 0L,
+        },
+      )
+    }
+  }
   let ctx = SimdRepCtx::new(f)
   ctx.collect_structure(f.body)
   ctx.collect_region(f.body, None)
+  ctx.compute_must_preserve_bits()
   ctx.decide_value_reps()
-  let (local_reps, local_demands) = simd_rep_decide_local_reps(f, ctx.reps)
+  let (local_reps, local_demands) = simd_rep_decide_local_reps(
+    f,
+    ctx.reps,
+    ctx.local_must_preserve_bits,
+  )
   ctx.compute_demands()
   let plan = @moon_ast.SimdRepPlan::empty()
   let pcount = f.params.length()
@@ -1271,5 +1820,11 @@ pub fn analyze_simd_rep(f : @ssa.Func) -> @moon_ast.SimdRepPlan {
       _ => ()
     }
   }
-  plan
+  let stats : SimdRepStats = {
+    v128_values: v128_count,
+    iterations: ctx.prop_iters,
+    visited_ops: ctx.prop_visited_ops,
+    propagated_edges: ctx.prop_edges,
+  }
+  (plan, stats)
 }
