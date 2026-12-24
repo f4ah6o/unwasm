@@ -1382,9 +1382,14 @@ fn optimize_simd_mfunc_with_plan_stats(
   if !inline_bounds && !scalar_loop_bounds && !simplify_cfg {
     return (mf, loop_transform_stats_empty())
   }
-  let all_spans : Map[Int32, Bool] = Map([])
-  simd_spans.each(fn(c, _) { all_spans[c] = true })
-  scalar_spans.each(fn(c, _) { all_spans[c] = true })
+  let span_list : Array[Int32] = []
+  simd_spans.each(fn(c, _) { span_list.push(c) })
+  scalar_spans.each(fn(c, _) {
+    if !simd_spans.contains(c) {
+      span_list.push(c)
+    }
+  })
+  span_list.sort()
   let hoisted_limits : Map[Int32, String] = Map([])
   let mutable_limit_spans : Array[Int32] = []
   let mem_min_bytes : Int64 = if opts.has_memory &&
@@ -1407,9 +1412,7 @@ fn optimize_simd_mfunc_with_plan_stats(
           if mem_data_mode == 1 {
             body_with_hoist.push(mf.body[i])
             body_with_hoist.push(@moon_ast.Let("_w2m_mem_len", mem_len_expr))
-            let span_list : Array[Int32] = []
-            all_spans.each(fn(c, _) { span_list.push(c) })
-            span_list.sort()
+            // span_list precomputed above
             for c in span_list {
               let lim_name = "_w2m_mem_lim_\{c}"
               body_with_hoist.push(
@@ -1448,9 +1451,7 @@ fn optimize_simd_mfunc_with_plan_stats(
     } else {
       // Pure scalar function with loop-nested checked memory accesses.
       let may_grow = stmts_may_grow_memory(mf.body)
-      let span_list : Array[Int32] = []
-      all_spans.each(fn(c, _) { span_list.push(c) })
-      span_list.sort()
+      // span_list precomputed above
       if !may_grow {
         body_with_hoist.push(@moon_ast.Let("_w2m_mem_len", mem_len_expr))
         for c in span_list {

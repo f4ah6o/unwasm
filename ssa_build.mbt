@@ -373,6 +373,7 @@ fn ssa_simplify_all_rules() -> Array[String] {
 fn ssa_experimental_rules() -> Array[String] {
   [
     "loop-guard", "loop-unroll2", "loop-unroll4", "loop-unroll-adaptive", "demand-i64",
+    "sroa",
   ]
 }
 
@@ -419,7 +420,7 @@ fn ssa_simplify_rules(ssa : SsaOptions) -> Array[String] raise TranspileError {
   for rule in ssa.simplify {
     if !ssa_simplify_rule_known(rule) {
       raise TranspileError(
-        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive,demand-i64)",
+        "invalid SsaOptions.simplify rule: \"\{rule}\" (expected r01..r05,constprop,cse,dce,range,load-fwd,store-elim,licm,addr,bce,expr,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive,demand-i64,sroa)",
       )
     }
   }
@@ -3117,6 +3118,7 @@ fn build_ssa_func(
     plan.has_memory,
     plan.mem_min,
     verify_each,
+    mem_shared=plan.mem_shared,
   )
   let t_simp1 = prof.now()
   if prof.enabled {
@@ -3136,12 +3138,17 @@ fn ssa_apply_simplify_with_plans(
   has_memory : Bool,
   mem_min_pages : Int32,
   verify_each_pass : Bool,
+  mem_shared~ : Bool = false,
 ) -> (@ssa.Func, @ssa_pass.PrecomputedPlans) raise TranspileError {
   if simplify.length() == 0 {
     return (f, @ssa_pass.PrecomputedPlans::none())
   }
   let cfg = ssa_pass_config(
-    simplify, has_memory, mem_min_pages, verify_each_pass,
+    simplify,
+    has_memory,
+    mem_min_pages,
+    verify_each_pass,
+    mem_shared~,
   )
   let (result, plans) = @ssa_pass.simplify_with_plans(
     f,
@@ -3162,11 +3169,13 @@ fn ssa_pass_config(
   has_memory : Bool,
   mem_min_pages : Int32,
   verify_each_pass : Bool,
+  mem_shared~ : Bool = false,
 ) -> @ssa_pass.PassConfig {
   let mut cfg : @ssa_pass.PassConfig = {
     ..@ssa_pass.PassConfig::default(),
     has_memory,
     mem_min_pages,
+    mem_shared,
     verify_each_pass,
   }
   for rule in simplify {
@@ -3189,6 +3198,7 @@ fn ssa_pass_config(
       "loop-guard" | "loop-unroll2" | "loop-unroll4" | "loop-unroll-adaptive" =>
         ()
       "demand-i64" => cfg = { ..cfg, enable_demand_i64: true, }
+      "sroa" => cfg = { ..cfg, enable_sroa: true, }
       _ => abort("internal error: unvalidated SSA simplify rule: \{rule}")
     }
   }

@@ -187,6 +187,7 @@ fn t_only(rule : String) -> PassConfig {
     "bce" => cfg = { ..cfg, enable_bce: true, }
     "expr" => cfg = { ..cfg, enable_expr: true, }
     "demand-i64" => cfg = { ..cfg, enable_demand_i64: true, }
+    "sroa" => cfg = { ..cfg, enable_sroa: true, }
     _ => abort("unknown rule \{rule}")
   }
   cfg

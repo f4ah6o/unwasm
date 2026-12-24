@@ -141,7 +141,7 @@ fn print_usage() -> Unit {
     "  --simd <mode>             SIMD mode: auto (default), scalar, native",
   )
   println(
-    "  --ssa-simplify <spec>     SSA passes: omitted = legacy15 + loop-guard,loop-unroll-adaptive (BASE default); all = legacy15; none; or explicit list incl. opt-in demand-i64,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive",
+    "  --ssa-simplify <spec>     SSA passes: omitted = legacy15 + loop-guard,loop-unroll-adaptive (BASE default); all = legacy15; none; or explicit list incl. opt-in demand-i64,sroa,loop-guard,loop-unroll2,loop-unroll4,loop-unroll-adaptive",
   )
   println(
     "  --verify-each-pass        Verify the SSA IR after every simplify pass (slow, debug)",
@@ -193,7 +193,8 @@ fn ssa_simplify_rule_known(rule : String) -> Bool {
     | "loop-unroll2"
     | "loop-unroll4"
     | "loop-unroll-adaptive"
-    | "demand-i64" => true
+    | "demand-i64"
+    | "sroa" => true
     _ => false
   }
 }
@@ -229,7 +230,7 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
   push_csv(items, value)
   if items.length() == 0 {
     println(
-      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive",
+      "error: --ssa-simplify requires none, all, or a comma-separated list of r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, sroa, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive",
     )
     return false
   }
@@ -250,7 +251,7 @@ fn set_ssa_simplify_checked(value : String, holder : Array[String]) -> Bool {
     }
     if !ssa_simplify_rule_known(item) {
       println(
-        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive, all, or none)",
+        "error: unknown --ssa-simplify rule '\{item}' (expected r01..r05, constprop, cse, dce, range, load-fwd, store-elim, licm, addr, bce, expr, demand-i64, sroa, loop-guard, loop-unroll2, loop-unroll4, loop-unroll-adaptive, all, or none)",
       )
       return false
     }

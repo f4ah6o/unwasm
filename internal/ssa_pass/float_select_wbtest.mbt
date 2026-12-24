@@ -17,8 +17,8 @@ test "expr_plan: allows single-use F32/F64 Select inlining now that float binops
     @ssa.Return([t_v(4)]),
   )
   let plan = plan_expr(f, true, Map([]))
-  assert_eq(plan.inlines.get(3), Some(true))
-  assert_eq(plan.inlines.get(4), Some(true))
+  assert_true(plan.inlines({ index: 3, }))
+  assert_true(plan.inlines({ index: 4, }))
   assert_eq(plan.rejected.length(), 0)
 }
 
@@ -41,5 +41,5 @@ test "expr_plan: keeps I32 Select eligible for inlining" {
     @ssa.Return([t_v(4)]),
   )
   let plan = plan_expr(f, true, Map([]))
-  assert_eq(plan.inlines.get(3), Some(true))
+  assert_true(plan.inlines({ index: 3, }))
 }
