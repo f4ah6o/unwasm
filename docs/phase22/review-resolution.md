@@ -16,7 +16,7 @@
 | **R22-06** | Benchmark Lock Correctness | Stale lock recovery (`read -> unlink -> create`) had a race where concurrent recoverers could unlink a newly acquired live lock | **FIXED** | `tools/phase20/manifest.mjs`, `tools/phase20/manifest.test.mjs` | `manifest.test.mjs` (8 concurrent Node.js worker processes with file barrier, max concurrency = 1) |
 | **R22-07** | PrecomputedPlans Validity | `PrecomputedPlans` lacked validation of target `Func`, memory metadata, and pass-enable flags | **FIXED** | `internal/ssa_pass/plan_validity.mbt`, `internal/ssa_pass/pass.mbt`, `internal/moon_backend/lower.mbt`, `internal/ssa_pass/licm_scaling_wbtest.mbt`, `internal/moon_backend/phase22_scaling_and_equiv_wbtest.mbt`, `tools/phase22/differential.test.mjs` | Cached vs uncached exact equality, full invalidation matrix, seeded differential test vs `WebAssembly.Instance` |
 
-## PR #111 Re-review Fixes (Reviewed HEAD `b64f8d2`)
+## PR #111 Re-review Fixes (Reviewed HEADs `b64f8d2` / `31e46e9`)
 
 | ID | Root Cause | Fix | Regression Test | Status |
 |---|---|---|---|---|
@@ -24,6 +24,22 @@
 | **P2-01** | `compute_must_preserve_bits`, `decide_value_reps`, and `compute_demands` performed repeated full-region/full-value sweeps (O(N²) on chains) and allocated arrays even for non-SIMD functions | Reverse dependency graph + worklist propagation in `compute_must_preserve_bits` (O(ops+V+E)), BFS frontier worklist in `decide_value_reps`, reverse-order backward demand pass in `demand_region`, and zero-allocation non-SIMD fast-path in `internal/ssa_pass/simd_rep.mbt` | `internal/ssa_pass/simd_rep_scaling_wbtest.mbt` + before/after N=1000..16000 scaling measurements | **FIXED** |
 | **P2-02** | `tools/phase22/simd_bit_exact.test.mjs` discarded arithmetic results with `drop(...)`, risking DCE and leaving arithmetic semantics unverified | Upgraded `simd_bit_exact.test.mjs` to store raw bits and arithmetic results to independent memory regions across 6 functions (load+sqrt/add, mutable local+loop, select cond=0/1, block/if, shuffle+bitselect, f64x2), verify non-DCE in generated `.mbt`, and compare Wasm vs JS vs Native | `node --test tools/phase22/simd_bit_exact.test.mjs` (PASS on JS & Native) | **FIXED** |
 | **P2-03** | `tools/phase22/differential.test.mjs` only executed JS target and lacked isolated trap-triggering and pre-trap memory effect tests | Upgraded `differential.test.mjs` to execute BOTH JS and Native runners against Wasm oracle across all 4 profiles (`none`, `default`, `all`, `all,demand-i64`), adding isolated div-by-zero, signed div overflow, memory OOB, loop zero-trip, pre-trap memory effect, and reproducible seed/fixture saving | `node --test tools/phase22/differential.test.mjs` (PASS on JS & Native) | **FIXED** |
+| **P2-04** | `assertTraps()` in `tools/phase22/differential.test.mjs` used a permissive OR (`wasm trap: \|\| out of bounds \|\| expectedSubstr`), accepting wrong trap kinds and non-trap failures | Separated `classifyProcessOutcome` (distinguishing `startup_failure`, `normal_exit`, `wasm_trap`, `non_trap_exception`, `abnormal_exit`), `assertTrapOccurred`, and `assertTrapKind` (strict equality, zero OR) with normalized JS/Native diagnostics; added synthetic + live negative tests and JS runtime pre-trap memory probe | `node --test tools/phase22/differential.test.mjs` (negative tests + live cross-kind checks + JS runtime pre-trap probe PASS) | **FIXED** |
+
+## P2-04 Trap Classification & Pre-Trap Memory Verification Boundaries
+
+### Runtime Trap Granularity Constraint
+- **WebAssembly Oracle (Node.js V8)**: Distinguishes `div_by_zero` (`divide by zero`), `div_overflow` (`divide result unrepresentable`), and `memory_oob` (`memory access out of bounds`) as distinct `WebAssembly.RuntimeError` diagnostics. `assertOracleTraps` asserts these exact kinds.
+- **Generated MoonBit Runtime (`emitter_rt.mbt:1078-1083`)**: `i32_div_s` emits the identical message `abort("wasm trap: i32.div_s")` for both `b == 0` and `(a == -2147483648 && b == -1)`. Memory bounds checks emit `abort("wasm trap: out of bounds memory access")`.
+  - Therefore, generated JS (`$PanicError: wasm trap: ...`, exit code `1`) and Native (`wasm trap: ...`, signal `SIGABRT`) **can** strictly distinguish `memory_oob` from `i32_div_s`, and **cannot** distinguish `div_by_zero` from `div_overflow` by runtime diagnostic text alone.
+  - The test harness maps `i32.div_s` to the explicit coarse kind `'i32_div_s'` (never aliasing it to `'div_by_zero'` or `'div_overflow'`), and negative tests confirm that asserting `'div_by_zero'` or `'div_overflow'` against `'i32_div_s'` fails.
+
+### Pre-Trap Memory Effect Verification (Runtime vs. Static)
+| Target | Verification Method | What Is Verified | Limitation |
+|---|---|---|---|
+| **WebAssembly Oracle** | **Runtime** (`try/catch` around `exp.store_before_trap()`) | Trap kind (`div_by_zero`) AND in-process linear memory readback (`mem[16..19] === 0x24681357`) | None |
+| **MoonBit JS** | **Runtime** (`runner_js_probe` catching `$PanicError` via `extern "js"` `try/catch`) + **Static** (generated `.mbt` order) | Trap diagnostic (`wasm trap: i32.div_s`), in-process linear memory readback (`mem.load_i32(16) === 0x24681357`), AND `store_i32` precedes `i32_div_s` in generated code | Requires JS `try/catch` harness to catch `$PanicError` |
+| **MoonBit Native** | **Static** (generated `.mbt` instruction order) + **Isolated Runtime Trap** (`SIGABRT` with `wasm trap: i32.div_s`) | `store_i32` precedes `i32_div_s` in generated code AND runtime traps with `i32_div_s` (`SIGABRT`) | MoonBit Native `abort()` raises `SIGABRT` and terminates the process immediately; in-process post-trap memory readback is not possible without altering runtime trap semantics |
 
 ## Detail Documents
 

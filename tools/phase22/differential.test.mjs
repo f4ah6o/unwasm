@@ -1,4 +1,4 @@
-// Phase 22 (R22-07 / P2-03): Complete seeded differential test comparing
+// Phase 22 (R22-07 / P2-03 / P2-04): Complete seeded differential test comparing
 // --ssa-simplify=none, default, --ssa-simplify=all, and --ssa-simplify=all,demand-i64
 // across ALL THREE engines:
 //   1. Node.js native WebAssembly.Instance (oracle)
@@ -8,11 +8,20 @@
 // Covers:
 //   - sibling loops, nested loops + if/else, memory loads/stores, i64 narrowing
 //   - loop zero-trip avoiding trap (div_s inside loop MUST NOT be hoisted)
-//   - isolated trap cases (distinguishing expected `wasm trap:` from crashes):
-//       * division by zero (i32.div_s(3, 0))
-//       * signed division overflow (i32.div_s(-2147483648, -1))
-//       * memory out-of-bounds store (addr = 131072 on 2-page memory)
-//       * pre-trap memory effect (store to mem[16] before trapping div_s)
+//   - strict trap occurrence vs trap kind classification (P2-04):
+//       * separates startup_failure / normal_exit / non_trap_exception / abnormal_exit / wasm_trap
+//       * normalizes JS ($PanicError: wasm trap: ...) and Native (wasm trap: ... + SIGABRT)
+//       * strictly distinguishes memory_oob vs i32_div_s (no loose OR matching)
+//       * explicitly documents runtime diagnostic granularity limitation:
+//         emitter_rt.mbt:1079-1080 emits `wasm trap: i32.div_s` for BOTH division by zero
+//         and signed division overflow (INT32_MIN / -1), so generated runtime diagnostics
+//         cannot distinguish div_by_zero from div_overflow (Wasm oracle distinguishes both).
+//   - pre-trap memory effect verification:
+//       * Wasm oracle: runtime verification (mem[16] === 0x24681357 after trap)
+//       * MoonBit JS: runtime verification (catches $PanicError and reads mem[16] === 0x24681357)
+//         + static instruction-order verification (store_i32 precedes i32_div_s)
+//       * MoonBit Native: static instruction-order verification + isolated trap verification
+//         (Native abort() terminates the process via SIGABRT without in-process recovery)
 //   - reproducible PRNG seed (UNWASM_DIFF_SEED) + fixture saving on failure
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -203,7 +212,7 @@ function collectGeneratedMbt(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (entry.name === 'runner' || entry.name === '_build') continue
+      if (entry.name === 'runner' || entry.name === 'runner_js_probe' || entry.name === '_build') continue
       text += collectGeneratedMbt(full)
     } else if (entry.name.endsWith('.mbt')) {
       text += '\n' + readFileSync(full, 'utf8')
@@ -212,17 +221,242 @@ function collectGeneratedMbt(dir) {
   return text
 }
 
-function assertTraps(cmd, args, cwd, label, expectedSubstr) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' })
-  const combined = `${r.stdout || ''}\n${r.stderr || ''}`
-  assert.notEqual(r.status, 0, `${label}: expected non-zero exit on Wasm trap, got status=0\n${combined}`)
-  assert.ok(
-    combined.includes('wasm trap:') || combined.includes('out of bounds') || combined.includes(expectedSubstr),
-    `${label}: expected trap message containing "${expectedSubstr}" (distinguishing trap from harness crash), got:\n${combined}`,
+/**
+ * Normalize a raw Wasm trap reason string into a canonical trap kind.
+ *
+ * Runtime diagnostic granularity note:
+ *   `emitter_rt.mbt` (`i32_div_s`) emits `"wasm trap: i32.div_s"` for BOTH
+ *   division by zero (`b == 0`) AND signed division overflow (`INT32_MIN / -1`).
+ *   Therefore, `'i32_div_s'` is intentionally distinct from `'div_by_zero'` and
+ *   `'div_overflow'`; we never claim the generated runtime distinguishes those
+ *   two sub-cases when its diagnostic message does not.
+ */
+function normalizeTrapReason(reason) {
+  const r = reason.trim()
+  if (/^out of bounds memory access$/i.test(r) || /^memory access out of bounds$/i.test(r)) {
+    return 'memory_oob'
+  }
+  if (/^(integer )?divide by zero$/i.test(r)) {
+    return 'div_by_zero'
+  }
+  if (/^(integer overflow|divide result unrepresentable)$/i.test(r)) {
+    return 'div_overflow'
+  }
+  if (/^i32\.div_s$/i.test(r)) {
+    return 'i32_div_s'
+  }
+  if (/^out of bounds table access$/i.test(r)) {
+    return 'table_oob'
+  }
+  if (/^unreachable$/i.test(r)) {
+    return 'unreachable'
+  }
+  if (/^unaligned atomic$/i.test(r)) {
+    return 'unaligned_atomic'
+  }
+  return 'unknown_wasm_trap'
+}
+
+/**
+ * Classify a child process execution into one of:
+ *   - 'startup_failure'    (spawn error, ENOENT/EACCES, status 126/127, JS module/syntax load error)
+ *   - 'normal_exit'        (status === 0 && signal == null)
+ *   - 'wasm_trap'          (abnormal termination + explicit target-normalized `wasm trap: <reason>`)
+ *   - 'non_trap_exception' (uncaught JS/runtime exception without `wasm trap:`)
+ *   - 'abnormal_exit'      (other non-zero exit code or signal without `wasm trap:`)
+ */
+function classifyProcessOutcome(result, target) {
+  const stdout = result.stdout || ''
+  const stderr = result.stderr || ''
+
+  if (result.error != null || result.status === 126 || result.status === 127) {
+    return {
+      category: 'startup_failure',
+      trapKind: null,
+      rawReason: null,
+      status: result.status,
+      signal: result.signal,
+      detail: result.error ? String(result.error.message || result.error) : stderr.trim(),
+    }
+  }
+
+  if (
+    target === 'js' &&
+    /\b(SyntaxError|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find module)\b/.test(stderr)
+  ) {
+    return {
+      category: 'startup_failure',
+      trapKind: null,
+      rawReason: null,
+      status: result.status,
+      signal: result.signal,
+      detail: stderr.trim(),
+    }
+  }
+
+  if (result.status === 0 && result.signal == null) {
+    return {
+      category: 'normal_exit',
+      trapKind: null,
+      rawReason: null,
+      status: 0,
+      signal: null,
+      detail: stdout.trim(),
+    }
+  }
+
+  // Target-normalized trap line extraction (from stderr only; never loose OR).
+  // - JS target:     `$PanicError: wasm trap: <reason>`
+  // - Native target: `wasm trap: <reason>` (with SIGABRT on Unix or non-zero exit on Windows)
+  const trapMatch =
+    target === 'js'
+      ? stderr.match(/^\$PanicError:\s*wasm trap:\s*(.+)$/m)
+      : stderr.match(/^wasm trap:\s*(.+)$/m)
+
+  if (trapMatch) {
+    const rawReason = trapMatch[1].trim()
+    return {
+      category: 'wasm_trap',
+      trapKind: normalizeTrapReason(rawReason),
+      rawReason,
+      status: result.status,
+      signal: result.signal,
+      detail: stderr.trim(),
+    }
+  }
+
+  if (/\b(Error|TypeError|ReferenceError|RangeError|URIError|EvalError|AssertionError|\$PanicError):/.test(stderr)) {
+    return {
+      category: 'non_trap_exception',
+      trapKind: null,
+      rawReason: null,
+      status: result.status,
+      signal: result.signal,
+      detail: stderr.trim(),
+    }
+  }
+
+  return {
+    category: 'abnormal_exit',
+    trapKind: null,
+    rawReason: null,
+    status: result.status,
+    signal: result.signal,
+    detail: stderr.trim(),
+  }
+}
+
+/** Step 1: Verify that a genuine Wasm trap occurred (distinct from normal exit, startup failure, exception, or crash). */
+function assertTrapOccurred(outcome, label) {
+  assert.equal(
+    outcome.category,
+    'wasm_trap',
+    `${label}: expected category='wasm_trap', got '${outcome.category}' (status=${outcome.status}, signal=${outcome.signal})\n${outcome.detail}`,
   )
 }
 
-test('P2-03 differential: JS & Native match Wasm oracle across all 4 profiles including traps and pre-trap memory effects', () => {
+/** Step 2: Verify the exact canonical trap kind (never accepts a different trap kind). */
+function assertTrapKind(outcome, expectedKind, label) {
+  assertTrapOccurred(outcome, label)
+  assert.equal(
+    outcome.trapKind,
+    expectedKind,
+    `${label}: expected trapKind='${expectedKind}', got '${outcome.trapKind}' (rawReason=${JSON.stringify(outcome.rawReason)})`,
+  )
+}
+
+function assertTraps(cmd, args, cwd, target, expectedKind, label) {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' })
+  const outcome = classifyProcessOutcome(r, target)
+  assertTrapKind(outcome, expectedKind, label)
+  return outcome
+}
+
+function assertOracleTraps(fn, expectedKind, label) {
+  let caught = null
+  try {
+    fn()
+  } catch (err) {
+    caught = err
+  }
+  assert.ok(caught instanceof WebAssembly.RuntimeError, `${label}: expected WebAssembly.RuntimeError, got ${caught}`)
+  const actualKind = normalizeTrapReason(String(caught.message || ''))
+  assert.equal(
+    actualKind,
+    expectedKind,
+    `${label}: oracle expected trapKind='${expectedKind}', got '${actualKind}' (message=${JSON.stringify(caught.message)})`,
+  )
+}
+
+test('P2-04 trap classification negative tests: rejects mismatched trap kinds, normal exit, startup failure, exceptions, and crashes', () => {
+  // 1. Cross-target diagnostic normalization: JS & Native produce identical classified outcomes
+  const jsOob = classifyProcessOutcome(
+    { status: 1, signal: null, stdout: '', stderr: '$PanicError: wasm trap: out of bounds memory access\n    at $panic' },
+    'js',
+  )
+  const natOob = classifyProcessOutcome(
+    { status: null, signal: 'SIGABRT', stdout: '', stderr: 'wasm trap: out of bounds memory access\n' },
+    'native',
+  )
+  assert.equal(jsOob.category, 'wasm_trap')
+  assert.equal(jsOob.trapKind, 'memory_oob')
+  assert.equal(natOob.category, 'wasm_trap')
+  assert.equal(natOob.trapKind, 'memory_oob')
+
+  const jsDiv = classifyProcessOutcome(
+    { status: 1, signal: null, stdout: '', stderr: '$PanicError: wasm trap: i32.div_s\n    at $panic' },
+    'js',
+  )
+  const natDiv = classifyProcessOutcome(
+    { status: null, signal: 'SIGABRT', stdout: '', stderr: 'wasm trap: i32.div_s\n' },
+    'native',
+  )
+  assert.equal(jsDiv.trapKind, 'i32_div_s')
+  assert.equal(natDiv.trapKind, 'i32_div_s')
+
+  // 2. Negative test: div-by-zero / i32_div_s expected, memory OOB occurred -> MUST FAIL
+  assert.throws(() => assertTrapKind(jsOob, 'div_by_zero', 'neg-js-div0-got-oob'), /expected trapKind='div_by_zero', got 'memory_oob'/)
+  assert.throws(() => assertTrapKind(jsOob, 'i32_div_s', 'neg-js-div-got-oob'), /expected trapKind='i32_div_s', got 'memory_oob'/)
+  assert.throws(() => assertTrapKind(natOob, 'i32_div_s', 'neg-nat-div-got-oob'), /expected trapKind='i32_div_s', got 'memory_oob'/)
+
+  // 3. Negative test: memory OOB expected, div-by-zero / i32_div_s occurred -> MUST FAIL
+  assert.throws(() => assertTrapKind(jsDiv, 'memory_oob', 'neg-js-oob-got-div'), /expected trapKind='memory_oob', got 'i32_div_s'/)
+  assert.throws(() => assertTrapKind(natDiv, 'memory_oob', 'neg-nat-oob-got-div'), /expected trapKind='memory_oob', got 'i32_div_s'/)
+
+  // 4. Negative test: do NOT falsely accept coarse 'i32_div_s' when fine-grained 'div_by_zero' or 'div_overflow' is expected
+  assert.throws(() => assertTrapKind(jsDiv, 'div_by_zero', 'neg-coarse-vs-div0'), /expected trapKind='div_by_zero', got 'i32_div_s'/)
+  assert.throws(() => assertTrapKind(jsDiv, 'div_overflow', 'neg-coarse-vs-ovf'), /expected trapKind='div_overflow', got 'i32_div_s'/)
+
+  // 5. Negative test: trap expected, normal exit (status=0) -> MUST FAIL
+  assert.throws(
+    () => assertTraps('node', ['-e', 'process.exit(0)'], ROOT, 'js', 'i32_div_s', 'neg-normal-exit'),
+    /expected category='wasm_trap', got 'normal_exit'/,
+  )
+
+  // 6. Negative test: trap expected, unrelated abnormal process exit (status=1 without trap) -> MUST FAIL
+  assert.throws(
+    () => assertTraps('node', ['-e', 'process.exit(1)'], ROOT, 'js', 'i32_div_s', 'neg-abnormal-exit'),
+    /expected category='wasm_trap', got 'abnormal_exit'/,
+  )
+
+  // 7. Negative test: trap expected, unrelated JS exception (not a wasm trap) -> MUST FAIL
+  assert.throws(
+    () => assertTraps('node', ['-e', 'throw new TypeError("unrelated exception")'], ROOT, 'js', 'i32_div_s', 'neg-non-trap-exc'),
+    /expected category='wasm_trap', got 'non_trap_exception'/,
+  )
+
+  // 8. Negative test: trap expected, startup failure (missing binary & JS SyntaxError) -> MUST FAIL
+  assert.throws(
+    () => assertTraps('/nonexistent/unwasm_missing_binary', [], ROOT, 'native', 'memory_oob', 'neg-startup-enoent'),
+    /expected category='wasm_trap', got 'startup_failure'/,
+  )
+  assert.throws(
+    () => assertTraps('node', ['-e', 'function('], ROOT, 'js', 'memory_oob', 'neg-startup-syntax'),
+    /expected category='wasm_trap', got 'startup_failure'/,
+  )
+})
+
+test('P2-03/P2-04 differential: JS & Native match Wasm oracle across all 4 profiles with strict trap classification and pre-trap memory verification', () => {
   assert.ok(existsSync(CLI), `CLI binary not found at ${CLI}`)
   const work = mkdtempSync(join(tmpdir(), 'unwasm-p22-diff-'))
   let failed = false
@@ -270,14 +504,14 @@ test('P2-03 differential: JS & Native match Wasm oracle across all 4 profiles in
       return `C${idx}|${r0}|${m0}|${r1}|${r2}|${r3}|${r4}|${m16}`
     })
 
-    // 2. Oracle: Verify all 4 trap cases actually trap in native WebAssembly,
-    //    AND verify pre-trap memory effect is visible in Wasm memory after trap!
+    // 2. Oracle: Verify all 4 trap cases with exact Wasm oracle trap kinds,
+    //    AND verify pre-trap memory effect persists in Wasm memory after trap!
     const trapInst = new WebAssembly.Instance(mod)
     const trapMem = new DataView(trapInst.exports.memory.buffer)
-    assert.throws(() => trapInst.exports.trap_div_loop(3, 0), WebAssembly.RuntimeError, 'oracle div-by-zero')
-    assert.throws(() => trapInst.exports.trap_div_direct(-2147483648, -1), WebAssembly.RuntimeError, 'oracle signed div overflow')
-    assert.throws(() => trapInst.exports.trap_oob_store(131072, 42), WebAssembly.RuntimeError, 'oracle memory OOB')
-    assert.throws(() => trapInst.exports.pre_trap_mem_div(0x24681357, 0), WebAssembly.RuntimeError, 'oracle pre-trap div-by-zero')
+    assertOracleTraps(() => trapInst.exports.trap_div_loop(3, 0), 'div_by_zero', 'oracle div-by-zero')
+    assertOracleTraps(() => trapInst.exports.trap_div_direct(-2147483648, -1), 'div_overflow', 'oracle signed div overflow')
+    assertOracleTraps(() => trapInst.exports.trap_oob_store(131072, 42), 'memory_oob', 'oracle memory OOB')
+    assertOracleTraps(() => trapInst.exports.pre_trap_mem_div(0x24681357, 0), 'div_by_zero', 'oracle pre-trap div-by-zero')
     assert.equal(trapMem.getInt32(16, true), 0x24681357, 'oracle pre-trap memory write to mem[16] MUST persist on trap')
 
     // 3. Test all 4 simplification profiles on BOTH MoonBit JS and MoonBit Native
@@ -292,7 +526,8 @@ test('P2-03 differential: JS & Native match Wasm oracle across all 4 profiles in
       const tr = spawnSync(CLI, cliArgs, { encoding: 'utf8' })
       assert.equal(tr.status, 0, `transpile (${mode}) failed:\n${tr.stdout}\n${tr.stderr}`)
 
-      // Verify pre-trap store_i32 precedes i32_div_s in generated MoonBit (no reordering/DCE)
+      // Static instruction-order check (applies to both JS and Native):
+      // store_i32 MUST precede i32_div_s in generated f_6 (pre_trap_mem_div)
       const genSrc = collectGeneratedMbt(outDir)
       const fnIdx = genSrc.indexOf('pub fn f_6(')
       assert.ok(fnIdx >= 0, `generated code (${mode}) must define f_6 (pre_trap_mem_div)`)
@@ -344,16 +579,46 @@ ${caseLines}
 `,
       )
 
+      // JS runtime probe package to catch $PanicError in-process and read mem[16] AFTER trap
+      const jsProbeDir = join(outDir, 'runner_js_probe')
+      mkdirSync(jsProbeDir, { recursive: true })
+      writeFileSync(
+        join(jsProbeDir, 'moon.pkg'),
+        `import {\n  "p22/diff_${mode}/boot",\n}\n\nsupported_targets = "js"\n\npkgtype(kind: "executable")\n`,
+      )
+      writeFileSync(
+        join(jsProbeDir, 'main.mbt'),
+        `///|
+extern "js" fn js_try_catch(f : () -> Unit) -> String =
+  #| (f) => { try { f(); return ""; } catch (e) { return String(e && e.message ? e.message : e); } }
+
+///|
+fn main {
+  let m = @boot.Module::new()
+  let mem = m.memory()
+  mem.store_i32(16, 0)
+  let err = js_try_catch(fn() { let _ = m.pre_trap_mem_div(0x24681357, 0) })
+  let mem16 = mem.load_i32(16)
+  println("PRE_TRAP_JS|\\{err}|\\{mem16}")
+}
+`,
+      )
+
       // Build BOTH JS and Native runners once per profile
       const jsBuild = spawnSync('moon', ['build', '--target', 'js', '--release', 'runner'], { cwd: outDir, encoding: 'utf8' })
       assert.equal(jsBuild.status, 0, `JS build (${mode}) failed:\n${jsBuild.stdout}\n${jsBuild.stderr}`)
+
+      const jsProbeBuild = spawnSync('moon', ['build', '--target', 'js', '--release', 'runner_js_probe'], { cwd: outDir, encoding: 'utf8' })
+      assert.equal(jsProbeBuild.status, 0, `JS probe build (${mode}) failed:\n${jsProbeBuild.stdout}\n${jsProbeBuild.stderr}`)
 
       const natBuild = spawnSync('moon', ['build', '--target', 'native', '--release', 'runner'], { cwd: outDir, encoding: 'utf8' })
       assert.equal(natBuild.status, 0, `Native build (${mode}) failed:\n${natBuild.stdout}\n${natBuild.stderr}`)
 
       const jsBin = join(outDir, '_build/js/release/build/runner/runner.js')
+      const jsProbeBin = join(outDir, '_build/js/release/build/runner_js_probe/runner_js_probe.js')
       const natBin = join(outDir, '_build/native/release/build/runner/runner.exe')
       assert.ok(existsSync(jsBin), `JS runner artifact missing at ${jsBin}`)
+      assert.ok(existsSync(jsProbeBin), `JS probe artifact missing at ${jsProbeBin}`)
       assert.ok(existsSync(natBin), `Native runner artifact missing at ${natBin}`)
 
       // Normal execution comparison: JS vs Native vs WebAssembly oracle
@@ -367,15 +632,46 @@ ${caseLines}
       const natOut = natRun.stdout.trim().split('\n').filter((l) => l.startsWith('C'))
       assert.deepEqual(natOut, expected, `Native output mismatch for profile=${mode} (seed=${SEED})`)
 
-      // Isolated trap verification on BOTH JS and Native
-      for (const [trapCase, expectedMsg] of [
-        ['trap_div0', 'i32.div_s'],
-        ['trap_div_ovf', 'i32.div_s'],
-        ['trap_oob', 'out of bounds'],
-        ['trap_pre_mem', 'i32.div_s'],
+      // Runtime verification of pre-trap memory effect on generated MoonBit JS
+      const jsProbeRun = spawnSync('node', [jsProbeBin], { cwd: outDir, encoding: 'utf8' })
+      assert.equal(jsProbeRun.status, 0, `JS pre-trap probe (${mode}) failed:\n${jsProbeRun.stdout}\n${jsProbeRun.stderr}`)
+      const probeLine = jsProbeRun.stdout.trim().split('\n').find((l) => l.startsWith('PRE_TRAP_JS|'))
+      assert.ok(probeLine, `JS pre-trap probe (${mode}) missing PRE_TRAP_JS output:\n${jsProbeRun.stdout}`)
+      const [, errMsg, mem16Str] = probeLine.split('|')
+      assert.equal(errMsg, 'wasm trap: i32.div_s', `JS pre-trap probe (${mode}) expected exact trap 'wasm trap: i32.div_s', got ${JSON.stringify(errMsg)}`)
+      assert.equal(Number(mem16Str), 0x24681357, `JS pre-trap probe (${mode}) mem[16] MUST persist 0x24681357 after trap`)
+
+      // Isolated trap verification on BOTH JS and Native with strict kind classification.
+      // Note: emitter_rt.mbt maps both div-by-zero and signed div overflow to `wasm trap: i32.div_s`,
+      // so both `trap_div0` and `trap_div_ovf` classify as `'i32_div_s'` (distinct from `'memory_oob'`).
+      for (const [trapCase, expectedKind] of [
+        ['trap_div0', 'i32_div_s'],
+        ['trap_div_ovf', 'i32_div_s'],
+        ['trap_oob', 'memory_oob'],
+        ['trap_pre_mem', 'i32_div_s'],
       ]) {
-        assertTraps('node', [jsBin, trapCase], outDir, `JS ${mode} ${trapCase}`, expectedMsg)
-        assertTraps(natBin, [trapCase], outDir, `Native ${mode} ${trapCase}`, expectedMsg)
+        assertTraps('node', [jsBin, trapCase], outDir, 'js', expectedKind, `JS ${mode} ${trapCase}`)
+        assertTraps(natBin, [trapCase], outDir, 'native', expectedKind, `Native ${mode} ${trapCase}`)
+      }
+
+      // Live negative cross-checks on compiled JS & Native binaries (once, on default profile)
+      if (mode === 'default') {
+        assert.throws(
+          () => assertTraps('node', [jsBin, 'trap_oob'], outDir, 'js', 'i32_div_s', 'live-neg-js-oob-as-div'),
+          /expected trapKind='i32_div_s', got 'memory_oob'/,
+        )
+        assert.throws(
+          () => assertTraps('node', [jsBin, 'trap_div0'], outDir, 'js', 'memory_oob', 'live-neg-js-div-as-oob'),
+          /expected trapKind='memory_oob', got 'i32_div_s'/,
+        )
+        assert.throws(
+          () => assertTraps(natBin, ['trap_oob'], outDir, 'native', 'i32_div_s', 'live-neg-nat-oob-as-div'),
+          /expected trapKind='i32_div_s', got 'memory_oob'/,
+        )
+        assert.throws(
+          () => assertTraps(natBin, ['trap_div0'], outDir, 'native', 'memory_oob', 'live-neg-nat-div-as-oob'),
+          /expected trapKind='memory_oob', got 'i32_div_s'/,
+        )
       }
     }
   } catch (err) {
@@ -385,7 +681,7 @@ ${caseLines}
     if (!failed) {
       rmSync(work, { recursive: true, force: true })
     } else {
-      console.error(`[P2-03] Preserved failing fixture directory for seed=${SEED}: ${work}`)
+      console.error(`[P2-03/P2-04] Preserved failing fixture directory for seed=${SEED}: ${work}`)
     }
   }
 })
