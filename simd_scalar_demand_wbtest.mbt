@@ -120,7 +120,7 @@ test "simd scalar demand: f32x4 abs/neg preserve NaN payload and signed zero bit
   ])
   let abs_s = e_simd_scalar_wb_text(abs_m, "emitter/e_simd_abs_nan")
   assert_true(abs_s.contains("& 0x7fffffff"))
-  assert_true(abs_s.contains("reinterpret_from_int"))
+  assert_false(abs_s.contains("reinterpret_from_int"))
 
   let neg_m = e_simd_scalar_wb_func([I32], [I32], true, [
     LocalGet(0),

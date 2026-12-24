@@ -6,6 +6,7 @@ struct RunnerArgs {
   jobs : Int32
   batch_size : Int32
   external_data_threshold : Int32
+  simd_mode : @w2m.SimdMode
   check_negative : Bool
   negative_details : Bool
   fail_on_target_diff : Bool
@@ -56,6 +57,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   }
   let mut batch_size = 16
   let mut external_data_threshold = 2147483647
+  let mut simd_mode : @w2m.SimdMode = Auto
   let mut check_negative = false
   let mut negative_details = false
   let mut fail_on_target_diff = false
@@ -118,6 +120,17 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       if external_data_threshold < 0 {
         external_data_threshold = 0
       }
+    } else if a == "--simd" {
+      if i + 1 >= args.length() {
+        return Err("error: --simd requires a value (auto|scalar|native)")
+      }
+      i += 1
+      match args[i] {
+        "auto" => simd_mode = Auto
+        "scalar" => simd_mode = Scalar
+        "native" => simd_mode = Native
+        other => return Err("error: invalid --simd value: " + other)
+      }
     } else if a == "--check-negative" {
       check_negative = true
     } else if a == "--negative-details" {
@@ -157,6 +170,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     jobs,
     batch_size,
     external_data_threshold,
+    simd_mode,
     check_negative,
     negative_details,
     fail_on_target_diff,
@@ -1141,6 +1155,7 @@ fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool 
 fn prepare_module(
   task : ModuleTask,
   external_data_threshold : Int32,
+  simd_mode : @w2m.SimdMode,
   strict_f32_snan : Bool,
   ssa : @w2m.SsaOptions,
 ) -> (ModuleResult, PreparedModule?) {
@@ -1202,6 +1217,7 @@ fn prepare_module(
   let probe_cfg : @w2m.TranspileConfig = {
     ..@w2m.TranspileConfig::default("spec/\{pkg_safe_name(mod_id)}"),
     external_data_threshold,
+    simd_mode,
   }
   let probe_out = @w2m.transpile_with_ssa(m, probe_cfg, ssa) catch {
     @w2m.TranspileError(msg) => {
@@ -1499,6 +1515,7 @@ fn materialize_batch(
   batch_id : Int32,
   items : Array[PreparedModule],
   external_data_threshold : Int32,
+  simd_mode : @w2m.SimdMode,
   is_fallback : Bool,
   ssa : @w2m.SsaOptions,
 ) -> BatchJob {
@@ -1514,6 +1531,7 @@ fn materialize_batch(
     let cfg : @w2m.TranspileConfig = {
       ..@w2m.TranspileConfig::default(sub_mod_name),
       external_data_threshold,
+      simd_mode,
     }
     let out = @w2m.transpile_with_ssa(item.wasm_mod, cfg, ssa) catch {
       _ => continue
@@ -1549,6 +1567,7 @@ fn run_batches_for_target(
   log_dir : String,
   jobs : Int32,
   external_data_threshold : Int32,
+  simd_mode : @w2m.SimdMode,
   ssa : @w2m.SsaOptions,
 ) -> TargetReport {
   let t0 = @sys.now_ms()
@@ -1626,6 +1645,7 @@ fn run_batches_for_target(
                   fb_id,
                   [item],
                   external_data_threshold,
+                  simd_mode,
                   true,
                   ssa,
                 )
@@ -2346,6 +2366,7 @@ fn main {
     let (res, prep_opt) = prepare_module(
       task,
       args.external_data_threshold,
+      args.simd_mode,
       args.strict_f32_snan,
       ssa_opts,
     )
@@ -2373,6 +2394,7 @@ fn main {
         b_idx,
         chunk,
         args.external_data_threshold,
+        args.simd_mode,
         false,
         ssa_opts,
       ),
@@ -2397,6 +2419,7 @@ fn main {
       log_dir,
       args.jobs,
       args.external_data_threshold,
+      args.simd_mode,
       ssa_opts,
     )
     let st = aggregate_report(rep)

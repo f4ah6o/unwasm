@@ -19,8 +19,9 @@ test "emitter: typed scalar zero literals keep Float/Double lane types" {
       {
         locals: [],
         body: [
-          F32Const(1.5),
-          V128SplatF(F32x4),
+          V128Const(0x3fc000003fc00000L, 0x3fc000003fc00000L),
+          V128Const(0x3f8000003f800000L, 0x3f8000003f800000L),
+          V128FloatBin(F32x4, Add),
           V128Const(0x0000000200000001L, 0x0000000400000003L),
           I32x4Bin(Add),
           V128ExtractLane(I32x4, 1),

@@ -78,7 +78,8 @@ test "simd demand regression: i32x4.replace_lane into f64x2-held value keeps f32
     @ssa.Yield([t_v(4)]),
   )
   let plan = analyze_simd_rep(f)
-  assert_eq(plan.value_rep(1), @moon_ast.RepF32x4)
+  // Phase 21: F32x4Splat stays in RepI32x4 to preserve sNaN bits on JS.
+  assert_eq(plan.value_rep(1), @moon_ast.RepI32x4)
   assert_eq(plan.value_rep(3), @moon_ast.RepF64x2)
   assert_eq(plan.value_demand(3), 0x2)
   assert_eq(plan.value_demand(1), 0xC)

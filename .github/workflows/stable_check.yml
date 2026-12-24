@@ -232,6 +232,23 @@ jobs:
             --external-data-threshold 0 \
             --fail-on-target-diff
 
+      - name: Run Phase 20/21 SIMD edge-case differential check (js vs native, sNaN exact bits)
+        run: |
+          set -euo pipefail
+          WAST2JSON="/tmp/wabt-${WABT_VERSION}/bin/wast2json"
+          mkdir -p /tmp/simd_edge_json
+          for f in tools/simd_spec/phase20/phase20_*.wast; do
+            n=$(basename "$f" .wast)
+            mkdir -p "/tmp/simd_edge_json/$n"
+            "$WAST2JSON" "$f" -o "/tmp/simd_edge_json/$n/$n.json"
+          done
+          moon run tools/spec_runner -- \
+            --spec-json-dir /tmp/simd_edge_json \
+            --target both \
+            --simd scalar \
+            --batch-size 16 \
+            --fail-on-target-diff
+
   phase18-integration:
     name: phase18 integration (shared atomics, legacy EH, DuckDB SQL)
     runs-on: ubuntu-latest
