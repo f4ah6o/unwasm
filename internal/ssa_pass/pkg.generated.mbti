@@ -11,11 +11,15 @@ pub fn analyze_ranges(@ssa.Func) -> RangeAnalysis
 
 pub fn analyze_simd_rep(@ssa.Func) -> @moon_ast.SimdRepPlan
 
+pub fn analyze_simd_rep_with_stats(@ssa.Func) -> (@moon_ast.SimdRepPlan, SimdRepStats)
+
 pub fn analyze_simd_usage(@ssa.Func) -> SimdUsageReport
 
 pub fn analyze_sroa_d1(@ssa.Func, MemPlanInfo, Bool) -> SroaD1Analysis
 
 pub fn func_plan_fingerprint(@ssa.Func) -> (UInt64, Int32, Int32)
+
+pub fn func_plan_fingerprint_128(@ssa.Func) -> (UInt64, UInt64, Int32, Int32)
 
 pub fn func_uses_simd(@ssa.Func) -> Bool
 
@@ -32,6 +36,8 @@ pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
 
 pub fn simplify_with_plans(@ssa.Func, PassConfig) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError
+
+pub fn ssa_func_equal(@ssa.Func, @ssa.Func) -> Bool
 
 // Errors
 pub(all) suberror SimplifyError {
@@ -153,8 +159,10 @@ pub fn PassConfig::default() -> Self
 
 pub(all) struct PlanValidity {
   func_fingerprint : UInt64
+  func_fingerprint_hi : UInt64
   op_count : Int32
   value_count : Int32
+  source_func : @ssa.Func?
   has_memory : Bool
   mem_min_pages : Int32
   enable_addr : Bool
@@ -186,6 +194,13 @@ pub(all) struct RangeAnalysis {
 pub fn RangeAnalysis::dump(Self, @ssa.Func) -> String
 pub fn RangeAnalysis::fact_or_top(Self, @ssa.Func, @ssa.ValueId) -> ValueFact
 pub fn RangeAnalysis::get(Self, @ssa.ValueId) -> ValueFact?
+
+pub(all) struct SimdRepStats {
+  v128_values : Int32
+  iterations : Int32
+  visited_ops : Int64
+  propagated_edges : Int64
+}
 
 pub(all) struct SimdUsageReport {
   total_simd_ops : Int32
