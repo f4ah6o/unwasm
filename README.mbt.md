@@ -238,3 +238,16 @@ Phase 22 resolves review findings R22-01 through R22-07 on top of baseline `683f
 - **Optimization Equivalence (R22-07)**: `internal/ssa_pass/plan_validity.mbt` guards `PrecomputedPlans` with `PlanValidity` (deterministic FNV-1a 64-bit `func_plan_fingerprint`, memory metadata, and pass flags), falling back to live recomputation on any mismatch.
 
 See `docs/phase22/review-resolution.md` and the companion documents under `docs/phase22/` for details.
+
+## Phase 23 — Real-world Performance Engineering & Runtime Optimization
+
+Phase 23 profiles and optimizes `unwasm` on large real-world WebAssembly workloads (`duckdb-base.wasm`, `unkernel-up.wasm`, `sqlite3.wasm`) on top of `112ea0b` while preserving strict WebAssembly semantics, Phase 22 guarantees, and the Wasm-less Pure-JS execution path:
+
+- **Opt-in Phase Profiler & Control-Depth Flag**: `--profile-phases` / `--profile-phases-out <path>` emits nanosecond phase timings and top-20 slowest functions with zero overhead when disabled; `--max-control-depth <n>` allows large generated modules to opt past the default `256` nesting limit without weakening default protection.
+- **Compiler Performance (Opt C1–C6)**: Bounded mutable `_w2m_mem_lim_*` hoisting when `may_grow` is true (eliminating quadratic code explosion), streaming C UTF-8 file writer, zero-copy chunk comment scanner, redundant SSA verify elision, dense `FixedArray` dataflow tables + structural `CseKey`, and shared `cached_defs` across `r01..r05`:
+  - `duckdb-base.wasm`: wall time **-42.9%** (260.3 s → 148.5 s), Peak RSS **-47.8%** (1,318.6 MB → 688.7 MB), generated size **-57.8%** (2.32 GB → 978.4 MB).
+  - `unkernel-up.wasm` (3-run median): wall time **-32.6%** (59.0 s → 39.8 s), Peak RSS **-20.8%** (379.9 MB → 300.7 MB), generated size **-25.9%** (269.9 MB → 200.0 MB).
+  - `sqlite3.wasm` (3-run median): wall time **-46.9%** (12.9 s → 6.8 s), Peak RSS **-76.3%** (338.6 MB → 80.3 MB), generated size **-71.5%** (112.9 MB → 32.2 MB).
+- **Pure-JS Runtime & Codegen (Opt R1–R4)**: Concise lazily cached TypedArray views with `DataView` unaligned fallback (`i32_scan` **-30.6%**, `f64_dot` **-16.4%**, auto-invalidated on `memory.grow`), cached atomic views, `blit_from_bytes` passive segment init, and 0–4 arg Emscripten bridge fast path.
+
+See `docs/phase23/overview.md`, `docs/phase23/performance-results.md`, and `docs/phase23/report.html` for full measurements and attribution.

@@ -294,3 +294,6 @@ jobs:
       - name: DuckDB-Wasm base SQL integration smoke test (Node 24)
         run: bash tools/duckdb_legacy_eh/run-sql.sh /tmp/duckdb-sql-proof
 
+      - name: Phase 23 profiler, bounded hoisting, Pure-JS memory & report regression tests
+        run: node tools/phase23/regression.test.mjs
+

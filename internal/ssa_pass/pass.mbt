@@ -197,6 +197,7 @@ pub fn simplify(
 pub fn simplify_with_plans(
   f : @ssa.Func,
   config : PassConfig,
+  already_verified~ : Bool = false,
 ) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError {
   let applied_totals : Map[String, Int32] = Map([])
   let rejected_totals : Map[String, Int32] = Map([])
@@ -221,7 +222,7 @@ pub fn simplify_with_plans(
   // 通常モード（verify_each_pass=false）は入口で 1 回検証する（不正 IR を
   // 最初のパスで隠さない）。verify_each_pass=true では各パスの直後に検証し、
   // 既存の「パス後 Verifier」メッセージを維持する。
-  if any_enabled && !verify_each {
+  if any_enabled && !verify_each && !already_verified {
     check_verified_before("simplify", current)
   }
   // 連続する非変更パスで共有する解析キャッシュ。IR を変更したパスの後だけ
@@ -231,9 +232,27 @@ pub fn simplify_with_plans(
   let mut cached_licm : LicmPlan? = None
   let mut cached_expr : ExprPlan? = None
   let mut cached_demand_i64 : DemandI64Plan? = None
+  let mut cached_defs : FixedArray[@ssa.Op?]? = None
+  let get_defs = fn(func : @ssa.Func) -> FixedArray[@ssa.Op?] {
+    match cached_defs {
+      Some(d) => d
+      None => {
+        let d : FixedArray[@ssa.Op?] = FixedArray::make(
+          func.values.length(),
+          None,
+        )
+        collect_defs_arr(func.body, d)
+        cached_defs = Some(d)
+        d
+      }
+    }
+  }
   if config.enable_r01 {
-    let outcome = scan_rule(current, R01)
+    let outcome = scan_rule_with_defs(current, R01, get_defs(current))
     current = outcome.func
+    if outcome.applied > 0 {
+      cached_defs = None
+    }
     accumulate(applied_totals, "r01", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
     if verify_each {
@@ -241,8 +260,11 @@ pub fn simplify_with_plans(
     }
   }
   if config.enable_r02 {
-    let outcome = scan_rule(current, R02)
+    let outcome = scan_rule_with_defs(current, R02, get_defs(current))
     current = outcome.func
+    if outcome.applied > 0 {
+      cached_defs = None
+    }
     accumulate(applied_totals, "r02", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
     if verify_each {
@@ -250,8 +272,11 @@ pub fn simplify_with_plans(
     }
   }
   if config.enable_r03 {
-    let outcome = scan_rule(current, R03)
+    let outcome = scan_rule_with_defs(current, R03, get_defs(current))
     current = outcome.func
+    if outcome.applied > 0 {
+      cached_defs = None
+    }
     accumulate(applied_totals, "r03", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
     if verify_each {
@@ -259,8 +284,11 @@ pub fn simplify_with_plans(
     }
   }
   if config.enable_r04 {
-    let outcome = scan_rule(current, R04)
+    let outcome = scan_rule_with_defs(current, R04, get_defs(current))
     current = outcome.func
+    if outcome.applied > 0 {
+      cached_defs = None
+    }
     accumulate(applied_totals, "r04", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
     if verify_each {
@@ -268,8 +296,11 @@ pub fn simplify_with_plans(
     }
   }
   if config.enable_r05 {
-    let outcome = scan_rule(current, R05)
+    let outcome = scan_rule_with_defs(current, R05, get_defs(current))
     current = outcome.func
+    if outcome.applied > 0 {
+      cached_defs = None
+    }
     accumulate(applied_totals, "r05", outcome.applied)
     accumulate_rejected(rejected_totals, outcome.rejected)
     if verify_each {
@@ -437,9 +468,22 @@ pub fn simplify_with_plans(
       check_verified("demand-i64", current)
     }
   }
-  // 通常モードは出口で集約検証する（入口と合わせて 2 回の全走査）。
+  // 通常モードは IR を変更したパスがあった場合のみ出口検証する（無変更時は入口検証済み）。
   if any_enabled && !verify_each {
-    check_verified("simplify", current)
+    let mut mutated_ir = false
+    for
+      k in [
+        "r01", "r02", "r03", "r04", "r05", "constprop", "cse", "dce", "load-fwd",
+        "store-elim",
+      ] {
+      match applied_totals.get(k) {
+        Some(n) => if n > 0 { mutated_ir = true }
+        None => ()
+      }
+    }
+    if mutated_ir || !already_verified {
+      check_verified("simplify", current)
+    }
   }
   // 全規則 OFF は恒等（root 側も空規則列では呼ばない）。Verifier も通さない。
   let applied : Array[(String, Int32)] = []

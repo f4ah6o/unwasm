@@ -1472,19 +1472,25 @@ fn optimize_simd_mfunc_with_plan_stats(
         let binds : Array[@moon_ast.MBind] = [
           { name: "_w2m_mem_len", ty: @moon_ast.Int, expr: mem_len_expr, },
         ]
-        for c in span_list {
-          let lim_name = "_w2m_mem_lim_\{c}"
-          binds.push({
-            name: lim_name,
-            ty: @moon_ast.Int,
-            expr: @moon_ast.Bin(
-              @moon_ast.Sub,
-              @moon_ast.Var("_w2m_mem_len"),
-              @moon_ast.Lit(@moon_ast.MI32(c)),
-            ),
-          })
-          hoisted_limits[c] = lim_name
-          mutable_limit_spans.push(c)
+        // Phase 23: bound mutable limit hoisting when memory may grow across calls.
+        // Hoisting every distinct struct offset into mutable_limit_spans causes
+        // O(distinct_spans * call_sites) refresh statements after every call.
+        // For > 4 distinct spans, reload only _w2m_mem_len and compute limits inline.
+        if span_list.length() <= 4 {
+          for c in span_list {
+            let lim_name = "_w2m_mem_lim_\{c}"
+            binds.push({
+              name: lim_name,
+              ty: @moon_ast.Int,
+              expr: @moon_ast.Bin(
+                @moon_ast.Sub,
+                @moon_ast.Var("_w2m_mem_len"),
+                @moon_ast.Lit(@moon_ast.MI32(c)),
+              ),
+            })
+            hoisted_limits[c] = lim_name
+            mutable_limit_spans.push(c)
+          }
         }
         body_with_hoist.push(@moon_ast.LetMut(binds))
       }

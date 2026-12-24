@@ -5,6 +5,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#else
+#include <time.h>
+#endif
 #include "moonbit.h"
 
 static void ensure_parent_dirs(const char *path) {
@@ -13,7 +19,11 @@ static void ensure_parent_dirs(const char *path) {
   for (char *p = tmp + 1; *p; p++) {
     if (*p == '/') {
       *p = '\0';
+#ifdef _WIN32
+      _mkdir(tmp);
+#else
       mkdir(tmp, 0755);
+#endif
       *p = '/';
     }
   }
@@ -145,3 +155,72 @@ int32_t w2m_file_close(int64_t handle) {
   return 0;
 }
 
+int64_t w2m_monotonic_ns(void) {
+#ifdef _WIN32
+  static LARGE_INTEGER freq = {0};
+  if (freq.QuadPart == 0) {
+    QueryPerformanceFrequency(&freq);
+  }
+  LARGE_INTEGER ctr;
+  QueryPerformanceCounter(&ctr);
+  return (int64_t)((double)ctr.QuadPart * 1e9 / (double)freq.QuadPart);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+}
+
+int32_t w2m_write_stderr(moonbit_bytes_t data_bytes, int32_t len) {
+  if (len < 0) return -1;
+  int32_t cap = Moonbit_array_length(data_bytes);
+  if (len > cap) return -2;
+  if (len > 0) {
+    size_t written = fwrite(data_bytes, 1, (size_t)len, stderr);
+    if (written != (size_t)len) return -3;
+    fflush(stderr);
+  }
+  return 0;
+}
+
+int32_t w2m_file_write_str(int64_t handle, moonbit_string_t str) {
+  FILE *f = (FILE *)(uintptr_t)handle;
+  if (!f) return -1;
+  int32_t len = Moonbit_array_length(str);
+  if (len <= 0) return 0;
+  uint8_t buf[65536];
+  int32_t pos = 0;
+  for (int32_t i = 0; i < len; i++) {
+    uint32_t cu = str[i];
+    if (pos > 65530) {
+      if (fwrite(buf, 1, (size_t)pos, f) != (size_t)pos) return -3;
+      pos = 0;
+    }
+    if (cu < 0x80) {
+      buf[pos++] = (uint8_t)cu;
+    } else if (cu < 0x800) {
+      buf[pos++] = (uint8_t)(0xC0 | (cu >> 6));
+      buf[pos++] = (uint8_t)(0x80 | (cu & 0x3F));
+    } else if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < len) {
+      uint32_t lo = str[i + 1];
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        i++;
+        uint32_t cp = 0x10000 + (((cu - 0xD800) << 10) | (lo - 0xDC00));
+        buf[pos++] = (uint8_t)(0xF0 | (cp >> 18));
+        buf[pos++] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+        buf[pos++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+        buf[pos++] = (uint8_t)(0x80 | (cp & 0x3F));
+      } else {
+        buf[pos++] = 0xEF; buf[pos++] = 0xBF; buf[pos++] = 0xBD;
+      }
+    } else {
+      buf[pos++] = (uint8_t)(0xE0 | (cu >> 12));
+      buf[pos++] = (uint8_t)(0x80 | ((cu >> 6) & 0x3F));
+      buf[pos++] = (uint8_t)(0x80 | (cu & 0x3F));
+    }
+  }
+  if (pos > 0) {
+    if (fwrite(buf, 1, (size_t)pos, f) != (size_t)pos) return -3;
+  }
+  return 0;
+}

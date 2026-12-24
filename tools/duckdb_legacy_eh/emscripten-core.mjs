@@ -211,7 +211,18 @@ export function makeDuckDbEngine({
       return (_rt, ...args) => {
         calls.host++;
         try {
-          return splitOk(convertResult(fn(...args.map(signed)), internal));
+          let r;
+          const n = args.length;
+          if (n === 0) r = fn();
+          else if (n === 1) r = fn(signed(args[0]));
+          else if (n === 2) r = fn(signed(args[0]), signed(args[1]));
+          else if (n === 3) r = fn(signed(args[0]), signed(args[1]), signed(args[2]));
+          else if (n === 4) r = fn(signed(args[0]), signed(args[1]), signed(args[2]), signed(args[3]));
+          else {
+            for (let i = 0; i < n; i++) args[i] = signed(args[i]);
+            r = fn(...args);
+          }
+          return splitOk(convertResult(r, internal));
         } catch (error) {
           return wrapWasmException(error, nativeTags, rt.eh_tags);
         }
@@ -257,7 +268,17 @@ export function makeDuckDbEngine({
       const exported = (...args) => {
         calls.export++;
         lastExport = idx;
-        const result = fn(rt, ...args.map(internal));
+        let result;
+        const n = args.length;
+        if (n === 0) result = fn(rt);
+        else if (n === 1) result = fn(rt, internal(args[0]));
+        else if (n === 2) result = fn(rt, internal(args[0]), internal(args[1]));
+        else if (n === 3) result = fn(rt, internal(args[0]), internal(args[1]), internal(args[2]));
+        else if (n === 4) result = fn(rt, internal(args[0]), internal(args[1]), internal(args[2]), internal(args[3]));
+        else {
+          for (let i = 0; i < n; i++) args[i] = internal(args[i]);
+          result = fn(rt, ...args);
+        }
         const value = unwrapSplit(result, error => unwrapWasmException(error, nativeTags, rt.eh_tags));
         return convertResult(value, signed);
       };

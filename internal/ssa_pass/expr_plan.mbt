@@ -87,15 +87,15 @@ priv struct ExprCand {
 ///|
 priv struct ExprCtx {
   hoist_excluded : Map[Int32, Bool]
-  uses : Map[Int32, Array[ExprUse]]
-  def_region : Map[Int32, Int32]
-  def_seq : Map[Int32, Int32]
-  region_parent : Map[Int32, Int32]
+  uses : FixedArray[Array[ExprUse]?]
+  def_region : FixedArray[Int32]
+  def_seq : FixedArray[Int32]
+  region_parent : Array[Int32]
   mut next_region : Int32
   cands : Array[ExprCand]
   inlines : Map[Int32, Bool]
-  inline_cost : Map[Int32, Int32]
-  inline_depth : Map[Int32, Int32]
+  inline_cost : FixedArray[Int32]
+  inline_depth : FixedArray[Int32]
   mut applied : Int32
   mut total_nodes : Int32
   rejected : Map[String, Int32]
@@ -121,10 +121,14 @@ fn expr_record_use(
   if mult <= 0 {
     return
   }
+  let idx = v.index
+  if idx < 0 || idx >= ctx.uses.length() {
+    return
+  }
   let rec_use : ExprUse = { region, seq, mult, }
-  match ctx.uses.get(v.index) {
+  match ctx.uses[idx] {
     Some(list) => list.push(rec_use)
-    None => ctx.uses[v.index] = [rec_use]
+    None => ctx.uses[idx] = Some([rec_use])
   }
 }
 
@@ -135,14 +139,18 @@ fn expr_define(
   region : Int32,
   seq : Int32,
 ) -> Unit {
-  ctx.def_region[v.index] = region
-  ctx.def_seq[v.index] = seq
+  let idx = v.index
+  if idx >= 0 && idx < ctx.def_region.length() {
+    ctx.def_region[idx] = region
+    ctx.def_seq[idx] = seq
+  }
 }
 
 ///|
 fn expr_new_region(ctx : ExprCtx) -> Int32 {
   let id = ctx.next_region
   ctx.next_region = id + 1
+  ctx.region_parent.push(-1)
   id
 }
 
@@ -434,9 +442,10 @@ fn expr_is_ancestor(ctx : ExprCtx, anc : Int32, region : Int32) -> Bool {
     if cur == anc {
       return true
     }
-    cur = match ctx.region_parent.get(cur) {
-      Some(p) => p
-      None => -1
+    cur = if cur >= 0 && cur < ctx.region_parent.length() {
+      ctx.region_parent[cur]
+    } else {
+      -1
     }
     steps = steps + 1
   }
@@ -451,14 +460,18 @@ fn expr_dominates(
   region : Int32,
   seq : Int32,
 ) -> Bool {
-  match (ctx.def_region.get(v.index), ctx.def_seq.get(v.index)) {
-    (Some(dr), Some(ds)) =>
-      if dr == region {
-        ds < seq
-      } else {
-        expr_is_ancestor(ctx, dr, region)
-      }
-    _ => false
+  let idx = v.index
+  if idx < 0 || idx >= ctx.def_region.length() {
+    return false
+  }
+  let dr = ctx.def_region[idx]
+  if dr < 0 {
+    return false
+  }
+  if dr == region {
+    ctx.def_seq[idx] < seq
+  } else {
+    expr_is_ancestor(ctx, dr, region)
   }
 }
 
@@ -470,9 +483,13 @@ fn expr_decide(ctx : ExprCtx, cand : ExprCand) -> Bool {
     None => return false
   }
   // 使用回数（生成コード上の実体化回数の重み込み）。
-  let uses = match ctx.uses.get(out.index) {
-    Some(list) => list
-    None => []
+  let uses = if out.index >= 0 && out.index < ctx.uses.length() {
+    match ctx.uses[out.index] {
+      Some(list) => list
+      None => []
+    }
+  } else {
+    []
   }
   let mut use_count = 0
   let mut cross_region = false
@@ -521,10 +538,10 @@ fn expr_decide(ctx : ExprCtx, cand : ExprCand) -> Bool {
   let mut cost = expr_base_cost(cand.kind)
   let mut max_depth = 0
   for v in inputs {
-    let (c, d) = match
-      (ctx.inline_cost.get(v.index), ctx.inline_depth.get(v.index)) {
-      (Some(ic), Some(id)) => (ic, id)
-      _ => (1, 1)
+    let (c, d) = if v.index >= 0 && v.index < ctx.inline_cost.length() {
+      (ctx.inline_cost[v.index], ctx.inline_depth[v.index])
+    } else {
+      (1, 1)
     }
     cost = cost + c
     if d > max_depth {
@@ -565,17 +582,18 @@ pub fn plan_expr(
   if !enable {
     return { inlines: Map([]), applied: 0, rejected: [], }
   }
+  let n = f.values.length()
   let ctx : ExprCtx = {
     hoist_excluded,
-    uses: Map([]),
-    def_region: Map([]),
-    def_seq: Map([]),
-    region_parent: Map([]),
+    uses: FixedArray::make(n, None),
+    def_region: FixedArray::make(n, -1),
+    def_seq: FixedArray::make(n, -2),
+    region_parent: [-1],
     next_region: 1,
     cands: [],
     inlines: Map([]),
-    inline_cost: Map([]),
-    inline_depth: Map([]),
+    inline_cost: FixedArray::make(n, 1),
+    inline_depth: FixedArray::make(n, 1),
     applied: 0,
     total_nodes: 0,
     rejected: Map([]),

@@ -3062,7 +3062,9 @@ fn build_ssa_func(
   simplify : Array[String],
   stats : SsaBuildStats,
   verify_each : Bool,
+  prof~ : PhaseProfiler = PhaseProfiler::disabled(),
 ) -> (@ssa.Func, @ssa_pass.PrecomputedPlans) raise TranspileError {
+  let t_build0 = prof.now()
   let f = try {
     let params : Array[@ssa.SType] = []
     for p in ft.params {
@@ -3089,14 +3091,26 @@ fn build_ssa_func(
   } catch {
     e => raise TranspileError("SSA build failed: \{e}")
   }
+  let t_build1 = prof.now()
+  if prof.enabled {
+    prof.ssa_build_ns += t_build1 - t_build0
+    prof.total_ssa_values_pre += f.values.length().to_int64()
+  }
   let errors = @ssa.verify(f)
   if errors.length() > 0 {
     raise TranspileError("internal error: SSA verifier failed: \{errors[0]}")
   }
+  let t_ver1 = prof.now()
+  if prof.enabled {
+    prof.ssa_verify_ns += t_ver1 - t_build1
+  }
   if simplify.length() == 0 {
+    if prof.enabled {
+      prof.total_ssa_values_post += f.values.length().to_int64()
+    }
     return (f, @ssa_pass.PrecomputedPlans::none())
   }
-  ssa_apply_simplify_with_plans(
+  let (sf, plans) = ssa_apply_simplify_with_plans(
     f,
     simplify,
     stats,
@@ -3104,6 +3118,12 @@ fn build_ssa_func(
     plan.mem_min,
     verify_each,
   )
+  let t_simp1 = prof.now()
+  if prof.enabled {
+    prof.ssa_simplify_ns += t_simp1 - t_ver1
+    prof.total_ssa_values_post += sf.values.length().to_int64()
+  }
+  (sf, plans)
 }
 
 ///|
@@ -3123,7 +3143,11 @@ fn ssa_apply_simplify_with_plans(
   let cfg = ssa_pass_config(
     simplify, has_memory, mem_min_pages, verify_each_pass,
   )
-  let (result, plans) = @ssa_pass.simplify_with_plans(f, cfg) catch {
+  let (result, plans) = @ssa_pass.simplify_with_plans(
+    f,
+    cfg,
+    already_verified=true,
+  ) catch {
     e =>
       raise TranspileError("internal error: SSA simplify verifier failed: \{e}")
   }
@@ -3233,17 +3257,21 @@ fn emit_ssa_function(
   want_scalar : Bool,
   verify_each : Bool,
   enable_icall_promote : Bool,
+  prof~ : PhaseProfiler = PhaseProfiler::disabled(),
 ) -> (String, String?) raise TranspileError {
+  let t_fn0 = prof.now()
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
   let ft = plan.canonical_sigs[fp.sig_id]
-  // Step 4: promotion は inliner より前（pre-SSA Wasm AST）に適用する。
-  // 昇格後の直接 Call がそのまま inline_small_calls の対象になる。
   let base_fb = m.codes[def_idx]
   let promoted : IcallPromoteResult = if enable_icall_promote {
     icall_promote_func(plan, ft, base_fb)
   } else {
     { body: base_fb, promoted_sites: 0, promoted_callees: [], }
+  }
+  let t_icall1 = prof.now()
+  if prof.enabled {
+    prof.icall_promote_ns += t_icall1 - t_fn0
   }
   stats.icall_promoted_sites = stats.icall_promoted_sites +
     promoted.promoted_sites
@@ -3272,14 +3300,29 @@ fn emit_ssa_function(
   } else {
     promoted.body
   }
+  let t_inl1 = prof.now()
+  if prof.enabled {
+    prof.inline_ns += t_inl1 - t_icall1
+  }
   let doc : Array[String] = []
   match m.func_names.get(fidx) {
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
+  let b_before = prof.ssa_build_ns
+  let s_before = prof.ssa_simplify_ns
   let (f, precomputed_plans) = build_ssa_func(
-    m, plan, ft, fb, simplify, stats, verify_each,
+    m,
+    plan,
+    ft,
+    fb,
+    simplify,
+    stats,
+    verify_each,
+    prof~,
   )
+  let fn_build_ns = prof.ssa_build_ns - b_before
+  let fn_simp_ns = prof.ssa_simplify_ns - s_before
   stats.functions += 1
   if stats.emit_dump {
     stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
@@ -3291,6 +3334,7 @@ fn emit_ssa_function(
   // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
   // 従来どおり rt.fn_sig 経由で、差し替え・登録テーブルを維持する。
   let mem_opts = { ..mem_opts, direct_callees, }
+  let t_low0 = prof.now()
   let (mf, lstats) = @moon_backend.lower_func_with_opts_and_plans(
     fp.mbt_name,
     doc,
@@ -3302,6 +3346,11 @@ fn emit_ssa_function(
       raise TranspileError(
         "internal error: SSA lower failed in func #\{fidx}: \{e}",
       )
+  }
+  let t_low1 = prof.now()
+  let fn_low_ns = t_low1 - t_low0
+  if prof.enabled {
+    prof.lower_ns += fn_low_ns
   }
   stats.direct_intra_chunk_calls = stats.direct_intra_chunk_calls +
     lstats.direct_calls
@@ -3323,12 +3372,36 @@ fn emit_ssa_function(
   } else {
     None
   }
+  let t_pr0 = prof.now()
   let native_src = @moon_ast.print_func_with_raise(mf, raise_ty)
   let scalar_src : String? = if want_scalar && @moon_ast.func_uses_simd(mf) {
     let rep_plan = @ssa_pass.analyze_simd_rep(f)
     Some(@moon_ast.print_func_scalar_with_plan(mf, raise_ty, rep_plan))
   } else {
     None
+  }
+  let t_pr1 = prof.now()
+  if prof.enabled {
+    let fn_pr_ns = t_pr1 - t_pr0
+    prof.print_ns += fn_pr_ns
+    let scalar_len = match scalar_src {
+      Some(x) => x.length()
+      None => 0
+    }
+    let src_bytes = native_src.length() + scalar_len
+    prof.total_src_bytes += src_bytes.to_int64()
+    prof.record_func({
+      fidx,
+      mbt_name: fp.mbt_name,
+      chunk_id: fp.chunk_id,
+      total_ns: t_pr1 - t_fn0,
+      ssa_build_ns: fn_build_ns,
+      ssa_simplify_ns: fn_simp_ns,
+      lower_ns: fn_low_ns,
+      print_ns: fn_pr_ns,
+      values_post: f.values.length(),
+      src_bytes,
+    })
   }
   (native_src, scalar_src)
 }
@@ -3391,6 +3464,7 @@ fn emit_function(
   want_scalar : Bool,
   verify_each : Bool,
   enable_icall_promote : Bool,
+  prof~ : PhaseProfiler = PhaseProfiler::disabled(),
 ) -> (String, String?) raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let ft = plan.canonical_sigs[plan.funcs[fidx].sig_id]
@@ -3409,8 +3483,18 @@ fn emit_function(
       }
     None =>
       emit_ssa_function(
-        m, plan, def_idx, simplify, stats, direct_callees, fast_memory, enable_inline,
-        want_scalar, verify_each, enable_icall_promote,
+        m,
+        plan,
+        def_idx,
+        simplify,
+        stats,
+        direct_callees,
+        fast_memory,
+        enable_inline,
+        want_scalar,
+        verify_each,
+        enable_icall_promote,
+        prof~,
       )
   }
 }

@@ -39,9 +39,20 @@
 ///   領域を跨ぐ移動をしないため、ループ運搬値・分岐合流の値は統合しない。
 
 ///|
+#derive(Eq, Hash)
+priv enum CseKey {
+  KConstI32(Int32)
+  KConstI64(Int64)
+  KBin(String, Int32, Int32)
+  KUn(String, Int32)
+  KCmp(String, Int32, Int32)
+  KSelect(Bool, Int32, Int32, Int32)
+}
+
+///|
 priv enum CseDecision {
   /// CSE 候補（正規キー）。
-  Key(String)
+  Key(CseKey)
   /// 候補だが適用禁止（理由キー）。件数を記録する。
   Reject(String)
   /// 値定義でない（状態更新・制御など）ため CSE の対象外。
@@ -211,40 +222,16 @@ fn cmpop_cse_name(op : @ssa.CmpOp) -> String {
 }
 
 ///|
-fn cse_lit_key(lit : @ssa.ConstLit) -> String? {
-  match lit {
-    @ssa.I32(x) => Some("i32:" + x.to_string())
-    @ssa.I64(x) => Some("i64:" + x.to_string())
-    _ => None
-  }
-}
-
-///|
-fn cse_type_key(ty : @ssa.SType) -> String {
-  match ty {
-    @ssa.I32 => "i32"
-    @ssa.I64 => "i64"
-    @ssa.F32 => "f32"
-    @ssa.F64 => "f64"
-    @ssa.V128 => "v128"
-    @ssa.FuncRef => "funcref"
-    @ssa.ExternRef => "externref"
-  }
-}
-
-///|
 /// 1 演算の CSE 判定（候補キー / 不適用理由 / 対象外）。入力は置換解決済みの
 /// ValueId でキーを作る（先行 CSE で置換された値も正規化される）。
 fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
   match op.kind {
     @ssa.Const(lit, _) =>
-      match cse_lit_key(lit) {
-        Some(k) => Key("const:" + k)
-        None =>
-          match lit {
-            @ssa.F32Bits(_) | @ssa.F64Bits(_) => Reject("float-nan")
-            _ => Reject("unsupported-op")
-          }
+      match lit {
+        @ssa.I32(x) => Key(KConstI32(x))
+        @ssa.I64(x) => Key(KConstI64(x))
+        @ssa.F32Bits(_) | @ssa.F64Bits(_) => Reject("float-nan")
+        _ => Reject("unsupported-op")
       }
     @ssa.Bin(binop, lhs, rhs, _) =>
       if !binop_is_int(binop) {
@@ -258,14 +245,7 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
       } else {
         let lhs = ctx.resolve(lhs)
         let rhs = ctx.resolve(rhs)
-        Key(
-          "bin:" +
-          binop_cse_name(binop) +
-          ":" +
-          lhs.index.to_string() +
-          ":" +
-          rhs.index.to_string(),
-        )
+        Key(KBin(binop_cse_name(binop), lhs.index, rhs.index))
       }
     @ssa.Un(unop, input, _) =>
       if !unop_is_int(unop) {
@@ -278,7 +258,7 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
         }
       } else {
         let input = ctx.resolve(input)
-        Key("un:" + unop_cse_name(unop) + ":" + input.index.to_string())
+        Key(KUn(unop_cse_name(unop), input.index))
       }
     @ssa.Cmp(cmpop, lhs, rhs, _) =>
       if !cmpop_is_int(cmpop) {
@@ -286,14 +266,7 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
       } else {
         let lhs = ctx.resolve(lhs)
         let rhs = ctx.resolve(rhs)
-        Key(
-          "cmp:" +
-          cmpop_cse_name(cmpop) +
-          ":" +
-          lhs.index.to_string() +
-          ":" +
-          rhs.index.to_string(),
-        )
+        Key(KCmp(cmpop_cse_name(cmpop), lhs.index, rhs.index))
       }
     @ssa.Select(cond, a, b, out) => {
       let ty = if out.index >= 0 && out.index < f.values.length() {
@@ -306,16 +279,7 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
           let cond = ctx.resolve(cond)
           let a = ctx.resolve(a)
           let b = ctx.resolve(b)
-          Key(
-            "select:" +
-            cse_type_key(ty) +
-            ":" +
-            cond.index.to_string() +
-            ":" +
-            a.index.to_string() +
-            ":" +
-            b.index.to_string(),
-          )
+          Key(KSelect(ty == @ssa.I64, cond.index, a.index, b.index))
         }
         @ssa.F32 | @ssa.F64 => Reject("float-nan")
         _ => Reject("unsupported-op")
@@ -388,7 +352,7 @@ fn cse_decision(ctx : RuleCtx, f : @ssa.Func, op : @ssa.Op) -> CseDecision {
 
 ///|
 fn cse_pass(f : @ssa.Func) -> RuleOutcome {
-  let ctx = RuleCtx::new(f)
+  let ctx = RuleCtx::new_without_defs(f)
   cse_region(ctx, f, f.body)
   let rejected = rejected_list(ctx.rejected)
   if ctx.applied == 0 {
@@ -404,7 +368,7 @@ fn cse_pass(f : @ssa.Func) -> RuleOutcome {
 /// 領域ごとに独立した `seen` を持つ CSE 走査。子領域の定義は親へ漏らさず、
 /// 親の定義も子へ持ち込まない（同一領域限定の安全側設計）。
 fn cse_region(ctx : RuleCtx, f : @ssa.Func, region : @ssa.Region) -> Unit {
-  let seen : Map[String, Int32] = Map([])
+  let seen : Map[CseKey, Int32] = Map([])
   for op in region.ops {
     if op.pos < 0 {
       continue

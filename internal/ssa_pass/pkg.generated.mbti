@@ -35,7 +35,7 @@ pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
 
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
 
-pub fn simplify_with_plans(@ssa.Func, PassConfig) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError
+pub fn simplify_with_plans(@ssa.Func, PassConfig, already_verified? : Bool) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError
 
 pub fn ssa_func_equal(@ssa.Func, @ssa.Func) -> Bool
 

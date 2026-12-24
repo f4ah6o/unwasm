@@ -55,7 +55,19 @@ fn emit_rt_shared_atomic_intrinsic(wide : Bool) -> String {
   if wide {
     sb.write_string(
       (
-        #|  #|   const view = width === 8 ? new BigInt64Array(data.buffer, byteOffset, 1) : new Uint32Array(data.buffer, byteOffset, 1);
+        #|  #|   let view, idx;
+        #|  #|   if (data.byteOffset === 0) {
+        #|  #|     if (width === 8) {
+        #|  #|       view = data._w2m_si64 || (data._w2m_si64 = new BigInt64Array(data.buffer, 0, data.byteLength >>> 3));
+        #|  #|       idx = addr >>> 3;
+        #|  #|     } else {
+        #|  #|       view = data._w2m_su32 || (data._w2m_su32 = new Uint32Array(data.buffer, 0, data.byteLength >>> 2));
+        #|  #|       idx = addr >>> 2;
+        #|  #|     }
+        #|  #|   } else {
+        #|  #|     view = width === 8 ? new BigInt64Array(data.buffer, byteOffset, 1) : new Uint32Array(data.buffer, byteOffset, 1);
+        #|  #|     idx = 0;
+        #|  #|   }
         #|  #|   if (width === 4) {
         #|  #|     a = Number(BigInt.asUintN(32, a));
         #|  #|     b = Number(BigInt.asUintN(32, b));
@@ -66,8 +78,23 @@ fn emit_rt_shared_atomic_intrinsic(wide : Bool) -> String {
   } else {
     sb.write_string(
       (
-        #|  #|   const View = width === 4 ? Int32Array : width === 2 ? Uint16Array : Uint8Array;
-        #|  #|   const view = new View(data.buffer, byteOffset, 1);
+        #|  #|   let view, idx;
+        #|  #|   if (data.byteOffset === 0) {
+        #|  #|     if (width === 4) {
+        #|  #|       view = data._w2m_si32 || (data._w2m_si32 = new Int32Array(data.buffer, 0, data.byteLength >>> 2));
+        #|  #|       idx = addr >>> 2;
+        #|  #|     } else if (width === 2) {
+        #|  #|       view = data._w2m_su16 || (data._w2m_su16 = new Uint16Array(data.buffer, 0, data.byteLength >>> 1));
+        #|  #|       idx = addr >>> 1;
+        #|  #|     } else {
+        #|  #|       view = data;
+        #|  #|       idx = addr;
+        #|  #|     }
+        #|  #|   } else {
+        #|  #|     const View = width === 4 ? Int32Array : width === 2 ? Uint16Array : Uint8Array;
+        #|  #|     view = new View(data.buffer, byteOffset, 1);
+        #|  #|     idx = 0;
+        #|  #|   }
       ) +
       "\n",
     )
@@ -76,15 +103,15 @@ fn emit_rt_shared_atomic_intrinsic(wide : Bool) -> String {
     (
       #|  #|   let result;
       #|  #|   switch (op) {
-      #|  #|     case 0: result = Atomics.load(view, 0); break;
-      #|  #|     case 1: result = Atomics.store(view, 0, a); break;
-      #|  #|     case 2: result = Atomics.add(view, 0, a); break;
-      #|  #|     case 3: result = Atomics.sub(view, 0, a); break;
-      #|  #|     case 4: result = Atomics.and(view, 0, a); break;
-      #|  #|     case 5: result = Atomics.or(view, 0, a); break;
-      #|  #|     case 6: result = Atomics.xor(view, 0, a); break;
-      #|  #|     case 7: result = Atomics.exchange(view, 0, a); break;
-      #|  #|     case 8: result = Atomics.compareExchange(view, 0, a, b); break;
+      #|  #|     case 0: result = Atomics.load(view, idx); break;
+      #|  #|     case 1: result = Atomics.store(view, idx, a); break;
+      #|  #|     case 2: result = Atomics.add(view, idx, a); break;
+      #|  #|     case 3: result = Atomics.sub(view, idx, a); break;
+      #|  #|     case 4: result = Atomics.and(view, idx, a); break;
+      #|  #|     case 5: result = Atomics.or(view, idx, a); break;
+      #|  #|     case 6: result = Atomics.xor(view, idx, a); break;
+      #|  #|     case 7: result = Atomics.exchange(view, idx, a); break;
+      #|  #|     case 8: result = Atomics.compareExchange(view, idx, a, b); break;
       #|  #|     default: throw new Error("invalid atomic operation");
       #|  #|   }
     ) +

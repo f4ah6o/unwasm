@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>unwasm Phase 23 — Real-world Performance Engineering Report</title>
+  <style>
+    :root { --bg: #f8fafc; --card: #ffffff; --fg: #0f172a; --muted: #475569; --accent: #0f766e; --border: #e2e8f0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.55; }
+    main { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+    header { border-bottom: 2px solid var(--border); padding-bottom: 18px; margin-bottom: 28px; }
+    h1 { margin: 0 0 6px; font-size: 26px; }
+    h2 { margin: 28px 0 12px; font-size: 19px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin: 16px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 10px 0; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: #f1f5f9; font-weight: 600; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #ccfbf1; color: #115e59; }
+    .note { font-size: 13px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>unwasm Phase 23 — Performance Engineering Report</h1>
+      <div class="meta">
+        Baseline: <code>112ea0b (main post-PR #111)</code> &middot;
+        Candidate: <code>gemini/phase23-real-world-performance</code> &middot;
+        Host: Linux x86_64 (Xeon Platinum 8481C, 2 vCPU, 7.8 GiB RAM, 4 GiB tmpfs) &middot;
+        MoonBit: <code>0.1.20261207 (moonc v1.0.0-rc2+ca74ebe6d)</code> &middot;
+        Node.js: <code>v18.20.4 (local) / v24 (CI)</code>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>1. Compiler Transpile Performance (DuckDB-Wasm, unkernel, SQLite)</h2>
+      <svg viewBox="0 0 760 222" width="100%" role="img" aria-label="Transpile Wall Time (ms, lower is better)" style="max-width:760px;display:block;margin:12px 0;">
+    <text x="0" y="18" font-size="14" font-weight="700" fill="#0f172a">Transpile Wall Time (ms, lower is better)</text>
+    <rect x="550" y="6" width="12" height="12" rx="2" fill="#94a3b8" />
+    <text x="567" y="16" font-size="11" fill="#475569">Baseline</text>
+    <rect x="635" y="6" width="12" height="12" rx="2" fill="#0f766e" />
+    <text x="652" y="16" font-size="11" fill="#0f766e">Phase 23</text>
+    
+      <text x="140" y="58" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">duckdb-base.wasm</text>
+      <rect x="150" y="40" width="470.0" height="16" rx="3" fill="#94a3b8" />
+      <text x="626" y="52" font-size="11" fill="#475569">260,296.8 ms</text>
+      <rect x="150" y="60" width="268.2" height="16" rx="3" fill="#0f766e" />
+      <text x="424.22523749811756" y="72" font-size="11" font-weight="600" fill="#0f766e">148,549.3 ms (-42.9%)</text>
+    
+      <text x="140" y="112" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">unkernel-up.wasm (3-run median)</text>
+      <rect x="150" y="94" width="106.5" height="16" rx="3" fill="#94a3b8" />
+      <text x="262.5009980914095" y="106" font-size="11" fill="#475569">58,982.7 ms</text>
+      <rect x="150" y="114" width="71.8" height="16" rx="3" fill="#0f766e" />
+      <text x="227.7962264614855" y="126" font-size="11" font-weight="600" fill="#0f766e">39,762.4 ms (-32.6%)</text>
+    
+      <text x="140" y="166" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">sqlite3.wasm (3-run median)</text>
+      <rect x="150" y="148" width="23.3" height="16" rx="3" fill="#94a3b8" />
+      <text x="179.2713348761875" y="160" font-size="11" fill="#475569">12,888.2 ms</text>
+      <rect x="150" y="168" width="12.4" height="16" rx="3" fill="#0f766e" />
+      <text x="168.35900326089296" y="180" font-size="11" font-weight="600" fill="#0f766e">6,844.7 ms (-46.9%)</text>
+    
+  </svg>
+      <svg viewBox="0 0 760 222" width="100%" role="img" aria-label="Transpile Peak RSS (MB, lower is better)" style="max-width:760px;display:block;margin:12px 0;">
+    <text x="0" y="18" font-size="14" font-weight="700" fill="#0f172a">Transpile Peak RSS (MB, lower is better)</text>
+    <rect x="550" y="6" width="12" height="12" rx="2" fill="#94a3b8" />
+    <text x="567" y="16" font-size="11" fill="#475569">Baseline</text>
+    <rect x="635" y="6" width="12" height="12" rx="2" fill="#0f766e" />
+    <text x="652" y="16" font-size="11" fill="#0f766e">Phase 23</text>
+    
+      <text x="140" y="58" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">duckdb-base.wasm</text>
+      <rect x="150" y="40" width="470.0" height="16" rx="3" fill="#94a3b8" />
+      <text x="626" y="52" font-size="11" fill="#475569">1,318.6 MB</text>
+      <rect x="150" y="60" width="245.5" height="16" rx="3" fill="#0f766e" />
+      <text x="401.4792962232671" y="72" font-size="11" font-weight="600" fill="#0f766e">688.7 MB (-47.8%)</text>
+    
+      <text x="140" y="112" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">unkernel-up.wasm (3-run median)</text>
+      <rect x="150" y="94" width="135.4" height="16" rx="3" fill="#94a3b8" />
+      <text x="291.41104201425753" y="106" font-size="11" fill="#475569">379.9 MB</text>
+      <rect x="150" y="114" width="107.2" height="16" rx="3" fill="#0f766e" />
+      <text x="263.18110116790535" y="126" font-size="11" font-weight="600" fill="#0f766e">300.7 MB (-20.8%)</text>
+    
+      <text x="140" y="166" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">sqlite3.wasm (3-run median)</text>
+      <rect x="150" y="148" width="120.7" height="16" rx="3" fill="#94a3b8" />
+      <text x="276.6901258910966" y="160" font-size="11" fill="#475569">338.6 MB</text>
+      <rect x="150" y="168" width="28.6" height="16" rx="3" fill="#0f766e" />
+      <text x="184.62202335810707" y="180" font-size="11" font-weight="600" fill="#0f766e">80.3 MB (-76.3%)</text>
+    
+  </svg>
+      <svg viewBox="0 0 760 222" width="100%" role="img" aria-label="Generated MoonBit Package Size (MB, lower is better)" style="max-width:760px;display:block;margin:12px 0;">
+    <text x="0" y="18" font-size="14" font-weight="700" fill="#0f172a">Generated MoonBit Package Size (MB, lower is better)</text>
+    <rect x="550" y="6" width="12" height="12" rx="2" fill="#94a3b8" />
+    <text x="567" y="16" font-size="11" fill="#475569">Baseline</text>
+    <rect x="635" y="6" width="12" height="12" rx="2" fill="#0f766e" />
+    <text x="652" y="16" font-size="11" fill="#0f766e">Phase 23</text>
+    
+      <text x="140" y="58" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">duckdb-base.wasm</text>
+      <rect x="150" y="40" width="470.0" height="16" rx="3" fill="#94a3b8" />
+      <text x="626" y="52" font-size="11" fill="#475569">2,320.6 MB</text>
+      <rect x="150" y="60" width="198.2" height="16" rx="3" fill="#0f766e" />
+      <text x="354.1637404498931" y="72" font-size="11" font-weight="600" fill="#0f766e">978.4 MB (-57.8%)</text>
+    
+      <text x="140" y="112" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">unkernel-up.wasm (3-run median)</text>
+      <rect x="150" y="94" width="54.7" height="16" rx="3" fill="#94a3b8" />
+      <text x="210.6695375524147" y="106" font-size="11" fill="#475569">269.9 MB</text>
+      <rect x="150" y="114" width="40.5" height="16" rx="3" fill="#0f766e" />
+      <text x="196.49766536689782" y="126" font-size="11" font-weight="600" fill="#0f766e">200.0 MB (-25.9%)</text>
+    
+      <text x="140" y="166" text-anchor="end" font-size="13" font-weight="600" fill="#1e293b">sqlite3.wasm (3-run median)</text>
+      <rect x="150" y="148" width="22.9" height="16" rx="3" fill="#94a3b8" />
+      <text x="178.86958224473284" y="160" font-size="11" fill="#475569">112.9 MB</text>
+      <rect x="150" y="168" width="6.5" height="16" rx="3" fill="#0f766e" />
+      <text x="162.51398284144565" y="180" font-size="11" font-weight="600" fill="#0f766e">32.2 MB (-71.5%)</text>
+    
+  </svg>
+      <p class="note">Note: unkernel and SQLite use <code>--max-control-depth 1024</code> (default remains 256 per Phase 15/PR #105). Local DuckDB <code>moon build --target js --release</code> is marked N/A on this 4 GB tmpfs host (requires &gt;4.5 GB disk) and is validated in GitHub Actions <code>phase18-integration</code>.</p>
+    </section>
+
+    <section class="card">
+      <h2>2. DuckDB-Wasm Compiler Phase Breakdown</h2>
+      <table>
+        <thead><tr><th>Phase</th><th class="num">Baseline (ms)</th><th class="num">Phase 23 (ms)</th><th class="num">Delta</th></tr></thead>
+        <tbody><tr>
+        <td><code>ssa_simplify</code></td>
+        <td class="num">102,111.5</td>
+        <td class="num">37,872.9</td>
+        <td class="num">-62.9%</td>
+      </tr><tr>
+        <td><code>lower</code></td>
+        <td class="num">55,672.5</td>
+        <td class="num">50,338.8</td>
+        <td class="num">-9.6%</td>
+      </tr><tr>
+        <td><code>chunk_finalize</code></td>
+        <td class="num">43,240.3</td>
+        <td class="num">16,643.7</td>
+        <td class="num">-61.5%</td>
+      </tr><tr>
+        <td><code>print</code></td>
+        <td class="num">19,410.9</td>
+        <td class="num">8,120.3</td>
+        <td class="num">-58.2%</td>
+      </tr><tr>
+        <td><code>ssa_verify</code></td>
+        <td class="num">12,120.6</td>
+        <td class="num">11,527.7</td>
+        <td class="num">-4.9%</td>
+      </tr><tr>
+        <td><code>ssa_build</code></td>
+        <td class="num">6,533.9</td>
+        <td class="num">6,299.0</td>
+        <td class="num">-3.6%</td>
+      </tr><tr>
+        <td><code>validate_module</code></td>
+        <td class="num">5,857.3</td>
+        <td class="num">5,554.4</td>
+        <td class="num">-5.2%</td>
+      </tr></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>3. Individual Optimization Attribution</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Optimization</th><th>Files</th><th>Measured Impact</th></tr></thead>
+        <tbody><tr>
+        <td><strong>Opt C1</strong></td>
+        <td>Bound mutable _w2m_mem_lim_* hoisting (&lt;= 4 spans when may_grow)</td>
+        <td><code>internal/moon_backend/simd_opt.mbt</code></td>
+        <td>SQLite size -71.5%, RSS -67.2%, wall -21.6%; DuckDB size -57.8% (-1.34 GiB)</td>
+      </tr><tr>
+        <td><strong>Opt C2</strong></td>
+        <td>Streaming C UTF-8 file writer (w2m_file_write_str)</td>
+        <td><code>cmd/main/ffi.c, cmd/main/main.mbt</code></td>
+        <td>Zero Bytes::from_array per flush; contributes to DuckDB chunk_finalize -61.5%</td>
+      </tr><tr>
+        <td><strong>Opt C3</strong></td>
+        <td>Zero-copy non-comment substring scanner</td>
+        <td><code>emitter_pkg.mbt</code></td>
+        <td>Eliminates 2x full-chunk string copy in chunk_finalize</td>
+      </tr><tr>
+        <td><strong>Opt C4</strong></td>
+        <td>Elide redundant entry/unchanged-IR SSA verify</td>
+        <td><code>internal/ssa_pass/pass.mbt, ssa_build.mbt</code></td>
+        <td>Cumulative C1-C4: SQLite -26.8% wall, unkernel -14.3% wall</td>
+      </tr><tr>
+        <td><strong>Opt C5</strong></td>
+        <td>Dense FixedArray tables in engine/dce + structural CseKey</td>
+        <td><code>internal/ssa_pass/{engine,dce,cse}.mbt</code></td>
+        <td>Cumulative C1-C5: SQLite -32.6% wall; unkernel ssa_simplify 28.49s -&gt; 20.72s</td>
+      </tr><tr>
+        <td><strong>Opt C6</strong></td>
+        <td>Shared cached_defs across r01..r05 + dense expr_plan.mbt</td>
+        <td><code>internal/ssa_pass/{engine,pass,expr_plan}.mbt</code></td>
+        <td>Cumulative C1-C6: DuckDB -42.9%, unkernel -32.6%, SQLite -46.9% wall</td>
+      </tr><tr>
+        <td><strong>Opt R1</strong></td>
+        <td>Concise lazily cached TypedArray views + DataView fallback</td>
+        <td><code>emitter_rt_js.mbt</code></td>
+        <td>Pure-JS i32_scan -30.6%, f64_dot -16.4%; auto-invalidates on memory.grow</td>
+      </tr><tr>
+        <td><strong>Opt R2</strong></td>
+        <td>Lazily cached atomic TypedArray views</td>
+        <td><code>emitter_rt_shared.mbt</code></td>
+        <td>Eliminates per-atomic-op TypedArray allocation</td>
+      </tr><tr>
+        <td><strong>Opt R3</strong></td>
+        <td>blit_from_bytes passive data segment init</td>
+        <td><code>emitter_pkg.mbt</code></td>
+        <td>Eliminates byte-by-byte loop and Bytes::from_array on passive segments</td>
+      </tr><tr>
+        <td><strong>Opt R4</strong></td>
+        <td>Fast-path 0-4 arg Emscripten bridge calls</td>
+        <td><code>tools/duckdb_legacy_eh/emscripten-core.mjs</code></td>
+        <td>Eliminates args.map allocation on common 0-4 arg host/export calls</td>
+      </tr></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>4. Pure-JS Runtime &amp; Microkernel Results</h2>
+      <table>
+        <thead><tr><th>Workload / Kernel</th><th class="num">Baseline (ms)</th><th class="num">Phase 23 (ms)</th><th class="num">Delta</th></tr></thead>
+        <tbody><tr>
+        <td><code>Pure-JS i32_scan (30K store+load)</code></td>
+        <td class="num">0.049</td>
+        <td class="num">0.034</td>
+        <td class="num">-30.6%</td>
+      </tr><tr>
+        <td><code>Pure-JS f64_dot (30K store+load)</code></td>
+        <td class="num">0.055</td>
+        <td class="num">0.046</td>
+        <td class="num">-16.4%</td>
+      </tr><tr>
+        <td><code>Pure-JS i64_xor (30K store+load)</code></td>
+        <td class="num">2.288</td>
+        <td class="num">2.295</td>
+        <td class="num">+0.3%</td>
+      </tr><tr>
+        <td><code>Local DuckDB moon build &amp; SQL</code></td>
+        <td class="num">N/A (local_tmpfs_4gb_limit_requires_gt_4.5gb_disk; verified in CI phase18-integration)</td>
+        <td class="num">N/A (local_tmpfs_4gb_limit_requires_gt_4.5gb_disk; verified in CI phase18-integration)</td>
+        <td class="num">N/A</td>
+      </tr><tr>
+        <td><code>unkernel U5+ interactive boot</code></td>
+        <td class="num">N/A (requires_external_virtio_initramfs_harness)</td>
+        <td class="num">N/A (requires_external_virtio_initramfs_harness)</td>
+        <td class="num">N/A</td>
+      </tr></tbody>
+      </table>
+      <p class="note">unkernel Pure-JS verification: <code>WebAssembly</code> disabled = <strong>true</strong>, <code>WebAssembly.*</code> refs = <strong>0</strong>, <code>.wasm</code> refs = <strong>0</strong>, U5+ = <em>N/A (requires_external_virtio_initramfs_harness)</em>.</p>
+    </section>
+  </main>
+</body>
+</html>
