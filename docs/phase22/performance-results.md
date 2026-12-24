@@ -36,3 +36,28 @@ Synthetic Wasm modules with a single function containing `N` mutable `i32` local
 ## Unexecuted Benchmarks (Environment Constraint)
 
 - **Full DuckDB Wasm (`tools/phase20/duckdb.mjs`)**: Not executed in this sandbox because the full DuckDB build requires ~2.32 GiB of disk space while the container overlay has ~1.08 GiB free. All manifest, contract, source-identity, and lock mechanisms used by `duckdb.mjs` were verified via `tools/phase20/manifest.test.mjs` and `tools/phase20/phase20.test.mjs` (32/32 PASS).
+
+## P2-01 SIMD Propagation Complexity (`compute_must_preserve_bits` Before vs After)
+
+Measured in native release mode (`moon build --target native --release`) across all 5 adversarial fixtures (`N = 1000..16000`) plus non-SIMD fast-path:
+
+| Fixture | N | Before Iters | Before Visited Ops | Before Wall (ms) | After Iters | After Visited Ops | After Wall (ms) | After Peak RSS (KB) | Speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `select_chain` | 1,000 | 1,001 | 2,003,001 | 96.79 | 1 | 2,001 | 5.92 | 4,992 | 16.3× |
+| `select_chain` | 4,000 | 4,001 | 32,012,001 | 991.51 | 1 | 8,001 | 16.06 | 4,992 | 61.7× |
+| `select_chain` | 16,000 | 16,001 | 512,048,001 | 19,570.32 | 1 | 32,001 | 75.56 | 17,040 | 259.0× |
+| `local_copy_chain` | 16,000 | 2 | 96,002 | 87.79 | 1 | 48,001 | 115.03 | 18,384 | O(N) |
+| `loop_carried` | 4,000 | 8,001 | 64,016,001 | 13,619.20 | 1 | 8,001 | 41.52 | 8,784 | 328.0× |
+| `loop_carried` | 16,000 | TIMEOUT | TIMEOUT | >20,000 | 1 | 32,001 | 237.35 | 32,144 | >84× |
+| `nested_block` | 4,000 | 8,001 | 32,012,001 | 10,456.52 | 1 | 4,001 | 36.20 | 7,952 | 288.9× |
+| `nested_block` | 16,000 | TIMEOUT | TIMEOUT | >20,000 | 1 | 16,001 | 189.28 | 28,944 | >105× |
+| `branch_args` | 4,000 | 8,001 | 32,012,001 | 10,167.14 | 1 | 4,001 | 33.38 | 7,696 | 304.6× |
+| `branch_args` | 16,000 | TIMEOUT | TIMEOUT | >20,000 | 1 | 16,001 | 177.26 | 27,856 | >112× |
+| `non_simd` | 16,000 | 1 | 32,000 | 17.49 | 0 | 0 | 9.03 | 4,992 | fast-path |
+
+## P1-01 Exhaustive 128-bit Fingerprint Overhead (`func_plan_fingerprint_128`)
+
+Measured in native release mode (200 iterations per size):
+- `N = 1,000` (2,001 ops): **37.25 µs/call** (4,992 KB RSS)
+- `N = 4,000` (8,001 ops): **146.20 µs/call** (4,992 KB RSS)
+- `N = 16,000` (32,001 ops): **634.60 µs/call** (4,992 KB RSS)
