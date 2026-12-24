@@ -11,15 +11,18 @@ extern "C" fn w2m_write_file(path : Bytes, data : Bytes) -> Int32 = "w2m_write_f
 extern "C" fn w2m_file_open(path : Bytes) -> Int64 = "w2m_file_open"
 
 ///|
-#borrow(data)
-extern "C" fn w2m_file_write(
-  handle : Int64,
-  data : Bytes,
-  len : Int32,
-) -> Int32 = "w2m_file_write"
+#borrow(s)
+extern "C" fn w2m_file_write_str(handle : Int64, s : String) -> Int32 = "w2m_file_write_str"
 
 ///|
 extern "C" fn w2m_file_close(handle : Int64) -> Int32 = "w2m_file_close"
+
+///|
+extern "C" fn w2m_monotonic_ns() -> Int64 = "w2m_monotonic_ns"
+
+///|
+#borrow(data)
+extern "C" fn w2m_write_stderr(data : Bytes, len : Int32) -> Int32 = "w2m_write_stderr"
 
 ///|
 fn str_to_utf8(s : String) -> Bytes {
@@ -47,42 +50,7 @@ fn str_to_utf8(s : String) -> Bytes {
 
 ///|
 fn write_str_utf8_stream(handle : Int64, s : String) -> Int32 {
-  let buf_cap = 65536
-  let buf = FixedArray::make(buf_cap, b'\x00')
-  let mut pos = 0
-  for ch in s {
-    let cp = ch.to_int()
-    if pos + 4 > buf_cap {
-      let rc = w2m_file_write(handle, Bytes::from_array(buf), pos)
-      if rc != 0 {
-        return rc
-      }
-      pos = 0
-    }
-    if cp < 0x80 {
-      buf[pos] = cp.to_byte()
-      pos += 1
-    } else if cp < 0x800 {
-      buf[pos] = (0xC0 | (cp >> 6)).to_byte()
-      buf[pos + 1] = (0x80 | (cp & 0x3F)).to_byte()
-      pos += 2
-    } else if cp < 0x10000 {
-      buf[pos] = (0xE0 | (cp >> 12)).to_byte()
-      buf[pos + 1] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
-      buf[pos + 2] = (0x80 | (cp & 0x3F)).to_byte()
-      pos += 3
-    } else {
-      buf[pos] = (0xF0 | (cp >> 18)).to_byte()
-      buf[pos + 1] = (0x80 | ((cp >> 12) & 0x3F)).to_byte()
-      buf[pos + 2] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
-      buf[pos + 3] = (0x80 | (cp & 0x3F)).to_byte()
-      pos += 4
-    }
-  }
-  if pos > 0 {
-    return w2m_file_write(handle, Bytes::from_array(buf), pos)
-  }
-  0
+  w2m_file_write_str(handle, s)
 }
 
 ///|
@@ -180,6 +148,15 @@ fn print_usage() -> Unit {
   )
   println(
     "  --dump-ssa <path>         Write the deterministic Structured SSA IR dump",
+  )
+  println(
+    "  --max-control-depth <n>   Override max Wasm control nesting depth (default: 256)",
+  )
+  println(
+    "  --profile-phases          Emit compiler phase timing JSON to stderr",
+  )
+  println(
+    "  --profile-phases-out <p>  Write compiler phase timing JSON to file <p>",
   )
 }
 
@@ -392,6 +369,9 @@ fn main {
   let mut enable_inline = true
   let mut enable_icall_promote = true
   let mut simd_mode : @w2m.SimdMode = @w2m.SimdMode::Auto
+  let mut max_control_depth : Int32 = 256
+  let mut profile_phases = false
+  let mut profile_phases_out : String? = None
 
   let mut i = 1
   while i < args.length() {
@@ -491,6 +471,31 @@ fn main {
       }
     } else if a == "--verify-each-pass" {
       verify_each_pass = true
+    } else if a == "--profile-phases" {
+      profile_phases = true
+    } else if a == "--profile-phases-out" {
+      if i + 1 >= args.length() {
+        println("error: --profile-phases-out requires a file path")
+        cli_parse_error = true
+      } else {
+        i += 1
+        profile_phases = true
+        profile_phases_out = Some(args[i])
+      }
+    } else if a == "--max-control-depth" {
+      if i + 1 >= args.length() {
+        println("error: --max-control-depth requires a positive integer")
+        cli_parse_error = true
+      } else {
+        i += 1
+        let parsed = parse_int_or(args[i], -1)
+        if parsed <= 0 {
+          println("error: --max-control-depth must be > 0, got: \{args[i]}")
+          cli_parse_error = true
+        } else {
+          max_control_depth = parsed
+        }
+      }
     } else if a == "--dump-ssa" {
       if i + 1 >= args.length() {
         println("error: --dump-ssa requires a value")
@@ -556,7 +561,10 @@ fn main {
 
   let dump_handle : Ref[Int64] = { val: 0L, }
   try {
+    let t_dec0 = if profile_phases { w2m_monotonic_ns() } else { 0L }
     let m = @w2m.decode(raw)
+    let t_dec1 = if profile_phases { w2m_monotonic_ns() } else { 0L }
+    let decode_ns = t_dec1 - t_dec0
     println("Decoded: \{@w2m.summarize(m)}")
     let cfg : @w2m.TranspileConfig = {
       mod_name,
@@ -614,6 +622,32 @@ fn main {
       }
       data_bin_bytes = db.length()
     }
+    let profile_now_ns : (() -> Int64)? = if profile_phases {
+      Some(fn() { w2m_monotonic_ns() })
+    } else {
+      None
+    }
+    let emit_profile_json : ((String) -> Unit raise @w2m.TranspileError)? = if profile_phases {
+      Some(fn(json_str) raise @w2m.TranspileError {
+        let full_json = "{\"decode_ns\":\{decode_ns},\"wasm_bytes\":\{raw.length()},\"transpile\":\{json_str}}\n"
+        match profile_phases_out {
+          Some(p) => {
+            let rc = write_text_file_stream(p, full_json)
+            if rc != 0 {
+              raise @w2m.TranspileError(
+                "failed to write profile JSON to \{p} (rc=\{rc})",
+              )
+            }
+          }
+          None => {
+            let b = str_to_utf8(full_json)
+            let _ = w2m_write_stderr(b, b.length())
+          }
+        }
+      })
+    } else {
+      None
+    }
     let stats = @w2m.transpile_with_ssa_stream(
       m,
       cfg,
@@ -621,6 +655,9 @@ fn main {
       emit_file,
       emit_data_bin,
       emit_ssa_dump~,
+      max_control_depth~,
+      profile_now_ns~,
+      emit_profile_json~,
     )
     if dump_handle.val != 0L {
       let crc = w2m_file_close(dump_handle.val)

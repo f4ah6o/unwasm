@@ -1109,9 +1109,11 @@ fn emit_boot_files(
             "    let buf = FixedArray::make(\{bin_len}, b'\\x00')\n",
           )
           reg.write_string(
-            "    for k = 0; k < \{bin_len}; k = k + 1 { buf[k] = data_bin[\{bin_off} + k] }\n",
+            "    buf.blit_from_bytes(0, data_bin, \{bin_off}, \{bin_len})\n",
           )
-          reg.write_string("    rt.data_segs[\{i}] = Bytes::from_array(buf)\n")
+          reg.write_string(
+            "    rt.data_segs[\{i}] = buf.unsafe_reinterpret_as_bytes()\n",
+          )
           reg.write_string("  }\n")
         }
       }
@@ -1156,7 +1158,7 @@ fn emit_boot_files(
               }
               let lit = emit_bytes_literal_slice(seg.data, off, n)
               reg.write_string(
-                "    let c = \{lit}; for k = 0; k < \{n}; k = k + 1 { buf[\{off} + k] = c[k] }\n",
+                "    buf.blit_from_bytes(\{off}, \{lit}, 0, \{n})\n",
               )
               off = off + n
             }
@@ -1718,49 +1720,49 @@ fn emit_w2m_meta_json(m : WasmModule, plan : ModulePlan) -> String {
 
 ///|
 /// 生成コードの 1 行が行コメントか（trim 後の先頭が `//`）。
-/// 生成するコメントは `// wasm func #N: <name>` と `///|` のみで、ブロック
-/// コメント `/* */` は生成しない（chunk_has_simd の検査対象）。
-fn chunk_line_is_comment(line : String) -> Bool {
-  let mut i = 0
-  while i < line.length() {
-    let c = line.get_char(i).unwrap()
-    if c == ' ' || c == '\t' || c == '\r' {
-      i = i + 1
-      continue
-    }
-    if c == '/' && i + 1 < line.length() && line.get_char(i + 1).unwrap() == '/' {
-      return true
-    }
+/// 生成するコメントは `// wasm func #N: <name>` と `///|
+/// Phase 23: zero-copy scan of `src` for `needle` outside `//` comment lines.
+/// Avoids allocating full multi-megabyte chunk copies during finalization.
+fn chunk_has_noncomment_substr(src : String, needle : String) -> Bool {
+  let nlen = needle.length()
+  let slen = src.length()
+  if nlen == 0 || slen < nlen {
     return false
   }
-  false
-}
-
-///|
-/// 生成コードの行頭 `//` コメント行を除いた本文を返す。
-/// custom name section の関数名（`// wasm func #N: <name>`）は任意文字列を
-/// 含み得るため、`@simd.` の有無をコメント行で誤判定しないよう除去してから
-/// 検査する（PR #37 P1）。生成コードにブロックコメントは無い。
-fn chunk_without_line_comments(src : String) -> String {
-  let out = StringBuilder(capacity=src.length())
-  let line = StringBuilder(capacity=128)
-  for ch in src {
-    if ch == '\n' {
-      let text = line.to_string()
-      if !chunk_line_is_comment(text) {
-        out.write_string(text)
-        out.write_char('\n')
-      }
-      line.reset()
-    } else {
-      line.write_char(ch)
+  if !src.contains(needle) {
+    return false
+  }
+  let first = needle[0]
+  let mut i = 0
+  while i < slen {
+    let mut j = i
+    while j < slen && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
+      j += 1
     }
+    let is_comment = j + 1 < slen && src[j] == '/' && src[j + 1] == '/'
+    let mut eol = j
+    while eol < slen && src[eol] != '\n' {
+      eol += 1
+    }
+    if !is_comment && eol - j >= nlen {
+      let limit = eol - nlen
+      let mut k = j
+      while k <= limit {
+        if src[k] == first {
+          let mut m = 1
+          while m < nlen && src[k + m] == needle[m] {
+            m += 1
+          }
+          if m == nlen {
+            return true
+          }
+        }
+        k += 1
+      }
+    }
+    i = eol + 1
   }
-  let rest = line.to_string()
-  if rest.length() > 0 && !chunk_line_is_comment(rest) {
-    out.write_string(rest)
-  }
-  out.to_string()
+  false
 }
 
 ///|
@@ -1805,27 +1807,14 @@ fn chunk_pkg_template(
 
 ///|
 fn prepend_simd_helpers(src : String) -> String {
-  let code = if src.contains("@simd.") ||
-    src.contains("_w2m_quiet_f32x4(") ||
-    src.contains("_w2m_quiet_f64x2(") ||
-    src.contains("_w2m_neg_f32x4(") ||
-    src.contains("_w2m_neg_f64x2(") ||
-    src.contains("_w2m_pmin_f32x4(") ||
-    src.contains("_w2m_pmax_f32x4(") ||
-    src.contains("_w2m_pmin_f64x2(") ||
-    src.contains("_w2m_pmax_f64x2(") {
-    chunk_without_line_comments(src)
-  } else {
-    ""
-  }
-  let need_quiet_f32x4 = code.contains("_w2m_quiet_f32x4(")
-  let need_quiet_f64x2 = code.contains("_w2m_quiet_f64x2(")
-  let need_neg_f32x4 = code.contains("_w2m_neg_f32x4(")
-  let need_neg_f64x2 = code.contains("_w2m_neg_f64x2(")
-  let need_pmin_f32x4 = code.contains("_w2m_pmin_f32x4(")
-  let need_pmax_f32x4 = code.contains("_w2m_pmax_f32x4(")
-  let need_pmin_f64x2 = code.contains("_w2m_pmin_f64x2(")
-  let need_pmax_f64x2 = code.contains("_w2m_pmax_f64x2(")
+  let need_quiet_f32x4 = chunk_has_noncomment_substr(src, "_w2m_quiet_f32x4(")
+  let need_quiet_f64x2 = chunk_has_noncomment_substr(src, "_w2m_quiet_f64x2(")
+  let need_neg_f32x4 = chunk_has_noncomment_substr(src, "_w2m_neg_f32x4(")
+  let need_neg_f64x2 = chunk_has_noncomment_substr(src, "_w2m_neg_f64x2(")
+  let need_pmin_f32x4 = chunk_has_noncomment_substr(src, "_w2m_pmin_f32x4(")
+  let need_pmax_f32x4 = chunk_has_noncomment_substr(src, "_w2m_pmax_f32x4(")
+  let need_pmin_f64x2 = chunk_has_noncomment_substr(src, "_w2m_pmin_f64x2(")
+  let need_pmax_f64x2 = chunk_has_noncomment_substr(src, "_w2m_pmax_f64x2(")
   if need_quiet_f32x4 ||
     need_neg_f32x4 ||
     need_pmin_f32x4 ||
@@ -2077,6 +2066,9 @@ pub fn transpile_with_ssa_stream(
   emit_file : (GeneratedFile) -> Unit raise TranspileError,
   emit_data_bin : (Bytes) -> Unit raise TranspileError,
   emit_ssa_dump~ : ((String) -> Unit raise TranspileError)? = None,
+  max_control_depth~ : Int32 = MAX_CONTROL_NESTING_DEPTH,
+  profile_now_ns~ : (() -> Int64)? = None,
+  emit_profile_json~ : ((String) -> Unit raise TranspileError)? = None,
 ) -> TranspileStats raise TranspileError {
   let emit_dump = emit_ssa_dump is Some(_)
   let (stats, _) = transpile_core(
@@ -2087,6 +2079,9 @@ pub fn transpile_with_ssa_stream(
     emit_data_bin,
     emit_dump~,
     dump_sink=emit_ssa_dump,
+    max_control_depth~,
+    profile_now_ns~,
+    emit_profile_json~,
   )
   stats
 }
@@ -2100,14 +2095,30 @@ fn transpile_core(
   emit_data_bin : (Bytes) -> Unit raise TranspileError,
   emit_dump~ : Bool,
   dump_sink~ : ((String) -> Unit raise TranspileError)?,
+  max_control_depth~ : Int32 = MAX_CONTROL_NESTING_DEPTH,
+  profile_now_ns~ : (() -> Int64)? = None,
+  emit_profile_json~ : ((String) -> Unit raise TranspileError)? = None,
 ) -> (TranspileStats, String) raise TranspileError {
+  let prof = match profile_now_ns {
+    Some(clock) => PhaseProfiler::new(clock)
+    None => PhaseProfiler::disabled()
+  }
   // 簡約設定の検証（未知の規則名は明示エラー）。
   let simplify_rules = ssa_simplify_rules(ssa)
   let verify_each_pass = ssa.verify_each_pass
   // 防御: 極端に入れ子の深い制御構造は再帰走査でネイティブスタックを
   // 溢れさせる前に、再帰を使わない走査で明示エラーにする。
-  ssa_validate_control_nesting(m)
+  let t0 = prof.now()
+  ssa_validate_control_nesting(m, max_depth=max_control_depth)
+  let t1 = prof.now()
+  if prof.enabled {
+    prof.validate_nesting_ns = t1 - t0
+  }
   let plan = build_module_plan(m, cfg)
+  let t2 = prof.now()
+  if prof.enabled {
+    prof.module_plan_ns = t2 - t1
+  }
   // 防御: 型が V128 以外の global の初期化式に SIMD 命令（v128.const）が
   // 含まれる不正 wasm は、`@simd` 式を Int 等のフィールドへ代入しないよう
   // 明示エラーにする。
@@ -2126,7 +2137,12 @@ fn transpile_core(
     }
   }
   // Phase 7-validation: DCE・emission の前に全定義関数を検証する。
+  let t_vm0 = prof.now()
   ssa_validate_module(m, plan)
+  let t_vm1 = prof.now()
+  if prof.enabled {
+    prof.validate_module_ns = t_vm1 - t_vm0
+  }
 
   // Root moon.mod
   let moon_mod = "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
@@ -2169,6 +2185,10 @@ fn transpile_core(
   }
   emit_file({ path: "rt/ops.mbt", content: emit_rt_ops(), })
   emit_file({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
+  let t_rt1 = prof.now()
+  if prof.enabled {
+    prof.emit_rt_ns = t_rt1 - t_vm1
+  }
 
   // chunk_NNN/ packages (only reachable functions!)
   let ssa_stats = SsaBuildStats::new(emit_dump~, dump_sink~)
@@ -2221,6 +2241,7 @@ fn transpile_core(
         want_scalar,
         verify_each_pass,
         cfg.enable_icall_promote,
+        prof~,
       )
       match sca_s {
         Some(sc) => {
@@ -2252,18 +2273,13 @@ fn transpile_core(
       }
       common_sb.write_string("}\n")
     }
+    let t_cf0 = prof.now()
     if chunk_has_scalar_simd && cfg.simd_mode == Auto {
       let common_src = common_sb.to_string()
       let native_src = prepend_simd_helpers(native_sb.to_string())
       let scalar_src = prepend_simd_helpers(scalar_sb.to_string())
-      let chunk_has_simd = (
-          native_src.contains("@simd.") &&
-          chunk_without_line_comments(native_src).contains("@simd.")
-        ) ||
-        (
-          scalar_src.contains("@simd.") &&
-          chunk_without_line_comments(scalar_src).contains("@simd.")
-        )
+      let chunk_has_simd = chunk_has_noncomment_substr(native_src, "@simd.") ||
+        chunk_has_noncomment_substr(scalar_src, "@simd.")
       emit_file({
         path: "\{cname}/moon.pkg",
         content: chunk_pkg_template(
@@ -2282,8 +2298,7 @@ fn transpile_core(
       let chunk_src = prepend_simd_helpers(
         common_sb.to_string() + scalar_sb.to_string(),
       )
-      let chunk_has_simd = chunk_src.contains("@simd.") &&
-        chunk_without_line_comments(chunk_src).contains("@simd.")
+      let chunk_has_simd = chunk_has_noncomment_substr(chunk_src, "@simd.")
       emit_file({
         path: "\{cname}/moon.pkg",
         content: chunk_pkg_template(
@@ -2298,8 +2313,7 @@ fn transpile_core(
         common_sb.to_string() + native_sb.to_string(),
       )
       // `@simd` import の判定はヘルパ定義を追加した後の chunk_src で行う。
-      let chunk_has_simd = chunk_src.contains("@simd.") &&
-        chunk_without_line_comments(chunk_src).contains("@simd.")
+      let chunk_has_simd = chunk_has_noncomment_substr(chunk_src, "@simd.")
       emit_file({
         path: "\{cname}/moon.pkg",
         content: chunk_pkg_template(
@@ -2310,18 +2324,35 @@ fn transpile_core(
       })
       emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
     }
+    let t_cf1 = prof.now()
+    if prof.enabled {
+      prof.chunk_finalize_ns += t_cf1 - t_cf0
+    }
   }
 
   // boot/ package
+  let t_b0 = prof.now()
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
   emit_file({ path: "boot/moon.pkg", content: boot_pkg, })
   emit_file({ path: "boot/register.mbt", content: boot_reg, })
   emit_file({ path: "boot/module.mbt", content: boot_mod, })
+  let t_b1 = prof.now()
+  if prof.enabled {
+    prof.boot_emit_ns = t_b1 - t_b0
+  }
   match data_bin {
     Some(db) => emit_data_bin(db)
     None => ()
   }
+  let t_b2 = prof.now()
+  if prof.enabled {
+    prof.data_bin_ns = t_b2 - t_b1
+  }
   emit_file({ path: "w2m_meta.json", content: emit_w2m_meta_json(m, plan), })
+  let t_b3 = prof.now()
+  if prof.enabled {
+    prof.meta_json_ns = t_b3 - t_b2
+  }
 
   let ssa_dump = if emit_dump && dump_sink is None {
     ssa_stats.dump.to_string()
@@ -2344,6 +2375,12 @@ fn transpile_core(
     ssa_op_counts: ssa_stats.op_count_list(),
     ssa_simplify_applied: ssa_stats.simplify_applied_list(),
     ssa_simplify_rejected: ssa_stats.simplify_rejected_list(),
+  }
+  if prof.enabled {
+    match emit_profile_json {
+      Some(sink) => sink(prof.to_json(stats))
+      None => ()
+    }
   }
   (stats, ssa_dump)
 }

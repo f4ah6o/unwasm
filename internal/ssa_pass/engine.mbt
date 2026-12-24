@@ -43,7 +43,7 @@ fn Rule::key(self : Rule) -> String {
 /// - `seeds`: 書換えで使用されなくなった値。スコープ付き DCE の開始点。
 priv struct RuleCtx {
   f : @ssa.Func
-  defs : Map[Int32, @ssa.Op]
+  defs : FixedArray[@ssa.Op?]
   subst : Map[Int32, @ssa.ValueId]
   rewrites : Map[Int32, @ssa.Op]
   // Phase 10: 出力を持たない op（冗長ストア等）を pos 指定で削除する写像。
@@ -354,8 +354,8 @@ fn op_is_removable(kind : @ssa.OpKind) -> Bool {
 
 ///|
 fn RuleCtx::new(f : @ssa.Func) -> RuleCtx {
-  let defs : Map[Int32, @ssa.Op] = Map([])
-  collect_defs(f.body, defs)
+  let defs : FixedArray[@ssa.Op?] = FixedArray::make(f.values.length(), None)
+  collect_defs_arr(f.body, defs)
   {
     f,
     defs,
@@ -369,28 +369,61 @@ fn RuleCtx::new(f : @ssa.Func) -> RuleCtx {
 }
 
 ///|
-fn collect_defs(region : @ssa.Region, defs : Map[Int32, @ssa.Op]) -> Unit {
+fn RuleCtx::new_with_defs(
+  f : @ssa.Func,
+  defs : FixedArray[@ssa.Op?],
+) -> RuleCtx {
+  {
+    f,
+    defs,
+    subst: Map([]),
+    rewrites: Map([]),
+    removed: Map([]),
+    seeds: [],
+    applied: 0,
+    rejected: Map([]),
+  }
+}
+
+///|
+fn RuleCtx::new_without_defs(f : @ssa.Func) -> RuleCtx {
+  {
+    f,
+    defs: FixedArray::make(0, None),
+    subst: Map([]),
+    rewrites: Map([]),
+    removed: Map([]),
+    seeds: [],
+    applied: 0,
+    rejected: Map([]),
+  }
+}
+
+///|
+fn collect_defs_arr(region : @ssa.Region, defs : FixedArray[@ssa.Op?]) -> Unit {
+  let n = defs.length()
   for op in region.ops {
     match op_output(op.kind) {
-      Some(out) => defs[out.index] = op
+      Some(out) =>
+        if out.index >= 0 && out.index < n {
+          defs[out.index] = Some(op)
+        }
       None => ()
     }
     if op.pos < 0 {
-      // 合成ゼロ初期化 Const も「値の定義形」としては参照できる（定数シフト量など）。
-      // 規則はこの op 自体を書き換えず、DCE も pos<0 を削除しない。
       continue
     }
     match op.kind {
       @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        collect_defs(child, defs)
+        collect_defs_arr(child, defs)
       @ssa.If(_, _, then_region, else_region, _) => {
-        collect_defs(then_region, defs)
-        collect_defs(else_region, defs)
+        collect_defs_arr(then_region, defs)
+        collect_defs_arr(else_region, defs)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        collect_defs(body, defs)
+        collect_defs_arr(body, defs)
         for c in catches {
-          collect_defs(c.region, defs)
+          collect_defs_arr(c.region, defs)
         }
       }
       _ => ()
@@ -401,6 +434,9 @@ fn collect_defs(region : @ssa.Region, defs : Map[Int32, @ssa.Op]) -> Unit {
 ///|
 /// 置換写像を推移的に解決する（置換先は常に先行定義なので停止する）。
 fn RuleCtx::resolve(self : RuleCtx, v : @ssa.ValueId) -> @ssa.ValueId {
+  if self.subst.is_empty() {
+    return v
+  }
   let mut cur = v
   let mut depth = 0
   let mut more = true
@@ -419,6 +455,9 @@ fn RuleCtx::resolve(self : RuleCtx, v : @ssa.ValueId) -> @ssa.ValueId {
 ///|
 /// 現在の書換え結果を反映した実効 Op（kind 差し替え済み）。
 fn RuleCtx::effective_op(self : RuleCtx, op : @ssa.Op) -> @ssa.Op {
+  if self.rewrites.is_empty() {
+    return op
+  }
   match op_output(op.kind) {
     Some(out) =>
       match self.rewrites.get(out.index) {
@@ -435,9 +474,10 @@ fn RuleCtx::def_of(self : RuleCtx, v : @ssa.ValueId) -> @ssa.Op? {
   match self.rewrites.get(resolved.index) {
     Some(op) => Some(op)
     None =>
-      match self.defs.get(resolved.index) {
-        Some(op) => Some(op)
-        None => None
+      if resolved.index >= 0 && resolved.index < self.defs.length() {
+        self.defs[resolved.index]
+      } else {
+        None
       }
   }
 }
@@ -539,8 +579,12 @@ fn scan_rule_region(ctx : RuleCtx, rule : Rule, region : @ssa.Region) -> Unit {
 
 ///|
 /// 1 規則を 1 回走査し、書換えとスコープ付き DCE を適用した Func を返す。
-fn scan_rule(f : @ssa.Func, rule : Rule) -> RuleOutcome {
-  let ctx = RuleCtx::new(f)
+fn scan_rule_with_defs(
+  f : @ssa.Func,
+  rule : Rule,
+  defs : FixedArray[@ssa.Op?],
+) -> RuleOutcome {
+  let ctx = RuleCtx::new_with_defs(f, defs)
   scan_rule_region(ctx, rule, f.body)
   let rejected = rejected_list(ctx.rejected)
   if ctx.applied == 0 {
@@ -917,22 +961,29 @@ fn RuleCtx::rebuild_term(
 ///|
 /// `Func` 全体の値使用回数を数える（定義は数えない）。`LocalGet` の out は
 /// 状態値の別名であり使用ではない。構造 op の子領域・終端も走査する。
-fn count_uses_region(region : @ssa.Region, counts : Map[Int32, Int32]) -> Unit {
+fn count_uses_region_arr(
+  region : @ssa.Region,
+  counts : FixedArray[Int32],
+) -> Unit {
+  let n = counts.length()
   for op in region.ops {
     for v in op_inputs(op.kind) {
-      bump_use(counts, v)
+      let idx = v.index
+      if idx >= 0 && idx < n {
+        counts[idx] = counts[idx] + 1
+      }
     }
     match op.kind {
       @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        count_uses_region(child, counts)
+        count_uses_region_arr(child, counts)
       @ssa.If(_, _, then_region, else_region, _) => {
-        count_uses_region(then_region, counts)
-        count_uses_region(else_region, counts)
+        count_uses_region_arr(then_region, counts)
+        count_uses_region_arr(else_region, counts)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        count_uses_region(body, counts)
+        count_uses_region_arr(body, counts)
         for c in catches {
-          count_uses_region(c.region, counts)
+          count_uses_region_arr(c.region, counts)
         }
       }
       _ => ()
@@ -944,23 +995,24 @@ fn count_uses_region(region : @ssa.Region, counts : Map[Int32, Int32]) -> Unit {
     | @ssa.Return(args)
     | @ssa.Throw(_, _, args) =>
       for v in args {
-        bump_use(counts, v)
+        let idx = v.index
+        if idx >= 0 && idx < n {
+          counts[idx] = counts[idx] + 1
+        }
       }
     @ssa.BrTable(index, _, args) => {
-      bump_use(counts, index)
+      let ii = index.index
+      if ii >= 0 && ii < n {
+        counts[ii] = counts[ii] + 1
+      }
       for v in args {
-        bump_use(counts, v)
+        let idx = v.index
+        if idx >= 0 && idx < n {
+          counts[idx] = counts[idx] + 1
+        }
       }
     }
     @ssa.Rethrow(_) | @ssa.Unreachable => ()
-  }
-}
-
-///|
-fn bump_use(counts : Map[Int32, Int32], v : @ssa.ValueId) -> Unit {
-  match counts.get(v.index) {
-    Some(n) => counts[v.index] = n + 1
-    None => counts[v.index] = 1
   }
 }
 
@@ -969,114 +1021,90 @@ fn bump_use(counts : Map[Int32, Int32], v : @ssa.ValueId) -> Unit {
 /// その入力を再帰的に候補へ広げる。trap・副作用・state 更新・構造・local init は
 /// 候補でも削除しない。
 fn RuleCtx::remove_dead(self : RuleCtx, f : @ssa.Func) -> @ssa.Func {
-  let defs : Map[Int32, @ssa.Op] = Map([])
-  collect_defs(f.body, defs)
-  let counts : Map[Int32, Int32] = Map([])
-  count_uses_region(f.body, counts)
-  let init_values : Map[Int32, Bool] = Map([])
+  let n = f.values.length()
+  let defs : FixedArray[@ssa.Op?] = FixedArray::make(n, None)
+  collect_defs_arr(f.body, defs)
+  let counts : FixedArray[Int32] = FixedArray::make(n, 0)
+  count_uses_region_arr(f.body, counts)
+  let init_values : FixedArray[Bool] = FixedArray::make(n, false)
   for pair in f.local_inits {
-    init_values[pair.1.index] = true
+    let idx = pair.1.index
+    if idx >= 0 && idx < n {
+      init_values[idx] = true
+    }
   }
-  let queued : Map[Int32, Bool] = Map([])
+  let queued : FixedArray[Bool] = FixedArray::make(n, false)
   let work : Array[Int32] = []
   for seed in self.seeds {
-    enqueue_dead(queued, work, seed)
+    if seed >= 0 && seed < n && !queued[seed] {
+      queued[seed] = true
+      work.push(seed)
+    }
   }
-  let removed : Map[Int32, Bool] = Map([])
+  let removed : FixedArray[Bool] = FixedArray::make(n, false)
+  let mut removed_count = 0
   let mut cursor = 0
   while cursor < work.length() {
     let vi = work[cursor]
     cursor = cursor + 1
-    let uses = match counts.get(vi) {
-      Some(n) => n
-      None => 0
-    }
-    if uses > 0 {
+    if vi < 0 || vi >= n || counts[vi] > 0 {
       continue
     }
-    match defs.get(vi) {
+    match defs[vi] {
       Some(op) =>
-        if op.pos >= 0 && op_is_removable(op.kind) && !map_has(init_values, vi) {
+        if op.pos >= 0 && op_is_removable(op.kind) && !init_values[vi] {
           removed[vi] = true
+          removed_count = removed_count + 1
           for input in op_inputs(op.kind) {
-            let left = match counts.get(input.index) {
-              Some(n) => n - 1
-              None => 0
-            }
-            counts[input.index] = left
-            if left == 0 {
-              enqueue_dead(queued, work, input.index)
+            let ii = input.index
+            if ii >= 0 && ii < n {
+              let left = counts[ii] - 1
+              counts[ii] = left
+              if left == 0 && !queued[ii] {
+                queued[ii] = true
+                work.push(ii)
+              }
             }
           }
         }
       None => ()
     }
   }
-  if removed_size_is_zero(removed) {
+  if removed_count == 0 {
     return f
   }
-  let body = filter_removed(f.body, removed)
+  let body = filter_removed_arr(f.body, removed)
   { ..f, body, }
 }
 
 ///|
-fn enqueue_dead(
-  queued : Map[Int32, Bool],
-  work : Array[Int32],
-  value_index : Int32,
-) -> Unit {
-  match queued.get(value_index) {
-    Some(_) => ()
-    None => {
-      queued[value_index] = true
-      work.push(value_index)
-    }
-  }
-}
-
-///|
-fn map_has(m : Map[Int32, Bool], value_index : Int32) -> Bool {
-  match m.get(value_index) {
-    Some(_) => true
-    None => false
-  }
-}
-
-///|
-fn removed_size_is_zero(removed : Map[Int32, Bool]) -> Bool {
-  let mut size = 0
-  removed.each(fn(_, _) { size = size + 1 })
-  size == 0
-}
-
-///|
-fn filter_removed(
+fn filter_removed_arr(
   region : @ssa.Region,
-  removed : Map[Int32, Bool],
+  removed : FixedArray[Bool],
 ) -> @ssa.Region {
+  let n = removed.length()
   let ops : Array[@ssa.Op] = []
   for op in region.ops {
     let mut keep = true
     match op_output(op.kind) {
       Some(out) =>
-        match removed.get(out.index) {
-          Some(_) => keep = false
-          None => ()
+        if out.index >= 0 && out.index < n && removed[out.index] {
+          keep = false
         }
       None => ()
     }
     if keep {
       let kind = match op.kind {
         @ssa.Block(entry, child, out) =>
-          @ssa.Block(entry, filter_removed(child, removed), out)
+          @ssa.Block(entry, filter_removed_arr(child, removed), out)
         @ssa.Loop(entry, child, out) =>
-          @ssa.Loop(entry, filter_removed(child, removed), out)
+          @ssa.Loop(entry, filter_removed_arr(child, removed), out)
         @ssa.If(cond, entry, then_region, else_region, out) =>
           @ssa.If(
             cond,
             entry,
-            filter_removed(then_region, removed),
-            filter_removed(else_region, removed),
+            filter_removed_arr(then_region, removed),
+            filter_removed_arr(else_region, removed),
             out,
           )
         @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
@@ -1085,12 +1113,12 @@ fn filter_removed(
             new_catches.push({
               tag: c.tag,
               payload_types: c.payload_types,
-              region: filter_removed(c.region, removed),
+              region: filter_removed_arr(c.region, removed),
             })
           }
           @ssa.LegacyTry(
             entry,
-            filter_removed(body, removed),
+            filter_removed_arr(body, removed),
             new_catches,
             delegate_skip,
             out,

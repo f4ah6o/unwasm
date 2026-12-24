@@ -37,30 +37,61 @@
 
 ///|
 /// 定義を DFS の op 順で列挙する（`collect_defs` と同じ集合・決定的順序）。
-fn collect_def_order(
+fn has_drop_region(region : @ssa.Region) -> Bool {
+  for op in region.ops {
+    match op.kind {
+      @ssa.Drop(_) => if op.pos >= 0 { return true }
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        if has_drop_region(child) {
+          return true
+        }
+      @ssa.If(_, _, t, e, _) =>
+        if has_drop_region(t) || has_drop_region(e) {
+          return true
+        }
+      @ssa.LegacyTry(_, body, catches, _, _) => {
+        if has_drop_region(body) {
+          return true
+        }
+        for c in catches {
+          if has_drop_region(c.region) {
+            return true
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn collect_def_order_arr(
   region : @ssa.Region,
-  defs : Map[Int32, @ssa.Op],
+  defs : FixedArray[@ssa.Op?],
   order : Array[Int32],
 ) -> Unit {
+  let n = defs.length()
   for op in region.ops {
     match op_output(op.kind) {
-      Some(out) => {
-        defs[out.index] = op
-        order.push(out.index)
-      }
+      Some(out) =>
+        if out.index >= 0 && out.index < n {
+          defs[out.index] = Some(op)
+          order.push(out.index)
+        }
       None => ()
     }
     match op.kind {
       @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        collect_def_order(child, defs, order)
+        collect_def_order_arr(child, defs, order)
       @ssa.If(_, _, then_region, else_region, _) => {
-        collect_def_order(then_region, defs, order)
-        collect_def_order(else_region, defs, order)
+        collect_def_order_arr(then_region, defs, order)
+        collect_def_order_arr(else_region, defs, order)
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        collect_def_order(body, defs, order)
+        collect_def_order_arr(body, defs, order)
         for c in catches {
-          collect_def_order(c.region, defs, order)
+          collect_def_order_arr(c.region, defs, order)
         }
       }
       _ => ()
@@ -181,57 +212,59 @@ fn dce_keep_reason(kind : @ssa.OpKind) -> String {
 ///|
 fn dce_pass(f : @ssa.Func) -> RuleOutcome {
   // Drop は評価を捨てるだけの no-op（入力の効果は入力の定義 op が保持する）。
-  let (body0, drops_removed) = strip_drops_region(f.body)
-  let defs : Map[Int32, @ssa.Op] = Map([])
+  let (body0, drops_removed) = if has_drop_region(f.body) {
+    strip_drops_region(f.body)
+  } else {
+    (f.body, 0)
+  }
+  let n = f.values.length()
+  let defs : FixedArray[@ssa.Op?] = FixedArray::make(n, None)
   let order : Array[Int32] = []
-  collect_def_order(body0, defs, order)
-  let counts : Map[Int32, Int32] = Map([])
-  count_uses_region(body0, counts)
-  let init_values : Map[Int32, Bool] = Map([])
+  collect_def_order_arr(body0, defs, order)
+  let counts : FixedArray[Int32] = FixedArray::make(n, 0)
+  count_uses_region_arr(body0, counts)
+  let init_values : FixedArray[Bool] = FixedArray::make(n, false)
   for pair in f.local_inits {
-    init_values[pair.1.index] = true
+    let idx = pair.1.index
+    if idx >= 0 && idx < n {
+      init_values[idx] = true
+    }
   }
   let work : Array[Int32] = []
-  let queued : Map[Int32, Bool] = Map([])
+  let queued : FixedArray[Bool] = FixedArray::make(n, false)
   for vi in order {
-    let uses = match counts.get(vi) {
-      Some(n) => n
-      None => 0
-    }
-    if uses == 0 {
-      enqueue_dead(queued, work, vi)
+    if vi >= 0 && vi < n && counts[vi] == 0 && !queued[vi] {
+      queued[vi] = true
+      work.push(vi)
     }
   }
-  let removed : Map[Int32, Bool] = Map([])
+  let removed : FixedArray[Bool] = FixedArray::make(n, false)
   let mut removed_defs : Int32 = 0
   let rejected : Map[String, Int32] = Map([])
   let mut cursor = 0
   while cursor < work.length() {
     let vi = work[cursor]
     cursor = cursor + 1
-    let uses = match counts.get(vi) {
-      Some(n) => n
-      None => 0
-    }
-    if uses > 0 {
+    if vi < 0 || vi >= n || counts[vi] > 0 {
       continue
     }
-    match defs.get(vi) {
+    match defs[vi] {
       Some(op) =>
-        if op.pos < 0 || map_has(init_values, vi) {
+        if op.pos < 0 || init_values[vi] {
           // 合成ゼロ初期化 Const / local_inits 参照値は削除しない。
           bump_dce_reject(rejected, "dce:kept-local-init")
         } else if op_is_removable(op.kind) {
           removed[vi] = true
           removed_defs = removed_defs + 1
           for input in op_inputs(op.kind) {
-            let left = match counts.get(input.index) {
-              Some(n) => n - 1
-              None => 0
-            }
-            counts[input.index] = left
-            if left == 0 {
-              enqueue_dead(queued, work, input.index)
+            let ii = input.index
+            if ii >= 0 && ii < n {
+              let left = counts[ii] - 1
+              counts[ii] = left
+              if left == 0 && !queued[ii] {
+                queued[ii] = true
+                work.push(ii)
+              }
             }
           }
         } else {
@@ -245,7 +278,11 @@ fn dce_pass(f : @ssa.Func) -> RuleOutcome {
   if applied == 0 {
     return { func: f, applied: 0, rejected: rejected_list_out, }
   }
-  let body = filter_removed(body0, removed)
+  let body = if removed_defs > 0 {
+    filter_removed_arr(body0, removed)
+  } else {
+    body0
+  }
   { func: { ..f, body, }, applied, rejected: rejected_list_out, }
 }
 
