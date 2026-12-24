@@ -1,89 +1,80 @@
 ///|
 /// JS ターゲット向けの高速 unchecked メモリアクセス実装（`rt/memory_js.mbt`）。
 ///
-/// `FixedArray[Byte]`（JS では `Uint8Array`）に `DataView` を 1 回だけ遅延キャッシュし、
-/// multi-byte load/store（i16/i32/i64/f32/f64）を直接 `DataView` メソッドで実行する。
+/// `FixedArray[Byte]`（JS では `Uint8Array`）にアライン済み TypedArray ビュー
+/// (`Int32Array` / `Float32Array` / `Float64Array` / `BigInt64Array` / `Uint16Array` / `Int16Array`)
+/// と非アライン用 `DataView` を 1 回だけ遅延キャッシュする。
 /// `Memory::grow` / `Runtime::restore` / shared `WebAssembly.Memory` 拡張で
-/// `self.data` の `Uint8Array` インスタンスが差し替わると自動的に新しい `DataView` が
+/// `self.data` の `Uint8Array` インスタンスが差し替わると自動的に新しいビューが
 /// 作られるため、キャッシュ不整合は起きない。
+/// V8 のインライン展開予算を圧迫しないよう、各ヘルパを単一三項式で簡潔に記述する。
 fn emit_rt_memory_unchecked_js() -> String {
   (
     #|///|
     #|extern "js" fn js_load_i16_u(data : FixedArray[Byte], addr : Int) -> Int =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getUint16(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 1) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_u16 || (data._w2m_u16 = new Uint16Array(data.buffer, 0, data.byteLength >>> 1)))[addr >>> 1]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getUint16(addr, true)
     #|
     #|///|
     #|extern "js" fn js_load_i16_s(data : FixedArray[Byte], addr : Int) -> Int =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getInt16(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 1) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_i16 || (data._w2m_i16 = new Int16Array(data.buffer, 0, data.byteLength >>> 1)))[addr >>> 1]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getInt16(addr, true)
     #|
     #|///|
     #|extern "js" fn js_load_i32(data : FixedArray[Byte], addr : Int) -> Int =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getInt32(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 3) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_i32 || (data._w2m_i32 = new Int32Array(data.buffer, 0, data.byteLength >>> 2)))[addr >>> 2]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getInt32(addr, true)
     #|
     #|///|
     #|extern "js" fn js_load_i64(data : FixedArray[Byte], addr : Int) -> Int64 =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getBigInt64(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 7) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_i64 || (data._w2m_i64 = new BigInt64Array(data.buffer, 0, data.byteLength >>> 3)))[addr >>> 3]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getBigInt64(addr, true)
     #|
     #|///|
     #|extern "js" fn js_load_f32(data : FixedArray[Byte], addr : Int) -> Float =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getFloat32(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 3) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_f32 || (data._w2m_f32 = new Float32Array(data.buffer, 0, data.byteLength >>> 2)))[addr >>> 2]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getFloat32(addr, true)
     #|
     #|///|
     #|extern "js" fn js_load_f64(data : FixedArray[Byte], addr : Int) -> Double =
-    #|  #| (data, addr) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   return dv.getFloat64(addr >>> 0, true);
-    #|  #| }
+    #|  #| (data, addr) => ((addr >>>= 0) & 7) === 0 && data.byteOffset === 0
+    #|  #|   ? (data._w2m_f64 || (data._w2m_f64 = new Float64Array(data.buffer, 0, data.byteLength >>> 3)))[addr >>> 3]
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).getFloat64(addr, true)
     #|
     #|///|
     #|extern "js" fn js_store_16(data : FixedArray[Byte], addr : Int, val : Int) -> Unit =
-    #|  #| (data, addr, val) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   dv.setUint16(addr >>> 0, val & 0xFFFF, true);
-    #|  #| }
+    #|  #| (data, addr, val) => ((addr >>>= 0) & 1) === 0 && data.byteOffset === 0
+    #|  #|   ? ((data._w2m_u16 || (data._w2m_u16 = new Uint16Array(data.buffer, 0, data.byteLength >>> 1)))[addr >>> 1] = val & 0xFFFF, undefined)
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).setUint16(addr, val & 0xFFFF, true)
     #|
     #|///|
     #|extern "js" fn js_store_i32(data : FixedArray[Byte], addr : Int, val : Int) -> Unit =
-    #|  #| (data, addr, val) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   dv.setInt32(addr >>> 0, val, true);
-    #|  #| }
+    #|  #| (data, addr, val) => ((addr >>>= 0) & 3) === 0 && data.byteOffset === 0
+    #|  #|   ? ((data._w2m_i32 || (data._w2m_i32 = new Int32Array(data.buffer, 0, data.byteLength >>> 2)))[addr >>> 2] = val, undefined)
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).setInt32(addr, val, true)
     #|
     #|///|
     #|extern "js" fn js_store_i64(data : FixedArray[Byte], addr : Int, val : Int64) -> Unit =
-    #|  #| (data, addr, val) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   dv.setBigInt64(addr >>> 0, val, true);
-    #|  #| }
+    #|  #| (data, addr, val) => ((addr >>>= 0) & 7) === 0 && data.byteOffset === 0
+    #|  #|   ? ((data._w2m_i64 || (data._w2m_i64 = new BigInt64Array(data.buffer, 0, data.byteLength >>> 3)))[addr >>> 3] = val, undefined)
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).setBigInt64(addr, val, true)
     #|
     #|///|
     #|extern "js" fn js_store_f32(data : FixedArray[Byte], addr : Int, val : Float) -> Unit =
-    #|  #| (data, addr, val) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   dv.setFloat32(addr >>> 0, val, true);
-    #|  #| }
+    #|  #| (data, addr, val) => ((addr >>>= 0) & 3) === 0 && data.byteOffset === 0
+    #|  #|   ? ((data._w2m_f32 || (data._w2m_f32 = new Float32Array(data.buffer, 0, data.byteLength >>> 2)))[addr >>> 2] = val, undefined)
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).setFloat32(addr, val, true)
     #|
     #|///|
     #|extern "js" fn js_store_f64(data : FixedArray[Byte], addr : Int, val : Double) -> Unit =
-    #|  #| (data, addr, val) => {
-    #|  #|   const dv = data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength));
-    #|  #|   dv.setFloat64(addr >>> 0, val, true);
-    #|  #| }
+    #|  #| (data, addr, val) => ((addr >>>= 0) & 7) === 0 && data.byteOffset === 0
+    #|  #|   ? ((data._w2m_f64 || (data._w2m_f64 = new Float64Array(data.buffer, 0, data.byteLength >>> 3)))[addr >>> 3] = val, undefined)
+    #|  #|   : (data._w2m_dv || (data._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength))).setFloat64(addr, val, true)
     #|
     #|///|
     #|pub fn Memory::load_i16_u_unchecked(self : Memory, addr : Int) -> Int {
