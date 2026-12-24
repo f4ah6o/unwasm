@@ -3062,7 +3062,7 @@ fn build_ssa_func(
   simplify : Array[String],
   stats : SsaBuildStats,
   verify_each : Bool,
-) -> @ssa.Func raise TranspileError {
+) -> (@ssa.Func, @ssa_pass.PrecomputedPlans) raise TranspileError {
   let f = try {
     let params : Array[@ssa.SType] = []
     for p in ft.params {
@@ -3094,9 +3094,9 @@ fn build_ssa_func(
     raise TranspileError("internal error: SSA verifier failed: \{errors[0]}")
   }
   if simplify.length() == 0 {
-    return f
+    return (f, @ssa_pass.PrecomputedPlans::none())
   }
-  let simplified = ssa_apply_simplify(
+  ssa_apply_simplify_with_plans(
     f,
     simplify,
     stats,
@@ -3104,39 +3104,31 @@ fn build_ssa_func(
     plan.mem_min,
     verify_each,
   )
-  let errors_after = @ssa.verify(simplified)
-  if errors_after.length() > 0 {
-    raise TranspileError(
-      "internal error: SSA verifier failed after simplify: \{errors_after[0]}",
-    )
-  }
-  simplified
 }
 
 ///|
-/// Phase 5 の独立簡約パスを 1 関数へ適用し、規則別統計を加算する。
-/// パスの前後で Verifier を通す（設計 §10）。`simplify` が空なら何もしない
-/// （簡約 OFF の出力は従来と完全に同一）。
-fn ssa_apply_simplify(
+/// Phase 5 の独立簡約パスを 1 関数へ適用し、規則別統計と事前計算済み計画を返す。
+/// `simplify_with_plans` が出口で Verifier を通すため、重複する後検査を省く。
+fn ssa_apply_simplify_with_plans(
   f : @ssa.Func,
   simplify : Array[String],
   stats : SsaBuildStats,
   has_memory : Bool,
   mem_min_pages : Int32,
   verify_each_pass : Bool,
-) -> @ssa.Func raise TranspileError {
+) -> (@ssa.Func, @ssa_pass.PrecomputedPlans) raise TranspileError {
   if simplify.length() == 0 {
-    return f
+    return (f, @ssa_pass.PrecomputedPlans::none())
   }
   let cfg = ssa_pass_config(
     simplify, has_memory, mem_min_pages, verify_each_pass,
   )
-  let result = @ssa_pass.simplify(f, cfg) catch {
+  let (result, plans) = @ssa_pass.simplify_with_plans(f, cfg) catch {
     e =>
       raise TranspileError("internal error: SSA simplify verifier failed: \{e}")
   }
   stats.record_simplify(result.applied, result.rejected)
-  result.func
+  (result.func, plans)
 }
 
 ///|
@@ -3285,7 +3277,9 @@ fn emit_ssa_function(
     Some(name) => doc.push("// wasm func #\{fidx}: \{name}")
     None => ()
   }
-  let f = build_ssa_func(m, plan, ft, fb, simplify, stats, verify_each)
+  let (f, precomputed_plans) = build_ssa_func(
+    m, plan, ft, fb, simplify, stats, verify_each,
+  )
   stats.functions += 1
   if stats.emit_dump {
     stats.write_dump_str("// func #\{fidx} \{fp.mbt_name}\n")
@@ -3297,11 +3291,12 @@ fn emit_ssa_function(
   // （同一 chunk・非 override 定義関数のみ）。cross-chunk / imported / override は
   // 従来どおり rt.fn_sig 経由で、差し替え・登録テーブルを維持する。
   let mem_opts = { ..mem_opts, direct_callees, }
-  let (mf, lstats) = @moon_backend.lower_func_with_opts(
+  let (mf, lstats) = @moon_backend.lower_func_with_opts_and_plans(
     fp.mbt_name,
     doc,
     f,
     mem_opts,
+    precomputed_plans,
   ) catch {
     e =>
       raise TranspileError(

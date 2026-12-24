@@ -29,6 +29,8 @@ pub fn plan_memory(@ssa.Func, MemPlanInfo) -> MemoryPlan
 
 pub fn simplify(@ssa.Func, PassConfig) -> SimplifyResult raise SimplifyError
 
+pub fn simplify_with_plans(@ssa.Func, PassConfig) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError
+
 // Errors
 pub(all) suberror SimplifyError {
   VerifyFailed(String)
@@ -146,6 +148,14 @@ pub(all) struct PassConfig {
 }
 pub fn PassConfig::all() -> Self
 pub fn PassConfig::default() -> Self
+
+pub(all) struct PrecomputedPlans {
+  memory : MemoryPlan?
+  licm : LicmPlan?
+  expr : ExprPlan?
+  demand_i64 : DemandI64Plan?
+}
+pub fn PrecomputedPlans::none() -> Self
 
 pub(all) struct RangeAnalysis {
   facts : FixedArray[ValueFact?]

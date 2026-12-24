@@ -4,12 +4,15 @@ package "f4ah6o/unwasm/internal/moon_backend"
 import {
   "f4ah6o/unwasm/internal/moon_ast",
   "f4ah6o/unwasm/internal/ssa",
+  "f4ah6o/unwasm/internal/ssa_pass",
 }
 
 // Values
 pub fn lower_func(String, Array[String], @ssa.Func) -> @moon_ast.MFunc raise LowerError
 
 pub fn lower_func_with_opts(String, Array[String], @ssa.Func, LowerMemOpts) -> (@moon_ast.MFunc, LowerStats) raise LowerError
+
+pub fn lower_func_with_opts_and_plans(String, Array[String], @ssa.Func, LowerMemOpts, @ssa_pass.PrecomputedPlans) -> (@moon_ast.MFunc, LowerStats) raise LowerError
 
 // Errors
 pub(all) suberror LowerError {

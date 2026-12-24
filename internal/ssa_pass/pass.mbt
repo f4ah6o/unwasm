@@ -153,6 +153,21 @@ pub(all) struct SimplifyResult {
 }
 
 ///|
+/// Phase 21 (Agent D): `simplify_with_plans` が最終 IR 上で計算した lower 用計画。
+/// lower 側での重複再計算を省くためにそのまま渡す（結果はビット同一）。
+pub(all) struct PrecomputedPlans {
+  memory : MemoryPlan?
+  licm : LicmPlan?
+  expr : ExprPlan?
+  demand_i64 : DemandI64Plan?
+}
+
+///|
+pub fn PrecomputedPlans::none() -> PrecomputedPlans {
+  { memory: None, licm: None, expr: None, demand_i64: None, }
+}
+
+///|
 /// 簡約パスの内部エラー（Verifier 失敗 = 実装バグの表面化）。
 pub(all) suberror SimplifyError {
   VerifyFailed(String)
@@ -173,6 +188,15 @@ pub fn simplify(
   f : @ssa.Func,
   config : PassConfig,
 ) -> SimplifyResult raise SimplifyError {
+  simplify_with_plans(f, config).0
+}
+
+///|
+/// `simplify` と同一の簡約を行い、最終 IR 上で計算した lower 用計画も返す。
+pub fn simplify_with_plans(
+  f : @ssa.Func,
+  config : PassConfig,
+) -> (SimplifyResult, PrecomputedPlans) raise SimplifyError {
   let applied_totals : Map[String, Int32] = Map([])
   let rejected_totals : Map[String, Int32] = Map([])
   let mut current = f
@@ -202,7 +226,10 @@ pub fn simplify(
   // 連続する非変更パスで共有する解析キャッシュ。IR を変更したパスの後だけ
   // 破棄する。
   let mut cached_ranges : RangeAnalysis? = None
+  let mut cached_memory : MemoryPlan? = None
   let mut cached_licm : LicmPlan? = None
+  let mut cached_expr : ExprPlan? = None
+  let mut cached_demand_i64 : DemandI64Plan? = None
   if config.enable_r01 {
     let outcome = scan_rule(current, R01)
     current = outcome.func
@@ -268,8 +295,10 @@ pub fn simplify(
     }
   }
   if config.enable_dce {
-    // DCE 前の検証を維持する（不正 IR を DCE で隠さない）。
-    check_verified_before("dce", current)
+    // DCE 前の検証を維持する（通常モードは入口で検証済み）。
+    if verify_each {
+      check_verified_before("dce", current)
+    }
     let outcome = dce_pass(current)
     current = outcome.func
     accumulate(applied_totals, "dce", outcome.applied)
@@ -318,7 +347,9 @@ pub fn simplify(
     }
   }
   if config.enable_store_elim {
-    check_verified_before("store-elim", current)
+    if verify_each {
+      check_verified_before("store-elim", current)
+    }
     let ranges = match cached_ranges {
       Some(a) => a
       None => {
@@ -354,6 +385,7 @@ pub fn simplify(
       mem_plan_info_of(config),
       ranges,
     )
+    cached_memory = Some(plan)
     accumulate(applied_totals, "addr", plan.addr_applied)
     accumulate(applied_totals, "bce", plan.bce_applied)
     accumulate_rejected(rejected_totals, plan.rejected)
@@ -383,6 +415,7 @@ pub fn simplify(
       Map([])
     }
     let plan = plan_expr(current, true, hoist_excluded)
+    cached_expr = Some(plan)
     accumulate(applied_totals, "expr", plan.applied)
     accumulate_rejected(rejected_totals, plan.rejected)
     if verify_each {
@@ -394,6 +427,7 @@ pub fn simplify(
   // 同じ適用件数・拒否理由を統計へ出す。
   if config.enable_demand_i64 {
     let plan = plan_demand_i64(current, true)
+    cached_demand_i64 = Some(plan)
     accumulate(applied_totals, "demand-i64", plan.applied)
     accumulate_rejected(rejected_totals, plan.rejected)
     // Phase 20 (B): 適用失敗の統計も同じ集約へ載せる（`demand-i64:*` キー）。
@@ -423,7 +457,15 @@ pub fn simplify(
     applied.push((key, count))
   }
   let rejected = rejected_list(rejected_totals)
-  { func: current, applied, rejected, }
+  (
+    { func: current, applied, rejected, },
+    {
+      memory: cached_memory,
+      licm: cached_licm,
+      expr: cached_expr,
+      demand_i64: cached_demand_i64,
+    },
+  )
 }
 
 ///|

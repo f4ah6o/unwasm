@@ -2656,7 +2656,25 @@ pub fn lower_func_with_opts(
   f : @ssa.Func,
   opts : LowerMemOpts,
 ) -> (@moon_ast.MFunc, LowerStats) raise LowerError {
-  let ctx = make_ctx(name, f, opts)
+  lower_func_with_opts_and_plans(
+    name,
+    doc,
+    f,
+    opts,
+    @ssa_pass.PrecomputedPlans::none(),
+  )
+}
+
+///|
+/// Phase 21 (Agent D): `simplify_with_plans` が計算済みの lower 用計画を再利用する lower。
+pub fn lower_func_with_opts_and_plans(
+  name : String,
+  doc : Array[String],
+  f : @ssa.Func,
+  opts : LowerMemOpts,
+  plans : @ssa_pass.PrecomputedPlans,
+) -> (@moon_ast.MFunc, LowerStats) raise LowerError {
+  let ctx = make_ctx(name, f, opts, plans)
   validate_func(ctx)
   scan_labels_func(ctx)
   analyze(ctx)
