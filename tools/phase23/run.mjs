@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Phase 23 unified benchmark runner (compiler transpile, MoonBit JS build, JS startup, microkernels).
 // Never fabricates unmeasured metrics: unavailable runs emit `null` with an explicit `reason`.
+// Isolates every invocation under a unique mkdtemp root (with optional --work-dir & Phase 22 lock).
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { acquireBenchLock } from "../phase20/manifest.mjs";
 import { collectEnvironment } from "./environment.mjs";
 import { profileTranspile } from "./profile.mjs";
 import { auditPureJsNoWasm } from "./unkernel_probe.mjs";
@@ -30,6 +33,23 @@ export function summarizeSamples(values) {
   };
 }
 
+function getAvailableDiskBytes(targetDir) {
+  try {
+    const out = execFileSync("df", ["-B1", targetDir], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const lines = out.split("\n");
+    if (lines.length >= 2) {
+      const parts = lines[1].trim().split(/\s+/);
+      if (parts.length >= 4) return Number(parts[3]) || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function measureMoonJsBuild(projectDir) {
   const t0 = performance.now();
   try {
@@ -39,7 +59,6 @@ function measureMoonJsBuild(projectDir) {
       maxBuffer: 16 * 1024 * 1024,
     });
     const t1 = performance.now();
-    // Locate emitted boot.js
     const bootJs = path.join(projectDir, "_build/js/release/build/boot/boot.js");
     let jsBytes = null;
     let pureJs = null;
@@ -67,13 +86,14 @@ function measureMoonJsBuild(projectDir) {
   }
 }
 
-function runWorkloadTranspile({
+export function runWorkloadTranspile({
   name,
   wasmPath,
   unwasmBin,
   runs,
-  extraArgs,
-  enablePhaseProfile,
+  runRoot,
+  extraArgs = [],
+  enablePhaseProfile = true,
   runJsBuild = false,
   minDiskBytesForBuild = 1_500_000_000,
   availDiskBytes = null,
@@ -84,7 +104,10 @@ function runWorkloadTranspile({
       status: "skipped",
       reason: `Fixture not found: ${wasmPath}`,
       transpile_wall_ms: summarizeSamples([]),
+      peak_rss_mib: summarizeSamples([]),
       peak_rss_mb: summarizeSamples([]),
+      peak_rss_bytes: summarizeSamples([]),
+      peak_rss_source_unit: null,
       generated_bytes: null,
       mbt_bytes: null,
       file_count: null,
@@ -94,54 +117,66 @@ function runWorkloadTranspile({
   }
 
   const wallSamples = [];
-  const rssSamples = [];
+  const rssMibSamples = [];
+  const rssByteSamples = [];
+  let rssSourceUnit = null;
   let lastRes = null;
   let jsBuildRes = { ok: false, wall_ms: null, boot_js_bytes: null, reason: "not_requested" };
 
   for (let r = 0; r < runs; r++) {
-    const outDir = `/tmp/p23-run-${name}-${r}`;
+    const iterRoot = mkdtempSync(path.join(runRoot, `${name}-r${r}-`));
+    const outDir = path.join(iterRoot, "gen");
     const keepForBuild = runJsBuild && r === runs - 1;
-    const res = profileTranspile({
-      unwasmBin,
-      wasmPath,
-      outDir,
-      modName: `p23/${name}`,
-      chunkSize: 250,
-      extraArgs,
-      enablePhaseProfile,
-      keepOut: keepForBuild,
-    });
-    lastRes = res;
-    if (res.exit_code !== 0) {
-      rmSync(outDir, { recursive: true, force: true });
-      return {
-        name,
-        status: "failed",
-        reason: `unwasm exited with ${res.exit_code}: ${(res.stdout_tail || []).join(" | ")}`,
-        transpile_wall_ms: summarizeSamples(wallSamples),
-        peak_rss_mb: summarizeSamples(rssSamples),
-        generated_bytes: null,
-        mbt_bytes: null,
-        file_count: null,
-        phases_ms: null,
-        moon_js_build: { ok: false, wall_ms: null, boot_js_bytes: null, reason: "transpile_failed" },
-      };
-    }
-    wallSamples.push(res.wall_ms);
-    rssSamples.push(res.maxrss_mb);
-
-    if (keepForBuild) {
-      if (availDiskBytes !== null && availDiskBytes < minDiskBytesForBuild) {
-        jsBuildRes = {
-          ok: false,
-          wall_ms: null,
-          boot_js_bytes: null,
-          reason: `Insufficient disk on /tmp (${Math.round(availDiskBytes / 1e6)} MB avail < ${Math.round(minDiskBytesForBuild / 1e6)} MB required)`,
+    try {
+      const res = profileTranspile({
+        unwasmBin,
+        wasmPath,
+        outDir,
+        workDir: iterRoot,
+        modName: `p23/${name}`,
+        chunkSize: 250,
+        extraArgs,
+        enablePhaseProfile,
+        keepOut: keepForBuild,
+      });
+      lastRes = res;
+      if (res.exit_code !== 0) {
+        return {
+          name,
+          status: "failed",
+          reason: `unwasm exited with ${res.exit_code}: ${(res.stdout_tail || []).join(" | ")}`,
+          transpile_wall_ms: summarizeSamples(wallSamples),
+          peak_rss_mib: summarizeSamples(rssMibSamples),
+          peak_rss_mb: summarizeSamples(rssMibSamples),
+          peak_rss_bytes: summarizeSamples(rssByteSamples),
+          peak_rss_source_unit: rssSourceUnit,
+          generated_bytes: null,
+          mbt_bytes: null,
+          file_count: null,
+          phases_ms: null,
+          moon_js_build: { ok: false, wall_ms: null, boot_js_bytes: null, reason: "transpile_failed" },
         };
-      } else {
-        jsBuildRes = measureMoonJsBuild(outDir);
       }
-      rmSync(outDir, { recursive: true, force: true });
+      wallSamples.push(res.wall_ms);
+      if (typeof res.maxrss_mib === "number") rssMibSamples.push(res.maxrss_mib);
+      if (typeof res.maxrss_bytes === "number") rssByteSamples.push(res.maxrss_bytes);
+      rssSourceUnit = res.source_unit ?? rssSourceUnit;
+
+      if (keepForBuild) {
+        if (availDiskBytes !== null && availDiskBytes < minDiskBytesForBuild) {
+          jsBuildRes = {
+            ok: false,
+            wall_ms: null,
+            boot_js_bytes: null,
+            reason: `Insufficient disk (${Math.round(availDiskBytes / 1e6)} MB avail < ${Math.round(minDiskBytesForBuild / 1e6)} MB required)`,
+          };
+        } else {
+          jsBuildRes = measureMoonJsBuild(outDir);
+        }
+      }
+    } finally {
+      // Only remove the per-iteration directory created by this runner.
+      rmSync(iterRoot, { recursive: true, force: true });
     }
   }
 
@@ -158,7 +193,10 @@ function runWorkloadTranspile({
     status: "ok",
     reason: null,
     transpile_wall_ms: summarizeSamples(wallSamples),
-    peak_rss_mb: summarizeSamples(rssSamples),
+    peak_rss_mib: summarizeSamples(rssMibSamples),
+    peak_rss_mb: summarizeSamples(rssMibSamples),
+    peak_rss_bytes: summarizeSamples(rssByteSamples),
+    peak_rss_source_unit: rssSourceUnit,
     generated_bytes: lastRes?.total_bytes ?? null,
     mbt_bytes: lastRes?.mbt_bytes ?? null,
     file_count: lastRes?.file_count ?? null,
@@ -176,8 +214,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     return i >= 0 ? args[i + 1] : def;
   };
   const mode = getArg("--mode", "smoke");
+  const label = getArg("--label", "run").replace(/[^a-zA-Z0-9_-]/g, "_");
   const runs = Number(getArg("--runs", mode === "full" ? "3" : "1"));
   const fixturesDir = getArg("--fixtures-dir", "/tmp/phase23-fixtures");
+  const workDir = getArg("--work-dir", null);
+  const lockDir = getArg("--lock-dir", null);
   const unwasmBin = getArg(
     "--bin",
     path.resolve("_build/native/release/build/cmd/main/main.exe"),
@@ -187,62 +228,82 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const includeDuckdb = args.includes("--include-duckdb") || mode === "full";
   const includeJsBuild = args.includes("--include-js-build") || mode === "full";
 
-  const env = collectEnvironment(process.cwd(), fixturesDir);
-  const availDisk = env.disk_tmp.available_bytes;
-
-  const workloads = {};
-  workloads.sqlite3 = runWorkloadTranspile({
-    name: "sqlite3",
-    wasmPath: path.join(fixturesDir, "sqlite3.wasm"),
-    unwasmBin,
-    runs,
-    extraArgs: ["--max-control-depth", "1024"],
-    enablePhaseProfile: !noPhaseProfile,
-    runJsBuild: includeJsBuild,
-    minDiskBytesForBuild: 500_000_000,
-    availDiskBytes: availDisk,
-  });
-
-  workloads.unkernel = runWorkloadTranspile({
-    name: "unkernel",
-    wasmPath: path.join(fixturesDir, "unkernel-up.wasm"),
-    unwasmBin,
-    runs,
-    extraArgs: ["--max-control-depth", "1024"],
-    enablePhaseProfile: !noPhaseProfile,
-    runJsBuild: includeJsBuild,
-    minDiskBytesForBuild: 1_000_000_000,
-    availDiskBytes: availDisk,
-  });
-
-  if (includeDuckdb) {
-    workloads.duckdb_base = runWorkloadTranspile({
-      name: "duckdb_base",
-      wasmPath: path.join(fixturesDir, "duckdb-base.wasm"),
-      unwasmBin,
-      runs: mode === "full" ? Math.min(runs, 3) : 1,
-      extraArgs: [],
-      enablePhaseProfile: !noPhaseProfile,
-      runJsBuild: includeJsBuild,
-      minDiskBytesForBuild: 4_500_000_000,
-      availDiskBytes: availDisk,
-    });
+  const baseWorkDir = workDir ? path.resolve(workDir) : os.tmpdir();
+  mkdirSync(baseWorkDir, { recursive: true });
+  const runRoot = mkdtempSync(path.join(baseWorkDir, `unwasm-p23-${label}-`));
+  let releaseLock = null;
+  if (lockDir) {
+    const lockHandle = acquireBenchLock(path.resolve(lockDir), { label: `phase23-${label}` });
+    releaseLock = () => lockHandle.release();
   }
 
-  const result = {
-    schema: "unwasm-phase23-benchmark-v1",
-    mode,
-    runs,
-    environment: env,
-    workloads,
-  };
+  try {
+    const env = collectEnvironment(process.cwd(), fixturesDir);
+    const availDisk = getAvailableDiskBytes(baseWorkDir) ?? env.disk_tmp.available_bytes;
 
-  const jsonText = JSON.stringify(result, null, 2);
-  if (outPath) {
-    mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-    writeFileSync(outPath, jsonText + "\n", "utf8");
-    console.log(`Wrote Phase 23 benchmark JSON to ${outPath}`);
-  } else {
-    console.log(jsonText);
+    const workloads = {};
+    workloads.sqlite3 = runWorkloadTranspile({
+      name: "sqlite3",
+      wasmPath: path.join(fixturesDir, "sqlite3.wasm"),
+      unwasmBin,
+      runs,
+      runRoot,
+      extraArgs: ["--max-control-depth", "1024"],
+      enablePhaseProfile: !noPhaseProfile,
+      runJsBuild: includeJsBuild,
+      minDiskBytesForBuild: 500_000_000,
+      availDiskBytes: availDisk,
+    });
+
+    workloads.unkernel = runWorkloadTranspile({
+      name: "unkernel",
+      wasmPath: path.join(fixturesDir, "unkernel-up.wasm"),
+      unwasmBin,
+      runs,
+      runRoot,
+      extraArgs: ["--max-control-depth", "1024"],
+      enablePhaseProfile: !noPhaseProfile,
+      runJsBuild: includeJsBuild,
+      minDiskBytesForBuild: 1_000_000_000,
+      availDiskBytes: availDisk,
+    });
+
+    if (includeDuckdb) {
+      workloads.duckdb_base = runWorkloadTranspile({
+        name: "duckdb_base",
+        wasmPath: path.join(fixturesDir, "duckdb-base.wasm"),
+        unwasmBin,
+        runs: mode === "full" ? Math.min(runs, 3) : 1,
+        runRoot,
+        extraArgs: [],
+        enablePhaseProfile: !noPhaseProfile,
+        runJsBuild: includeJsBuild,
+        minDiskBytesForBuild: 4_500_000_000,
+        availDiskBytes: availDisk,
+      });
+    }
+
+    const result = {
+      schema: "unwasm-phase23-benchmark-v1",
+      mode,
+      label,
+      runs,
+      work_dir_base: baseWorkDir,
+      environment: env,
+      workloads,
+    };
+
+    const jsonText = JSON.stringify(result, null, 2);
+    if (outPath) {
+      mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+      writeFileSync(outPath, jsonText + "\n", "utf8");
+      console.log(`Wrote Phase 23 benchmark JSON to ${outPath}`);
+    } else {
+      console.log(jsonText);
+    }
+  } finally {
+    // Only delete the unique runRoot we created; never delete user's baseWorkDir.
+    rmSync(runRoot, { recursive: true, force: true });
+    if (releaseLock) releaseLock();
   }
 }

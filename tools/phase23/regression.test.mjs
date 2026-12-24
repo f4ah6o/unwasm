@@ -313,3 +313,223 @@ test("Phase 23: report.mjs renders null as N/A and emits zero external CDN links
   assert.match(html, /N\/A \(disk_limit\)/);
   assert.equal(/<script[^>]+src=|<link[^>]+href="https?:\/\//i.test(html), false, "HTML report must have zero external CDN dependencies");
 });
+
+test("Phase 23 R23-01: unkernel_probe strict U0-U8 validation & all 9 negative/positive cases", async () => {
+  const { runUnkernelPureJsProbe } = await import("./unkernel_probe.mjs");
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "p23-reg-uprobe-"));
+  try {
+    const writeJs = (name, code) => {
+      const p = path.join(tmp, name);
+      writeFileSync(p, code, "utf8");
+      return p;
+    };
+
+    // 1. create_instance missing
+    const jsNoCreate = writeJs("no_create.mjs", "export const x = 1;\n");
+    const r1 = await runUnkernelPureJsProbe({ jsPath: jsNoCreate, fixtureKind: "synthetic" });
+    assert.equal(r1.ok, false);
+    assert.equal(r1.milestones.U3.reached, false);
+    assert.equal(r1.kernel_boot.stop_reason, "create_instance_missing");
+    assert.equal(r1.milestones.U4.duration_ms, null);
+
+    // 2. create_instance returns invalid instance
+    const jsBadInst = writeJs("bad_inst.mjs", "export function create_instance() { return null; }\n");
+    const r2 = await runUnkernelPureJsProbe({ jsPath: jsBadInst, fixtureKind: "synthetic" });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.milestones.U3.reached, false);
+    assert.equal(r2.kernel_boot.stop_reason, "invalid_instance_object");
+
+    // 3. _start missing
+    const jsNoStart = writeJs("no_start.mjs", "export function create_instance() { return { mem: { data: new Uint8Array(64) } }; }\n");
+    const r3 = await runUnkernelPureJsProbe({ jsPath: jsNoStart, fixtureKind: "synthetic" });
+    assert.equal(r3.ok, false);
+    assert.equal(r3.milestones.U3.reached, true);
+    assert.equal(r3.milestones.U4.reached, false);
+    assert.equal(r3.kernel_boot.stop_reason, "missing_start_export");
+    assert.equal(r3.milestones.U4.duration_ms, null);
+
+    // 4. _start throws unexpected error (even trying to spoof old string sentinel!)
+    const jsSpoof = writeJs(
+      "spoof_err.mjs",
+      `export function create_instance() { return { _start() { throw new Error("__UNWASM_U4_TASK_SWITCH_BOUNDARY__"); } }; }\n`,
+    );
+    const r4 = await runUnkernelPureJsProbe({ jsPath: jsSpoof, fixtureKind: "synthetic" });
+    assert.equal(r4.ok, false);
+    assert.equal(r4.milestones.U4.reached, false);
+    assert.equal(r4.kernel_boot.stop_reason, "unexpected_js_error");
+
+    // 5. _start throws unrelated Wasm trap
+    const jsTrap = writeJs(
+      "trap_err.mjs",
+      `export function create_instance() { return { _start() { throw new Error("wasm trap: out of bounds memory access"); } }; }\n`,
+    );
+    const r5 = await runUnkernelPureJsProbe({ jsPath: jsTrap, fixtureKind: "synthetic" });
+    assert.equal(r5.ok, false);
+    assert.equal(r5.milestones.U4.reached, false);
+    assert.equal(r5.kernel_boot.stop_reason, "unexpected_wasm_trap");
+
+    // 6. expected switch boundary reached (positive synthetic case)
+    const jsOk = writeJs(
+      "ok_switch.mjs",
+      `export function create_instance(host) { return { _start() { host.wasm_switch_to(0, 1); } }; }\n`,
+    );
+    const r6 = await runUnkernelPureJsProbe({ jsPath: jsOk, fixtureKind: "synthetic" });
+    assert.equal(r6.ok, true);
+    assert.equal(r6.fixture_kind, "synthetic");
+    assert.equal(r6.pure_js_proof.webassembly_disabled, true);
+    assert.equal(r6.pure_js_proof.passed, true);
+    assert.equal(r6.milestones.U4.reached, true);
+    assert.equal(r6.kernel_boot.stop_reason, "expected_task_switch_boundary");
+    assert.equal(r6.milestones.U6.reached, false);
+    assert.equal(r6.milestones.U6.duration_ms, null);
+
+    // 7. unexpected normal return
+    const jsRet = writeJs("normal_ret.mjs", "export function create_instance() { return { _start() { return 0; } }; }\n");
+    const r7 = await runUnkernelPureJsProbe({ jsPath: jsRet, fixtureKind: "synthetic" });
+    assert.equal(r7.ok, false);
+    assert.equal(r7.milestones.U4.reached, false);
+    assert.equal(r7.kernel_boot.stop_reason, "unexpected_normal_return");
+
+    // 8. WebAssembly dependency encountered
+    const jsWasmDep = writeJs(
+      "wasm_dep.mjs",
+      "export function create_instance() { return WebAssembly.instantiate; }\n",
+    );
+    const r8 = await runUnkernelPureJsProbe({ jsPath: jsWasmDep, fixtureKind: "synthetic" });
+    assert.equal(r8.ok, false);
+    assert.equal(r8.pure_js_proof.passed, false);
+    assert.equal(r8.kernel_boot.stop_reason, "webassembly_dependency_detected");
+
+    // 9. CLI failure exit status must be non-zero
+    const cliFail = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "tools/phase23/unkernel_probe.mjs"), "--js", jsNoStart, "--fixture-kind", "synthetic"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(cliFail.status, 0, "CLI must exit non-zero when probe fails");
+    const cliJson = JSON.parse(cliFail.stdout);
+    assert.equal(cliJson.ok, false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Phase 23 R23-02: concurrent profile.mjs isolation & user work-dir preservation", async () => {
+  ensureUnwasmBuilt();
+  const { spawn } = await import("node:child_process");
+  const { readdirSync } = await import("node:fs");
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "p23-reg-conc-"));
+  const sentinelPath = path.join(tmp, "user-keep.txt");
+  writeFileSync(sentinelPath, "do-not-delete\n", "utf8");
+  const wasmPath = path.join(tmp, "tiny.wasm");
+  writeFileSync(wasmPath, buildDeepNestingWasm(4));
+
+  const runChild = () =>
+    new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          path.join(REPO_ROOT, "tools/phase23/profile.mjs"),
+          "--wasm",
+          wasmPath,
+          "--bin",
+          UNWASM_BIN,
+          "--work-dir",
+          tmp,
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (err += d));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out, err }));
+    });
+
+  try {
+    const [a, b] = await Promise.all([runChild(), runChild()]);
+    assert.equal(a.code, 0, `child A failed: ${a.err}`);
+    assert.equal(b.code, 0, `child B failed: ${b.err}`);
+    const ja = JSON.parse(a.out);
+    const jb = JSON.parse(b.out);
+    assert.equal(ja.exit_code, 0);
+    assert.equal(jb.exit_code, 0);
+    assert.ok(existsSync(sentinelPath), "pre-existing user file in --work-dir must not be deleted");
+    const leftovers = readdirSync(tmp).filter((f) => f.startsWith("unwasm-p23-prof-"));
+    assert.equal(leftovers.length, 0, `temp subdirs must be cleaned up, found: ${leftovers}`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Phase 23 R23-03: normalizeMaxRss platform unit conversion (Linux KiB, macOS bytes, unknown null)", async () => {
+  const { normalizeMaxRss } = await import("./profile.mjs");
+  const linux = normalizeMaxRss(102400, "linux");
+  assert.equal(linux.source_unit, "KiB");
+  assert.equal(linux.maxrss_bytes, 102400 * 1024);
+  assert.equal(linux.maxrss_mib, 100);
+  assert.equal(linux.platform, "linux");
+
+  const macos = normalizeMaxRss(104857600, "darwin");
+  assert.equal(macos.source_unit, "bytes");
+  assert.equal(macos.maxrss_bytes, 104857600);
+  assert.equal(macos.maxrss_mib, 100);
+  assert.equal(macos.platform, "darwin");
+
+  const unknown = normalizeMaxRss(50000, "freebsd");
+  assert.equal(unknown.source_unit, "unknown");
+  assert.equal(unknown.maxrss_bytes, null);
+  assert.equal(unknown.maxrss_mib, null);
+  assert.equal(unknown.platform, "freebsd");
+});
+
+test("Phase 23 R23-04: Pure-JS runtime forced DataView fallback matches Wasm oracle bit-for-bit", async () => {
+  ensureUnwasmBuilt();
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "p23-reg-endian-"));
+  try {
+    const wasmBytes = buildRuntimeEdgeWasm();
+    const wasmPath = path.join(tmp, "edge.wasm");
+    writeFileSync(wasmPath, wasmBytes);
+
+    const { instance: wasmInst } = await WebAssembly.instantiate(wasmBytes, {});
+    const expectedEdge = wasmInst.exports.mem_edge();
+
+    const outDir = path.join(tmp, "gen");
+    execFileSync(UNWASM_BIN, [wasmPath, outDir, "p23/edge"], { stdio: "pipe" });
+
+    // Verify one-time host endianness check in generated rt/memory_js.mbt (never inside hot loops)
+    const rtMemJs = readFileSync(path.join(outDir, "rt/memory_js.mbt"), "utf8");
+    assert.match(rtMemJs, /let js_is_little_endian : Bool = js_detect_little_endian\(\)/);
+
+    const entryDir = path.join(outDir, "entry");
+    execFileSync("mkdir", ["-p", entryDir]);
+    writeFileSync(
+      path.join(entryDir, "moon.pkg"),
+      `import {\n  "p23/edge/boot" @boot,\n}\n\noptions(\n  link: { "js": { "exports": ["run_edge", "run_wrap_oob"], "format": "esm" } },\n)\n`,
+    );
+    writeFileSync(
+      path.join(entryDir, "entry.mbt"),
+      `pub fn run_edge() -> Int {\n  let m = @boot.Module::new()\n  m.mem_edge()\n}\npub fn run_wrap_oob() -> Int {\n  let m = @boot.Module::new()\n  m.wrap_oob()\n}\n`,
+    );
+    execFileSync("moon", ["build", "--target", "js", "--release"], { cwd: outDir, stdio: "pipe" });
+    writeFileSync(path.join(outDir, "package.json"), JSON.stringify({ type: "module" }));
+    const jsPath = path.join(outDir, "_build/js/release/build/entry/entry.js");
+
+    // Force DataView fallback path via globalThis.__UNWASM_FORCE_DATAVIEW__ = true before module init
+    const savedForce = globalThis.__UNWASM_FORCE_DATAVIEW__;
+    const savedWA = globalThis.WebAssembly;
+    globalThis.__UNWASM_FORCE_DATAVIEW__ = true;
+    Object.defineProperty(globalThis, "WebAssembly", { value: undefined, configurable: true, writable: true });
+    try {
+      const mod = await import(pathToFileURL(jsPath).href + `?force_dv=${Date.now()}`);
+      assert.equal(mod.run_edge() | 0, expectedEdge | 0, "Forced DataView fallback must match Wasm oracle bit-for-bit");
+      assert.throws(() => mod.run_wrap_oob(), /out of bounds/, "Forced DataView fallback must trap OOB on 32-bit wraparound");
+    } finally {
+      globalThis.__UNWASM_FORCE_DATAVIEW__ = savedForce;
+      Object.defineProperty(globalThis, "WebAssembly", { value: savedWA, configurable: true, writable: true });
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
