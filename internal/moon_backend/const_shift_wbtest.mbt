@@ -54,10 +54,9 @@ test "simd_opt: constant i32 and i64 shifts inline directly including immutable 
   assert_true(out.contains("let v_c = v_b"))
   assert_true(out.contains("let v_d = p_1 << 5"))
   assert_true(
-    out.contains(
-      "(v_d.reinterpret_as_uint64() >> ((7L).to_int() & 63)).reinterpret_as_int64()",
-    ),
+    out.contains("(v_d.reinterpret_as_uint64() >> 7).reinterpret_as_int64()"),
   )
+  assert_false(out.contains("7L"))
   assert_false(out.contains("@rt.i32_shl"))
   assert_false(out.contains("@rt.i32_shr_s"))
   assert_false(out.contains("@rt.i32_shr_u"))

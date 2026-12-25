@@ -235,8 +235,8 @@ test "demand-i64 lower: partial load narrows to same-width i32 load; 64bit load 
 }
 
 ///|
-test "demand-i64 lower: partial store32/8 converts narrowed value back to i64 at the store" {
-  for sk in [@ssa.I64Store32, @ssa.I64Store8] {
+test "demand-i64 lower: partial store32/16/8 lowers narrowed value directly to i32 store without BigInt round-trip" {
+  for sk in [@ssa.I64Store32, @ssa.I64Store16, @ssa.I64Store8] {
     let f = p10_func(
       [@ssa.I32, @ssa.I64],
       [@ssa.I32],
@@ -249,10 +249,81 @@ test "demand-i64 lower: partial store32/8 converts narrowed value back to i64 at
       @ssa.Yield([p10_v(3)]),
     )
     let on = p10_lower(f, demand_i64_opts(true))
-    assert_true(on.contains("to_int64().to_int()"))
+    assert_false(on.contains("to_int64()"))
     assert_false(on.contains("L"))
     assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 2)
   }
+}
+
+///|
+test "demand-i64 lower: i64.and with 32-bit zero-upper mask narrows input even under full 64-bit output demand" {
+  // (p_0 + p_1) & 0xFFFFFFFFL returned as full i64:
+  // upper 32 bits of (p_0 + p_1) are masked to 0, so the add narrows to Int.
+  let f = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Const(@ssa.I64(0xFFFF_FFFFL), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64And, p10_v(2), p10_v(3), p10_v(4))),
+    ],
+    @ssa.Yield([p10_v(4)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("let v_2 = p_0.to_int() + p_1.to_int()"))
+  assert_true(on.contains("v_2.to_int64() & v_3"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 1)
+  // Negative soundness test: mask with upper bit set (0x1_0000_0000L) must NOT narrow.
+  let f_hi = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Const(@ssa.I64(0x1_0000_0000L), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64And, p10_v(2), p10_v(3), p10_v(4))),
+    ],
+    @ssa.Yield([p10_v(4)]),
+  )
+  let on_hi = p10_lower(f_hi, demand_i64_opts(true))
+  assert_true(on_hi.contains("let v_2 = p_0 + p_1"))
+  assert_eq(p10_lower_stats(f_hi, demand_i64_opts(true)).demand_i64_applied, 0)
+}
+
+///|
+test "demand-i64 lower: i64.or with all-ones-upper mask narrows input even under full 64-bit output demand" {
+  // (p_0 + p_1) | -256L (upper 32 bits are 0xFFFFFFFF): add narrows to Int.
+  let f = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Const(@ssa.I64(-256L), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64Or, p10_v(2), p10_v(3), p10_v(4))),
+    ],
+    @ssa.Yield([p10_v(4)]),
+  )
+  let on = p10_lower(f, demand_i64_opts(true))
+  assert_true(on.contains("let v_2 = p_0.to_int() + p_1.to_int()"))
+  assert_true(on.contains("v_2.to_int64() | v_3"))
+  assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 1)
+  // Negative soundness test: mask with non-all-ones upper bits must NOT narrow.
+  let f_hi = p10_func(
+    [@ssa.I64, @ssa.I64],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Bin(@ssa.I64Add, p10_v(0), p10_v(1), p10_v(2))),
+      p10_op(1, @ssa.Const(@ssa.I64(0x7FFF_FFFF_0000_0000L), p10_v(3))),
+      p10_op(2, @ssa.Bin(@ssa.I64Or, p10_v(2), p10_v(3), p10_v(4))),
+    ],
+    @ssa.Yield([p10_v(4)]),
+  )
+  let on_hi = p10_lower(f_hi, demand_i64_opts(true))
+  assert_true(on_hi.contains("let v_2 = p_0 + p_1"))
+  assert_eq(p10_lower_stats(f_hi, demand_i64_opts(true)).demand_i64_applied, 0)
 }
 
 ///|
@@ -275,4 +346,40 @@ test "demand-i64 lower: narrowed select evaluates both operands as Int" {
   assert_true(on.contains(" else "))
   assert_false(on.contains("L"))
   assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 5)
+}
+
+///|
+test "demand-i64 lower: two-constant I64And/I64Or keeps one constant full i64" {
+  // Regression for P0-01: relaxing both constants simultaneously would narrow
+  // both to Int and sign-extend bit 31 when widened back to Int64.
+  let f_and = p10_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(0x0000_0000_8000_0000L), p10_v(0))),
+      p10_op(1, @ssa.Const(@ssa.I64(0x0000_0000_8000_0000L), p10_v(1))),
+      p10_op(2, @ssa.Bin(@ssa.I64And, p10_v(0), p10_v(1), p10_v(2))),
+    ],
+    @ssa.Yield([p10_v(2)]),
+  )
+  let on_and = p10_lower(f_and, demand_i64_opts(true))
+  // v_1 must remain Int64 (0x80000000L = 2147483648L) so upper 32 bits are 0.
+  assert_true(on_and.contains("2147483648L"))
+  assert_true(on_and.contains("v_0.to_int64() & v_1"))
+  let f_or = p10_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(0xFFFF_FFFF_0000_0000L), p10_v(0))),
+      p10_op(1, @ssa.Const(@ssa.I64(0xFFFF_FFFF_0000_0000L), p10_v(1))),
+      p10_op(2, @ssa.Bin(@ssa.I64Or, p10_v(0), p10_v(1), p10_v(2))),
+    ],
+    @ssa.Yield([p10_v(2)]),
+  )
+  let on_or = p10_lower(f_or, demand_i64_opts(true))
+  // v_1 must remain Int64 (-4294967296L) so upper 32 bits are 0xFFFF_FFFF.
+  assert_true(on_or.contains("-4294967296L"))
+  assert_true(on_or.contains("v_0.to_int64() | v_1"))
 }
