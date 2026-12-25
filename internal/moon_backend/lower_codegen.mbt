@@ -1780,17 +1780,34 @@ fn lower_op(
     // Printer は `rt.mem.store_*(@rt.mem_addr(addr, ...), val)` を出す。
     @ssa.Store(kind, memarg, addr, val) => {
       let name = kind.mnemonic()
+      let (actual_kind, val_expr) = if ctx.demand_i64_plan.narrows_i64(val) {
+        // Soundness: I64Store8/16/32 and I32Store8/16/32 have identical byte widths
+        // (1/2/4 bytes), trap boundaries, and little-endian low-bit semantics.
+        // Lowering directly to the matching i32 store avoids an Int -> Int64 -> Int
+        // (Number -> BigInt -> Number) round-trip.
+        match kind {
+          @ssa.I64Store8 =>
+            (@ssa.I32Store8, use_expr(ctx, val, "\{name} value"))
+          @ssa.I64Store16 =>
+            (@ssa.I32Store16, use_expr(ctx, val, "\{name} value"))
+          @ssa.I64Store32 =>
+            (@ssa.I32Store, use_expr(ctx, val, "\{name} value"))
+          _ => (kind, demand_i64_i64_operand(ctx, val, "\{name} value"))
+        }
+      } else {
+        (kind, demand_i64_i64_operand(ctx, val, "\{name} value"))
+      }
       out_stmts.push(
         @moon_ast.Expr(
           @moon_ast.MemStore(
-            lower_store_kind(kind),
+            lower_store_kind(actual_kind),
             lower_memarg_plan(
               memarg,
               ctx.memory_plan.get(op.pos),
               ctx.fast_memory,
             ),
             use_expr(ctx, addr, "\{name} address"),
-            demand_i64_i64_operand(ctx, val, "\{name} value"),
+            val_expr,
           ),
         ),
       )

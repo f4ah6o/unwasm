@@ -404,12 +404,7 @@ fn demand_i64_op(
     }
     @ssa.Bin(op, a, b, out) =>
       match op {
-        @ssa.I64Add
-        | @ssa.I64Sub
-        | @ssa.I64Mul
-        | @ssa.I64And
-        | @ssa.I64Or
-        | @ssa.I64Xor => {
+        @ssa.I64Add | @ssa.I64Sub | @ssa.I64Mul | @ssa.I64Xor => {
           let m = demand_i64_mask_of(masks, out)
           if m == 0 {
             false
@@ -418,6 +413,49 @@ fn demand_i64_op(
             // full 需要なら両入力も full のまま。
             let c1 = demand_i64_add(f, masks, a, m)
             let c2 = demand_i64_add(f, masks, b, m)
+            c1 || c2
+          }
+        }
+        @ssa.I64And => {
+          let m = demand_i64_mask_of(masks, out)
+          if m == 0 {
+            false
+          } else {
+            // Soundness: if one operand is a constant whose upper 32 bits are
+            // all 0, then (x.to_int().to_int64() & c) === (x & c) for all 64-bit
+            // x because upper bits are masked to 0 regardless of sign-extension.
+            let b_zero_hi = match demand_i64_const(defs, b) {
+              Some(c) => c.reinterpret_as_uint64() >> 32 == 0UL
+              None => false
+            }
+            let a_zero_hi = match demand_i64_const(defs, a) {
+              Some(c) => c.reinterpret_as_uint64() >> 32 == 0UL
+              None => false
+            }
+            let c1 = demand_i64_add(f, masks, a, if b_zero_hi { 1 } else { m })
+            let c2 = demand_i64_add(f, masks, b, if a_zero_hi { 1 } else { m })
+            c1 || c2
+          }
+        }
+        @ssa.I64Or => {
+          let m = demand_i64_mask_of(masks, out)
+          if m == 0 {
+            false
+          } else {
+            // Soundness: if one operand is a constant whose upper 32 bits are
+            // all 1 (0xFFFFFFFF), then (x.to_int().to_int64() | c) === (x | c)
+            // for all 64-bit x because upper bits are forced to 1 regardless of
+            // sign-extension.
+            let b_ones_hi = match demand_i64_const(defs, b) {
+              Some(c) => c.reinterpret_as_uint64() >> 32 == 0xFFFF_FFFFUL
+              None => false
+            }
+            let a_ones_hi = match demand_i64_const(defs, a) {
+              Some(c) => c.reinterpret_as_uint64() >> 32 == 0xFFFF_FFFFUL
+              None => false
+            }
+            let c1 = demand_i64_add(f, masks, a, if b_ones_hi { 1 } else { m })
+            let c2 = demand_i64_add(f, masks, b, if a_ones_hi { 1 } else { m })
             c1 || c2
           }
         }

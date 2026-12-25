@@ -1808,15 +1808,20 @@ fn bin_body_str(op : MBinOp, lhs : MExpr, rhs : MExpr) -> (String, Int32) {
         " & 31)).reinterpret_as_int()",
         PREC_ATOM,
       )
-    ShrU64 =>
+    ShrU64 => {
+      let shift_str = match rhs {
+        Lit(MI64(k)) => (k & 63L).to_int().to_string()
+        _ => "(" + recv_str(rhs) + ".to_int() & 63)"
+      }
       (
         "(" +
         recv_str(lhs) +
-        ".reinterpret_as_uint64() >> (" +
-        recv_str(rhs) +
-        ".to_int() & 63)).reinterpret_as_int64()",
+        ".reinterpret_as_uint64() >> " +
+        shift_str +
+        ").reinterpret_as_int64()",
         PREC_ATOM,
       )
+    }
     // Phase 6: float の加減乗除は Legacy `emit_bin` の生成形
     // `(\{a} + \{b})` と**同じ外側括弧**を付けて描画する。Legacy はすべての
     // 二項式を明示的に括弧で包み、その文字列を後続式へインライン展開する
