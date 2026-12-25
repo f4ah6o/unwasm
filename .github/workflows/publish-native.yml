@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          moon version | grep -F 'moon 0.1.20261207 '
+          moon version | grep -Eq 'moon (0.1.20261207|0.1.20261218) '
           moon update
           moon build cmd/main --target native --release
           asset=release/unwasm-${{ matrix.target }}
@@ -105,7 +105,7 @@ jobs:
         env:
           MOONCAKES_TOKEN: ${{ secrets.MOONCAKES_TOKEN }}
         run: |
-          moon version | grep -F 'moon 0.1.20261207 '
+          moon version | grep -Eq 'moon (0.1.20261207|0.1.20261218) '
           state=$(python3 tools/release.py registry)
           echo "state=$state" >> "$GITHUB_OUTPUT"
           if [[ $state == missing ]]; then
