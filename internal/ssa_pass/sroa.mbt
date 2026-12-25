@@ -52,11 +52,7 @@ fn sroa_collect_region(
 
 ///|
 /// 公開 API: trap 安全な D1 store→load forwarding を 1 回適用する。
-fn sroa_pass(
-  f : @ssa.Func,
-  info : MemPlanInfo,
-  shared : Bool,
-) -> RuleOutcome {
+fn sroa_pass(f : @ssa.Func, info : MemPlanInfo, shared : Bool) -> RuleOutcome {
   let analysis = analyze_sroa_d1(f, info, shared)
   if analysis.forwards.length() == 0 {
     return { func: f, applied: 0, rejected: analysis.rejected, }
