@@ -347,3 +347,39 @@ test "demand-i64 lower: narrowed select evaluates both operands as Int" {
   assert_false(on.contains("L"))
   assert_eq(p10_lower_stats(f, demand_i64_opts(true)).demand_i64_applied, 5)
 }
+
+///|
+test "demand-i64 lower: two-constant I64And/I64Or keeps one constant full i64" {
+  // Regression for P0-01: relaxing both constants simultaneously would narrow
+  // both to Int and sign-extend bit 31 when widened back to Int64.
+  let f_and = p10_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(0x0000_0000_8000_0000L), p10_v(0))),
+      p10_op(1, @ssa.Const(@ssa.I64(0x0000_0000_8000_0000L), p10_v(1))),
+      p10_op(2, @ssa.Bin(@ssa.I64And, p10_v(0), p10_v(1), p10_v(2))),
+    ],
+    @ssa.Yield([p10_v(2)]),
+  )
+  let on_and = p10_lower(f_and, demand_i64_opts(true))
+  // v_1 must remain Int64 (0x80000000L = 2147483648L) so upper 32 bits are 0.
+  assert_true(on_and.contains("2147483648L"))
+  assert_true(on_and.contains("v_0.to_int64() & v_1"))
+  let f_or = p10_func(
+    [],
+    [@ssa.I64],
+    [@ssa.I64, @ssa.I64, @ssa.I64],
+    [
+      p10_op(0, @ssa.Const(@ssa.I64(0xFFFF_FFFF_0000_0000L), p10_v(0))),
+      p10_op(1, @ssa.Const(@ssa.I64(0xFFFF_FFFF_0000_0000L), p10_v(1))),
+      p10_op(2, @ssa.Bin(@ssa.I64Or, p10_v(0), p10_v(1), p10_v(2))),
+    ],
+    @ssa.Yield([p10_v(2)]),
+  )
+  let on_or = p10_lower(f_or, demand_i64_opts(true))
+  // v_1 must remain Int64 (-4294967296L) so upper 32 bits are 0xFFFF_FFFF.
+  assert_true(on_or.contains("-4294967296L"))
+  assert_true(on_or.contains("v_0.to_int64() | v_1"))
+}

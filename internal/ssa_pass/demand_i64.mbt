@@ -433,7 +433,16 @@ fn demand_i64_op(
               None => false
             }
             let c1 = demand_i64_add(f, masks, a, if b_zero_hi { 1 } else { m })
-            let c2 = demand_i64_add(f, masks, b, if a_zero_hi { 1 } else { m })
+            let c2 = demand_i64_add(
+              f,
+              masks,
+              b,
+              if !b_zero_hi && a_zero_hi {
+                1
+              } else {
+                m
+              },
+            )
             c1 || c2
           }
         }
@@ -455,7 +464,16 @@ fn demand_i64_op(
               None => false
             }
             let c1 = demand_i64_add(f, masks, a, if b_ones_hi { 1 } else { m })
-            let c2 = demand_i64_add(f, masks, b, if a_ones_hi { 1 } else { m })
+            let c2 = demand_i64_add(
+              f,
+              masks,
+              b,
+              if !b_ones_hi && a_ones_hi {
+                1
+              } else {
+                m
+              },
+            )
             c1 || c2
           }
         }
