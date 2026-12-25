@@ -1,11 +1,15 @@
 // MoonBit RC2 split ESM lowering for functions with a typed raise effect.
 // Each chunk links independently, so use structural tags, not instanceof
 // against separately emitted constructors. The fixture verifies this ABI.
-export const splitOk = value => ({$tag: 1, _0: value});
+const SPLIT_OK_VOID = Object.freeze({$tag: 1, _0: undefined});
+export const splitOk = value => value === undefined ? SPLIT_OK_VOID : {$tag: 1, _0: value};
 export const splitErr = exception => ({$tag: 0, _0: exception});
 export function unwrapSplit(result, toError) {
-  if (result && result.$tag === 1 && '_0' in result) return result._0;
-  if (result && result.$tag === 0 && '_0' in result) throw toError(result._0);
+  if (result !== null && typeof result === 'object') {
+    const tag = result.$tag;
+    if (tag === 1 && '_0' in result) return result._0;
+    if (tag === 0 && '_0' in result) throw toError(result._0);
+  }
   throw new TypeError('generated JS violated the MoonBit RC2 raising-function ABI');
 }
 

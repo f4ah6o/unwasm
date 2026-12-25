@@ -485,16 +485,19 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
       "    abort(\"wasm trap: cannot restore shared memory with different size\")\n",
     )
     sb.write_string("  }\n")
-    sb.write_string("  let data = self.mem.data\n")
-    sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
-    sb.write_string("    data[i] = snap.mem_data[i]\n")
+    sb.write_string("  if n > 0 {\n")
+    sb.write_string(
+      "    self.mem.data.blit_from_bytes(0, snap.mem_data, 0, n)\n",
+    )
     sb.write_string("  }\n")
   } else {
     sb.write_string("  if self.mem.data.length() != n {\n")
     sb.write_string("    self.mem.data = FixedArray::make(n, b'\\x00')\n")
     sb.write_string("  }\n")
-    sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
-    sb.write_string("    self.mem.data[i] = snap.mem_data[i]\n")
+    sb.write_string("  if n > 0 {\n")
+    sb.write_string(
+      "    self.mem.data.blit_from_bytes(0, snap.mem_data, 0, n)\n",
+    )
     sb.write_string("  }\n")
     sb.write_string("  self.mem.pages = snap.mem_pages\n")
     sb.write_string("  self.mem.byte_len = n\n")
@@ -504,11 +507,18 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   )
   sb.write_string("  for i = 0; i < nt; i = i + 1 {\n")
   sb.write_string("    let row = snap.tables[i]\n")
-  sb.write_string("    let copy = FixedArray::make(row.length(), 0)\n")
   sb.write_string(
-    "    if row.length() > 0 { row.blit_to(copy, len=row.length()) }\n",
+    "    let dst = if self.tables[i].length() == row.length() {\n",
   )
-  sb.write_string("    self.tables[i] = copy\n")
+  sb.write_string("      self.tables[i]\n")
+  sb.write_string("    } else {\n")
+  sb.write_string("      let copy = FixedArray::make(row.length(), 0)\n")
+  sb.write_string("      self.tables[i] = copy\n")
+  sb.write_string("      copy\n")
+  sb.write_string("    }\n")
+  sb.write_string(
+    "    if row.length() > 0 { row.blit_to(dst, len=row.length()) }\n",
+  )
   sb.write_string("  }\n")
   sb.write_string(
     "  let nd = if self.data_segs.length() < snap.data_segs.length() { self.data_segs.length() } else { snap.data_segs.length() }\n",
@@ -521,11 +531,18 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   )
   sb.write_string("  for i = 0; i < ne; i = i + 1 {\n")
   sb.write_string("    let row = snap.elem_segs[i]\n")
-  sb.write_string("    let copy = FixedArray::make(row.length(), 0)\n")
   sb.write_string(
-    "    if row.length() > 0 { row.blit_to(copy, len=row.length()) }\n",
+    "    let dst = if self.elem_segs[i].length() == row.length() {\n",
   )
-  sb.write_string("    self.elem_segs[i] = copy\n")
+  sb.write_string("      self.elem_segs[i]\n")
+  sb.write_string("    } else {\n")
+  sb.write_string("      let copy = FixedArray::make(row.length(), 0)\n")
+  sb.write_string("      self.elem_segs[i] = copy\n")
+  sb.write_string("      copy\n")
+  sb.write_string("    }\n")
+  sb.write_string(
+    "    if row.length() > 0 { row.blit_to(dst, len=row.length()) }\n",
+  )
   sb.write_string("  }\n")
   for i = 0; i < plan.global_types.length(); i = i + 1 {
     sb.write_string("  self.g_\{i} = snap.g_\{i}\n")
@@ -1175,7 +1192,17 @@ fn emit_boot_files(
   match m.start {
     Some(fidx) => {
       let fp = plan.funcs[fidx]
-      reg.write_string("  (rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(rt)\n")
+      match (fp.override_field, fp.import_field) {
+        (None, None) if fp.chunk_id >= 0 => {
+          let cname = chunk_pkg_name(fp.chunk_id)
+          reg.write_string("  @\{cname}.\{fp.mbt_name}(rt)\n")
+        }
+        (None, Some(field)) => reg.write_string("  (rt.host.\{field})(rt)\n")
+        _ =>
+          reg.write_string(
+            "  (rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(rt)\n",
+          )
+      }
     }
     None => ()
   }
@@ -1242,9 +1269,18 @@ fn emit_boot_files(
         mod_sb.write_string(
           ") -> \{results_to_mbt(ft.results)}\{exp_raises} {\n",
         )
-        mod_sb.write_string(
-          "  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt",
-        )
+        match (fp.override_field, fp.import_field) {
+          (None, None) if fp.chunk_id >= 0 => {
+            let cname = chunk_pkg_name(fp.chunk_id)
+            mod_sb.write_string("  @\{cname}.\{fp.mbt_name}(self.rt")
+          }
+          (None, Some(field)) =>
+            mod_sb.write_string("  (self.rt.host.\{field})(self.rt")
+          _ =>
+            mod_sb.write_string(
+              "  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt",
+            )
+        }
         for i = 0; i < ft.params.length(); i = i + 1 {
           mod_sb.write_string(", p_\{i}")
         }
