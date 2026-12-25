@@ -979,56 +979,24 @@ fn DumpState::op(self : DumpState, op : Op, depth : Int32) -> Unit {
       }
       self.sb.write_char('\n')
     }
-    LegacyTry(entry, body, catches, delegate_skip, out) => {
-      self.indent(depth)
-      let del_str = match delegate_skip {
-        Some(skip) => " delegate_skip=\{skip}"
-        None => ""
-      }
-      self.sb.write_string(
-        "op pos=\{op.pos} legacy_try entry=[\{dump_values(entry)}]\{del_str} out=[\{dump_values(out)}]\n",
-      )
-      self.region(body, depth + 1)
-      for c in catches {
-        self.region(c.region, depth + 1)
-      }
-    }
+    LegacyTry(_, _, _, _, _)
+    | Block(_, _, _)
+    | Loop(_, _, _)
+    | If(_, _, _, _, _) => ()
     BrIf(cond, target, args) => {
       self.indent(depth)
       self.sb.write_string(
         "op pos=\{op.pos} br_if cond=\{dump_value(cond)} target=\{dump_target(target)} args=[\{dump_values(args)}]\n",
       )
     }
-    Block(entry, region, out) => {
-      self.indent(depth)
-      self.sb.write_string(
-        "op pos=\{op.pos} block entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
-      )
-      self.region(region, depth + 1)
-    }
-    Loop(entry, region, out) => {
-      self.indent(depth)
-      self.sb.write_string(
-        "op pos=\{op.pos} loop entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
-      )
-      self.region(region, depth + 1)
-    }
-    If(cond, entry, then_region, else_region, out) => {
-      self.indent(depth)
-      self.sb.write_string(
-        "op pos=\{op.pos} if cond=\{dump_value(cond)} entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
-      )
-      self.region(then_region, depth + 1)
-      self.region(else_region, depth + 1)
-    }
   }
 }
 
 ///|
-fn DumpState::ops(self : DumpState, ops : Array[Op], depth : Int32) -> Unit {
-  for op in ops {
-    self.op(op, depth)
-  }
+priv enum DumpWork {
+  DRegion(Region, Int32)
+  DOps(Array[Op], Int32, Int32)
+  DTerm(Terminator, Int32)
 }
 
 ///|
@@ -1052,24 +1020,92 @@ fn DumpState::term(self : DumpState, term : Terminator, depth : Int32) -> Unit {
 }
 
 ///|
-fn DumpState::region(self : DumpState, region : Region, depth : Int32) -> Unit {
-  self.indent(depth)
-  self.sb.write_string("region label=\{dump_label(region.label)} params=[")
-  self.sb.write_string(dump_typed_values(region.params, region.param_values))
-  self.sb.write_string("] results=[")
-  self.sb.write_string(
-    dump_typed_values(region.results, region_result_values(region)),
-  )
-  self.sb.write_string("]")
-  // 状態（mutable local）を持つ関数では、params/results のどこまでが Wasm の
-  // ブロック型でどこからが状態かが自明でないため vp=/vr= を付す（design §7.4）。
-  if self.f.mutable_locals.length() > 0 {
-    self.sb.write_string(" vp=\{region.value_param_count}")
-    self.sb.write_string(" vr=\{region.value_result_count}")
+fn DumpState::ops(
+  self : DumpState,
+  root_ops : Array[Op],
+  root_depth : Int32,
+) -> Unit {
+  let work : Array[DumpWork] = [DOps(root_ops, 0, root_depth)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      DTerm(term, depth) => {
+        let _ = work.pop()
+        self.term(term, depth)
+      }
+      DRegion(region, depth) => {
+        let _ = work.pop()
+        self.indent(depth)
+        self.sb.write_string(
+          "region label=\{dump_label(region.label)} params=[",
+        )
+        self.sb.write_string(
+          dump_typed_values(region.params, region.param_values),
+        )
+        self.sb.write_string("] results=[")
+        self.sb.write_string(
+          dump_typed_values(region.results, region_result_values(region)),
+        )
+        self.sb.write_string("]")
+        // 状態（mutable local）を持つ関数では、params/results のどこまでが Wasm の
+        // ブロック型でどこからが状態かが自明でないため vp=/vr= を付す（design §7.4）。
+        if self.f.mutable_locals.length() > 0 {
+          self.sb.write_string(" vp=\{region.value_param_count}")
+          self.sb.write_string(" vr=\{region.value_result_count}")
+        }
+        self.sb.write_char('\n')
+        work.push(DTerm(region.term, depth + 1))
+        work.push(DOps(region.ops, 0, depth + 1))
+      }
+      DOps(ops, idx, depth) => {
+        if idx >= ops.length() {
+          let _ = work.pop()
+          continue
+        }
+        work[top] = DOps(ops, idx + 1, depth)
+        let op = ops[idx]
+        match op.kind {
+          LegacyTry(entry, body, catches, delegate_skip, out) => {
+            self.indent(depth)
+            let del_str = match delegate_skip {
+              Some(skip) => " delegate_skip=\{skip}"
+              None => ""
+            }
+            self.sb.write_string(
+              "op pos=\{op.pos} legacy_try entry=[\{dump_values(entry)}]\{del_str} out=[\{dump_values(out)}]\n",
+            )
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              work.push(DRegion(catches[i].region, depth + 1))
+            }
+            work.push(DRegion(body, depth + 1))
+          }
+          Block(entry, region, out) => {
+            self.indent(depth)
+            self.sb.write_string(
+              "op pos=\{op.pos} block entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+            )
+            work.push(DRegion(region, depth + 1))
+          }
+          Loop(entry, region, out) => {
+            self.indent(depth)
+            self.sb.write_string(
+              "op pos=\{op.pos} loop entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+            )
+            work.push(DRegion(region, depth + 1))
+          }
+          If(cond, entry, then_region, else_region, out) => {
+            self.indent(depth)
+            self.sb.write_string(
+              "op pos=\{op.pos} if cond=\{dump_value(cond)} entry=[\{dump_values(entry)}] out=[\{dump_values(out)}]\n",
+            )
+            work.push(DRegion(else_region, depth + 1))
+            work.push(DRegion(then_region, depth + 1))
+          }
+          _ => self.op(op, depth)
+        }
+      }
+    }
   }
-  self.sb.write_char('\n')
-  self.ops(region.ops, depth + 1)
-  self.term(region.term, depth + 1)
 }
 
 ///|

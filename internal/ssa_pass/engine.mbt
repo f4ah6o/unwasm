@@ -400,33 +400,39 @@ fn RuleCtx::new_without_defs(f : @ssa.Func) -> RuleCtx {
 }
 
 ///|
-fn collect_defs_arr(region : @ssa.Region, defs : FixedArray[@ssa.Op?]) -> Unit {
+fn collect_defs_arr(
+  root_region : @ssa.Region,
+  defs : FixedArray[@ssa.Op?],
+) -> Unit {
   let n = defs.length()
-  for op in region.ops {
-    match op_output(op.kind) {
-      Some(out) =>
-        if out.index >= 0 && out.index < n {
-          defs[out.index] = Some(op)
-        }
-      None => ()
-    }
-    if op.pos < 0 {
-      continue
-    }
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        collect_defs_arr(child, defs)
-      @ssa.If(_, _, then_region, else_region, _) => {
-        collect_defs_arr(then_region, defs)
-        collect_defs_arr(else_region, defs)
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op_output(op.kind) {
+        Some(out) =>
+          if out.index >= 0 && out.index < n {
+            defs[out.index] = Some(op)
+          }
+        None => ()
       }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        collect_defs_arr(body, defs)
-        for c in catches {
-          collect_defs_arr(c.region, defs)
-        }
+      if op.pos < 0 {
+        continue
       }
-      _ => ()
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push(else_region)
+          stack.push(then_region)
+        }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        _ => ()
+      }
     }
   }
 }
@@ -552,25 +558,37 @@ fn RuleCtx::reject_with(
 ///|
 /// 各領域を深さ優先で走査し、規則を 1 箇所ずつ適用する。走査は元の `ops` 配列順
 /// （= pos 昇順）で、定義が使用より先に来ることを利用する。構造 op の子領域も走査する。
-fn scan_rule_region(ctx : RuleCtx, rule : Rule, region : @ssa.Region) -> Unit {
-  for op in region.ops {
+fn scan_rule_region(
+  ctx : RuleCtx,
+  rule : Rule,
+  root_region : @ssa.Region,
+) -> Unit {
+  let stack : Array[(@ssa.Region, Int32)] = [(root_region, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (region, idx) = stack[top]
+    if idx >= region.ops.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (region, idx + 1)
+    let op = region.ops[idx]
     if op.pos < 0 {
       continue
     }
     let effective = ctx.effective_op(op)
     apply_rule_at(ctx, rule, effective)
     match effective.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        scan_rule_region(ctx, rule, child)
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push((child, 0))
       @ssa.If(_, _, then_region, else_region, _) => {
-        scan_rule_region(ctx, rule, then_region)
-        scan_rule_region(ctx, rule, else_region)
+        stack.push((else_region, 0))
+        stack.push((then_region, 0))
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        scan_rule_region(ctx, rule, body)
-        for c in catches {
-          scan_rule_region(ctx, rule, c.region)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          stack.push((catches[i].region, 0))
         }
+        stack.push((body, 0))
       }
       _ => ()
     }
@@ -612,18 +630,160 @@ fn RuleCtx::rebuild_func(self : RuleCtx) -> @ssa.Func {
 }
 
 ///|
-fn RuleCtx::rebuild_region(self : RuleCtx, region : @ssa.Region) -> @ssa.Region {
-  let ops : Array[@ssa.Op] = []
-  for op in region.ops {
+priv enum RebuildFrameKind {
+  RbRoot
+  RbBlock(Int32, Array[@ssa.ValueId], Array[@ssa.ValueId])
+  RbLoop(Int32, Array[@ssa.ValueId], Array[@ssa.ValueId])
+  RbIfThen(
+    Int32,
+    @ssa.ValueId,
+    Array[@ssa.ValueId],
+    @ssa.Region,
+    Array[@ssa.ValueId],
+  )
+  RbIfElse(
+    Int32,
+    @ssa.ValueId,
+    Array[@ssa.ValueId],
+    @ssa.Region,
+    Array[@ssa.ValueId],
+  )
+  RbTryBody(
+    Int32,
+    Array[@ssa.ValueId],
+    Array[@ssa.LegacyCatchRegion],
+    Int32?,
+    Array[@ssa.ValueId],
+  )
+  RbTryCatch(
+    Int32,
+    Array[@ssa.ValueId],
+    @ssa.Region,
+    Array[@ssa.LegacyCatchRegion],
+    Array[@ssa.LegacyCatchRegion],
+    Int32,
+    Int32?,
+    Array[@ssa.ValueId],
+  )
+}
+
+///|
+priv struct RebuildFrame {
+  region : @ssa.Region
+  mut idx : Int32
+  ops : Array[@ssa.Op]
+  kind : RebuildFrameKind
+}
+
+///|
+fn RuleCtx::rebuild_region(
+  self : RuleCtx,
+  root_region : @ssa.Region,
+) -> @ssa.Region {
+  let frames : Array[RebuildFrame] = [
+    { region: root_region, idx: 0, ops: [], kind: RbRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.region.ops.length() {
+      let done = frames.pop().unwrap()
+      let term = self.rebuild_term(done.region.term)
+      let rebuilt : @ssa.Region = { ..done.region, ops: done.ops, term, }
+      match done.kind {
+        RbRoot => return rebuilt
+        RbBlock(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Block(entry, rebuilt, out),
+          })
+        RbLoop(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Loop(entry, rebuilt, out),
+          })
+        RbIfThen(pos, cond, entry, else_region, out) =>
+          frames.push({
+            region: else_region,
+            idx: 0,
+            ops: [],
+            kind: RbIfElse(pos, cond, entry, rebuilt, out),
+          })
+        RbIfElse(pos, cond, entry, then_rebuilt, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.If(cond, entry, then_rebuilt, rebuilt, out),
+          })
+        RbTryBody(pos, entry, catches, delegate_skip, out) =>
+          if catches.is_empty() {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(entry, rebuilt, [], delegate_skip, out),
+            })
+          } else {
+            frames.push({
+              region: catches[0].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos,
+                entry,
+                rebuilt,
+                catches,
+                [],
+                0,
+                delegate_skip,
+                out,
+              ),
+            })
+          }
+        RbTryCatch(
+          pos,
+          entry,
+          body_rebuilt,
+          catches,
+          new_catches,
+          ci,
+          delegate_skip,
+          out,
+        ) => {
+          new_catches.push({
+            tag: catches[ci].tag,
+            payload_types: catches[ci].payload_types,
+            region: rebuilt,
+          })
+          let next_ci = ci + 1
+          if next_ci < catches.length() {
+            frames.push({
+              region: catches[next_ci].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos, entry, body_rebuilt, catches, new_catches, next_ci, delegate_skip,
+                out,
+              ),
+            })
+          } else {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(
+                entry, body_rebuilt, new_catches, delegate_skip, out,
+              ),
+            })
+          }
+        }
+      }
+      continue
+    }
+    let op = frame.region.ops[frame.idx]
+    frame.idx += 1
     if op.pos < 0 {
       // 合成ゼロ初期化 Const。local_inits と 1:1 対応するため内容も位置も変えない。
-      ops.push(op)
+      frame.ops.push(op)
       continue
     }
     match self.removed.get(op.pos) {
       Some(true) => {
-        // Phase 10: 出力を持たない削除対象（冗長ストア等）。入力は DCE の
-        // 候補にするが、このパスでは削除しない。
         for v in op_inputs(op.kind) {
           self.seeds.push(v.index)
         }
@@ -637,7 +797,6 @@ fn RuleCtx::rebuild_region(self : RuleCtx, region : @ssa.Region) -> @ssa.Region 
       Some(out) =>
         match self.subst.get(out.index) {
           Some(_) => {
-            // 置換済みの定義は削除。入力は DCE の候補にする。
             for v in op_inputs(effective.kind) {
               self.seeds.push(v.index)
             }
@@ -648,12 +807,55 @@ fn RuleCtx::rebuild_region(self : RuleCtx, region : @ssa.Region) -> @ssa.Region 
       None => ()
     }
     if keep {
-      let kind = self.rebuild_kind(effective.kind)
-      ops.push({ pos: effective.pos, kind, })
+      match effective.kind {
+        @ssa.Block(entry, child, out) =>
+          frames.push({
+            region: child,
+            idx: 0,
+            ops: [],
+            kind: RbBlock(effective.pos, self.resolve_array(entry), out),
+          })
+        @ssa.Loop(entry, child, out) =>
+          frames.push({
+            region: child,
+            idx: 0,
+            ops: [],
+            kind: RbLoop(effective.pos, self.resolve_array(entry), out),
+          })
+        @ssa.If(cond, entry, then_region, else_region, out) =>
+          frames.push({
+            region: then_region,
+            idx: 0,
+            ops: [],
+            kind: RbIfThen(
+              effective.pos,
+              self.resolve(cond),
+              self.resolve_array(entry),
+              else_region,
+              out,
+            ),
+          })
+        @ssa.LegacyTry(entry, body, catches, delegate_skip, out) =>
+          frames.push({
+            region: body,
+            idx: 0,
+            ops: [],
+            kind: RbTryBody(
+              effective.pos,
+              self.resolve_array(entry),
+              catches,
+              delegate_skip,
+              out,
+            ),
+          })
+        _ => {
+          let kind = self.rebuild_kind(effective.kind)
+          frame.ops.push({ pos: effective.pos, kind, })
+        }
+      }
     }
   }
-  let term = self.rebuild_term(region.term)
-  { ..region, ops, term, }
+  root_region
 }
 
 ///|
@@ -906,35 +1108,10 @@ fn RuleCtx::rebuild_kind(self : RuleCtx, kind : @ssa.OpKind) -> @ssa.OpKind {
     @ssa.Select(cond, a, b, out) =>
       @ssa.Select(self.resolve(cond), self.resolve(a), self.resolve(b), out)
     @ssa.Drop(v) => @ssa.Drop(self.resolve(v))
-    @ssa.Block(entry, child, out) =>
-      @ssa.Block(self.resolve_array(entry), self.rebuild_region(child), out)
-    @ssa.Loop(entry, child, out) =>
-      @ssa.Loop(self.resolve_array(entry), self.rebuild_region(child), out)
-    @ssa.If(cond, entry, then_region, else_region, out) =>
-      @ssa.If(
-        self.resolve(cond),
-        self.resolve_array(entry),
-        self.rebuild_region(then_region),
-        self.rebuild_region(else_region),
-        out,
-      )
-    @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
-      let new_catches : Array[@ssa.LegacyCatchRegion] = []
-      for c in catches {
-        new_catches.push({
-          tag: c.tag,
-          payload_types: c.payload_types,
-          region: self.rebuild_region(c.region),
-        })
-      }
-      @ssa.LegacyTry(
-        self.resolve_array(entry),
-        self.rebuild_region(body),
-        new_catches,
-        delegate_skip,
-        out,
-      )
-    }
+    @ssa.Block(_, _, _)
+    | @ssa.Loop(_, _, _)
+    | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _) => kind
     @ssa.BrIf(cond, target, args) =>
       @ssa.BrIf(self.resolve(cond), target, self.resolve_array(args))
   }
@@ -962,57 +1139,60 @@ fn RuleCtx::rebuild_term(
 /// `Func` 全体の値使用回数を数える（定義は数えない）。`LocalGet` の out は
 /// 状態値の別名であり使用ではない。構造 op の子領域・終端も走査する。
 fn count_uses_region_arr(
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   counts : FixedArray[Int32],
 ) -> Unit {
   let n = counts.length()
-  for op in region.ops {
-    for v in op_inputs(op.kind) {
-      let idx = v.index
-      if idx >= 0 && idx < n {
-        counts[idx] = counts[idx] + 1
-      }
-    }
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        count_uses_region_arr(child, counts)
-      @ssa.If(_, _, then_region, else_region, _) => {
-        count_uses_region_arr(then_region, counts)
-        count_uses_region_arr(else_region, counts)
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        count_uses_region_arr(body, counts)
-        for c in catches {
-          count_uses_region_arr(c.region, counts)
-        }
-      }
-      _ => ()
-    }
-  }
-  match region.term {
-    @ssa.Yield(args)
-    | @ssa.Br(_, args)
-    | @ssa.Return(args)
-    | @ssa.Throw(_, _, args) =>
-      for v in args {
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      for v in op_inputs(op.kind) {
         let idx = v.index
         if idx >= 0 && idx < n {
           counts[idx] = counts[idx] + 1
         }
       }
-    @ssa.BrTable(index, _, args) => {
-      let ii = index.index
-      if ii >= 0 && ii < n {
-        counts[ii] = counts[ii] + 1
-      }
-      for v in args {
-        let idx = v.index
-        if idx >= 0 && idx < n {
-          counts[idx] = counts[idx] + 1
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push(else_region)
+          stack.push(then_region)
         }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
     }
-    @ssa.Rethrow(_) | @ssa.Unreachable => ()
+    match region.term {
+      @ssa.Yield(args)
+      | @ssa.Br(_, args)
+      | @ssa.Return(args)
+      | @ssa.Throw(_, _, args) =>
+        for v in args {
+          let idx = v.index
+          if idx >= 0 && idx < n {
+            counts[idx] = counts[idx] + 1
+          }
+        }
+      @ssa.BrTable(index, _, args) => {
+        let ii = index.index
+        if ii >= 0 && ii < n {
+          counts[ii] = counts[ii] + 1
+        }
+        for v in args {
+          let idx = v.index
+          if idx >= 0 && idx < n {
+            counts[idx] = counts[idx] + 1
+          }
+        }
+      }
+      @ssa.Rethrow(_) | @ssa.Unreachable => ()
+    }
   }
 }
 
@@ -1079,12 +1259,106 @@ fn RuleCtx::remove_dead(self : RuleCtx, f : @ssa.Func) -> @ssa.Func {
 
 ///|
 fn filter_removed_arr(
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   removed : FixedArray[Bool],
 ) -> @ssa.Region {
   let n = removed.length()
-  let ops : Array[@ssa.Op] = []
-  for op in region.ops {
+  let frames : Array[RebuildFrame] = [
+    { region: root_region, idx: 0, ops: [], kind: RbRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.region.ops.length() {
+      let done = frames.pop().unwrap()
+      let rebuilt : @ssa.Region = { ..done.region, ops: done.ops, }
+      match done.kind {
+        RbRoot => return rebuilt
+        RbBlock(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Block(entry, rebuilt, out),
+          })
+        RbLoop(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Loop(entry, rebuilt, out),
+          })
+        RbIfThen(pos, cond, entry, else_region, out) =>
+          frames.push({
+            region: else_region,
+            idx: 0,
+            ops: [],
+            kind: RbIfElse(pos, cond, entry, rebuilt, out),
+          })
+        RbIfElse(pos, cond, entry, then_rebuilt, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.If(cond, entry, then_rebuilt, rebuilt, out),
+          })
+        RbTryBody(pos, entry, catches, delegate_skip, out) =>
+          if catches.is_empty() {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(entry, rebuilt, [], delegate_skip, out),
+            })
+          } else {
+            frames.push({
+              region: catches[0].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos,
+                entry,
+                rebuilt,
+                catches,
+                [],
+                0,
+                delegate_skip,
+                out,
+              ),
+            })
+          }
+        RbTryCatch(
+          pos,
+          entry,
+          body_rebuilt,
+          catches,
+          new_catches,
+          ci,
+          delegate_skip,
+          out,
+        ) => {
+          new_catches.push({
+            tag: catches[ci].tag,
+            payload_types: catches[ci].payload_types,
+            region: rebuilt,
+          })
+          let next_ci = ci + 1
+          if next_ci < catches.length() {
+            frames.push({
+              region: catches[next_ci].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos, entry, body_rebuilt, catches, new_catches, next_ci, delegate_skip,
+                out,
+              ),
+            })
+          } else {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(
+                entry, body_rebuilt, new_catches, delegate_skip, out,
+              ),
+            })
+          }
+        }
+      }
+      continue
+    }
+    let op = frame.region.ops[frame.idx]
+    frame.idx += 1
     let mut keep = true
     match op_output(op.kind) {
       Some(out) =>
@@ -1094,40 +1368,38 @@ fn filter_removed_arr(
       None => ()
     }
     if keep {
-      let kind = match op.kind {
+      match op.kind {
         @ssa.Block(entry, child, out) =>
-          @ssa.Block(entry, filter_removed_arr(child, removed), out)
+          frames.push({
+            region: child,
+            idx: 0,
+            ops: [],
+            kind: RbBlock(op.pos, entry, out),
+          })
         @ssa.Loop(entry, child, out) =>
-          @ssa.Loop(entry, filter_removed_arr(child, removed), out)
+          frames.push({
+            region: child,
+            idx: 0,
+            ops: [],
+            kind: RbLoop(op.pos, entry, out),
+          })
         @ssa.If(cond, entry, then_region, else_region, out) =>
-          @ssa.If(
-            cond,
-            entry,
-            filter_removed_arr(then_region, removed),
-            filter_removed_arr(else_region, removed),
-            out,
-          )
-        @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
-          let new_catches : Array[@ssa.LegacyCatchRegion] = []
-          for c in catches {
-            new_catches.push({
-              tag: c.tag,
-              payload_types: c.payload_types,
-              region: filter_removed_arr(c.region, removed),
-            })
-          }
-          @ssa.LegacyTry(
-            entry,
-            filter_removed_arr(body, removed),
-            new_catches,
-            delegate_skip,
-            out,
-          )
-        }
-        other => other
+          frames.push({
+            region: then_region,
+            idx: 0,
+            ops: [],
+            kind: RbIfThen(op.pos, cond, entry, else_region, out),
+          })
+        @ssa.LegacyTry(entry, body, catches, delegate_skip, out) =>
+          frames.push({
+            region: body,
+            idx: 0,
+            ops: [],
+            kind: RbTryBody(op.pos, entry, catches, delegate_skip, out),
+          })
+        _ => frame.ops.push(op)
       }
-      ops.push({ pos: op.pos, kind, })
     }
   }
-  { ..region, ops, }
+  root_region
 }

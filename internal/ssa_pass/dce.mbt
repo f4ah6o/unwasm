@@ -37,29 +37,26 @@
 
 ///|
 /// 定義を DFS の op 順で列挙する（`collect_defs` と同じ集合・決定的順序）。
-fn has_drop_region(region : @ssa.Region) -> Bool {
-  for op in region.ops {
-    match op.kind {
-      @ssa.Drop(_) => if op.pos >= 0 { return true }
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        if has_drop_region(child) {
-          return true
+fn has_drop_region(root_region : @ssa.Region) -> Bool {
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op.kind {
+        @ssa.Drop(_) => if op.pos >= 0 { return true }
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, t, e, _) => {
+          stack.push(e)
+          stack.push(t)
         }
-      @ssa.If(_, _, t, e, _) =>
-        if has_drop_region(t) || has_drop_region(e) {
-          return true
-        }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        if has_drop_region(body) {
-          return true
-        }
-        for c in catches {
-          if has_drop_region(c.region) {
-            return true
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for c in catches {
+            stack.push(c.region)
           }
+          stack.push(body)
         }
+        _ => ()
       }
-      _ => ()
     }
   }
   false
@@ -67,12 +64,21 @@ fn has_drop_region(region : @ssa.Region) -> Bool {
 
 ///|
 fn collect_def_order_arr(
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   defs : FixedArray[@ssa.Op?],
   order : Array[Int32],
 ) -> Unit {
   let n = defs.length()
-  for op in region.ops {
+  let stack : Array[(@ssa.Region, Int32)] = [(root_region, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (region, idx) = stack[top]
+    if idx >= region.ops.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (region, idx + 1)
+    let op = region.ops[idx]
     match op_output(op.kind) {
       Some(out) =>
         if out.index >= 0 && out.index < n {
@@ -82,17 +88,16 @@ fn collect_def_order_arr(
       None => ()
     }
     match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        collect_def_order_arr(child, defs, order)
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push((child, 0))
       @ssa.If(_, _, then_region, else_region, _) => {
-        collect_def_order_arr(then_region, defs, order)
-        collect_def_order_arr(else_region, defs, order)
+        stack.push((else_region, 0))
+        stack.push((then_region, 0))
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        collect_def_order_arr(body, defs, order)
-        for c in catches {
-          collect_def_order_arr(c.region, defs, order)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          stack.push((catches[i].region, 0))
         }
+        stack.push((body, 0))
       }
       _ => ()
     }
@@ -104,55 +109,143 @@ fn collect_def_order_arr(
 /// 評価結果を捨てるだけで追加の効果を持たない（`op_effect(Drop)` は pure）。
 /// 効果・trap を持つ入力の定義 op は削除しないため、`Drop` を消しても
 /// 観測可能な挙動は変わらない。除去した `Drop` の個数を返す。
-fn strip_drops_region(region : @ssa.Region) -> (@ssa.Region, Int32) {
-  let ops : Array[@ssa.Op] = []
+fn strip_drops_region(root_region : @ssa.Region) -> (@ssa.Region, Int32) {
   let mut removed : Int32 = 0
-  for op in region.ops {
+  let frames : Array[RebuildFrame] = [
+    { region: root_region, idx: 0, ops: [], kind: RbRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.region.ops.length() {
+      let done = frames.pop().unwrap()
+      let rebuilt : @ssa.Region = { ..done.region, ops: done.ops, }
+      match done.kind {
+        RbRoot => return (rebuilt, removed)
+        RbBlock(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Block(entry, rebuilt, out),
+          })
+        RbLoop(pos, entry, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.Loop(entry, rebuilt, out),
+          })
+        RbIfThen(pos, cond, entry, else_region, out) =>
+          frames.push({
+            region: else_region,
+            idx: 0,
+            ops: [],
+            kind: RbIfElse(pos, cond, entry, rebuilt, out),
+          })
+        RbIfElse(pos, cond, entry, then_rebuilt, out) =>
+          frames[frames.length() - 1].ops.push({
+            pos,
+            kind: @ssa.If(cond, entry, then_rebuilt, rebuilt, out),
+          })
+        RbTryBody(pos, entry, catches, delegate_skip, out) =>
+          if catches.is_empty() {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(entry, rebuilt, [], delegate_skip, out),
+            })
+          } else {
+            frames.push({
+              region: catches[0].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos,
+                entry,
+                rebuilt,
+                catches,
+                [],
+                0,
+                delegate_skip,
+                out,
+              ),
+            })
+          }
+        RbTryCatch(
+          pos,
+          entry,
+          body_rebuilt,
+          catches,
+          new_catches,
+          ci,
+          delegate_skip,
+          out,
+        ) => {
+          new_catches.push({
+            tag: catches[ci].tag,
+            payload_types: catches[ci].payload_types,
+            region: rebuilt,
+          })
+          let next_ci = ci + 1
+          if next_ci < catches.length() {
+            frames.push({
+              region: catches[next_ci].region,
+              idx: 0,
+              ops: [],
+              kind: RbTryCatch(
+                pos, entry, body_rebuilt, catches, new_catches, next_ci, delegate_skip,
+                out,
+              ),
+            })
+          } else {
+            frames[frames.length() - 1].ops.push({
+              pos,
+              kind: @ssa.LegacyTry(
+                entry, body_rebuilt, new_catches, delegate_skip, out,
+              ),
+            })
+          }
+        }
+      }
+      continue
+    }
+    let op = frame.region.ops[frame.idx]
+    frame.idx += 1
     match op.kind {
       @ssa.Drop(_) =>
         if op.pos >= 0 {
           removed = removed + 1
         } else {
-          ops.push(op)
+          frame.ops.push(op)
         }
-      @ssa.Block(entry, child, out) => {
-        let (c, n) = strip_drops_region(child)
-        removed = removed + n
-        ops.push({ pos: op.pos, kind: @ssa.Block(entry, c, out), })
-      }
-      @ssa.Loop(entry, child, out) => {
-        let (c, n) = strip_drops_region(child)
-        removed = removed + n
-        ops.push({ pos: op.pos, kind: @ssa.Loop(entry, c, out), })
-      }
-      @ssa.If(cond, entry, then_region, else_region, out) => {
-        let (t, nt) = strip_drops_region(then_region)
-        let (e, ne) = strip_drops_region(else_region)
-        removed = removed + nt + ne
-        ops.push({ pos: op.pos, kind: @ssa.If(cond, entry, t, e, out), })
-      }
-      @ssa.LegacyTry(entry, body, catches, delegate_skip, out) => {
-        let (b, nb) = strip_drops_region(body)
-        removed = removed + nb
-        let new_catches : Array[@ssa.LegacyCatchRegion] = []
-        for c in catches {
-          let (cr, nc) = strip_drops_region(c.region)
-          removed = removed + nc
-          new_catches.push({
-            tag: c.tag,
-            payload_types: c.payload_types,
-            region: cr,
-          })
-        }
-        ops.push({
-          pos: op.pos,
-          kind: @ssa.LegacyTry(entry, b, new_catches, delegate_skip, out),
+      @ssa.Block(entry, child, out) =>
+        frames.push({
+          region: child,
+          idx: 0,
+          ops: [],
+          kind: RbBlock(op.pos, entry, out),
         })
-      }
-      _ => ops.push(op)
+      @ssa.Loop(entry, child, out) =>
+        frames.push({
+          region: child,
+          idx: 0,
+          ops: [],
+          kind: RbLoop(op.pos, entry, out),
+        })
+      @ssa.If(cond, entry, then_region, else_region, out) =>
+        frames.push({
+          region: then_region,
+          idx: 0,
+          ops: [],
+          kind: RbIfThen(op.pos, cond, entry, else_region, out),
+        })
+      @ssa.LegacyTry(entry, body, catches, delegate_skip, out) =>
+        frames.push({
+          region: body,
+          idx: 0,
+          ops: [],
+          kind: RbTryBody(op.pos, entry, catches, delegate_skip, out),
+        })
+      _ => frame.ops.push(op)
     }
   }
-  ({ ..region, ops, }, removed)
+  (root_region, removed)
 }
 
 ///|

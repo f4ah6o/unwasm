@@ -257,48 +257,64 @@ fn expr_uses_simd(e : MExpr) -> Bool {
 
 ///|
 fn stmts_use_simd(stmts : Array[MStmt]) -> Bool {
-  for st in stmts {
-    match st {
-      Let(_, e) | Expr(e) | Raise(e) => if expr_uses_simd(e) { return true }
-      Return(Some(e)) => if expr_uses_simd(e) { return true }
-      Return(None) => ()
-      LetMut(binds) =>
-        for b in binds {
-          match b.ty {
-            V128 => return true
-            _ => if expr_uses_simd(b.expr) { return true }
+  let stack : Array[Array[MStmt]] = [stmts]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for st in cur {
+      match st {
+        Let(_, e) | Expr(e) | Raise(e) => if expr_uses_simd(e) { return true }
+        Return(Some(e)) => if expr_uses_simd(e) { return true }
+        Return(None) => ()
+        LetMut(binds) =>
+          for b in binds {
+            match b.ty {
+              V128 => return true
+              _ => if expr_uses_simd(b.expr) { return true }
+            }
           }
-        }
-      Assign(l, r) => if expr_uses_simd(l) || expr_uses_simd(r) { return true }
-      If(c, t, f) =>
-        if expr_uses_simd(c) || stmts_use_simd(t) || stmts_use_simd(f) {
-          return true
-        }
-      IfOnly(c, t) => if expr_uses_simd(c) || stmts_use_simd(t) { return true }
-      Match(s, arms, def_s) => {
-        if expr_uses_simd(s) || stmts_use_simd(def_s) {
-          return true
-        }
-        for arm in arms {
-          if stmts_use_simd(arm.1) {
+        Assign(l, r) =>
+          if expr_uses_simd(l) || expr_uses_simd(r) {
             return true
           }
+        If(c, t, f) => {
+          if expr_uses_simd(c) {
+            return true
+          }
+          stack.push(f)
+          stack.push(t)
+        }
+        IfOnly(c, t) => {
+          if expr_uses_simd(c) {
+            return true
+          }
+          stack.push(t)
+        }
+        Match(s, arms, def_s) => {
+          if expr_uses_simd(s) {
+            return true
+          }
+          stack.push(def_s)
+          for arm in arms {
+            stack.push(arm.1)
+          }
+        }
+        While(c, b) => {
+          if expr_uses_simd(c) {
+            return true
+          }
+          stack.push(b)
+        }
+        LabeledWhile(_, b) | LabeledBlock(_, b) => stack.push(b)
+        GlobalSet(_, ty, v) =>
+          match ty {
+            V128 => return true
+            _ => if expr_uses_simd(v) { return true }
+          }
+        TryThrown(t, _, _, _, h) => {
+          stack.push(h)
+          stack.push(t)
         }
       }
-      While(c, b) => if expr_uses_simd(c) || stmts_use_simd(b) { return true }
-      LabeledWhile(_, b) | LabeledBlock(_, b) =>
-        if stmts_use_simd(b) {
-          return true
-        }
-      GlobalSet(_, ty, v) =>
-        match ty {
-          V128 => return true
-          _ => if expr_uses_simd(v) { return true }
-        }
-      TryThrown(t, _, _, _, h) =>
-        if stmts_use_simd(t) || stmts_use_simd(h) {
-          return true
-        }
     }
   }
   false
@@ -1669,11 +1685,115 @@ fn eval_v128_lanes(
 fn scalar_stmt_lines_block(
   sb : StringBuilder,
   ctx : ScalarCtx,
-  stmts : Array[MStmt],
-  indent : Int32,
+  root_stmts : Array[MStmt],
+  root_indent : Int32,
 ) -> Unit {
-  for stmt in stmts {
-    scalar_stmt_lines(sb, ctx, stmt, indent)
+  let work : Array[PrintWork] = [PStmts(root_stmts, 0, root_indent)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      PText(text) => {
+        let _ = work.pop()
+        sb.write_string(text)
+      }
+      PStmts(stmts, idx, indent) => {
+        if idx >= stmts.length() {
+          let _ = work.pop()
+          continue
+        }
+        work[top] = PStmts(stmts, idx + 1, indent)
+        let stmt = stmts[idx]
+        let pad = indent_str(indent)
+        match stmt {
+          If(cond, then_stmts, else_stmts) => {
+            sb.write_string(
+              pad + "if " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
+            )
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(else_stmts, 0, indent + 2))
+            work.push(PText(pad + "} else {\n"))
+            work.push(PStmts(then_stmts, 0, indent + 2))
+          }
+          IfOnly(cond, then_stmts) => {
+            sb.write_string(
+              pad + "if " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
+            )
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(then_stmts, 0, indent + 2))
+          }
+          Match(scrutinee, arms, default_stmts) => {
+            sb.write_string(
+              pad +
+              "match " +
+              scalar_expr_str(ctx, scrutinee, 0, false) +
+              " {\n",
+            )
+            work.push(PText(pad + "}\n"))
+            work.push(PText(pad + "  }\n"))
+            work.push(PStmts(default_stmts, 0, indent + 4))
+            work.push(PText(pad + "  _ => {\n"))
+            for i = arms.length() - 1; i >= 0; i = i - 1 {
+              let (cases, body) = arms[i]
+              let pat = StringBuilder()
+              for j, c in cases {
+                if j > 0 {
+                  pat.write_string(" | ")
+                }
+                pat.write_string(c.to_string())
+              }
+              work.push(PText(pad + "  }\n"))
+              work.push(PStmts(body, 0, indent + 4))
+              work.push(PText(pad + "  " + pat.to_string() + " => {\n"))
+            }
+          }
+          While(cond, body) => {
+            sb.write_string(
+              pad + "while " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
+            )
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          LabeledWhile(lbl, body) => {
+            sb.write_string(pad + label_str(lbl) + ": while true {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          LabeledBlock(lbl, body) => {
+            sb.write_string(pad + label_str(lbl) + ": {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
+            if !stmts_can_raise_wasm(try_body) {
+              work.push(PStmts(try_body, 0, indent))
+            } else {
+              sb.write_string(pad + "try {\n")
+              work.push(PText(pad + "}\n"))
+              work.push(
+                PText(pad + "  _ => abort(\"unreachable exception\")\n"),
+              )
+              work.push(PText(pad + "  }\n"))
+              work.push(PStmts(handler, 0, indent + 4))
+              work.push(
+                PText(
+                  pad +
+                  "} catch {\n" +
+                  pad +
+                  "  @rt.Thrown(" +
+                  tag_var +
+                  ", " +
+                  args_var +
+                  ", " +
+                  skip_var +
+                  ") => {\n",
+                ),
+              )
+              work.push(PStmts(try_body, 0, indent + 2))
+            }
+          _ => scalar_stmt_lines(sb, ctx, stmt, indent)
+        }
+      }
+    }
   }
 }
 
@@ -1981,61 +2101,13 @@ fn scalar_stmt_lines(
       emit_v128_store(sb, ctx, memarg, addr, val, pad)
     Expr(expr) =>
       sb.write_string(pad + scalar_expr_str(ctx, expr, 0, false) + "\n")
-    If(cond, then_stmts, else_stmts) => {
-      sb.write_string(
-        pad + "if " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
-      )
-      scalar_stmt_lines_block(sb, ctx, then_stmts, indent + 2)
-      sb.write_string(pad + "} else {\n")
-      scalar_stmt_lines_block(sb, ctx, else_stmts, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    IfOnly(cond, then_stmts) => {
-      sb.write_string(
-        pad + "if " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
-      )
-      scalar_stmt_lines_block(sb, ctx, then_stmts, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    Match(scrutinee, arms, default_stmts) => {
-      sb.write_string(
-        pad + "match " + scalar_expr_str(ctx, scrutinee, 0, false) + " {\n",
-      )
-      for arm in arms {
-        let (cases, body) = arm
-        let pat = StringBuilder()
-        for i, c in cases {
-          if i > 0 {
-            pat.write_string(" | ")
-          }
-          pat.write_string(c.to_string())
-        }
-        sb.write_string(pad + "  " + pat.to_string() + " => {\n")
-        scalar_stmt_lines_block(sb, ctx, body, indent + 4)
-        sb.write_string(pad + "  }\n")
-      }
-      sb.write_string(pad + "  _ => {\n")
-      scalar_stmt_lines_block(sb, ctx, default_stmts, indent + 4)
-      sb.write_string(pad + "  }\n")
-      sb.write_string(pad + "}\n")
-    }
-    While(cond, body) => {
-      sb.write_string(
-        pad + "while " + scalar_expr_str(ctx, cond, 0, false) + " {\n",
-      )
-      scalar_stmt_lines_block(sb, ctx, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    LabeledWhile(lbl, body) => {
-      sb.write_string(pad + label_str(lbl) + ": while true {\n")
-      scalar_stmt_lines_block(sb, ctx, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    LabeledBlock(lbl, body) => {
-      sb.write_string(pad + label_str(lbl) + ": {\n")
-      scalar_stmt_lines_block(sb, ctx, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
+    If(_, _, _)
+    | IfOnly(_, _)
+    | Match(_, _, _)
+    | While(_, _)
+    | LabeledWhile(_, _)
+    | LabeledBlock(_, _)
+    | TryThrown(_, _, _, _, _) => ()
     Return(None) => sb.write_string(pad + "return\n")
     Return(Some(expr)) => {
       let lowered = scalar_v128_consumer(sb, ctx, expr, pad)
@@ -2055,28 +2127,6 @@ fn scalar_stmt_lines(
       sb.write_string(
         pad + "raise " + scalar_expr_str(ctx, expr, 0, false) + "\n",
       )
-    TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
-      if !stmts_can_raise_wasm(try_body) {
-        scalar_stmt_lines_block(sb, ctx, try_body, indent)
-      } else {
-        sb.write_string(pad + "try {\n")
-        scalar_stmt_lines_block(sb, ctx, try_body, indent + 2)
-        sb.write_string(pad + "} catch {\n")
-        sb.write_string(
-          pad +
-          "  @rt.Thrown(" +
-          tag_var +
-          ", " +
-          args_var +
-          ", " +
-          skip_var +
-          ") => {\n",
-        )
-        scalar_stmt_lines_block(sb, ctx, handler, indent + 4)
-        sb.write_string(pad + "  }\n")
-        sb.write_string(pad + "  _ => abort(\"unreachable exception\")\n")
-        sb.write_string(pad + "}\n")
-      }
   }
 }
 

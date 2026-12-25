@@ -17,10 +17,19 @@
 ///|
 fn sroa_collect_region(
   ctx : RuleCtx,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   forward_by_pos : Map[Int32, @ssa.ValueId],
 ) -> Unit {
-  for op in region.ops {
+  let work : Array[(@ssa.Region, Int32)] = [(root_region, 0)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    let (region, idx) = work[top]
+    if idx >= region.ops.length() {
+      let _ = work.pop()
+      continue
+    }
+    work[top] = (region, idx + 1)
+    let op = region.ops[idx]
     if op.pos < 0 {
       continue
     }
@@ -33,17 +42,16 @@ fn sroa_collect_region(
           }
           None => ()
         }
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        sroa_collect_region(ctx, child, forward_by_pos)
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => work.push((child, 0))
       @ssa.If(_, _, then_region, else_region, _) => {
-        sroa_collect_region(ctx, then_region, forward_by_pos)
-        sroa_collect_region(ctx, else_region, forward_by_pos)
+        work.push((else_region, 0))
+        work.push((then_region, 0))
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        sroa_collect_region(ctx, body, forward_by_pos)
-        for c in catches {
-          sroa_collect_region(ctx, c.region, forward_by_pos)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          work.push((catches[i].region, 0))
         }
+        work.push((body, 0))
       }
       _ => ()
     }

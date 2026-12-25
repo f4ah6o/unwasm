@@ -508,7 +508,7 @@ fn label_is_used(ctx : LowerCtx, label : @ssa.LabelId) -> Bool {
 
 ///|
 /// Block op の lower。
-fn lower_block(
+fn lower_block_enter(
   ctx : LowerCtx,
   pos : Int32,
   entry_args : Array[@ssa.ValueId],
@@ -516,7 +516,8 @@ fn lower_block(
   outs : Array[@ssa.ValueId],
   dests : Array[BranchDest],
   out_stmts : Array[@moon_ast.MStmt],
-) -> Bool raise LowerError {
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
   let vrc = child.value_result_count
   let completes = region_completes_cached(child, false, 0, ctx.completes_cache)
   check_completion_outputs(ctx, completes, outs, "block")
@@ -552,7 +553,28 @@ fn lower_block(
   }
   let body : Array[@moon_ast.MStmt] = []
   bind_params(ctx, child, entry_args, [], true, body)
-  let body_completes = lower_ops(ctx, child, dests2, body)
+  work.push(
+    LBlockFinish(
+      child, outs, value_slots, dests2, body, out_stmts, labeled, moon_label, completes,
+    ),
+  )
+  work.push(LRegion(child, dests2, body, 0))
+}
+
+///|
+fn lower_block_finish(
+  ctx : LowerCtx,
+  child : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  body : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+  body_completes : Bool,
+) -> Bool raise LowerError {
   if body_completes {
     match child.term {
       @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, body)
@@ -580,7 +602,7 @@ fn lower_block(
 ///|
 /// Loop op の lower。labeled なら `lbl~: while true`、未使用なら 1 回実行の
 /// インライン展開（分岐が無いのでループは 1 回で抜ける）。
-fn lower_loop(
+fn lower_loop_enter(
   ctx : LowerCtx,
   pos : Int32,
   entry_args : Array[@ssa.ValueId],
@@ -588,7 +610,8 @@ fn lower_loop(
   outs : Array[@ssa.ValueId],
   dests : Array[BranchDest],
   out_stmts : Array[@moon_ast.MStmt],
-) -> Bool raise LowerError {
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
   let vpc = child.value_param_count
   let vrc = child.value_result_count
   let completes = region_completes_cached(child, true, 0, ctx.completes_cache)
@@ -666,7 +689,45 @@ fn lower_loop(
       moon_label,
     })
     bind_params(ctx, child, entry_args, param_slots, false, body)
-    let body_completes = lower_ops(ctx, child, dests2, body)
+    work.push(
+      LLoopFinish(
+        pos, child, outs, value_slots, dests2, body, out_stmts, true, moon_label,
+        completes,
+      ),
+    )
+    work.push(LRegion(child, dests2, body, 0))
+  } else {
+    // 1 回だけ実行するインライン展開。param は入口引数から直接束縛する。
+    let rbinds = result_slot_binds(ctx, child.results, value_slots)
+    if rbinds.length() > 0 {
+      out_stmts.push(@moon_ast.LetMut(rbinds))
+    }
+    bind_params(ctx, child, entry_args, [], true, body)
+    work.push(
+      LLoopFinish(
+        pos, child, outs, value_slots, dests, body, out_stmts, false, "", completes,
+      ),
+    )
+    work.push(LRegion(child, dests, body, 0))
+  }
+}
+
+///|
+fn lower_loop_finish(
+  ctx : LowerCtx,
+  pos : Int32,
+  child : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  body : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+  body_completes : Bool,
+) -> Bool raise LowerError {
+  if labeled {
     if body_completes {
       match child.term {
         @ssa.Yield(args) => {
@@ -683,13 +744,6 @@ fn lower_loop(
     }
     out_stmts.push(@moon_ast.LabeledWhile(moon_label, body))
   } else {
-    // 1 回だけ実行するインライン展開。param は入口引数から直接束縛する。
-    let rbinds = result_slot_binds(ctx, child.results, value_slots)
-    if rbinds.length() > 0 {
-      out_stmts.push(@moon_ast.LetMut(rbinds))
-    }
-    bind_params(ctx, child, entry_args, [], true, body)
-    let body_completes = lower_ops(ctx, child, dests, body)
     if body_completes {
       match child.term {
         @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, body)
@@ -698,7 +752,7 @@ fn lower_loop(
         | @ssa.Return(_)
         | @ssa.Throw(_, _, _)
         | @ssa.Rethrow(_)
-        | @ssa.Unreachable => lower_exit(ctx, child, dests, body)
+        | @ssa.Unreachable => lower_exit(ctx, child, dests2, body)
       }
     }
     for stmt in body {
@@ -783,7 +837,7 @@ fn if_arm_pure_expr(
 ///|
 /// If op の lower。then/else は同一ラベルを共有する（Wasm の if は 1 ラベル）。
 /// 分岐が if ラベルを使う場合だけ外側に `i<label>~: { ... }` を付ける。
-fn lower_if(
+fn lower_if_enter(
   ctx : LowerCtx,
   pos : Int32,
   cond : @ssa.ValueId,
@@ -793,7 +847,8 @@ fn lower_if(
   outs : Array[@ssa.ValueId],
   dests : Array[BranchDest],
   out_stmts : Array[@moon_ast.MStmt],
-) -> Bool raise LowerError {
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
   let vrc = then_region.value_result_count
   let then_completes = region_completes_cached(
     then_region,
@@ -848,7 +903,7 @@ fn lower_if(
             )
           }
         }
-        return true
+        return
       }
       _ => ()
     }
@@ -902,7 +957,34 @@ fn lower_if(
   }
   let then_stmts : Array[@moon_ast.MStmt] = []
   bind_params(ctx, then_region, entry_args, [], true, then_stmts)
-  if lower_ops(ctx, then_region, dests2, then_stmts) {
+  work.push(
+    LIfThenFinish(
+      cond, entry_args, then_region, else_region, outs, value_slots, dests2, then_stmts,
+      out_stmts, wrapper_used, wrapper_label, completes,
+    ),
+  )
+  work.push(LRegion(then_region, dests2, then_stmts, 0))
+}
+
+///|
+fn lower_if_then_finish(
+  ctx : LowerCtx,
+  cond : @ssa.ValueId,
+  entry_args : Array[@ssa.ValueId],
+  then_region : @ssa.Region,
+  else_region : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  then_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  wrapper_used : Bool,
+  wrapper_label : String,
+  completes : Bool,
+  then_completes : Bool,
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
+  if then_completes {
     match then_region.term {
       @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, then_stmts)
       @ssa.Br(_, _)
@@ -915,7 +997,32 @@ fn lower_if(
   }
   let else_stmts : Array[@moon_ast.MStmt] = []
   bind_params(ctx, else_region, entry_args, [], true, else_stmts)
-  if lower_ops(ctx, else_region, dests2, else_stmts) {
+  work.push(
+    LIfElseFinish(
+      cond, else_region, outs, value_slots, dests2, then_stmts, else_stmts, out_stmts,
+      wrapper_used, wrapper_label, completes,
+    ),
+  )
+  work.push(LRegion(else_region, dests2, else_stmts, 0))
+}
+
+///|
+fn lower_if_else_finish(
+  ctx : LowerCtx,
+  cond : @ssa.ValueId,
+  else_region : @ssa.Region,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  then_stmts : Array[@moon_ast.MStmt],
+  else_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  wrapper_used : Bool,
+  wrapper_label : String,
+  completes : Bool,
+  else_completes : Bool,
+) -> Bool raise LowerError {
+  if else_completes {
     match else_region.term {
       @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, else_stmts)
       @ssa.Br(_, _)
@@ -2317,203 +2424,426 @@ fn lower_op(
       out_stmts.push(@moon_ast.If(cond_expr, branch_stmts, []))
       true
     }
-    @ssa.Block(entry_args, child, outs) =>
-      lower_block(ctx, op.pos, entry_args, child, outs, dests, out_stmts)
-    @ssa.Loop(entry_args, child, outs) =>
-      lower_loop(ctx, op.pos, entry_args, child, outs, dests, out_stmts)
-    @ssa.If(cond, entry_args, then_region, else_region, outs) =>
-      lower_if(
-        ctx,
-        op.pos,
+    @ssa.Block(_, _, _)
+    | @ssa.Loop(_, _, _)
+    | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _) => true
+  }
+}
+
+///|
+priv enum LowerWork {
+  LRegion(@ssa.Region, Array[BranchDest], Array[@moon_ast.MStmt], Int32)
+  LBlockFinish(
+    @ssa.Region,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Bool,
+    String,
+    Bool,
+  )
+  LLoopFinish(
+    Int32,
+    @ssa.Region,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Bool,
+    String,
+    Bool,
+  )
+  LIfThenFinish(
+    @ssa.ValueId,
+    Array[@ssa.ValueId],
+    @ssa.Region,
+    @ssa.Region,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Bool,
+    String,
+    Bool,
+  )
+  LIfElseFinish(
+    @ssa.ValueId,
+    @ssa.Region,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Bool,
+    String,
+    Bool,
+  )
+  LTryBodyFinish(
+    Int32,
+    @ssa.Region,
+    Array[@ssa.LegacyCatchRegion],
+    Int32?,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Bool,
+    String,
+    Bool,
+  )
+  LTryCatchFinish(
+    Array[@ssa.LegacyCatchRegion],
+    Int32,
+    Array[@ssa.ValueId],
+    Array[String],
+    Array[BranchDest],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    Array[@moon_ast.MStmt],
+    String,
+    String,
+    String,
+    String,
+    Bool,
+    String,
+    Bool,
+  )
+}
+
+///|
+/// 領域の op 列を反復 lower する。途中で後続へ抜けない構造 op があれば false。
+fn lower_ops(
+  ctx : LowerCtx,
+  root_region : @ssa.Region,
+  root_dests : Array[BranchDest],
+  root_out_stmts : Array[@moon_ast.MStmt],
+) -> Bool raise LowerError {
+  let work : Array[LowerWork] = [
+    LRegion(root_region, root_dests, root_out_stmts, 0),
+  ]
+  let mut last_completes = true
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      LBlockFinish(
+        child,
+        outs,
+        value_slots,
+        dests2,
+        body,
+        out_stmts,
+        labeled,
+        moon_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        last_completes = lower_block_finish(
+          ctx, child, outs, value_slots, dests2, body, out_stmts, labeled, moon_label,
+          completes, last_completes,
+        )
+      }
+      LLoopFinish(
+        pos,
+        child,
+        outs,
+        value_slots,
+        dests2,
+        body,
+        out_stmts,
+        labeled,
+        moon_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        last_completes = lower_loop_finish(
+          ctx, pos, child, outs, value_slots, dests2, body, out_stmts, labeled, moon_label,
+          completes, last_completes,
+        )
+      }
+      LIfThenFinish(
         cond,
         entry_args,
         then_region,
         else_region,
         outs,
-        dests,
+        value_slots,
+        dests2,
+        then_stmts,
         out_stmts,
-      )
-    @ssa.LegacyTry(entry_args, body, catches, delegate_skip, outs) =>
-      lower_legacy_try(
-        ctx, op, entry_args, body, catches, delegate_skip, outs, dests, out_stmts,
-      )
+        wrapper_used,
+        wrapper_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        lower_if_then_finish(
+          ctx, cond, entry_args, then_region, else_region, outs, value_slots, dests2,
+          then_stmts, out_stmts, wrapper_used, wrapper_label, completes, last_completes,
+          work,
+        )
+        last_completes = true
+      }
+      LIfElseFinish(
+        cond,
+        else_region,
+        outs,
+        value_slots,
+        dests2,
+        then_stmts,
+        else_stmts,
+        out_stmts,
+        wrapper_used,
+        wrapper_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        last_completes = lower_if_else_finish(
+          ctx, cond, else_region, outs, value_slots, dests2, then_stmts, else_stmts,
+          out_stmts, wrapper_used, wrapper_label, completes, last_completes,
+        )
+      }
+      LTryBodyFinish(
+        lbl_id,
+        body,
+        catches,
+        delegate_skip,
+        outs,
+        value_slots,
+        dests2,
+        try_stmts,
+        out_stmts,
+        labeled,
+        moon_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        match
+          lower_legacy_try_body_finish(
+            ctx, lbl_id, body, catches, delegate_skip, outs, value_slots, dests2,
+            try_stmts, out_stmts, labeled, moon_label, completes, last_completes,
+            work,
+          ) {
+          Some(c) => last_completes = c
+          None => last_completes = true
+        }
+      }
+      LTryCatchFinish(
+        catches,
+        ci,
+        outs,
+        value_slots,
+        dests2,
+        try_stmts,
+        handler_stmts,
+        tail_stmts,
+        clause_stmts,
+        out_stmts,
+        tag_var,
+        args_var,
+        skip_var,
+        idx_var,
+        labeled,
+        moon_label,
+        completes,
+      ) => {
+        let _ = work.pop()
+        match
+          lower_legacy_try_catch_finish(
+            ctx, catches, ci, outs, value_slots, dests2, try_stmts, handler_stmts,
+            tail_stmts, clause_stmts, out_stmts, tag_var, args_var, skip_var, idx_var,
+            labeled, moon_label, completes, last_completes, work,
+          ) {
+          Some(c) => last_completes = c
+          None => last_completes = true
+        }
+      }
+      LRegion(region, dests, out_stmts, op_idx) => {
+        if !last_completes {
+          let _ = work.pop()
+          continue
+        }
+        if op_idx >= region.ops.length() {
+          let _ = work.pop()
+          last_completes = true
+          continue
+        }
+        work[top] = LRegion(region, dests, out_stmts, op_idx + 1)
+        let op = region.ops[op_idx]
+        // Phase 10 LICM: Loop 直前で既に lower した不変式を本体から省く。
+        match ctx.hoist_skip.get(op.pos) {
+          Some(true) => continue
+          _ => ()
+        }
+        // Phase 12 (P10-6): ループ内 store は lower_loop がループ直後に 1 回出す。
+        match ctx.sink_skip.get(op.pos) {
+          Some(true) => continue
+          _ => ()
+        }
+        let kind = op.kind
+        // Shared memory: another worker may grow the shared WebAssembly.Memory at any
+        // point (e.g. during atomic.wait or before a SIMD load/store), so refresh
+        // `_w2m_mem_data` immediately before each SIMD memory access.
+        if ctx.mem_data_mode == 2 && ctx.mem_shared {
+          let is_v128_access = match kind {
+            @ssa.Load(lk, _, _, _) => load_kind_is_v128(lk)
+            @ssa.Store(sk, _, _, _) => store_kind_is_v128(sk)
+            @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
+              true
+            _ => false
+          }
+          if is_v128_access {
+            out_stmts.push(
+              @moon_ast.Assign(
+                @moon_ast.Var("_w2m_mem_data"),
+                @moon_ast.Field(
+                  @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+                  "data",
+                ),
+              ),
+            )
+          }
+        }
+        match kind {
+          @ssa.Block(entry_args, child, outs) => {
+            lower_block_enter(
+              ctx,
+              op.pos,
+              entry_args,
+              child,
+              outs,
+              dests,
+              out_stmts,
+              work,
+            )
+            last_completes = true
+          }
+          @ssa.Loop(entry_args, child, outs) => {
+            lower_loop_enter(
+              ctx,
+              op.pos,
+              entry_args,
+              child,
+              outs,
+              dests,
+              out_stmts,
+              work,
+            )
+            last_completes = true
+          }
+          @ssa.If(cond, entry_args, then_region, else_region, outs) => {
+            lower_if_enter(
+              ctx,
+              op.pos,
+              cond,
+              entry_args,
+              then_region,
+              else_region,
+              outs,
+              dests,
+              out_stmts,
+              work,
+            )
+            last_completes = true
+          }
+          @ssa.LegacyTry(entry_args, body, catches, delegate_skip, outs) => {
+            lower_legacy_try_enter(
+              ctx, op, entry_args, body, catches, delegate_skip, outs, dests, out_stmts,
+              work,
+            )
+            last_completes = true
+          }
+          _ => {
+            let continues = lower_op(ctx, op, dests, out_stmts)
+            if !continues {
+              last_completes = false
+              continue
+            }
+            // SIMD S7b / Phase 7-bulk: call/call_indirect と同一関数内の memory.grow
+            // （および shared memory 下の atomic 同期命令）はデータ配列を差し替えうるため、
+            // 再読込する（mutable 束縛のときだけ）。
+            if ctx.mem_data_mode == 2 {
+              let need_reload = match kind {
+                @ssa.Call(_, _, _, _, _, _, _)
+                | @ssa.CallIndirect(_, _, _, _, _, _, _, _)
+                | @ssa.MemoryGrow(_, _, _) => true
+                @ssa.AtomicLoad(_, _, _, _)
+                | @ssa.AtomicStore(_, _, _, _)
+                | @ssa.AtomicRmw(_, _, _, _, _, _)
+                | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
+                | @ssa.AtomicWait(_, _, _, _, _, _)
+                | @ssa.AtomicNotify(_, _, _, _)
+                | @ssa.AtomicFence => ctx.mem_shared
+                _ => false
+              }
+              if need_reload {
+                out_stmts.push(
+                  @moon_ast.Assign(
+                    @moon_ast.Var("_w2m_mem_data"),
+                    @moon_ast.Field(
+                      @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
+                      "data",
+                    ),
+                  ),
+                )
+              }
+            }
+          }
+        }
+      }
+    }
   }
-}
-
-///|
-/// 領域の op 列を lower する。途中で後続へ抜けない構造 op があれば false。
-fn lower_ops(
-  ctx : LowerCtx,
-  region : @ssa.Region,
-  dests : Array[BranchDest],
-  out_stmts : Array[@moon_ast.MStmt],
-) -> Bool raise LowerError {
-  for op in region.ops {
-    // Phase 10 LICM: Loop 直前で既に lower した不変式を本体から省く。
-    match ctx.hoist_skip.get(op.pos) {
-      Some(true) => continue
-      _ => ()
-    }
-    // Phase 12 (P10-6): ループ内 store は lower_loop がループ直後に 1 回出す。
-    match ctx.sink_skip.get(op.pos) {
-      Some(true) => continue
-      _ => ()
-    }
-    let kind = op.kind
-    // Shared memory: another worker may grow the shared WebAssembly.Memory at any
-    // point (e.g. during atomic.wait or before a SIMD load/store), so refresh
-    // `_w2m_mem_data` immediately before each SIMD memory access.
-    if ctx.mem_data_mode == 2 && ctx.mem_shared {
-      let is_v128_access = match kind {
-        @ssa.Load(lk, _, _, _) => load_kind_is_v128(lk)
-        @ssa.Store(sk, _, _, _) => store_kind_is_v128(sk)
-        @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) => true
-        _ => false
-      }
-      if is_v128_access {
-        out_stmts.push(
-          @moon_ast.Assign(
-            @moon_ast.Var("_w2m_mem_data"),
-            @moon_ast.Field(@moon_ast.Field(@moon_ast.Var("rt"), "mem"), "data"),
-          ),
-        )
-      }
-    }
-    // 構造 op は lower_op の大きなフレームを経由せず直接 lower する。
-    // 深い block/if の入れ子で debug ビルドのネイティブスタック消費を抑える。
-    let mut continues = true
-    match kind {
-      @ssa.Block(entry_args, child, outs) =>
-        continues = lower_block(
-          ctx,
-          op.pos,
-          entry_args,
-          child,
-          outs,
-          dests,
-          out_stmts,
-        )
-      @ssa.Loop(entry_args, child, outs) =>
-        continues = lower_loop(
-          ctx,
-          op.pos,
-          entry_args,
-          child,
-          outs,
-          dests,
-          out_stmts,
-        )
-      @ssa.If(cond, entry_args, then_region, else_region, outs) =>
-        continues = lower_if(
-          ctx,
-          op.pos,
-          cond,
-          entry_args,
-          then_region,
-          else_region,
-          outs,
-          dests,
-          out_stmts,
-        )
-      @ssa.LegacyTry(entry_args, body, catches, delegate_skip, outs) =>
-        continues = lower_legacy_try(
-          ctx, op, entry_args, body, catches, delegate_skip, outs, dests, out_stmts,
-        )
-      _ => continues = lower_op(ctx, op, dests, out_stmts)
-    }
-    if !continues {
-      return false
-    }
-    // SIMD S7b / Phase 7-bulk: call/call_indirect と同一関数内の memory.grow
-    // （および shared memory 下の atomic 同期命令）はデータ配列を差し替えうるため、
-    // 再読込する（mutable 束縛のときだけ）。
-    if ctx.mem_data_mode == 2 {
-      let need_reload = match kind {
-        @ssa.Call(_, _, _, _, _, _, _)
-        | @ssa.CallIndirect(_, _, _, _, _, _, _, _)
-        | @ssa.MemoryGrow(_, _, _) => true
-        @ssa.AtomicLoad(_, _, _, _)
-        | @ssa.AtomicStore(_, _, _, _)
-        | @ssa.AtomicRmw(_, _, _, _, _, _)
-        | @ssa.AtomicCmpxchg(_, _, _, _, _, _)
-        | @ssa.AtomicWait(_, _, _, _, _, _)
-        | @ssa.AtomicNotify(_, _, _, _)
-        | @ssa.AtomicFence => ctx.mem_shared
-        _ => false
-      }
-      if need_reload {
-        out_stmts.push(
-          @moon_ast.Assign(
-            @moon_ast.Var("_w2m_mem_data"),
-            @moon_ast.Field(@moon_ast.Field(@moon_ast.Var("rt"), "mem"), "data"),
-          ),
-        )
-      }
-    }
-  }
-  true
+  last_completes
 }
 
 ///|
 /// SIMD S7b: 領域から v128 メモリ式（SIMD kind の Load/Store/Lane）の有無と、
 /// 呼び出し（Call/CallIndirect）の有無を再帰的に集計する。
-fn region_mem_data_needs(region : @ssa.Region) -> (Bool, Bool) {
+fn region_mem_data_needs(root : @ssa.Region) -> (Bool, Bool) {
   let mut has_v128_mem = false
   let mut has_call = false
-  for op in region.ops {
-    match op.kind {
-      @ssa.Load(kind, _, _, _) =>
-        if load_kind_is_v128(kind) {
-          has_v128_mem = true
-        }
-      @ssa.Store(kind, _, _, _) =>
-        if store_kind_is_v128(kind) {
-          has_v128_mem = true
-        }
-      @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
-        has_v128_mem = true
-      @ssa.Call(_, _, _, _, _, _, _)
-      | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => has_call = true
-      // Phase 7-bulk: 同一関数内の memory.grow はデータ配列を差し替える。
-      @ssa.MemoryGrow(_, _, _) => has_call = true
-      @ssa.Block(_, r, _) | @ssa.Loop(_, r, _) => {
-        let (m, c) = region_mem_data_needs(r)
-        if m {
-          has_v128_mem = true
-        }
-        if c {
-          has_call = true
-        }
-      }
-      @ssa.If(_, _, r1, r2, _) => {
-        let (m1, c1) = region_mem_data_needs(r1)
-        let (m2, c2) = region_mem_data_needs(r2)
-        if m1 || m2 {
-          has_v128_mem = true
-        }
-        if c1 || c2 {
-          has_call = true
-        }
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        let (mb, cb) = region_mem_data_needs(body)
-        if mb {
-          has_v128_mem = true
-        }
-        if cb {
-          has_call = true
-        }
-        for c in catches {
-          let (mc, cc) = region_mem_data_needs(c.region)
-          if mc {
+  let stack : Array[@ssa.Region] = [root]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op.kind {
+        @ssa.Load(kind, _, _, _) =>
+          if load_kind_is_v128(kind) {
             has_v128_mem = true
           }
-          if cc {
-            has_call = true
+        @ssa.Store(kind, _, _, _) =>
+          if store_kind_is_v128(kind) {
+            has_v128_mem = true
           }
+        @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
+          has_v128_mem = true
+        @ssa.Call(_, _, _, _, _, _, _)
+        | @ssa.CallIndirect(_, _, _, _, _, _, _, _) => has_call = true
+        // Phase 7-bulk: 同一関数内の memory.grow はデータ配列を差し替える。
+        @ssa.MemoryGrow(_, _, _) => has_call = true
+        @ssa.Block(_, r, _) | @ssa.Loop(_, r, _) => stack.push(r)
+        @ssa.If(_, _, r1, r2, _) => {
+          stack.push(r2)
+          stack.push(r1)
         }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for c in catches {
+            stack.push(c.region)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
-      _ => ()
+      if has_v128_mem && has_call {
+        return (true, true)
+      }
     }
   }
   (has_v128_mem, has_call)
@@ -2856,39 +3186,36 @@ fn emit_throw(
 }
 
 ///|
-fn region_uses_rethrow(region : @ssa.Region, label_index : Int32) -> Bool {
-  for op in region.ops {
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        if region_uses_rethrow(child, label_index) {
-          return true
+fn region_uses_rethrow(root : @ssa.Region, label_index : Int32) -> Bool {
+  let stack : Array[@ssa.Region] = [root]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, t, e, _) => {
+          stack.push(e)
+          stack.push(t)
         }
-      @ssa.If(_, _, t, e, _) =>
-        if region_uses_rethrow(t, label_index) ||
-          region_uses_rethrow(e, label_index) {
-          return true
-        }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        if region_uses_rethrow(body, label_index) {
-          return true
-        }
-        for c in catches {
-          if region_uses_rethrow(c.region, label_index) {
-            return true
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for c in catches {
+            stack.push(c.region)
           }
+          stack.push(body)
         }
+        _ => ()
       }
+    }
+    match region.term {
+      @ssa.Rethrow(lbl) => if lbl.index == label_index { return true }
       _ => ()
     }
   }
-  match region.term {
-    @ssa.Rethrow(lbl) => lbl.index == label_index
-    _ => false
-  }
+  false
 }
 
 ///|
-fn lower_legacy_try(
+fn lower_legacy_try_enter(
   ctx : LowerCtx,
   op : @ssa.Op,
   entry_args : Array[@ssa.ValueId],
@@ -2898,7 +3225,8 @@ fn lower_legacy_try(
   outs : Array[@ssa.ValueId],
   dests : Array[BranchDest],
   out_stmts : Array[@moon_ast.MStmt],
-) -> Bool raise LowerError {
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
   let vrc = body.value_result_count
   let completes = op_falls_through_cached(op, ctx.completes_cache)
   check_completion_outputs(ctx, completes, outs, "legacy_try")
@@ -2931,7 +3259,119 @@ fn lower_legacy_try(
   }
   let try_stmts : Array[@moon_ast.MStmt] = []
   bind_params(ctx, body, entry_args, [], true, try_stmts)
-  let body_completes = lower_ops(ctx, body, dests2, try_stmts)
+  work.push(
+    LTryBodyFinish(
+      lbl_id, body, catches, delegate_skip, outs, value_slots, dests2, try_stmts,
+      out_stmts, labeled, moon_label, completes,
+    ),
+  )
+  work.push(LRegion(body, dests2, try_stmts, 0))
+}
+
+///|
+fn lower_legacy_try_emit_done(
+  ctx : LowerCtx,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  try_stmts : Array[@moon_ast.MStmt],
+  handler_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  tag_var : String,
+  args_var : String,
+  skip_var : String,
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+) -> Bool raise LowerError {
+  let try_stmt = @moon_ast.TryThrown(
+    try_stmts, tag_var, args_var, skip_var, handler_stmts,
+  )
+  if labeled {
+    out_stmts.push(@moon_ast.LabeledBlock(moon_label, [try_stmt]))
+  } else {
+    out_stmts.push(try_stmt)
+  }
+  if completes {
+    emit_out_reads(ctx, outs, value_slots, out_stmts)
+  }
+  completes
+}
+
+///|
+fn lower_legacy_try_push_catch(
+  ctx : LowerCtx,
+  catches : Array[@ssa.LegacyCatchRegion],
+  ci : Int32,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  try_stmts : Array[@moon_ast.MStmt],
+  handler_stmts : Array[@moon_ast.MStmt],
+  tail_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  tag_var : String,
+  args_var : String,
+  skip_var : String,
+  idx_var : String,
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+  work : Array[LowerWork],
+) -> Unit raise LowerError {
+  let c = catches[ci]
+  let clause_stmts : Array[@moon_ast.MStmt] = []
+  let vpc = c.region.value_param_count
+  for pi = 0; pi < vpc; pi = pi + 1 {
+    let pv = c.region.param_values[pi]
+    if ctx.needed[pv.index] {
+      let mty = lower_type(ctx.fname, "eh payload", c.payload_types[pi])
+      emit_let(
+        ctx,
+        clause_stmts,
+        pv,
+        @moon_ast.EhUnpackPayload(args_var, pi, mty),
+      )
+    }
+  }
+  for j = 0; j < ctx.state_types.length(); j = j + 1 {
+    let pv = c.region.param_values[vpc + j]
+    if ctx.needed[pv.index] {
+      emit_let(
+        ctx,
+        clause_stmts,
+        pv,
+        @moon_ast.Var(local_name(ctx.state_local(j))),
+      )
+    }
+  }
+  work.push(
+    LTryCatchFinish(
+      catches, ci, outs, value_slots, dests2, try_stmts, handler_stmts, tail_stmts,
+      clause_stmts, out_stmts, tag_var, args_var, skip_var, idx_var, labeled, moon_label,
+      completes,
+    ),
+  )
+  work.push(LRegion(c.region, dests2, clause_stmts, 0))
+}
+
+///|
+fn lower_legacy_try_body_finish(
+  ctx : LowerCtx,
+  lbl_id : Int32,
+  body : @ssa.Region,
+  catches : Array[@ssa.LegacyCatchRegion],
+  delegate_skip : Int32?,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  try_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+  body_completes : Bool,
+  work : Array[LowerWork],
+) -> Bool? raise LowerError {
   if body_completes {
     match body.term {
       @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, try_stmts)
@@ -2973,7 +3413,7 @@ fn lower_legacy_try(
     ),
   )
   match delegate_skip {
-    Some(skip) =>
+    Some(skip) => {
       handler_stmts.push(
         @moon_ast.Raise(
           @moon_ast.EhThrownForward(
@@ -2983,6 +3423,13 @@ fn lower_legacy_try(
           ),
         ),
       )
+      Some(
+        lower_legacy_try_emit_done(
+          ctx, outs, value_slots, try_stmts, handler_stmts, out_stmts, tag_var, args_var,
+          skip_var, labeled, moon_label, completes,
+        ),
+      )
+    }
     None => {
       if ctx.mem_data_mode == 2 {
         handler_stmts.push(
@@ -3021,85 +3468,129 @@ fn lower_legacy_try(
           @moon_ast.Let(idx_var, @moon_ast.EhTagMatchIndex(tag_var)),
         )
       }
-      let mut tail_stmts : Array[@moon_ast.MStmt] = if has_catch_all {
+      let tail_stmts : Array[@moon_ast.MStmt] = if has_catch_all {
         []
       } else {
         [@moon_ast.Raise(@moon_ast.Var(caught_var))]
       }
-      let mut ci = catches.length() - 1
-      while ci >= 0 {
-        let c = catches[ci]
-        let clause_stmts : Array[@moon_ast.MStmt] = []
-        let vpc = c.region.value_param_count
-        for pi = 0; pi < vpc; pi = pi + 1 {
-          let pv = c.region.param_values[pi]
-          if ctx.needed[pv.index] {
-            let mty = lower_type(ctx.fname, "eh payload", c.payload_types[pi])
-            emit_let(
-              ctx,
-              clause_stmts,
-              pv,
-              @moon_ast.EhUnpackPayload(args_var, pi, mty),
-            )
-          }
+      if catches.is_empty() {
+        for s in tail_stmts {
+          handler_stmts.push(s)
         }
-        for j = 0; j < ctx.state_types.length(); j = j + 1 {
-          let pv = c.region.param_values[vpc + j]
-          if ctx.needed[pv.index] {
-            emit_let(
-              ctx,
-              clause_stmts,
-              pv,
-              @moon_ast.Var(local_name(ctx.state_local(j))),
-            )
-          }
-        }
-        let c_completes = lower_ops(ctx, c.region, dests2, clause_stmts)
-        if c_completes {
-          match c.region.term {
-            @ssa.Yield(args) =>
-              emit_exit_copies(ctx, value_slots, args, clause_stmts)
-            @ssa.Br(_, _)
-            | @ssa.BrTable(_, _, _)
-            | @ssa.Return(_)
-            | @ssa.Throw(_, _, _)
-            | @ssa.Rethrow(_)
-            | @ssa.Unreachable =>
-              lower_exit(ctx, c.region, dests2, clause_stmts)
-          }
-        }
-        match c.tag {
-          None => tail_stmts = clause_stmts
-          Some(tag) =>
-            tail_stmts = [
-              @moon_ast.If(
-                @moon_ast.Cmp(
-                  @moon_ast.I32Eq,
-                  @moon_ast.Var(idx_var),
-                  @moon_ast.Lit(@moon_ast.MI32(tag)),
-                ),
-                clause_stmts,
-                tail_stmts,
-              ),
-            ]
-        }
-        ci = ci - 1
-      }
-      for s in tail_stmts {
-        handler_stmts.push(s)
+        Some(
+          lower_legacy_try_emit_done(
+            ctx, outs, value_slots, try_stmts, handler_stmts, out_stmts, tag_var,
+            args_var, skip_var, labeled, moon_label, completes,
+          ),
+        )
+      } else {
+        lower_legacy_try_push_catch(
+          ctx,
+          catches,
+          catches.length() - 1,
+          outs,
+          value_slots,
+          dests2,
+          try_stmts,
+          handler_stmts,
+          tail_stmts,
+          out_stmts,
+          tag_var,
+          args_var,
+          skip_var,
+          idx_var,
+          labeled,
+          moon_label,
+          completes,
+          work,
+        )
+        None
       }
     }
   }
-  let try_stmt = @moon_ast.TryThrown(
-    try_stmts, tag_var, args_var, skip_var, handler_stmts,
-  )
-  if labeled {
-    out_stmts.push(@moon_ast.LabeledBlock(moon_label, [try_stmt]))
+}
+
+///|
+fn lower_legacy_try_catch_finish(
+  ctx : LowerCtx,
+  catches : Array[@ssa.LegacyCatchRegion],
+  ci : Int32,
+  outs : Array[@ssa.ValueId],
+  value_slots : Array[String],
+  dests2 : Array[BranchDest],
+  try_stmts : Array[@moon_ast.MStmt],
+  handler_stmts : Array[@moon_ast.MStmt],
+  tail_stmts : Array[@moon_ast.MStmt],
+  clause_stmts : Array[@moon_ast.MStmt],
+  out_stmts : Array[@moon_ast.MStmt],
+  tag_var : String,
+  args_var : String,
+  skip_var : String,
+  idx_var : String,
+  labeled : Bool,
+  moon_label : String,
+  completes : Bool,
+  c_completes : Bool,
+  work : Array[LowerWork],
+) -> Bool? raise LowerError {
+  let c = catches[ci]
+  if c_completes {
+    match c.region.term {
+      @ssa.Yield(args) => emit_exit_copies(ctx, value_slots, args, clause_stmts)
+      @ssa.Br(_, _)
+      | @ssa.BrTable(_, _, _)
+      | @ssa.Return(_)
+      | @ssa.Throw(_, _, _)
+      | @ssa.Rethrow(_)
+      | @ssa.Unreachable => lower_exit(ctx, c.region, dests2, clause_stmts)
+    }
+  }
+  let next_tail : Array[@moon_ast.MStmt] = match c.tag {
+    None => clause_stmts
+    Some(tag) =>
+      [
+        @moon_ast.If(
+          @moon_ast.Cmp(
+            @moon_ast.I32Eq,
+            @moon_ast.Var(idx_var),
+            @moon_ast.Lit(@moon_ast.MI32(tag)),
+          ),
+          clause_stmts,
+          tail_stmts,
+        ),
+      ]
+  }
+  if ci > 0 {
+    lower_legacy_try_push_catch(
+      ctx,
+      catches,
+      ci - 1,
+      outs,
+      value_slots,
+      dests2,
+      try_stmts,
+      handler_stmts,
+      next_tail,
+      out_stmts,
+      tag_var,
+      args_var,
+      skip_var,
+      idx_var,
+      labeled,
+      moon_label,
+      completes,
+      work,
+    )
+    None
   } else {
-    out_stmts.push(try_stmt)
+    for s in next_tail {
+      handler_stmts.push(s)
+    }
+    Some(
+      lower_legacy_try_emit_done(
+        ctx, outs, value_slots, try_stmts, handler_stmts, out_stmts, tag_var, args_var,
+        skip_var, labeled, moon_label, completes,
+      ),
+    )
   }
-  if completes {
-    emit_out_reads(ctx, outs, value_slots, out_stmts)
-  }
-  completes
 }

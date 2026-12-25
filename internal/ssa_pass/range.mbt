@@ -1219,8 +1219,17 @@ fn range_analyze_int_op(
 }
 
 ///|
-fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
-  for op in region.ops {
+fn range_analyze_region(ctx : RangeCtx, root_region : @ssa.Region) -> Unit {
+  let stack : Array[(@ssa.Region, Int32)] = [(root_region, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (region, idx) = stack[top]
+    if idx >= region.ops.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (region, idx + 1)
+    let op = region.ops[idx]
     match op.kind {
       @ssa.Block(_, child, outs) | @ssa.Loop(_, child, outs) => {
         for v in outs {
@@ -1230,7 +1239,7 @@ fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
             _ => ()
           }
         }
-        range_analyze_region(ctx, child)
+        stack.push((child, 0))
       }
       @ssa.If(_, _, then_region, else_region, outs) => {
         for v in outs {
@@ -1240,8 +1249,8 @@ fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
             _ => ()
           }
         }
-        range_analyze_region(ctx, then_region)
-        range_analyze_region(ctx, else_region)
+        stack.push((else_region, 0))
+        stack.push((then_region, 0))
       }
       @ssa.LegacyTry(_, body, catches, _, outs) => {
         for v in outs {
@@ -1251,10 +1260,10 @@ fn range_analyze_region(ctx : RangeCtx, region : @ssa.Region) -> Unit {
             _ => ()
           }
         }
-        range_analyze_region(ctx, body)
-        for c in catches {
-          range_analyze_region(ctx, c.region)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          stack.push((catches[i].region, 0))
         }
+        stack.push((body, 0))
       }
       _ => range_analyze_op(ctx, op)
     }

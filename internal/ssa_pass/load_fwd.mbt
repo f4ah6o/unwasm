@@ -68,38 +68,28 @@ fn load_fwd_store_compatible(
 ///|
 fn load_fwd_region(
   ctx : RuleCtx,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   ranges : RangeAnalysis,
 ) -> Unit {
-  let mut loads : Array[LoadFwdLoad] = []
-  let mut stores : Array[LoadFwdStore] = []
-  for op in region.ops {
-    if op.pos < 0 {
-      continue
-    }
-    match op.kind {
-      @ssa.Load(kind, memarg, addr, out) => {
-        let addr = ctx.resolve(addr)
-        let mut forwarded = false
-        let mut mismatch = false
-        for s in stores {
-          if s.offset == memarg.offset &&
-            phase10_addr_equal(ranges, s.addr, addr) {
-            if load_fwd_store_compatible(s.kind, kind) {
-              ctx.substitute(out, ctx.resolve(s.value))
-              ctx.apply()
-              forwarded = true
-            } else {
-              mismatch = true
-            }
-          }
-        }
-        if !forwarded {
-          for l in loads {
-            if l.offset == memarg.offset &&
-              phase10_addr_equal(ranges, l.addr, addr) {
-              if l.kind == kind {
-                ctx.substitute(out, ctx.resolve(l.out))
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    let mut loads : Array[LoadFwdLoad] = []
+    let mut stores : Array[LoadFwdStore] = []
+    for op in region.ops {
+      if op.pos < 0 {
+        continue
+      }
+      match op.kind {
+        @ssa.Load(kind, memarg, addr, out) => {
+          let addr = ctx.resolve(addr)
+          let mut forwarded = false
+          let mut mismatch = false
+          for s in stores {
+            if s.offset == memarg.offset &&
+              phase10_addr_equal(ranges, s.addr, addr) {
+              if load_fwd_store_compatible(s.kind, kind) {
+                ctx.substitute(out, ctx.resolve(s.value))
                 ctx.apply()
                 forwarded = true
               } else {
@@ -107,78 +97,92 @@ fn load_fwd_region(
               }
             }
           }
-        }
-        if !forwarded {
-          if mismatch {
-            ctx.reject_with("load-fwd", "kind-mismatch")
-          } else {
-            ctx.reject_with("load-fwd", "no-prior")
+          if !forwarded {
+            for l in loads {
+              if l.offset == memarg.offset &&
+                phase10_addr_equal(ranges, l.addr, addr) {
+                if l.kind == kind {
+                  ctx.substitute(out, ctx.resolve(l.out))
+                  ctx.apply()
+                  forwarded = true
+                } else {
+                  mismatch = true
+                }
+              }
+            }
           }
-          loads.push({ addr, offset: memarg.offset, kind, out, })
-        }
-      }
-      @ssa.Store(kind, memarg, addr, val) => {
-        // 非エイリアスと証明できた entry だけを残し、それ以外は無効化する。
-        // この store 自身は直近の書き込みとして記録する。
-        let addr = ctx.resolve(addr)
-        let val = ctx.resolve(val)
-        let width = kind.width()
-        let kept_loads : Array[LoadFwdLoad] = []
-        for l in loads {
-          if phase10_mem_disjoint(
-              ranges,
-              l.addr,
-              l.offset,
-              l.kind.width(),
-              addr,
-              memarg.offset,
-              width,
-            ) {
-            kept_loads.push(l)
+          if !forwarded {
+            if mismatch {
+              ctx.reject_with("load-fwd", "kind-mismatch")
+            } else {
+              ctx.reject_with("load-fwd", "no-prior")
+            }
+            loads.push({ addr, offset: memarg.offset, kind, out, })
           }
         }
-        let kept_stores : Array[LoadFwdStore] = []
-        for st in stores {
-          if phase10_mem_disjoint(
-              ranges,
-              st.addr,
-              st.offset,
-              st.kind.width(),
-              addr,
-              memarg.offset,
-              width,
-            ) {
-            kept_stores.push(st)
+        @ssa.Store(kind, memarg, addr, val) => {
+          // 非エイリアスと証明できた entry だけを残し、それ以外は無効化する。
+          // この store 自身は直近の書き込みとして記録する。
+          let addr = ctx.resolve(addr)
+          let val = ctx.resolve(val)
+          let width = kind.width()
+          let kept_loads : Array[LoadFwdLoad] = []
+          for l in loads {
+            if phase10_mem_disjoint(
+                ranges,
+                l.addr,
+                l.offset,
+                l.kind.width(),
+                addr,
+                memarg.offset,
+                width,
+              ) {
+              kept_loads.push(l)
+            }
           }
+          let kept_stores : Array[LoadFwdStore] = []
+          for st in stores {
+            if phase10_mem_disjoint(
+                ranges,
+                st.addr,
+                st.offset,
+                st.kind.width(),
+                addr,
+                memarg.offset,
+                width,
+              ) {
+              kept_stores.push(st)
+            }
+          }
+          loads = kept_loads
+          stores = kept_stores
+          stores.push({ addr, offset: memarg.offset, kind, value: val, })
         }
-        loads = kept_loads
-        stores = kept_stores
-        stores.push({ addr, offset: memarg.offset, kind, value: val, })
-      }
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
-        loads.clear()
-        stores.clear()
-        load_fwd_region(ctx, child, ranges)
-      }
-      @ssa.If(_, _, then_region, else_region, _) => {
-        loads.clear()
-        stores.clear()
-        load_fwd_region(ctx, then_region, ranges)
-        load_fwd_region(ctx, else_region, ranges)
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        loads.clear()
-        stores.clear()
-        load_fwd_region(ctx, body, ranges)
-        for c in catches {
-          load_fwd_region(ctx, c.region, ranges)
-        }
-      }
-      kind =>
-        if !phase10_op_transparent(kind) {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
           loads.clear()
           stores.clear()
+          stack.push(child)
         }
+        @ssa.If(_, _, then_region, else_region, _) => {
+          loads.clear()
+          stores.clear()
+          stack.push(else_region)
+          stack.push(then_region)
+        }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          loads.clear()
+          stores.clear()
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        kind =>
+          if !phase10_op_transparent(kind) {
+            loads.clear()
+            stores.clear()
+          }
+      }
     }
   }
 }

@@ -3523,177 +3523,252 @@ fn expr_can_raise_wasm(e : MExpr) -> Bool {
 }
 
 ///|
-fn stmt_can_raise_wasm(stmt : MStmt) -> Bool {
-  match stmt {
-    Raise(_) => true
-    Let(_, e) | Expr(e) | GlobalSet(_, _, e) => expr_can_raise_wasm(e)
-    Return(Some(e)) => expr_can_raise_wasm(e)
-    Return(None) => false
-    LetMut(binds) => {
-      for b in binds {
-        if expr_can_raise_wasm(b.expr) {
-          return true
-        }
-      }
-      false
-    }
-    Assign(l, r) => expr_can_raise_wasm(l) || expr_can_raise_wasm(r)
-    If(c, t, f) =>
-      expr_can_raise_wasm(c) ||
-      stmts_can_raise_wasm(t) ||
-      stmts_can_raise_wasm(f)
-    IfOnly(c, t) => expr_can_raise_wasm(c) || stmts_can_raise_wasm(t)
-    Match(s, arms, def_s) => {
-      if expr_can_raise_wasm(s) || stmts_can_raise_wasm(def_s) {
-        return true
-      }
-      for arm in arms {
-        if stmts_can_raise_wasm(arm.1) {
-          return true
-        }
-      }
-      false
-    }
-    While(c, b) => expr_can_raise_wasm(c) || stmts_can_raise_wasm(b)
-    LabeledWhile(_, b) | LabeledBlock(_, b) => stmts_can_raise_wasm(b)
-    TryThrown(t, _, _, _, h) =>
-      stmts_can_raise_wasm(t) && stmts_can_raise_wasm(h)
-  }
+priv enum RaiseFrameKind {
+  RaiseRoot
+  RaiseOr
+  RaiseTryBody(Array[MStmt])
 }
 
 ///|
-fn stmts_can_raise_wasm(stmts : Array[MStmt]) -> Bool {
-  for stmt in stmts {
-    if stmt_can_raise_wasm(stmt) {
-      return true
+priv struct RaiseFrame {
+  stmts : Array[MStmt]
+  mut idx : Int32
+  kind : RaiseFrameKind
+}
+
+///|
+fn stmts_can_raise_wasm(root : Array[MStmt]) -> Bool {
+  let frames : Array[RaiseFrame] = [{ stmts: root, idx: 0, kind: RaiseRoot, }]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.stmts.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        RaiseRoot => return false
+        RaiseOr | RaiseTryBody(_) => ()
+      }
+      continue
+    }
+    let stmt = frame.stmts[frame.idx]
+    frame.idx += 1
+    let mut raised = false
+    match stmt {
+      Raise(_) => raised = true
+      Let(_, e) | Expr(e) | GlobalSet(_, _, e) =>
+        raised = expr_can_raise_wasm(e)
+      Return(Some(e)) => raised = expr_can_raise_wasm(e)
+      Return(None) => ()
+      LetMut(binds) =>
+        for b in binds {
+          if expr_can_raise_wasm(b.expr) {
+            raised = true
+            break
+          }
+        }
+      Assign(l, r) => raised = expr_can_raise_wasm(l) || expr_can_raise_wasm(r)
+      If(c, t, f) =>
+        if expr_can_raise_wasm(c) {
+          raised = true
+        } else {
+          frames.push({ stmts: f, idx: 0, kind: RaiseOr, })
+          frames.push({ stmts: t, idx: 0, kind: RaiseOr, })
+        }
+      IfOnly(c, t) =>
+        if expr_can_raise_wasm(c) {
+          raised = true
+        } else {
+          frames.push({ stmts: t, idx: 0, kind: RaiseOr, })
+        }
+      Match(s, arms, def_s) =>
+        if expr_can_raise_wasm(s) {
+          raised = true
+        } else {
+          frames.push({ stmts: def_s, idx: 0, kind: RaiseOr, })
+          for i = arms.length() - 1; i >= 0; i = i - 1 {
+            frames.push({ stmts: arms[i].1, idx: 0, kind: RaiseOr, })
+          }
+        }
+      While(c, b) =>
+        if expr_can_raise_wasm(c) {
+          raised = true
+        } else {
+          frames.push({ stmts: b, idx: 0, kind: RaiseOr, })
+        }
+      LabeledWhile(_, b) | LabeledBlock(_, b) =>
+        frames.push({ stmts: b, idx: 0, kind: RaiseOr, })
+      TryThrown(t, _, _, _, h) =>
+        frames.push({ stmts: t, idx: 0, kind: RaiseTryBody(h), })
+    }
+    while raised {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        RaiseRoot => return true
+        RaiseOr => ()
+        RaiseTryBody(h) => {
+          raised = false
+          frames.push({ stmts: h, idx: 0, kind: RaiseOr, })
+        }
+      }
     }
   }
   false
 }
 
 ///|
-/// 文の並びを 1 段深いインデントで描画する。
-fn stmt_lines_block(
-  sb : StringBuilder,
-  stmts : Array[MStmt],
-  indent : Int32,
-) -> Unit {
-  for stmt in stmts {
-    stmt_lines(sb, stmt, indent)
-  }
+priv enum PrintWork {
+  PStmts(Array[MStmt], Int32, Int32)
+  PText(String)
 }
 
 ///|
-/// 文の描画。インデントは 2 スペース固定。
-fn stmt_lines(sb : StringBuilder, stmt : MStmt, indent : Int32) -> Unit {
-  let pad = indent_str(indent)
-  match stmt {
-    Let(name, expr) =>
-      sb.write_string(
-        pad + "let " + name + " = " + expr_str(expr, 0, false) + "\n",
-      )
-    // 可変 bind: 1 bind = 1 行（`let mut <name> : <T> = <expr>`）。
-    // 空配列は何も出さない（決定論的）。
-    LetMut(binds) =>
-      for b in binds {
-        sb.write_string(
-          pad +
-          "let mut " +
-          b.name +
-          " : " +
-          mtype_str(b.ty) +
-          " = " +
-          expr_str(b.expr, 0, false) +
-          "\n",
-        )
+/// 文の並びを 1 段深いインデントで反復描画する。
+fn stmt_lines_block(
+  sb : StringBuilder,
+  root_stmts : Array[MStmt],
+  root_indent : Int32,
+) -> Unit {
+  let work : Array[PrintWork] = [PStmts(root_stmts, 0, root_indent)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      PText(text) => {
+        let _ = work.pop()
+        sb.write_string(text)
       }
-    Assign(lhs, rhs) =>
-      sb.write_string(
-        pad + expr_str(lhs, 0, false) + " = " + expr_str(rhs, 0, false) + "\n",
-      )
-    Expr(expr) => sb.write_string(pad + expr_str(expr, 0, false) + "\n")
-    If(cond, then_stmts, else_stmts) => {
-      sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
-      stmt_lines_block(sb, then_stmts, indent + 2)
-      sb.write_string(pad + "} else {\n")
-      stmt_lines_block(sb, else_stmts, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    IfOnly(cond, then_stmts) => {
-      sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
-      stmt_lines_block(sb, then_stmts, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    Match(scrut, arms, default_stmts) => {
-      sb.write_string(pad + "match " + expr_str(scrut, 0, false) + " {\n")
-      let arm_pad = indent_str(indent + 2)
-      for arm in arms {
-        let (cases, body) = arm
-        sb.write_string(arm_pad)
-        for i, c in cases {
-          if i > 0 {
-            sb.write_string(" | ")
-          }
-          sb.write_string(c.to_string())
+      PStmts(stmts, idx, indent) => {
+        if idx >= stmts.length() {
+          let _ = work.pop()
+          continue
         }
-        sb.write_string(" => {\n")
-        stmt_lines_block(sb, body, indent + 4)
-        sb.write_string(arm_pad + "}\n")
+        work[top] = PStmts(stmts, idx + 1, indent)
+        let stmt = stmts[idx]
+        let pad = indent_str(indent)
+        match stmt {
+          Let(name, expr) =>
+            sb.write_string(
+              pad + "let " + name + " = " + expr_str(expr, 0, false) + "\n",
+            )
+          // 可変 bind: 1 bind = 1 行（`let mut <name> : <T> = <expr>`）。
+          // 空配列は何も出さない（決定論的）。
+          LetMut(binds) =>
+            for b in binds {
+              sb.write_string(
+                pad +
+                "let mut " +
+                b.name +
+                " : " +
+                mtype_str(b.ty) +
+                " = " +
+                expr_str(b.expr, 0, false) +
+                "\n",
+              )
+            }
+          Assign(lhs, rhs) =>
+            sb.write_string(
+              pad +
+              expr_str(lhs, 0, false) +
+              " = " +
+              expr_str(rhs, 0, false) +
+              "\n",
+            )
+          Expr(expr) => sb.write_string(pad + expr_str(expr, 0, false) + "\n")
+          If(cond, then_stmts, else_stmts) => {
+            sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(else_stmts, 0, indent + 2))
+            work.push(PText(pad + "} else {\n"))
+            work.push(PStmts(then_stmts, 0, indent + 2))
+          }
+          IfOnly(cond, then_stmts) => {
+            sb.write_string(pad + "if " + expr_str(cond, 0, false) + " {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(then_stmts, 0, indent + 2))
+          }
+          Match(scrut, arms, default_stmts) => {
+            sb.write_string(pad + "match " + expr_str(scrut, 0, false) + " {\n")
+            let arm_pad = indent_str(indent + 2)
+            work.push(PText(pad + "}\n"))
+            work.push(PText(arm_pad + "}\n"))
+            work.push(PStmts(default_stmts, 0, indent + 4))
+            work.push(PText(arm_pad + "_ => {\n"))
+            for i = arms.length() - 1; i >= 0; i = i - 1 {
+              let (cases, body) = arms[i]
+              let hdr = StringBuilder()
+              hdr.write_string(arm_pad)
+              for j, c in cases {
+                if j > 0 {
+                  hdr.write_string(" | ")
+                }
+                hdr.write_string(c.to_string())
+              }
+              hdr.write_string(" => {\n")
+              work.push(PText(arm_pad + "}\n"))
+              work.push(PStmts(body, 0, indent + 4))
+              work.push(PText(hdr.to_string()))
+            }
+          }
+          While(cond, body) => {
+            sb.write_string(pad + "while " + expr_str(cond, 0, false) + " {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          LabeledWhile(lbl, body) => {
+            sb.write_string(pad + label_str(lbl) + ": while true {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          LabeledBlock(lbl, body) => {
+            sb.write_string(pad + label_str(lbl) + ": {\n")
+            work.push(PText(pad + "}\n"))
+            work.push(PStmts(body, 0, indent + 2))
+          }
+          Return(None) => sb.write_string(pad + "return\n")
+          Return(Some(expr)) =>
+            sb.write_string(pad + "return " + expr_str(expr, 0, false) + "\n")
+          // Phase 7-global: `global.set` は `rt.g_<idx> = <value>` の代入文として
+          // 描画する。右辺は文脈なしの式（`expr_str(value, 0, false)`）で、
+          // 評価順・括弧規則は既存の代入文と同じ。
+          GlobalSet(idx, ty, value) =>
+            sb.write_string(
+              pad +
+              global_get_str(idx, ty) +
+              " = " +
+              expr_str(value, 0, false) +
+              "\n",
+            )
+          Raise(expr) =>
+            sb.write_string(pad + "raise " + expr_str(expr, 0, false) + "\n")
+          TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
+            if !stmts_can_raise_wasm(try_body) {
+              work.push(PStmts(try_body, 0, indent))
+            } else {
+              sb.write_string(pad + "try {\n")
+              work.push(PText(pad + "}\n"))
+              work.push(
+                PText(pad + "  _ => abort(\"unreachable exception\")\n"),
+              )
+              work.push(PText(pad + "  }\n"))
+              work.push(PStmts(handler, 0, indent + 4))
+              work.push(
+                PText(
+                  pad +
+                  "} catch {\n" +
+                  pad +
+                  "  @rt.Thrown(" +
+                  tag_var +
+                  ", " +
+                  args_var +
+                  ", " +
+                  skip_var +
+                  ") => {\n",
+                ),
+              )
+              work.push(PStmts(try_body, 0, indent + 2))
+            }
+        }
       }
-      sb.write_string(arm_pad + "_ => {\n")
-      stmt_lines_block(sb, default_stmts, indent + 4)
-      sb.write_string(arm_pad + "}\n")
-      sb.write_string(pad + "}\n")
     }
-    While(cond, body) => {
-      sb.write_string(pad + "while " + expr_str(cond, 0, false) + " {\n")
-      stmt_lines_block(sb, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    LabeledWhile(lbl, body) => {
-      sb.write_string(pad + label_str(lbl) + ": while true {\n")
-      stmt_lines_block(sb, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    LabeledBlock(lbl, body) => {
-      sb.write_string(pad + label_str(lbl) + ": {\n")
-      stmt_lines_block(sb, body, indent + 2)
-      sb.write_string(pad + "}\n")
-    }
-    Return(None) => sb.write_string(pad + "return\n")
-    Return(Some(expr)) =>
-      sb.write_string(pad + "return " + expr_str(expr, 0, false) + "\n")
-    // Phase 7-global: `global.set` は `rt.g_<idx> = <value>` の代入文として
-    // 描画する。右辺は文脈なしの式（`expr_str(value, 0, false)`）で、
-    // 評価順・括弧規則は既存の代入文と同じ。
-    GlobalSet(idx, ty, value) =>
-      sb.write_string(
-        pad + global_get_str(idx, ty) + " = " + expr_str(value, 0, false) + "\n",
-      )
-    Raise(expr) =>
-      sb.write_string(pad + "raise " + expr_str(expr, 0, false) + "\n")
-    TryThrown(try_body, tag_var, args_var, skip_var, handler) =>
-      if !stmts_can_raise_wasm(try_body) {
-        stmt_lines_block(sb, try_body, indent)
-      } else {
-        sb.write_string(pad + "try {\n")
-        stmt_lines_block(sb, try_body, indent + 2)
-        sb.write_string(pad + "} catch {\n")
-        sb.write_string(
-          pad +
-          "  @rt.Thrown(" +
-          tag_var +
-          ", " +
-          args_var +
-          ", " +
-          skip_var +
-          ") => {\n",
-        )
-        stmt_lines_block(sb, handler, indent + 4)
-        sb.write_string(pad + "  }\n")
-        sb.write_string(pad + "  _ => abort(\"unreachable exception\")\n")
-        sb.write_string(pad + "}\n")
-      }
   }
 }
 
@@ -3726,9 +3801,7 @@ pub fn print_func_with_raise(f : MFunc, raise_ty : String?) -> String {
     None => ""
   }
   sb.write_string(") -> " + mtype_str(f.result) + raise_suffix + " {\n")
-  for stmt in f.body {
-    stmt_lines(sb, stmt, 2)
-  }
+  stmt_lines_block(sb, f.body, 2)
   sb.write_string("}\n")
   sb.to_string()
 }

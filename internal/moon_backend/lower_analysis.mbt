@@ -63,6 +63,56 @@ fn type_lists_equal(a : Array[@ssa.SType], b : Array[@ssa.SType]) -> Bool {
 /// 到達不能コードの解析・生成を打ち切るために使う（design §5.5）。
 /// 深い入れ子（block.wast の巨大な if/block 連鎖）で再帰が指数爆発しないよう、
 /// 領域完了性・自己ラベル脱出を LowerCtx 単位のキャッシュでメモ化する。
+fn op_falls_through_from_cache(
+  op : @ssa.Op,
+  cache : Map[(Int32, Int32), Bool],
+) -> Bool {
+  match op.kind {
+    @ssa.Block(_, child, _) =>
+      match child.label {
+        Some(l) => cache.get((l.index, 0)).unwrap_or(false)
+        None => false
+      }
+    @ssa.Loop(_, child, _) =>
+      match child.label {
+        Some(l) => cache.get((l.index, 0)).unwrap_or(false)
+        None => false
+      }
+    @ssa.If(_, _, then_region, else_region, _) => {
+      let t = match then_region.label {
+        Some(l) => cache.get((l.index, 0)).unwrap_or(false)
+        None => false
+      }
+      let e = match else_region.label {
+        Some(l) => cache.get((l.index, 1)).unwrap_or(false)
+        None => false
+      }
+      t || e
+    }
+    @ssa.LegacyTry(_, body, catches, _, _) => {
+      let b = match body.label {
+        Some(l) => cache.get((l.index, 0)).unwrap_or(false)
+        None => false
+      }
+      if b {
+        return true
+      }
+      for i, c in catches {
+        let cb = match c.region.label {
+          Some(l) => cache.get((l.index, i + 1)).unwrap_or(false)
+          None => false
+        }
+        if cb {
+          return true
+        }
+      }
+      false
+    }
+    _ => true
+  }
+}
+
+///|
 fn op_falls_through_cached(
   op : @ssa.Op,
   cache : Map[(Int32, Int32), Bool],
@@ -98,88 +148,55 @@ fn target_is_label(target : @ssa.BranchTarget, label : Int32) -> Bool {
 }
 
 ///|
-/// 演算の部分木（再帰）に、ラベル `label` への到達可能な分岐があるか。
-fn op_targets_label_cached(
-  op : @ssa.Op,
-  label : Int32,
-  cache : Map[(Int32, Int32), Bool],
-) -> Bool {
-  match op.kind {
-    @ssa.BrIf(_, target, _) => target_is_label(target, label)
-    @ssa.Block(_, child, _) =>
-      region_targets_label_cached(child, 0, label, cache)
-    @ssa.Loop(_, child, _) =>
-      region_targets_label_cached(child, 0, label, cache)
-    @ssa.If(_, _, then_region, else_region, _) =>
-      region_targets_label_cached(then_region, 0, label, cache) ||
-      region_targets_label_cached(else_region, 1, label, cache)
-    @ssa.LegacyTry(_, body, catches, _, _) => {
-      if region_targets_label_cached(body, 0, label, cache) {
-        return true
-      }
-      for i, c in catches {
-        if region_targets_label_cached(c.region, i + 1, label, cache) {
-          return true
-        }
-      }
-      false
-    }
-    _ => false
-  }
-}
-
-///|
-/// 領域の部分木に、ラベル `label` への到達可能な分岐があるか。
-/// 領域自身の終端も含む（到達可能な場合のみ）。
-fn region_targets_label_cached(
-  region : @ssa.Region,
-  _tag : Int32,
-  label : Int32,
-  cache : Map[(Int32, Int32), Bool],
-) -> Bool {
-  let mut all_complete = true
-  for op in region.ops {
-    if op_targets_label_cached(op, label, cache) {
-      return true
-    }
-    if !op_falls_through_cached(op, cache) {
-      all_complete = false
-      break
-    }
-  }
-  if !all_complete {
-    return false
-  }
-  match region.term {
-    @ssa.Br(l, _) => l.index == label
-    @ssa.BrTable(_, targets, _) => {
-      let mut hit = false
-      for target in targets {
-        if target_is_label(target, label) {
-          hit = true
-        }
-      }
-      hit
-    }
-    _ => false
-  }
-}
-
-///|
-/// 領域の op 列だけを走査し、ラベル `label` への到達可能な分岐があるか
+/// 領域の op 列だけを反復走査し、ラベル `label` への到達可能な分岐があるか
 /// （領域自身の終端は見ない。完了性の判定で使う）。
-/// メモ化キャッシュを共有する版。
+/// 呼び出し時点で全子領域の完了性が `cache` に入っていることを前提とする。
 fn region_ops_target_label_cached(
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   label : Int32,
   cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
-  for op in region.ops {
-    if op_targets_label_cached(op, label, cache) {
-      return true
+  // (region, check_term): root_region は終端を見ないが、子領域は終端も見る。
+  let stack : Array[(@ssa.Region, Bool)] = [(root_region, false)]
+  while stack.length() > 0 {
+    let (region, check_term) = stack.pop().unwrap()
+    let mut all_complete = true
+    for op in region.ops {
+      match op.kind {
+        @ssa.BrIf(_, target, _) =>
+          if target_is_label(target, label) {
+            return true
+          }
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+          stack.push((child, true))
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push((else_region, true))
+          stack.push((then_region, true))
+        }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push((catches[i].region, true))
+          }
+          stack.push((body, true))
+        }
+        _ => ()
+      }
+      if !op_falls_through_from_cache(op, cache) {
+        all_complete = false
+        break
+      }
     }
-    if !op_falls_through_cached(op, cache) {
-      break
+    if check_term && all_complete {
+      match region.term {
+        @ssa.Br(l, _) => if l.index == label { return true }
+        @ssa.BrTable(_, targets, _) =>
+          for target in targets {
+            if target_is_label(target, label) {
+              return true
+            }
+          }
+        _ => ()
+      }
     }
   }
   false
@@ -187,86 +204,118 @@ fn region_ops_target_label_cached(
 
 ///|
 /// 領域が「後続へ抜ける経路」を持つか（design §5.5 の伝播表を入れ子分岐まで
-/// 正しく扱う版）。
-///
-/// - Block/If: 通常終端（Yield・自己ラベル脱出）のほか、**入れ子領域の中から
-///   自己ラベルへ脱出する分岐**があっても完了する。
-/// - Loop: 正常終了（Yield）経路のみ。自己ラベルへの分岐は continue であり、
-///   外側ラベル・関数ラベル・return は後続へ伝播しない。
-///
-/// メモ化付き領域完了性。`tag` は If の then/else や LegacyTry の body / 各 catch が
-/// 同じ LabelId を共有するため、`(label.index, tag)` の組をそのままキーにする。
+/// 正しく扱う版）。反復 postorder で子領域から順にキャッシュを埋める。
 fn region_completes_cached(
-  region : @ssa.Region,
-  is_loop : Bool,
-  tag : Int32,
+  root_region : @ssa.Region,
+  root_is_loop : Bool,
+  root_tag : Int32,
   cache : Map[(Int32, Int32), Bool],
 ) -> Bool {
-  let key = match region.label {
-    Some(l) => Some((l.index, tag))
-    None => None
-  }
-  match key {
-    Some(k) =>
-      match cache.get(k) {
+  match root_region.label {
+    Some(l) =>
+      match cache.get((l.index, root_tag)) {
         Some(v) => return v
         None => ()
       }
     None => ()
   }
-  let mut all_complete = true
-  for op in region.ops {
-    if !op_falls_through_cached(op, cache) {
-      all_complete = false
-      break
+  let stack : Array[(@ssa.Region, Bool, Int32, Bool)] = [
+    (root_region, root_is_loop, root_tag, false),
+  ]
+  let mut last_result = false
+  while stack.length() > 0 {
+    let (region, is_loop, tag, expanded) = stack.pop().unwrap()
+    let key = match region.label {
+      Some(l) => Some((l.index, tag))
+      None => None
     }
-  }
-  // 入れ子領域からの自己ラベル脱出（Block/If のみ）。
-  let mut result = false
-  match region.label {
-    Some(l) =>
-      if !is_loop && region_ops_target_label_cached(region, l.index, cache) {
-        result = true
-      }
-    None => ()
-  }
-  if !result {
-    result = if !all_complete {
-      false
-    } else {
-      match region.term {
-        @ssa.Yield(_) => true
-        @ssa.Br(l, _) =>
-          match region.label {
-            Some(self) => !is_loop && self.index == l.index
-            None => false
-          }
-        @ssa.BrTable(_, targets, _) =>
-          match region.label {
-            Some(self) => {
-              let mut escapes = false
-              for target in targets {
-                match target {
-                  @ssa.Label(tl) =>
-                    if tl.index == self.index && !is_loop {
-                      escapes = true
-                    }
-                  @ssa.Function => ()
-                }
-              }
-              escapes
+    if !expanded {
+      match key {
+        Some(k) =>
+          match cache.get(k) {
+            Some(v) => {
+              last_result = v
+              continue
             }
-            None => false
+            None => ()
           }
-        _ => false
+        None => ()
+      }
+      stack.push((region, is_loop, tag, true))
+      for op in region.ops {
+        match op.kind {
+          @ssa.Block(_, child, _) => stack.push((child, false, 0, false))
+          @ssa.Loop(_, child, _) => stack.push((child, true, 0, false))
+          @ssa.If(_, _, then_region, else_region, _) => {
+            stack.push((else_region, false, 1, false))
+            stack.push((then_region, false, 0, false))
+          }
+          @ssa.LegacyTry(_, body, catches, _, _) => {
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              stack.push((catches[i].region, false, i + 1, false))
+            }
+            stack.push((body, false, 0, false))
+          }
+          _ => ()
+        }
+      }
+      continue
+    }
+    let mut all_complete = true
+    for op in region.ops {
+      if !op_falls_through_from_cache(op, cache) {
+        all_complete = false
+        break
       }
     }
+    // 入れ子領域からの自己ラベル脱出（Block/If のみ）。
+    let mut result = false
+    match region.label {
+      Some(l) =>
+        if !is_loop && region_ops_target_label_cached(region, l.index, cache) {
+          result = true
+        }
+      None => ()
+    }
+    if !result {
+      result = if !all_complete {
+        false
+      } else {
+        match region.term {
+          @ssa.Yield(_) => true
+          @ssa.Br(l, _) =>
+            match region.label {
+              Some(self) => !is_loop && self.index == l.index
+              None => false
+            }
+          @ssa.BrTable(_, targets, _) =>
+            match region.label {
+              Some(self) => {
+                let mut escapes = false
+                for target in targets {
+                  match target {
+                    @ssa.Label(tl) =>
+                      if tl.index == self.index && !is_loop {
+                        escapes = true
+                      }
+                    @ssa.Function => ()
+                  }
+                }
+                escapes
+              }
+              None => false
+            }
+          _ => false
+        }
+      }
+    }
+    match key {
+      Some(k) => cache[k] = result
+      None => ()
+    }
+    last_result = result
   }
-  match key {
-    Some(k) => cache[k] = result
-    None => ()
-  }
-  result
+  last_result
 }
 
 ///|
@@ -1479,56 +1528,113 @@ fn scan_labels_target(
 }
 
 ///|
+priv struct ScanLabelFrame {
+  region : @ssa.Region
+  mut idx : Int32
+  mut all_complete : Bool
+  mut entered : Bool
+  mut pushed : Bool
+}
+
+///|
 fn scan_labels_region(
   ctx : LowerCtx,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   labels : Array[Int32],
 ) -> Unit {
-  let pushed = match region.label {
-    Some(label) => {
-      labels.push(label.index)
-      true
+  let frames : Array[ScanLabelFrame] = [
+    {
+      region: root_region,
+      idx: 0,
+      all_complete: true,
+      entered: false,
+      pushed: false,
+    },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if !frame.entered {
+      frame.entered = true
+      match frame.region.label {
+        Some(label) => {
+          labels.push(label.index)
+          frame.pushed = true
+        }
+        None => ()
+      }
     }
-    None => false
-  }
-  let mut all_complete = true
-  for op in region.ops {
+    if !frame.all_complete || frame.idx >= frame.region.ops.length() {
+      let done = frames.pop().unwrap()
+      if done.all_complete {
+        match done.region.term {
+          @ssa.Br(label, _) =>
+            if contains_label(labels, label.index) {
+              ctx.label_used[label.index] = true
+            }
+          @ssa.BrTable(_, targets, _) =>
+            for target in targets {
+              scan_labels_target(ctx, target, labels)
+            }
+          _ => ()
+        }
+      }
+      if done.pushed {
+        let _ = labels.pop()
+      }
+      continue
+    }
+    let op = frame.region.ops[frame.idx]
+    frame.idx += 1
+    if !op_falls_through_cached(op, ctx.completes_cache) {
+      frame.all_complete = false
+    }
     match op.kind {
       @ssa.BrIf(_, target, _) => scan_labels_target(ctx, target, labels)
-      @ssa.Block(_, child, _) => scan_labels_region(ctx, child, labels)
-      @ssa.Loop(_, child, _) => scan_labels_region(ctx, child, labels)
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
+        frames.push({
+          region: child,
+          idx: 0,
+          all_complete: true,
+          entered: false,
+          pushed: false,
+        })
       @ssa.If(_, _, then_region, else_region, _) => {
-        scan_labels_region(ctx, then_region, labels)
-        scan_labels_region(ctx, else_region, labels)
+        frames.push({
+          region: else_region,
+          idx: 0,
+          all_complete: true,
+          entered: false,
+          pushed: false,
+        })
+        frames.push({
+          region: then_region,
+          idx: 0,
+          all_complete: true,
+          entered: false,
+          pushed: false,
+        })
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        scan_labels_region(ctx, body, labels)
-        for c in catches {
-          scan_labels_region(ctx, c.region, labels)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          frames.push({
+            region: catches[i].region,
+            idx: 0,
+            all_complete: true,
+            entered: false,
+            pushed: false,
+          })
         }
+        frames.push({
+          region: body,
+          idx: 0,
+          all_complete: true,
+          entered: false,
+          pushed: false,
+        })
       }
       _ => ()
     }
-    if !op_falls_through_cached(op, ctx.completes_cache) {
-      all_complete = false
-      break
-    }
-  }
-  if all_complete {
-    match region.term {
-      @ssa.Br(label, _) =>
-        if contains_label(labels, label.index) {
-          ctx.label_used[label.index] = true
-        }
-      @ssa.BrTable(_, targets, _) =>
-        for target in targets {
-          scan_labels_target(ctx, target, labels)
-        }
-      _ => ()
-    }
-  }
-  if pushed {
-    let _ = labels.pop()
   }
 }
 
@@ -1577,15 +1683,7 @@ fn analyze(ctx : LowerCtx) -> Unit raise LowerError {
 
 ///|
 fn analyze_body(ctx : LowerCtx) -> Unit raise LowerError {
-  let mut all_complete = true
-  for op in ctx.f.body.ops {
-    analyze_op(ctx, op, [])
-    if !op_falls_through_cached(op, ctx.completes_cache) {
-      all_complete = false
-      break
-    }
-  }
-  if !all_complete {
+  if !analyze_region(ctx, ctx.f.body, [], None) {
     return
   }
   match ctx.f.body.term {
@@ -1649,63 +1747,276 @@ fn analyze_branch_args(
 }
 
 ///|
+priv enum AnWork {
+  AnEnter(@ssa.Region, AnTarget?)
+  AnOps(@ssa.Region, AnTarget?, Int32, Bool) // region, self, idx, all_complete
+  AnFinishStructural(
+    Array[@ssa.ValueId],
+    @ssa.Region,
+    Array[@ssa.ValueId],
+    Bool,
+  )
+  AnFinishIf(Array[@ssa.ValueId], @ssa.Region, @ssa.Region, Array[@ssa.ValueId])
+  AnFinishTry(Array[@ssa.ValueId], @ssa.Region, Array[@ssa.ValueId])
+  AnFinishCatch(@ssa.Region)
+}
+
+///|
 fn analyze_region(
   ctx : LowerCtx,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   stack : Array[AnTarget],
-  self : AnTarget?,
-) -> Unit raise LowerError {
-  let pushed = match self {
-    Some(target) => {
-      stack.push(target)
-      true
-    }
-    None => false
-  }
-  let mut all_complete = true
-  for op in region.ops {
-    analyze_op(ctx, op, stack)
-    if !op_falls_through_cached(op, ctx.completes_cache) {
-      all_complete = false
-      break
-    }
-  }
-  if all_complete {
-    match region.term {
-      @ssa.Yield(args) =>
-        match self {
-          Some(target) =>
-            for k = 0; k < target.yield_count; k = k + 1 {
-              if ctx.needed[target.yield_consume[k].index] {
-                ctx.mark_needed(args[k], "yield value")
-              }
+  root_self : AnTarget?,
+) -> Bool raise LowerError {
+  let work : Array[AnWork] = [AnEnter(root_region, root_self)]
+  let mut root_complete = true
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      AnFinishStructural(entry_args, child, outs, is_loop) => {
+        let _ = work.pop()
+        let vpc = child.value_param_count
+        let vrc = child.value_result_count
+        let labeled = match child.label {
+          Some(label) =>
+            match ctx.label_used.get(label.index) {
+              Some(_) => true
+              None => false
             }
-          // Phase 12c: yield の状態引数も slot 書き戻しには使わない
-          // （状態出力は emit_out_reads が slot から読む）。
-          None => ()
+          None => false
         }
-      @ssa.Br(label, args) =>
-        analyze_branch_args(ctx, @ssa.Label(label), args, stack)
-      @ssa.BrTable(index, targets, args) => {
-        ctx.mark_needed(index, "br_table index")
-        for target in targets {
-          analyze_branch_args(ctx, target, args, stack)
+        if is_loop && labeled {
+          for i = 0; i < vpc; i = i + 1 {
+            if ctx.needed[child.param_values[i].index] {
+              ctx.mark_needed(entry_args[i], "loop entry argument")
+            }
+          }
+          for j = 0; j < ctx.state_types.length(); j = j + 1 {
+            let pv = child.param_values[vpc + j]
+            if ctx.needed[pv.index] {
+              ctx.mark_slot_read(ctx.state_local(j))
+            }
+          }
+        } else {
+          for i, pv in child.param_values {
+            if ctx.needed[pv.index] {
+              ctx.mark_needed(entry_args[i], "region entry argument")
+            }
+          }
+        }
+        analyze_structural_out(ctx, outs, vrc)
+      }
+      AnFinishIf(entry_args, then_region, else_region, outs) => {
+        let _ = work.pop()
+        let vrc = then_region.value_result_count
+        for i, pv in then_region.param_values {
+          if ctx.needed[pv.index] {
+            ctx.mark_needed(entry_args[i], "if entry argument")
+          }
+        }
+        for i, pv in else_region.param_values {
+          if ctx.needed[pv.index] {
+            ctx.mark_needed(entry_args[i], "if entry argument")
+          }
+        }
+        analyze_structural_out(ctx, outs, vrc)
+      }
+      AnFinishCatch(c_region) => {
+        let _ = work.pop()
+        for j = 0; j < ctx.state_types.length(); j = j + 1 {
+          let pv = c_region.param_values[c_region.value_param_count + j]
+          if ctx.needed[pv.index] {
+            ctx.mark_slot_read(ctx.state_local(j))
+          }
         }
       }
-      @ssa.Return(args) =>
-        for arg in args {
-          ctx.mark_needed(arg, "return value")
+      AnFinishTry(entry_args, body, outs) => {
+        let _ = work.pop()
+        let vrc = body.value_result_count
+        for i, pv in body.param_values {
+          if ctx.needed[pv.index] {
+            ctx.mark_needed(entry_args[i], "legacy_try entry argument")
+          }
         }
-      @ssa.Throw(_, _, args) =>
-        for arg in args {
-          ctx.mark_needed(arg, "throw payload")
+        analyze_structural_out(ctx, outs, vrc)
+      }
+      AnEnter(region, self) => {
+        let _ = work.pop()
+        match self {
+          Some(target) => stack.push(target)
+          None => ()
         }
-      @ssa.Rethrow(_) | @ssa.Unreachable => ()
+        work.push(AnOps(region, self, 0, true))
+      }
+      AnOps(region, self, idx, all_complete) => {
+        if !all_complete || idx >= region.ops.length() {
+          let _ = work.pop()
+          if self is None {
+            root_complete = all_complete
+          } else if all_complete {
+            match region.term {
+              @ssa.Yield(args) =>
+                match self {
+                  Some(target) =>
+                    for k = 0; k < target.yield_count; k = k + 1 {
+                      if ctx.needed[target.yield_consume[k].index] {
+                        ctx.mark_needed(args[k], "yield value")
+                      }
+                    }
+                  None => ()
+                }
+              @ssa.Br(label, args) =>
+                analyze_branch_args(ctx, @ssa.Label(label), args, stack)
+              @ssa.BrTable(index, targets, args) => {
+                ctx.mark_needed(index, "br_table index")
+                for target in targets {
+                  analyze_branch_args(ctx, target, args, stack)
+                }
+              }
+              @ssa.Return(args) =>
+                for arg in args {
+                  ctx.mark_needed(arg, "return value")
+                }
+              @ssa.Throw(_, _, args) =>
+                for arg in args {
+                  ctx.mark_needed(arg, "throw payload")
+                }
+              @ssa.Rethrow(_) | @ssa.Unreachable => ()
+            }
+          }
+          if self is Some(_) {
+            let _ = stack.pop()
+          }
+          continue
+        }
+        let op = region.ops[idx]
+        let next_complete = op_falls_through_cached(op, ctx.completes_cache)
+        work[top] = AnOps(region, self, idx + 1, next_complete)
+        match op.kind {
+          @ssa.Block(entry_args, child, outs) => {
+            let vrc = child.value_result_count
+            let consume : Array[@ssa.ValueId] = []
+            for i = 0; i < vrc; i = i + 1 {
+              consume.push(outs[i])
+            }
+            let child_self : AnTarget = {
+              label: match child.label {
+                Some(label) => label.index
+                None => -1
+              },
+              branch_count: vrc,
+              branch_consume: consume,
+              yield_count: vrc,
+              yield_consume: consume,
+            }
+            work.push(AnFinishStructural(entry_args, child, outs, false))
+            work.push(AnEnter(child, Some(child_self)))
+          }
+          @ssa.Loop(entry_args, child, outs) => {
+            match ctx.loop_store_sink_plan.get(op.pos) {
+              Some(entry) => {
+                ctx.mark_needed(entry.value_out, "loop store sink value")
+                match entry.addr_outer {
+                  Some(a) => ctx.mark_needed(a, "loop store sink address")
+                  None => ()
+                }
+              }
+              None => ()
+            }
+            let vpc = child.value_param_count
+            let vrc = child.value_result_count
+            let consume : Array[@ssa.ValueId] = []
+            for i = 0; i < vpc; i = i + 1 {
+              consume.push(child.param_values[i])
+            }
+            let yield_consume : Array[@ssa.ValueId] = []
+            for i = 0; i < vrc; i = i + 1 {
+              yield_consume.push(outs[i])
+            }
+            let child_self : AnTarget = {
+              label: match child.label {
+                Some(label) => label.index
+                None => -1
+              },
+              branch_count: vpc,
+              branch_consume: consume,
+              yield_count: vrc,
+              yield_consume,
+            }
+            work.push(AnFinishStructural(entry_args, child, outs, true))
+            work.push(AnEnter(child, Some(child_self)))
+          }
+          @ssa.If(cond, entry_args, then_region, else_region, outs) => {
+            ctx.mark_needed(cond, "if cond")
+            let vrc = then_region.value_result_count
+            let consume : Array[@ssa.ValueId] = []
+            for i = 0; i < vrc; i = i + 1 {
+              consume.push(outs[i])
+            }
+            let self1 : AnTarget = {
+              label: match then_region.label {
+                Some(label) => label.index
+                None => -1
+              },
+              branch_count: vrc,
+              branch_consume: consume,
+              yield_count: vrc,
+              yield_consume: consume,
+            }
+            let self2 : AnTarget = {
+              label: match else_region.label {
+                Some(label) => label.index
+                None => -1
+              },
+              branch_count: vrc,
+              branch_consume: consume,
+              yield_count: vrc,
+              yield_consume: consume,
+            }
+            work.push(AnFinishIf(entry_args, then_region, else_region, outs))
+            work.push(AnEnter(else_region, Some(self2)))
+            work.push(AnEnter(then_region, Some(self1)))
+          }
+          @ssa.LegacyTry(entry_args, body, catches, _, outs) => {
+            let vrc = body.value_result_count
+            let consume : Array[@ssa.ValueId] = []
+            for i = 0; i < vrc; i = i + 1 {
+              consume.push(outs[i])
+            }
+            let self_target : AnTarget = {
+              label: match body.label {
+                Some(label) => label.index
+                None => -1
+              },
+              branch_count: vrc,
+              branch_consume: consume,
+              yield_count: vrc,
+              yield_consume: consume,
+            }
+            work.push(AnFinishTry(entry_args, body, outs))
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              let c = catches[i]
+              let c_target : AnTarget = {
+                label: match c.region.label {
+                  Some(label) => label.index
+                  None => -1
+                },
+                branch_count: vrc,
+                branch_consume: consume,
+                yield_count: vrc,
+                yield_consume: consume,
+              }
+              work.push(AnFinishCatch(c.region))
+              work.push(AnEnter(c.region, Some(c_target)))
+            }
+            work.push(AnEnter(body, Some(self_target)))
+          }
+          _ => analyze_op(ctx, op, stack)
+        }
+      }
     }
   }
-  if pushed {
-    let _ = stack.pop()
-  }
+  root_complete
 }
 
 ///|
@@ -2045,182 +2356,11 @@ fn analyze_op(
       ctx.mark_needed(cond, "br_if cond")
       analyze_branch_args(ctx, target, args, stack)
     }
-    @ssa.Block(entry_args, child, outs) =>
-      analyze_structural(ctx, entry_args, child, outs, stack, false)
-    @ssa.Loop(entry_args, child, outs) => {
-      // Phase 12 (P10-6): 末尾化した store がループ後に使う値（最終反復の
-      // store 値）と、ループ外アドレスを実体化対象にする。
-      match ctx.loop_store_sink_plan.get(op.pos) {
-        Some(entry) => {
-          ctx.mark_needed(entry.value_out, "loop store sink value")
-          match entry.addr_outer {
-            Some(a) => ctx.mark_needed(a, "loop store sink address")
-            None => ()
-          }
-        }
-        None => ()
-      }
-      analyze_structural(ctx, entry_args, child, outs, stack, true)
-    }
-    @ssa.If(cond, entry_args, then_region, else_region, outs) => {
-      ctx.mark_needed(cond, "if cond")
-      let vrc = then_region.value_result_count
-      let consume : Array[@ssa.ValueId] = []
-      for i = 0; i < vrc; i = i + 1 {
-        consume.push(outs[i])
-      }
-      let self : AnTarget = {
-        label: match then_region.label {
-          Some(label) => label.index
-          None => -1
-        },
-        branch_count: vrc,
-        branch_consume: consume,
-        yield_count: vrc,
-        yield_consume: consume,
-      }
-      analyze_region(ctx, then_region, stack, Some(self))
-      let self2 : AnTarget = {
-        label: match else_region.label {
-          Some(label) => label.index
-          None => -1
-        },
-        branch_count: vrc,
-        branch_consume: consume,
-        yield_count: vrc,
-        yield_consume: consume,
-      }
-      analyze_region(ctx, else_region, stack, Some(self2))
-      // 入口引数: 両枝の param_values が必要とする値（state も含む）。
-      for i, pv in then_region.param_values {
-        if ctx.needed[pv.index] {
-          ctx.mark_needed(entry_args[i], "if entry argument")
-        }
-      }
-      for i, pv in else_region.param_values {
-        if ctx.needed[pv.index] {
-          ctx.mark_needed(entry_args[i], "if entry argument")
-        }
-      }
-      analyze_structural_out(ctx, outs, vrc)
-    }
-    @ssa.LegacyTry(entry_args, body, catches, _, outs) => {
-      let vrc = body.value_result_count
-      let consume : Array[@ssa.ValueId] = []
-      for i = 0; i < vrc; i = i + 1 {
-        consume.push(outs[i])
-      }
-      let self_target : AnTarget = {
-        label: match body.label {
-          Some(label) => label.index
-          None => -1
-        },
-        branch_count: vrc,
-        branch_consume: consume,
-        yield_count: vrc,
-        yield_consume: consume,
-      }
-      analyze_region(ctx, body, stack, Some(self_target))
-      for c in catches {
-        let c_target : AnTarget = {
-          label: match c.region.label {
-            Some(label) => label.index
-            None => -1
-          },
-          branch_count: vrc,
-          branch_consume: consume,
-          yield_count: vrc,
-          yield_consume: consume,
-        }
-        analyze_region(ctx, c.region, stack, Some(c_target))
-        for j = 0; j < ctx.state_types.length(); j = j + 1 {
-          let pv = c.region.param_values[c.region.value_param_count + j]
-          if ctx.needed[pv.index] {
-            ctx.mark_slot_read(ctx.state_local(j))
-          }
-        }
-      }
-      for i, pv in body.param_values {
-        if ctx.needed[pv.index] {
-          ctx.mark_needed(entry_args[i], "legacy_try entry argument")
-        }
-      }
-      analyze_structural_out(ctx, outs, vrc)
-    }
+    @ssa.Block(_, _, _)
+    | @ssa.Loop(_, _, _)
+    | @ssa.If(_, _, _, _, _)
+    | @ssa.LegacyTry(_, _, _, _, _) => ()
   }
-}
-
-///|
-fn analyze_structural(
-  ctx : LowerCtx,
-  entry_args : Array[@ssa.ValueId],
-  child : @ssa.Region,
-  outs : Array[@ssa.ValueId],
-  stack : Array[AnTarget],
-  is_loop : Bool,
-) -> Unit raise LowerError {
-  let vpc = child.value_param_count
-  let vrc = child.value_result_count
-  let consume : Array[@ssa.ValueId] = []
-  if is_loop {
-    for i = 0; i < vpc; i = i + 1 {
-      consume.push(child.param_values[i])
-    }
-  } else {
-    for i = 0; i < vrc; i = i + 1 {
-      consume.push(outs[i])
-    }
-  }
-  let yield_consume : Array[@ssa.ValueId] = []
-  for i = 0; i < vrc; i = i + 1 {
-    yield_consume.push(outs[i])
-  }
-  let self : AnTarget = {
-    label: match child.label {
-      Some(label) => label.index
-      None => -1
-    },
-    branch_count: if is_loop {
-      vpc
-    } else {
-      vrc
-    },
-    branch_consume: consume,
-    yield_count: vrc,
-    yield_consume,
-  }
-  analyze_region(ctx, child, stack, Some(self))
-  let labeled = match child.label {
-    Some(label) =>
-      match ctx.label_used.get(label.index) {
-        Some(_) => true
-        None => false
-      }
-    None => false
-  }
-  // 入口引数
-  if is_loop && labeled {
-    // ラベル付き loop は while 先頭で slot から param を読む。値 param の初期化
-    // だけ入口引数を使う。状態 param は slot から読むので入口引数は不要。
-    for i = 0; i < vpc; i = i + 1 {
-      if ctx.needed[child.param_values[i].index] {
-        ctx.mark_needed(entry_args[i], "loop entry argument")
-      }
-    }
-    for j = 0; j < ctx.state_types.length(); j = j + 1 {
-      let pv = child.param_values[vpc + j]
-      if ctx.needed[pv.index] {
-        ctx.mark_slot_read(ctx.state_local(j))
-      }
-    }
-  } else {
-    for i, pv in child.param_values {
-      if ctx.needed[pv.index] {
-        ctx.mark_needed(entry_args[i], "region entry argument")
-      }
-    }
-  }
-  analyze_structural_out(ctx, outs, vrc)
 }
 
 ///|

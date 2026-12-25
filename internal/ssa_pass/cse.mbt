@@ -367,42 +367,45 @@ fn cse_pass(f : @ssa.Func) -> RuleOutcome {
 ///|
 /// 領域ごとに独立した `seen` を持つ CSE 走査。子領域の定義は親へ漏らさず、
 /// 親の定義も子へ持ち込まない（同一領域限定の安全側設計）。
-fn cse_region(ctx : RuleCtx, f : @ssa.Func, region : @ssa.Region) -> Unit {
-  let seen : Map[CseKey, Int32] = Map([])
-  for op in region.ops {
-    if op.pos < 0 {
-      continue
-    }
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        cse_region(ctx, f, child)
-      @ssa.If(_, _, then_region, else_region, _) => {
-        cse_region(ctx, f, then_region)
-        cse_region(ctx, f, else_region)
+fn cse_region(ctx : RuleCtx, f : @ssa.Func, root_region : @ssa.Region) -> Unit {
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    let seen : Map[CseKey, Int32] = Map([])
+    for op in region.ops {
+      if op.pos < 0 {
+        continue
       }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        cse_region(ctx, f, body)
-        for c in catches {
-          cse_region(ctx, f, c.region)
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push(else_region)
+          stack.push(then_region)
         }
-      }
-      _ =>
-        match op_output(op.kind) {
-          Some(out) =>
-            match cse_decision(ctx, f, op) {
-              Key(key) =>
-                match seen.get(key) {
-                  Some(canonical) => {
-                    ctx.substitute(out, { index: canonical, })
-                    ctx.apply()
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        _ =>
+          match op_output(op.kind) {
+            Some(out) =>
+              match cse_decision(ctx, f, op) {
+                Key(key) =>
+                  match seen.get(key) {
+                    Some(canonical) => {
+                      ctx.substitute(out, { index: canonical, })
+                      ctx.apply()
+                    }
+                    None => seen[key] = out.index
                   }
-                  None => seen[key] = out.index
-                }
-              Reject(reason) => ctx.reject_with("cse", reason)
-              NotCandidate => ()
-            }
-          None => ()
-        }
+                Reject(reason) => ctx.reject_with("cse", reason)
+                NotCandidate => ()
+              }
+            None => ()
+          }
+      }
     }
   }
 }
