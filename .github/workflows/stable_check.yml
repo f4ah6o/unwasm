@@ -21,7 +21,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install MoonBit toolchain
         if: runner.os != 'Windows'
@@ -174,7 +174,7 @@ jobs:
       WASM_SPEC_TAG: "wg-2.0"
       CORE_SPEC_FILTER: "i32,i64,conversions,memory,memory_copy,memory_fill,memory_grow,memory_size,data,block,loop,if,br,br_if,br_table,call,call_indirect,select,local_get,local_set,global,table_copy,table_grow,table_size,return_call"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
@@ -256,10 +256,10 @@ jobs:
     env:
       WASM_TOOLS_VERSION: "1.264.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
