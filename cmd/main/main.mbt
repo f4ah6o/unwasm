@@ -688,7 +688,9 @@ fn main {
     let parallel_chunk_runner : ((
       Array[Int32],
       (Int32) -> String raise @w2m.TranspileError,
-    ) -> Array[String] raise @w2m.TranspileError)? = if jobs == 1 {
+    ) -> Array[String] raise @w2m.TranspileError)? = if jobs == 1 ||
+      dump_ssa_path is Some(_) ||
+      w2m_fork_supported() == 0 {
       None
     } else {
       let cpu_count = w2m_cpu_count()

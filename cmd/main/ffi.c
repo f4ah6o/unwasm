@@ -248,6 +248,14 @@ int32_t w2m_getpid(void) {
 #endif
 }
 
+int32_t w2m_fork_supported(void) {
+#ifdef _WIN32
+  return 0;
+#else
+  return 1;
+#endif
+}
+
 int32_t w2m_fork(void) {
 #ifdef _WIN32
   return -1;

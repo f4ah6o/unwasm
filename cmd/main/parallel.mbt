@@ -11,6 +11,9 @@ extern "C" fn w2m_cpu_count() -> Int32 = "w2m_cpu_count"
 extern "C" fn w2m_getpid() -> Int32 = "w2m_getpid"
 
 ///|
+extern "C" fn w2m_fork_supported() -> Int32 = "w2m_fork_supported"
+
+///|
 extern "C" fn w2m_fork() -> Int32 = "w2m_fork"
 
 ///|
@@ -154,7 +157,7 @@ fn encode_worker_bundle(items : Array[(Int32, Int32, String)]) -> String {
   let sb = StringBuilder(capacity=4096)
   for item in items {
     let (cid, fcount, payload) = item
-    sb.write_string("\{cid} \{fcount} \{payload.length()}\n")
+    sb.write_string("\{cid} \{fcount} \{payload.to_array().length()}\n")
     sb.write_string(payload)
   }
   sb.to_string()
