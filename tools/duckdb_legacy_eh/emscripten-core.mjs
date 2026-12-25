@@ -207,21 +207,24 @@ export function makeDuckDbEngine({
     }
     registerAll(rt);
 
+    const unwrapGuestError = error => unwrapWasmException(error, nativeTags, rt.eh_tags);
     function bindHost(fn) {
-      return (_rt, ...args) => {
+      return function(_rt, a0, a1, a2, a3) {
         calls.host++;
         try {
           let r;
-          const n = args.length;
+          const n = arguments.length - 1;
           if (n === 0) r = fn();
-          else if (n === 1) r = fn(signed(args[0]));
-          else if (n === 2) r = fn(signed(args[0]), signed(args[1]));
-          else if (n === 3) r = fn(signed(args[0]), signed(args[1]), signed(args[2]));
-          else if (n === 4) r = fn(signed(args[0]), signed(args[1]), signed(args[2]), signed(args[3]));
+          else if (n === 1) r = fn(signed(a0));
+          else if (n === 2) r = fn(signed(a0), signed(a1));
+          else if (n === 3) r = fn(signed(a0), signed(a1), signed(a2));
+          else if (n === 4) r = fn(signed(a0), signed(a1), signed(a2), signed(a3));
           else {
-            for (let i = 0; i < n; i++) args[i] = signed(args[i]);
-            r = fn(...args);
+            const args = new Array(n);
+            for (let i = 0; i < n; i++) args[i] = signed(arguments[i + 1]);
+            r = fn.apply(undefined, args);
           }
+          if (r === undefined) return splitOk(undefined);
           return splitOk(convertResult(r, internal));
         } catch (error) {
           return wrapWasmException(error, nativeTags, rt.eh_tags);
@@ -265,22 +268,24 @@ export function makeDuckDbEngine({
       if (typeof packed !== 'number' || packed < 0) throw new Error('function not registered: ' + idx);
       const fn = rt['fn_sig_' + (packed >> 20)]?.[packed & mask];
       if (typeof fn !== 'function') throw new Error('unresolved guest function: ' + idx);
-      const exported = (...args) => {
+      const exported = function(a0, a1, a2, a3) {
         calls.export++;
         lastExport = idx;
         let result;
-        const n = args.length;
+        const n = arguments.length;
         if (n === 0) result = fn(rt);
-        else if (n === 1) result = fn(rt, internal(args[0]));
-        else if (n === 2) result = fn(rt, internal(args[0]), internal(args[1]));
-        else if (n === 3) result = fn(rt, internal(args[0]), internal(args[1]), internal(args[2]));
-        else if (n === 4) result = fn(rt, internal(args[0]), internal(args[1]), internal(args[2]), internal(args[3]));
+        else if (n === 1) result = fn(rt, internal(a0));
+        else if (n === 2) result = fn(rt, internal(a0), internal(a1));
+        else if (n === 3) result = fn(rt, internal(a0), internal(a1), internal(a2));
+        else if (n === 4) result = fn(rt, internal(a0), internal(a1), internal(a2), internal(a3));
         else {
-          for (let i = 0; i < n; i++) args[i] = internal(args[i]);
-          result = fn(rt, ...args);
+          const args = new Array(n + 1);
+          args[0] = rt;
+          for (let i = 0; i < n; i++) args[i + 1] = internal(arguments[i]);
+          result = fn.apply(undefined, args);
         }
-        const value = unwrapSplit(result, error => unwrapWasmException(error, nativeTags, rt.eh_tags));
-        return convertResult(value, signed);
+        const value = unwrapSplit(result, unwrapGuestError);
+        return value === undefined ? undefined : convertResult(value, signed);
       };
       wrappers.set(idx, exported);
       indices.set(exported, idx);
@@ -337,7 +342,7 @@ export function makeDuckDbEngine({
       const [sig, slot] = meta.startCall;
       const start = rt[sig]?.[slot];
       if (typeof start !== 'function') throw new Error('unresolved Wasm start function');
-      unwrapSplit(start(rt), error => unwrapWasmException(error, nativeTags, rt.eh_tags));
+      unwrapSplit(start(rt), unwrapGuestError);
     }
     return {instance: {exports: out}, module: metadataOnly, calls, rt, get lastExport() {return lastExport;}};
   }
