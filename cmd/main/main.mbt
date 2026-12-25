@@ -158,6 +158,9 @@ fn print_usage() -> Unit {
   println(
     "  --profile-phases-out <p>  Write compiler phase timing JSON to file <p>",
   )
+  println(
+    "  --jobs, -j <n|auto>       Parallel chunk workers (default: auto; 1 = single-process)",
+  )
 }
 
 ///|
@@ -373,6 +376,7 @@ fn main {
   let mut max_control_depth : Int32 = 256
   let mut profile_phases = false
   let mut profile_phases_out : String? = None
+  let mut jobs : Int32 = 0 // 0 = auto, >= 1 = explicit worker count
 
   let mut i = 1
   while i < args.length() {
@@ -505,6 +509,38 @@ fn main {
         i += 1
         dump_ssa_path = Some(args[i])
       }
+    } else if a == "--jobs" || a == "-j" {
+      if i + 1 >= args.length() {
+        println("error: \{a} requires a positive integer or 'auto'")
+        cli_parse_error = true
+      } else {
+        i += 1
+        let val = args[i]
+        if val == "auto" {
+          jobs = 0
+        } else {
+          let parsed = parse_int_or(val, -1)
+          if parsed < 0 {
+            println("error: \{a} must be >= 0 or 'auto', got: \{val}")
+            cli_parse_error = true
+          } else {
+            jobs = parsed
+          }
+        }
+      }
+    } else if a.has_prefix("--jobs=") {
+      let val = a[7:].to_owned()
+      if val == "auto" {
+        jobs = 0
+      } else {
+        let parsed = parse_int_or(val, -1)
+        if parsed < 0 {
+          println("error: --jobs must be >= 0 or 'auto', got: \{val}")
+          cli_parse_error = true
+        } else {
+          jobs = parsed
+        }
+      }
     } else if a.has_prefix("--") {
       println("error: unknown option \{a}")
       cli_parse_error = true
@@ -583,7 +619,7 @@ fn main {
       simplify: ssa_simplify_ref.copy(),
       verify_each_pass,
     }
-    let mut file_count = 0
+    let file_count_ref : Ref[Int32] = { val: 0, }
     let mut data_bin_bytes = 0
     match dump_ssa_path {
       Some(path) => {
@@ -613,7 +649,7 @@ fn main {
       if rc != 0 {
         raise @w2m.TranspileError("failed to write \{full} (rc=\{rc})")
       }
-      file_count += 1
+      file_count_ref.val += 1
     }
     let emit_data_bin = fn(db : Bytes) raise @w2m.TranspileError {
       let full = out_dir + "/data.bin"
@@ -649,6 +685,37 @@ fn main {
     } else {
       None
     }
+    let parallel_chunk_runner : ((
+      Array[Int32],
+      (Int32) -> String raise @w2m.TranspileError,
+    ) -> Array[String] raise @w2m.TranspileError)? = if jobs == 1 ||
+      dump_ssa_path is Some(_) ||
+      w2m_fork_supported() == 0 {
+      None
+    } else {
+      let cpu_count = w2m_cpu_count()
+      let num_defined_funcs = m.codes.length()
+      Some(fn(
+        weights : Array[Int32],
+        run_one : (Int32) -> String raise @w2m.TranspileError,
+      ) raise @w2m.TranspileError {
+        let eff = resolve_worker_count(
+          jobs,
+          weights.length(),
+          num_defined_funcs,
+          cpu_count,
+        )
+        if eff <= 1 {
+          let out : Array[String] = []
+          for c = 0; c < weights.length(); c = c + 1 {
+            out.push(run_one(c))
+          }
+          out
+        } else {
+          run_chunks_forked(out_dir, eff, weights, run_one, file_count_ref)
+        }
+      })
+    }
     let stats = @w2m.transpile_with_ssa_stream(
       m,
       cfg,
@@ -659,6 +726,7 @@ fn main {
       max_control_depth~,
       profile_now_ns~,
       emit_profile_json~,
+      parallel_chunk_runner~,
     )
     if dump_handle.val != 0L {
       let crc = w2m_file_close(dump_handle.val)
@@ -678,7 +746,7 @@ fn main {
       ""
     }
     println(
-      "Generated \{file_count} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, icall_promoted=\{stats.icall_promoted_sites}, icall_inlined=\{stats.icall_inlined_after_promotion}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}]\{rejected_suffix})",
+      "Generated \{file_count_ref.val} files in \{out_dir} (chunks=\{stats.num_chunks}, live_funcs=\{stats.num_defined_funcs}, dropped_funcs=\{stats.num_dropped_funcs}, overridden=\{stats.num_overridden_funcs}, sigs=\{stats.num_canonical_sigs}, direct_calls=\{stats.direct_intra_chunk_calls}, indirect_calls=\{stats.indirect_cross_chunk_calls}, icall_promoted=\{stats.icall_promoted_sites}, icall_inlined=\{stats.icall_inlined_after_promotion}, ssa_funcs=\{stats.ssa_functions}, ssa_simplify=[\{ssa_simplify_summary(stats.ssa_simplify_applied)}]\{rejected_suffix})",
     )
   } catch {
     e => {

@@ -10,6 +10,8 @@
 #include <direct.h>
 #else
 #include <time.h>
+#include <unistd.h>
+#include <sys/wait.h>
 #endif
 #include "moonbit.h"
 
@@ -224,3 +226,73 @@ int32_t w2m_file_write_str(int64_t handle, moonbit_string_t str) {
   }
   return 0;
 }
+
+int32_t w2m_cpu_count(void) {
+#ifdef _WIN32
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return si.dwNumberOfProcessors > 0 ? (int32_t)si.dwNumberOfProcessors : 1;
+#else
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  if (n < 1) return 1;
+  if (n > 256) return 256;
+  return (int32_t)n;
+#endif
+}
+
+int32_t w2m_getpid(void) {
+#ifdef _WIN32
+  return (int32_t)GetCurrentProcessId();
+#else
+  return (int32_t)getpid();
+#endif
+}
+
+int32_t w2m_fork_supported(void) {
+#ifdef _WIN32
+  return 0;
+#else
+  return 1;
+#endif
+}
+
+int32_t w2m_fork(void) {
+#ifdef _WIN32
+  return -1;
+#else
+  fflush(stdout);
+  fflush(stderr);
+  pid_t pid = fork();
+  return (int32_t)pid;
+#endif
+}
+
+void w2m_exit_raw(int32_t code) {
+  _exit((int)code);
+}
+
+int32_t w2m_waitpid(int32_t pid) {
+#ifdef _WIN32
+  (void)pid;
+  return -1;
+#else
+  int status = 0;
+  pid_t r;
+  do {
+    r = waitpid((pid_t)pid, &status, 0);
+  } while (r < 0 && errno == EINTR);
+  if (r < 0) return -1;
+  if (WIFEXITED(status)) return (int32_t)WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return (int32_t)(128 + WTERMSIG(status));
+  return -1;
+#endif
+}
+
+int32_t w2m_remove_file(moonbit_bytes_t path_bytes) {
+  char *path = copy_path_cstr(path_bytes);
+  if (!path) return -1;
+  int rc = remove(path);
+  free(path);
+  return (int32_t)rc;
+}
+

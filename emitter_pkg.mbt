@@ -2105,6 +2105,10 @@ pub fn transpile_with_ssa_stream(
   max_control_depth~ : Int32 = MAX_CONTROL_NESTING_DEPTH,
   profile_now_ns~ : (() -> Int64)? = None,
   emit_profile_json~ : ((String) -> Unit raise TranspileError)? = None,
+  parallel_chunk_runner~ : ((
+    Array[Int32],
+    (Int32) -> String raise TranspileError,
+  ) -> Array[String] raise TranspileError)? = None,
 ) -> TranspileStats raise TranspileError {
   let emit_dump = emit_ssa_dump is Some(_)
   let (stats, _) = transpile_core(
@@ -2118,6 +2122,7 @@ pub fn transpile_with_ssa_stream(
     max_control_depth~,
     profile_now_ns~,
     emit_profile_json~,
+    parallel_chunk_runner~,
   )
   stats
 }
@@ -2134,6 +2139,10 @@ fn transpile_core(
   max_control_depth~ : Int32 = MAX_CONTROL_NESTING_DEPTH,
   profile_now_ns~ : (() -> Int64)? = None,
   emit_profile_json~ : ((String) -> Unit raise TranspileError)? = None,
+  parallel_chunk_runner~ : ((
+    Array[Int32],
+    (Int32) -> String raise TranspileError,
+  ) -> Array[String] raise TranspileError)? = None,
 ) -> (TranspileStats, String) raise TranspileError {
   let prof = match profile_now_ns {
     Some(clock) => PhaseProfiler::new(clock)
@@ -2235,7 +2244,11 @@ fn transpile_core(
   // `moon check --deny-warn` を壊す。DCE 後も残る式（unused trunc 等の trap 保持、
   // v128 local のゼロ初期化 `@simd.i32x4_const`）だけが import を要求する。
   // v128 を引数・戻り値に使うだけの chunk は `V128`（builtin 型）で済む。
-  for c = 0; c < plan.num_chunks; c = c + 1 {
+  let emit_one_chunk = fn(
+    c : Int32,
+    chunk_ssa_stats : SsaBuildStats,
+    chunk_prof : PhaseProfiler,
+  ) -> Unit raise TranspileError {
     let cname = chunk_pkg_name(c)
     let start_i = c * plan.chunk_size
     let end_i = if start_i + plan.chunk_size < num_live {
@@ -2270,14 +2283,14 @@ fn transpile_core(
         plan,
         def_i,
         simplify_rules,
-        ssa_stats,
+        chunk_ssa_stats,
         direct_callees,
         cfg.fast_memory,
         cfg.enable_inline,
         want_scalar,
         verify_each_pass,
         cfg.enable_icall_promote,
-        prof~,
+        prof=chunk_prof,
       )
       match sca_s {
         Some(sc) => {
@@ -2309,7 +2322,7 @@ fn transpile_core(
       }
       common_sb.write_string("}\n")
     }
-    let t_cf0 = prof.now()
+    let t_cf0 = chunk_prof.now()
     if chunk_has_scalar_simd && cfg.simd_mode == Auto {
       let common_src = common_sb.to_string()
       let native_src = prepend_simd_helpers(native_sb.to_string())
@@ -2360,10 +2373,36 @@ fn transpile_core(
       })
       emit_file({ path: "\{cname}/funcs.mbt", content: chunk_src, })
     }
-    let t_cf1 = prof.now()
-    if prof.enabled {
-      prof.chunk_finalize_ns += t_cf1 - t_cf0
+    let t_cf1 = chunk_prof.now()
+    if chunk_prof.enabled {
+      chunk_prof.chunk_finalize_ns += t_cf1 - t_cf0
     }
+  }
+  match parallel_chunk_runner {
+    Some(runner) if plan.num_chunks >= 2 => {
+      let weights = compute_chunk_weights(m, plan)
+      let payloads = runner(weights, fn(c) raise TranspileError {
+        let local_ssa = SsaBuildStats::new(emit_dump~, dump_sink=None)
+        let local_prof = match profile_now_ns {
+          Some(clock) => PhaseProfiler::new(clock)
+          None => PhaseProfiler::disabled()
+        }
+        emit_one_chunk(c, local_ssa, local_prof)
+        serialize_chunk_worker_result(local_ssa, local_prof)
+      })
+      if payloads.length() != plan.num_chunks {
+        raise TranspileError(
+          "parallel chunk runner returned \{payloads.length()} results for \{plan.num_chunks} chunks",
+        )
+      }
+      for c = 0; c < plan.num_chunks; c = c + 1 {
+        deserialize_and_merge_chunk_worker_result(payloads[c], ssa_stats, prof)
+      }
+    }
+    _ =>
+      for c = 0; c < plan.num_chunks; c = c + 1 {
+        emit_one_chunk(c, ssa_stats, prof)
+      }
   }
 
   // boot/ package
