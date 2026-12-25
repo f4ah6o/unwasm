@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "f4ah6o/unwasm"
 
 import {
@@ -14,7 +14,7 @@ pub fn transpile(WasmModule, TranspileConfig) -> TranspileOutput raise Transpile
 
 pub fn transpile_with_ssa(WasmModule, TranspileConfig, SsaOptions) -> TranspileOutput raise TranspileError
 
-pub fn transpile_with_ssa_stream(WasmModule, TranspileConfig, SsaOptions, (GeneratedFile) -> Unit raise TranspileError, (Bytes) -> Unit raise TranspileError, emit_ssa_dump? : ((String) -> Unit raise TranspileError)?, max_control_depth? : Int32, profile_now_ns? : (() -> Int64)?, emit_profile_json? : ((String) -> Unit raise TranspileError)?) -> TranspileStats raise TranspileError
+pub fn transpile_with_ssa_stream(WasmModule, TranspileConfig, SsaOptions, (GeneratedFile) -> Unit raise TranspileError, (Bytes) -> Unit raise TranspileError, emit_ssa_dump? : ((String) -> Unit raise TranspileError)?, max_control_depth? : Int32, profile_now_ns? : (() -> Int64)?, emit_profile_json? : ((String) -> Unit raise TranspileError)?, parallel_chunk_runner? : ((Array[Int32], (Int32) -> String raise TranspileError) -> Array[String] raise TranspileError)?) -> TranspileStats raise TranspileError
 
 // Errors
 #derive(@debug.Debug)
