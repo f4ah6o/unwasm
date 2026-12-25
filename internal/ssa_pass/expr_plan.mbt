@@ -41,17 +41,14 @@
 /// 関数全体の式復元計画。`inlines[v]` が true の値は lower で let を出さず
 /// 使用箇所へ展開する。
 pub(all) struct ExprPlan {
-  inlines : Map[Int32, Bool]
+  inlines : FixedArray[Bool]
   applied : Int32
   rejected : Array[(String, Int32)]
 }
 
 ///|
 pub fn ExprPlan::inlines(self : ExprPlan, v : @ssa.ValueId) -> Bool {
-  match self.inlines.get(v.index) {
-    Some(true) => true
-    _ => false
-  }
+  v.index >= 0 && v.index < self.inlines.length() && self.inlines[v.index]
 }
 
 ///|
@@ -93,7 +90,7 @@ priv struct ExprCtx {
   region_parent : Array[Int32]
   mut next_region : Int32
   cands : Array[ExprCand]
-  inlines : Map[Int32, Bool]
+  inlines : FixedArray[Bool]
   inline_cost : FixedArray[Int32]
   inline_depth : FixedArray[Int32]
   mut applied : Int32
@@ -580,7 +577,7 @@ pub fn plan_expr(
   hoist_excluded : Map[Int32, Bool],
 ) -> ExprPlan {
   if !enable {
-    return { inlines: Map([]), applied: 0, rejected: [], }
+    return { inlines: FixedArray::make(0, false), applied: 0, rejected: [], }
   }
   let n = f.values.length()
   let ctx : ExprCtx = {
@@ -591,7 +588,7 @@ pub fn plan_expr(
     region_parent: [-1],
     next_region: 1,
     cands: [],
-    inlines: Map([]),
+    inlines: FixedArray::make(n, false),
     inline_cost: FixedArray::make(n, 1),
     inline_depth: FixedArray::make(n, 1),
     applied: 0,

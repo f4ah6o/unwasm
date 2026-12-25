@@ -77,8 +77,11 @@ pub(all) struct PassConfig {
   enable_expr : Bool
   /// Phase 19 B 候補: i64 demanded-bits 計画（lower 時、既定 OFF）。
   enable_demand_i64 : Bool
+  /// Phase 24: 保守的・trap 安全な opt-in SROA パス（D1 store→load forwarding、既定 OFF）。
+  enable_sroa : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  mem_shared : Bool
   /// 各パスの直後に `@ssa.verify` を実行するか。既定 false（入口・出口で集約）。
   /// テスト（`PassConfig::all` / `t_only`）と CLI `--verify-each-pass` で true。
   verify_each_pass : Bool
@@ -103,8 +106,10 @@ pub fn PassConfig::default() -> PassConfig {
     enable_licm: false,
     enable_expr: false,
     enable_demand_i64: false,
+    enable_sroa: false,
     has_memory: false,
     mem_min_pages: 0,
+    mem_shared: false,
     verify_each_pass: false,
   }
 }
@@ -132,8 +137,10 @@ pub fn PassConfig::all() -> PassConfig {
     enable_licm: true,
     enable_expr: true,
     enable_demand_i64: false,
+    enable_sroa: false,
     has_memory: false,
     mem_min_pages: 0,
+    mem_shared: false,
     verify_each_pass: true,
   }
 }
@@ -218,7 +225,8 @@ pub fn simplify_with_plans(
     config.enable_bce ||
     config.enable_licm ||
     config.enable_expr ||
-    config.enable_demand_i64
+    config.enable_demand_i64 ||
+    config.enable_sroa
   // 通常モード（verify_each_pass=false）は入口で 1 回検証する（不正 IR を
   // 最初のパスで隠さない）。verify_each_pass=true では各パスの直後に検証し、
   // 既存の「パス後 Verifier」メッセージを維持する。
@@ -399,6 +407,24 @@ pub fn simplify_with_plans(
     }
     if verify_each {
       check_verified("store-elim", current)
+    }
+  }
+  // Phase 24: 保守的・trap 安全な opt-in SROA（store-elim の後、addr/bce の前）。
+  if config.enable_sroa {
+    let outcome = sroa_pass(
+      current,
+      mem_plan_info_of(config),
+      config.mem_shared,
+    )
+    current = outcome.func
+    accumulate(applied_totals, "sroa", outcome.applied)
+    accumulate_rejected(rejected_totals, outcome.rejected)
+    if outcome.applied > 0 {
+      cached_ranges = None
+      cached_defs = None
+    }
+    if verify_each {
+      check_verified("sroa", current)
     }
   }
   // Phase 10: addr / bce / licm は lower 時の解析・コード生成フラグ。

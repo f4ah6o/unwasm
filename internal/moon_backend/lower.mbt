@@ -462,7 +462,7 @@ priv struct LowerCtx {
   // Phase 11: 式復元（expr）の計画と、インライン化する値の展開式。
   // `inline_expr[v]` があれば use_expr は Var ではなくその式を返す。
   expr_plan : @ssa_pass.ExprPlan
-  inline_expr : Map[Int32, @moon_ast.MExpr]
+  inline_expr : FixedArray[@moon_ast.MExpr?]
   // Phase 12 (P10-5): 直接 call 対象（func_idx -> true）と適用件数。
   direct_callees : Map[Int32, Bool]
   mut direct_calls : Int32
@@ -769,7 +769,7 @@ fn make_ctx(
     licm_plan,
     hoist_skip: Map([]),
     expr_plan,
-    inline_expr: Map([]),
+    inline_expr: FixedArray::make(n_values, None),
     direct_callees: opts.direct_callees,
     direct_calls: 0,
     indirect_calls: 0,

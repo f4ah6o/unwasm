@@ -82,7 +82,7 @@ pub(all) struct DemandI64Stats {
 }
 
 pub(all) struct ExprPlan {
-  inlines : Map[Int32, Bool]
+  inlines : FixedArray[Bool]
   applied : Int32
   rejected : Array[(String, Int32)]
 }
@@ -150,8 +150,10 @@ pub(all) struct PassConfig {
   enable_licm : Bool
   enable_expr : Bool
   enable_demand_i64 : Bool
+  enable_sroa : Bool
   has_memory : Bool
   mem_min_pages : Int32
+  mem_shared : Bool
   verify_each_pass : Bool
 }
 pub fn PassConfig::all() -> Self

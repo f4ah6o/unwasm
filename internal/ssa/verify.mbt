@@ -137,13 +137,20 @@ priv struct RegionEntry {
 priv struct VerifyCtx {
   f : Func
   errors : Array[VerifyError]
-  def_path : Array[Array[Int32]?]
+  // 定義領域 ID（未定義は -1）。Euler tour の [tin, tout] で O(1) 可視性判定。
+  def_region : FixedArray[Int32]
+  region_tin : Array[Int32]
+  region_tout : Array[Int32]
+  mut cur_region : Int32
+  mut euler_clock : Int32
   defined : FixedArray[Bool]
   label_counts : Map[Int32, Int32]
   mut next_region_id : Int32
   mut last_effect_pos : Int32
   // 可変 local 判定ビットマップ（O(1) 参照、Phase 22）
   is_mutable : FixedArray[Bool]
+  // 可変 local の型列（VerifyCtx 構築時に 1 回だけ計算）
+  mutable_types : Array[SType?]
   // 可変 local の現在値（データフロー事実）。未初期化は index=-1。
   local_state : Array[ValueId]
 }
@@ -151,12 +158,7 @@ priv struct VerifyCtx {
 ///|
 fn VerifyCtx::new(f : Func) -> VerifyCtx {
   let n = f.values.length()
-  let def_path : Array[Array[Int32]?] = []
-  let mut i = 0
-  while i < n {
-    def_path.push(None)
-    i = i + 1
-  }
+  let def_region : FixedArray[Int32] = FixedArray::make(n, -1)
   let defined : FixedArray[Bool] = FixedArray::make(n, false)
   let nlocals = f.params.length() + f.locals.length()
   let is_mutable = FixedArray::make(nlocals, false)
@@ -165,6 +167,7 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
       is_mutable[idx] = true
     }
   }
+  let mutable_types = mutable_state_types(f)
   let local_state : Array[ValueId] = []
   for i = 0; i < nlocals; i = i + 1 {
     local_state.push({ index: -1, })
@@ -172,12 +175,17 @@ fn VerifyCtx::new(f : Func) -> VerifyCtx {
   {
     f,
     errors: [],
-    def_path,
+    def_region,
+    region_tin: [0],
+    region_tout: [0],
+    cur_region: 0,
+    euler_clock: 0,
     defined,
     label_counts: Map([]),
     next_region_id: 1,
     last_effect_pos: -1,
     is_mutable,
+    mutable_types,
     local_state,
   }
 }
@@ -211,23 +219,31 @@ fn path_to_string(path : Array[Int32]) -> String {
 }
 
 ///|
-fn path_is_prefix(prefix : Array[Int32], path : Array[Int32]) -> Bool {
-  if prefix.length() > path.length() {
+fn region_is_ancestor(ctx : VerifyCtx, anc : Int32, cur : Int32) -> Bool {
+  if anc < 0 || cur < 0 {
     return false
   }
-  for i, p in prefix {
-    if path[i] != p {
-      return false
-    }
-  }
-  true
+  ctx.region_tin[anc] <= ctx.region_tin[cur] &&
+  ctx.region_tout[cur] <= ctx.region_tout[anc]
 }
 
 ///|
-fn path_child(parent : Array[Int32], id : Int32) -> Array[Int32] {
-  let child = parent.copy()
-  child.push(id)
-  child
+fn enter_collect_region(ctx : VerifyCtx, rid : Int32) -> Int32 {
+  let saved = ctx.cur_region
+  while ctx.region_tin.length() <= rid {
+    ctx.region_tin.push(0)
+    ctx.region_tout.push(0)
+  }
+  ctx.cur_region = rid
+  ctx.euler_clock = ctx.euler_clock + 1
+  ctx.region_tin[rid] = ctx.euler_clock
+  saved
+}
+
+///|
+fn exit_collect_region(ctx : VerifyCtx, rid : Int32, saved : Int32) -> Unit {
+  ctx.region_tout[rid] = ctx.euler_clock
+  ctx.cur_region = saved
 }
 
 ///|
@@ -512,6 +528,13 @@ fn collect_defs(
   skip_label~ : Bool = false,
 ) -> Unit {
   let is_body = kind is Body
+  let rid = ctx.cur_region
+  ctx.euler_clock = ctx.euler_clock + 1
+  while ctx.region_tin.length() <= rid {
+    ctx.region_tin.push(0)
+    ctx.region_tout.push(0)
+  }
+  ctx.region_tin[rid] = ctx.euler_clock
   match region.label {
     Some(label) => {
       if is_body {
@@ -675,7 +698,11 @@ fn collect_defs(
         }
         let cid = ctx.next_region_id
         ctx.next_region_id = cid + 1
-        collect_defs(ctx, child, path_child(path, cid), Block)
+        let saved = enter_collect_region(ctx, cid)
+        path.push(cid)
+        collect_defs(ctx, child, path, Block)
+        ignore(path.pop())
+        exit_collect_region(ctx, cid, saved)
       }
       Loop(_, child, out) => {
         for v in out {
@@ -683,7 +710,11 @@ fn collect_defs(
         }
         let cid = ctx.next_region_id
         ctx.next_region_id = cid + 1
-        collect_defs(ctx, child, path_child(path, cid), Loop)
+        let saved = enter_collect_region(ctx, cid)
+        path.push(cid)
+        collect_defs(ctx, child, path, Loop)
+        ignore(path.pop())
+        exit_collect_region(ctx, cid, saved)
       }
       LegacyTry(_, body, catches, _, out) => {
         for v in out {
@@ -691,17 +722,19 @@ fn collect_defs(
         }
         let bid = ctx.next_region_id
         ctx.next_region_id = bid + 1
-        collect_defs(ctx, body, path_child(path, bid), Block)
+        let saved_b = enter_collect_region(ctx, bid)
+        path.push(bid)
+        collect_defs(ctx, body, path, Block)
+        ignore(path.pop())
+        exit_collect_region(ctx, bid, saved_b)
         for c in catches {
           let cid = ctx.next_region_id
           ctx.next_region_id = cid + 1
-          collect_defs(
-            ctx,
-            c.region,
-            path_child(path, cid),
-            Block,
-            skip_label=true,
-          )
+          let saved_c = enter_collect_region(ctx, cid)
+          path.push(cid)
+          collect_defs(ctx, c.region, path, Block, skip_label=true)
+          ignore(path.pop())
+          exit_collect_region(ctx, cid, saved_c)
         }
       }
       If(_, _, then_region, else_region, out) => {
@@ -710,27 +743,29 @@ fn collect_defs(
         }
         let tid = ctx.next_region_id
         ctx.next_region_id = tid + 1
-        let tpath = path_child(path, tid)
+        let saved_t = enter_collect_region(ctx, tid)
+        path.push(tid)
         let shared = if_arms_share_label(then_region, else_region)
         if shared {
           match then_region.label {
-            Some(label) => count_label(ctx, label, tpath)
+            Some(label) => count_label(ctx, label, path)
             None => ()
           }
         }
-        collect_defs(ctx, then_region, tpath, If, skip_label=shared)
+        collect_defs(ctx, then_region, path, If, skip_label=shared)
+        ignore(path.pop())
+        exit_collect_region(ctx, tid, saved_t)
         let eid = ctx.next_region_id
         ctx.next_region_id = eid + 1
-        collect_defs(
-          ctx,
-          else_region,
-          path_child(path, eid),
-          If,
-          skip_label=shared,
-        )
+        let saved_e = enter_collect_region(ctx, eid)
+        path.push(eid)
+        collect_defs(ctx, else_region, path, If, skip_label=shared)
+        ignore(path.pop())
+        exit_collect_region(ctx, eid, saved_e)
       }
     }
   }
+  ctx.region_tout[rid] = ctx.euler_clock
 }
 
 ///|
@@ -767,15 +802,15 @@ fn record_def(
     ctx.add(UndefinedValue, path, -1, "\{what}: value \{v.index} out of range")
     return
   }
-  match ctx.def_path[v.index] {
-    Some(_) =>
-      ctx.add(
-        DuplicateDefinition,
-        path,
-        op_index,
-        "\{what}: value \{v.index} is already defined",
-      )
-    None => ctx.def_path[v.index] = Some(path)
+  if ctx.def_region[v.index] >= 0 {
+    ctx.add(
+      DuplicateDefinition,
+      path,
+      op_index,
+      "\{what}: value \{v.index} is already defined",
+    )
+  } else {
+    ctx.def_region[v.index] = ctx.cur_region
   }
 }
 
@@ -801,47 +836,42 @@ fn use_value(
     )
     return
   }
-  let def = ctx.def_path[v.index]
+  let def_rid = ctx.def_region[v.index]
   if !ctx.defined[v.index] {
-    match def {
-      Some(dp) =>
-        if path_is_prefix(dp, path) {
-          ctx.add(
-            UseBeforeDef,
-            path,
-            op_index,
-            "\{what}: value \{v.index} used before its definition",
-          )
-        } else {
-          ctx.add(
-            OutOfScope,
-            path,
-            op_index,
-            "\{what}: value \{v.index} is defined in another region",
-          )
-        }
-      None =>
+    if def_rid >= 0 {
+      if region_is_ancestor(ctx, def_rid, ctx.cur_region) {
         ctx.add(
-          UndefinedValue,
+          UseBeforeDef,
           path,
           op_index,
-          "\{what}: value \{v.index} is never defined",
+          "\{what}: value \{v.index} used before its definition",
         )
-    }
-    return
-  }
-  match def {
-    Some(dp) =>
-      if !path_is_prefix(dp, path) {
+      } else {
         ctx.add(
           OutOfScope,
           path,
           op_index,
-          "\{what}: value \{v.index} is not visible in this region",
+          "\{what}: value \{v.index} is defined in another region",
         )
-        return
       }
-    None => ()
+    } else {
+      ctx.add(
+        UndefinedValue,
+        path,
+        op_index,
+        "\{what}: value \{v.index} is never defined",
+      )
+    }
+    return
+  }
+  if def_rid >= 0 && !region_is_ancestor(ctx, def_rid, ctx.cur_region) {
+    ctx.add(
+      OutOfScope,
+      path,
+      op_index,
+      "\{what}: value \{v.index} is not visible in this region",
+    )
+    return
   }
   match expected {
     Some(ty) =>
@@ -1217,7 +1247,7 @@ fn check_region_shape(
           "non-body region must have a label (branch target)",
         )
       }
-      let mutable = mutable_state_types(f)
+      let mutable = ctx.mutable_types
       if region.value_param_count < 0 ||
         region.value_param_count > region.params.length() {
         ctx.add(
@@ -2467,25 +2497,20 @@ fn verify_memory_grow(
 }
 
 ///|
-fn verify_bulk_i32_args(
+fn verify_bulk3_i32(
   ctx : VerifyCtx,
-  args : Array[ValueId],
-  labels : Array[String],
-  what : String,
+  a0 : ValueId,
+  a1 : ValueId,
+  a2 : ValueId,
+  l0 : String,
+  l1 : String,
+  l2 : String,
   path : Array[Int32],
   op_index : Int32,
 ) -> Unit {
-  for i, v in args {
-    use_value(
-      ctx,
-      v,
-      Some(I32),
-      TypeMismatch,
-      path,
-      op_index,
-      what + " " + labels[i],
-    )
-  }
+  use_value(ctx, a0, Some(I32), TypeMismatch, path, op_index, l0)
+  use_value(ctx, a1, Some(I32), TypeMismatch, path, op_index, l1)
+  use_value(ctx, a2, Some(I32), TypeMismatch, path, op_index, l2)
 }
 
 ///|
@@ -2501,13 +2526,9 @@ fn verify_memory_init(
   op_index : Int32,
 ) -> Unit {
   verify_memory0(ctx, "memory.init", mem_idx, path, op_index)
-  verify_bulk_i32_args(
-    ctx,
-    [dst, src, len],
-    ["dst", "src", "len"],
-    "memory.init",
-    path,
-    op_index,
+  verify_bulk3_i32(
+    ctx, dst, src, len, "memory.init dst", "memory.init src", "memory.init len",
+    path, op_index,
   )
 }
 
@@ -2524,13 +2545,9 @@ fn verify_memory_copy(
 ) -> Unit {
   verify_memory0(ctx, "memory.copy dst", dst_mem, path, op_index)
   verify_memory0(ctx, "memory.copy src", src_mem, path, op_index)
-  verify_bulk_i32_args(
-    ctx,
-    [dst, src, len],
-    ["dst", "src", "len"],
-    "memory.copy",
-    path,
-    op_index,
+  verify_bulk3_i32(
+    ctx, dst, src, len, "memory.copy dst", "memory.copy src", "memory.copy len",
+    path, op_index,
   )
 }
 
@@ -2545,13 +2562,9 @@ fn verify_memory_fill(
   op_index : Int32,
 ) -> Unit {
   verify_memory0(ctx, "memory.fill", mem_idx, path, op_index)
-  verify_bulk_i32_args(
-    ctx,
-    [dst, val, len],
-    ["dst", "val", "len"],
-    "memory.fill",
-    path,
-    op_index,
+  verify_bulk3_i32(
+    ctx, dst, val, len, "memory.fill dst", "memory.fill val", "memory.fill len",
+    path, op_index,
   )
 }
 
@@ -3403,7 +3416,12 @@ fn verify_op(
       )
       let cid = ctx.next_region_id
       ctx.next_region_id = cid + 1
-      verify_region(ctx, child, path_child(path, cid), stack, Block)
+      let saved = ctx.cur_region
+      ctx.cur_region = cid
+      path.push(cid)
+      verify_region(ctx, child, path, stack, Block)
+      ignore(path.pop())
+      ctx.cur_region = saved
       check_block_out(ctx, out, child.results, path, op_index, "block")
       update_state_from_out(ctx, out, child.value_result_count)
     }
@@ -3420,7 +3438,12 @@ fn verify_op(
       )
       let cid = ctx.next_region_id
       ctx.next_region_id = cid + 1
-      verify_region(ctx, child, path_child(path, cid), stack, Loop)
+      let saved = ctx.cur_region
+      ctx.cur_region = cid
+      path.push(cid)
+      verify_region(ctx, child, path, stack, Loop)
+      ignore(path.pop())
+      ctx.cur_region = saved
       check_block_out(ctx, out, child.results, path, op_index, "loop")
       update_state_from_out(ctx, out, child.value_result_count)
     }
@@ -3437,11 +3460,21 @@ fn verify_op(
       )
       let bid = ctx.next_region_id
       ctx.next_region_id = bid + 1
-      verify_region(ctx, body, path_child(path, bid), stack, Block)
+      let saved_b = ctx.cur_region
+      ctx.cur_region = bid
+      path.push(bid)
+      verify_region(ctx, body, path, stack, Block)
+      ignore(path.pop())
+      ctx.cur_region = saved_b
       for c in catches {
         let cid = ctx.next_region_id
         ctx.next_region_id = cid + 1
-        verify_region(ctx, c.region, path_child(path, cid), stack, Block)
+        let saved_c = ctx.cur_region
+        ctx.cur_region = cid
+        path.push(cid)
+        verify_region(ctx, c.region, path, stack, Block)
+        ignore(path.pop())
+        ctx.cur_region = saved_c
       }
       check_block_out(ctx, out, body.results, path, op_index, "legacy_try")
       update_state_from_out(ctx, out, body.value_result_count)
@@ -3492,10 +3525,20 @@ fn verify_op(
       }
       let tid = ctx.next_region_id
       ctx.next_region_id = tid + 1
-      verify_region(ctx, then_region, path_child(path, tid), stack, If)
+      let saved_t = ctx.cur_region
+      ctx.cur_region = tid
+      path.push(tid)
+      verify_region(ctx, then_region, path, stack, If)
+      ignore(path.pop())
+      ctx.cur_region = saved_t
       let eid = ctx.next_region_id
       ctx.next_region_id = eid + 1
-      verify_region(ctx, else_region, path_child(path, eid), stack, If)
+      let saved_e = ctx.cur_region
+      ctx.cur_region = eid
+      path.push(eid)
+      verify_region(ctx, else_region, path, stack, If)
+      ignore(path.pop())
+      ctx.cur_region = saved_e
       check_block_out(ctx, out, then_region.results, path, op_index, "if")
       update_state_from_out(ctx, out, then_region.value_result_count)
     }
@@ -3648,8 +3691,8 @@ pub fn verify(f : Func) -> Array[VerifyError] {
   // （design §6.1 A.1: 定義点は関数引数 / Region.param_values / 演算出力）。
   let mut i = 0
   while i < f.params.length() && i < f.values.length() {
-    if ctx.def_path[i] is None {
-      ctx.def_path[i] = Some([0])
+    if ctx.def_region[i] < 0 {
+      ctx.def_region[i] = 0
       ctx.defined[i] = true
     }
     i = i + 1
@@ -3660,8 +3703,8 @@ pub fn verify(f : Func) -> Array[VerifyError] {
     let v = pair.1
     if v.index >= 0 &&
       v.index < f.values.length() &&
-      ctx.def_path[v.index] is None {
-      ctx.def_path[v.index] = Some([0])
+      ctx.def_region[v.index] < 0 {
+      ctx.def_region[v.index] = 0
       ctx.defined[v.index] = true
     }
   }
@@ -3679,6 +3722,7 @@ pub fn verify(f : Func) -> Array[VerifyError] {
   }
   // 2 パス目は同じ領域 ID を振り直す（定義点のパスと使用位置のパスを一致させる）。
   ctx.next_region_id = 1
+  ctx.cur_region = 0
   verify_region(ctx, f.body, [0], [], Body)
   ctx.errors
 }

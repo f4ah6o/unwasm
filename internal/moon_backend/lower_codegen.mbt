@@ -51,7 +51,7 @@ fn use_expr(
     )
   }
   // Phase 11: 式復元でインライン化した値は、名前参照ではなく定義時の式を返す。
-  match ctx.inline_expr.get(id.index) {
+  match ctx.inline_expr[id.index] {
     Some(expr) => expr
     None => @moon_ast.Var(ctx.value_name(id))
   }
@@ -91,7 +91,7 @@ fn define_value(
       )
     }
     ctx.defined[id.index] = true
-    ctx.inline_expr[id.index] = expr
+    ctx.inline_expr[id.index] = Some(expr)
   } else {
     emit_let(ctx, out_stmts, id, expr)
   }
