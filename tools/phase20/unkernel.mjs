@@ -152,7 +152,7 @@ if (opts.initrd) {
       const r = spawnSync(outBin, [], { cwd: outDir, input: 'echo phase20-ok; uname -a; poweroff\n', encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 })
       samples.push({ exit_code: r.status, signal: r.signal, stdout_tail: (r.stdout ?? '').trim().split('\n').slice(-8), reached_shell: /phase20-ok/.test(r.stdout ?? '') })
     }
-    boot = { status: samples.every((s) => s.reached_shell) ? 'ok' : 'failed', samples }
+    boot = { status: samples.length > 0 && samples.every((s) => s.reached_shell) ? 'ok' : 'failed', samples }
   }
 }
 

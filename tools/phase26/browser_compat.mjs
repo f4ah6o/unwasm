@@ -41,6 +41,207 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const HTTP_CSP_HEADER = "default-src 'self'; script-src 'self'; connect-src 'self'";
 export const FILE_CSP_META = "default-src 'self' file:; script-src 'self' file:; connect-src 'self' file:";
 
+export const CAPABILITY_STATUS = Object.freeze({
+  PASS: "PASS",
+  FAIL: "FAIL",
+  NOT_RUN: "NOT_RUN",
+  UNVERIFIED: "UNVERIFIED",
+  BLOCKED: "BLOCKED",
+});
+
+export const REQUIRED_SQLITE_CAPABILITIES = Object.freeze([
+  "sqlite3_libversion",
+  "sqlite3_libversion_number",
+  "sqlite3_initialize",
+  "sqlite3_malloc",
+  "sqlite3_free",
+  "db_open",
+  "sql_exec",
+  "sql_result",
+  "db_close",
+]);
+
+/**
+ * Strictly evaluate a SQLite qualification result object.
+ * - Never treats `null` or `undefined` as success for required capabilities.
+ * - Keeps `optionalProbes` strictly separate from `required` capabilities.
+ */
+export function evaluateSqliteQualification(results, { expectedResult = 42, optionalProbes = {} } = {}) {
+  const r = results && typeof results === "object" ? results : {};
+  const capabilities = {};
+  const failures = [];
+
+  const record = (name, ok, detail = {}) => {
+    capabilities[name] = {
+      required: true,
+      status: ok ? CAPABILITY_STATUS.PASS : CAPABILITY_STATUS.FAIL,
+      ...detail,
+    };
+    if (!ok) failures.push({ capability: name, ...detail });
+  };
+
+  // 1. sqlite3_libversion
+  const libversionOk = typeof r.libversion === "string" && r.libversion.length > 0;
+  record("sqlite3_libversion", libversionOk, {
+    value: r.libversion ?? null,
+    reason: libversionOk ? null : "missing_or_empty_libversion",
+  });
+
+  // 2. sqlite3_libversion_number
+  const libversionNumOk = typeof r.libversionNumber === "number" && Number.isInteger(r.libversionNumber) && r.libversionNumber > 0;
+  record("sqlite3_libversion_number", libversionNumOk, {
+    value: r.libversionNumber ?? null,
+    reason: libversionNumOk ? null : "missing_or_invalid_libversion_number",
+  });
+
+  // 3. sqlite3_initialize (must be strictly 0, never null/undefined)
+  const initOk = r.initExported !== false && r.initRc === 0;
+  record("sqlite3_initialize", initOk, {
+    rc: r.initRc ?? null,
+    reason: initOk ? null : r.initExported === false ? "missing_init_export" : `init_failed_rc_${String(r.initRc)}`,
+  });
+
+  // 4. sqlite3_malloc (must be exported, return ptr > 0, and pass memory round-trip strictly === true)
+  const mallocOk = r.mallocExported !== false && (r.mallocPtr === undefined ? r.mallocRoundTripOk === true : r.mallocPtr > 0 && r.mallocRoundTripOk === true);
+  record("sqlite3_malloc", mallocOk, {
+    ptr: r.mallocPtr ?? null,
+    mallocRoundTripOk: r.mallocRoundTripOk ?? null,
+    reason: mallocOk
+      ? null
+      : r.mallocExported === false
+        ? "missing_malloc_export"
+        : r.mallocPtr !== undefined && !(r.mallocPtr > 0)
+          ? "allocation_failed"
+          : "malloc_roundtrip_failed",
+  });
+
+  // 5. sqlite3_free (must be exported and invoked cleanly with round-trip true)
+  const freeOk = r.freeExported !== false && r.freeCalled !== false && r.mallocRoundTripOk === true;
+  record("sqlite3_free", freeOk, {
+    called: r.freeCalled ?? null,
+    reason: freeOk ? null : r.freeExported === false ? "missing_free_export" : "free_not_verified",
+  });
+
+  // 6. Database open
+  const dbOpenOk = r.dbOpenExported !== false && r.dbOpenRc === 0 && typeof r.dbPtr === "number" && r.dbPtr > 0;
+  record("db_open", dbOpenOk, {
+    rc: r.dbOpenRc ?? null,
+    dbPtr: r.dbPtr ?? null,
+    reason: dbOpenOk ? null : r.dbOpenExported === false ? "missing_db_open_export" : `db_open_failed_rc_${String(r.dbOpenRc)}`,
+  });
+
+  // 7. SQL execution (prepare_v2 / step / finalize or exec)
+  const sqlExecOk = r.sqlEntrypointExported !== false && r.sqlRc === 0;
+  record("sql_exec", sqlExecOk, {
+    rc: r.sqlRc ?? null,
+    reason: sqlExecOk ? null : r.sqlEntrypointExported === false ? "missing_sql_entrypoint" : `sql_exec_failed_rc_${String(r.sqlRc)}`,
+  });
+
+  // 8. Result extraction
+  const sqlResultExpected = expectedResult;
+  const sqlResultOk = r.sqlResult !== undefined && r.sqlResult !== null && r.sqlResult === sqlResultExpected;
+  record("sql_result", sqlResultOk, {
+    expected: sqlResultExpected,
+    actual: r.sqlResult ?? null,
+    reason: sqlResultOk ? null : r.sqlResult === undefined || r.sqlResult === null ? "missing_sql_result" : "incorrect_sql_result",
+  });
+
+  // 9. Database close
+  const dbCloseOk = r.dbCloseExported !== false && r.dbCloseRc === 0;
+  record("db_close", dbCloseOk, {
+    rc: r.dbCloseRc ?? null,
+    reason: dbCloseOk ? null : r.dbCloseExported === false ? "missing_db_close_export" : `db_close_failed_rc_${String(r.dbCloseRc)}`,
+  });
+
+  const optional = {};
+  for (const [k, v] of Object.entries(optionalProbes || {})) {
+    optional[k] = {
+      required: false,
+      status: v === true ? CAPABILITY_STATUS.PASS : v === false ? CAPABILITY_STATUS.FAIL : CAPABILITY_STATUS.UNVERIFIED,
+    };
+  }
+
+  const requiredNames = REQUIRED_SQLITE_CAPABILITIES;
+  const allRequiredPassed = requiredNames.every((name) => capabilities[name]?.status === CAPABILITY_STATUS.PASS);
+
+  return {
+    ok: allRequiredPassed,
+    status: allRequiredPassed ? CAPABILITY_STATUS.PASS : CAPABILITY_STATUS.FAIL,
+    capabilities,
+    optionalProbes: optional,
+    failures,
+  };
+}
+
+/**
+ * Validate a complete browser report for strict pass criteria.
+ */
+export function evaluateBrowserReport(browserReport, { mode = "sqlite3", expectedResult = 42 } = {}) {
+  if (!browserReport || typeof browserReport !== "object") {
+    return {
+      ok: false,
+      status: CAPABILITY_STATUS.FAIL,
+      reason: "missing_browser_report",
+      qualification: null,
+    };
+  }
+  if (browserReport.error) {
+    return {
+      ok: false,
+      status: CAPABILITY_STATUS.FAIL,
+      reason: `js_exception: ${browserReport.error}`,
+      qualification: null,
+    };
+  }
+  if (
+    browserReport.webassemblyDisabled !== true ||
+    browserReport.webassemblyBeforeImport !== "undefined" ||
+    browserReport.webassemblyAfterExec !== "undefined"
+  ) {
+    return {
+      ok: false,
+      status: CAPABILITY_STATUS.FAIL,
+      reason: "webassembly_fallback_detected",
+      qualification: null,
+    };
+  }
+  if ((browserReport.consoleErrorCount || 0) > 0 || (browserReport.pageErrorCount || 0) > 0) {
+    return {
+      ok: false,
+      status: CAPABILITY_STATUS.FAIL,
+      reason: "browser_console_or_page_errors",
+      qualification: null,
+    };
+  }
+  if (browserReport.ok !== true) {
+    return {
+      ok: false,
+      status: CAPABILITY_STATUS.FAIL,
+      reason: browserReport.error || "browser_report_not_ok",
+      qualification: null,
+    };
+  }
+  if (mode === "sqlite3") {
+    const qualification = evaluateSqliteQualification(browserReport.results, {
+      expectedResult,
+      optionalProbes: browserReport.optionalProbes || {},
+    });
+    return {
+      ok: qualification.ok,
+      status: qualification.status,
+      reason: qualification.ok ? null : qualification.failures.map((f) => f.reason).join("; "),
+      qualification,
+    };
+  }
+  return {
+    ok: true,
+    status: CAPABILITY_STATUS.PASS,
+    reason: null,
+    qualification: null,
+  };
+}
+
+
 /**
  * Static browser-compatibility patterns that must NOT appear in generated
  * unwasm Pure-JS ESM chunks.
@@ -421,44 +622,140 @@ async function run() {
       const initFn = getExport("sqlite3_initialize");
       const mallocFn = getExport("sqlite3_malloc");
       const freeFn = getExport("sqlite3_free");
+      const openFn = getExport("sqlite3_open") || getExport("sqlite3_open_v2");
+      const openIsV2 = !getExport("sqlite3_open") && Boolean(getExport("sqlite3_open_v2"));
+      const closeFn = getExport("sqlite3_close") || getExport("sqlite3_close_v2");
+      const prepareFn = getExport("sqlite3_prepare_v2");
+      const stepFn = getExport("sqlite3_step");
+      const columnIntFn = getExport("sqlite3_column_int");
+      const finalizeFn = getExport("sqlite3_finalize");
+      const sqlEntrypointExported = Boolean(prepareFn && stepFn && columnIntFn && finalizeFn);
 
       if (!libversionFn || !libversionNumberFn) {
         throw new Error("Missing sqlite3_libversion / sqlite3_libversion_number exports");
       }
 
+      const writeCStr = (str) => {
+        const bytes = new TextEncoder().encode(str + "\0");
+        const ptr = mallocFn(rt, bytes.length);
+        if (!(ptr > 0)) return 0;
+        rt.mem.data.set(bytes, ptr >>> 0);
+        return ptr;
+      };
+
       const verPtr = libversionFn(rt);
       const libversion = readCStr(verPtr);
       const libversionNumber = libversionNumberFn(rt);
-      const initRc = initFn ? initFn(rt) : null;
+      const initExported = typeof initFn === "function";
+      const initRc = initExported ? initFn(rt) : null;
 
-      let mallocRoundTripOk = null;
-      if (mallocFn && freeFn) {
-        const ptr = mallocFn(rt, 128);
-        const testVal = 0x12345678;
-        rt.mem.dv.setInt32(ptr >>> 0, testVal, true);
-        const readBack = rt.mem.dv.getInt32(ptr >>> 0, true);
-        freeFn(rt, ptr);
-        mallocRoundTripOk = ptr > 0 && readBack === testVal;
+      const mallocExported = typeof mallocFn === "function";
+      const freeExported = typeof freeFn === "function";
+      let mallocPtr = null;
+      let freeCalled = false;
+      let mallocRoundTripOk = false;
+      if (mallocExported && freeExported) {
+        mallocPtr = mallocFn(rt, 128);
+        if (mallocPtr > 0) {
+          const testVal = 0x12345678;
+          rt.mem.dv.setInt32(mallocPtr >>> 0, testVal, true);
+          const readBack = rt.mem.dv.getInt32(mallocPtr >>> 0, true);
+          freeFn(rt, mallocPtr);
+          freeCalled = true;
+          mallocRoundTripOk = readBack === testVal;
+        }
       }
 
+      const dbOpenExported = typeof openFn === "function";
+      const dbCloseExported = typeof closeFn === "function";
+      let dbOpenRc = null;
+      let dbPtr = null;
+      let sqlRc = null;
+      let sqlResult = null;
+      const sqlExpected = 42;
+      let dbCloseRc = null;
+
+      if (initRc === 0 && mallocExported && freeExported && dbOpenExported) {
+        const namePtr = writeCStr(":memory:");
+        const dbPtrPtr = mallocFn(rt, 8);
+        if (namePtr > 0 && dbPtrPtr > 0) {
+          rt.mem.dv.setInt32(dbPtrPtr >>> 0, 0, true);
+          dbOpenRc = openIsV2 ? openFn(rt, namePtr, dbPtrPtr, 6, 0) : openFn(rt, namePtr, dbPtrPtr);
+          dbPtr = rt.mem.dv.getInt32(dbPtrPtr >>> 0, true);
+          freeFn(rt, namePtr);
+          freeFn(rt, dbPtrPtr);
+
+          if (dbOpenRc === 0 && dbPtr > 0) {
+            if (sqlEntrypointExported) {
+              const sqlPtr = writeCStr("SELECT 40 + 2;");
+              const stmtPtrPtr = mallocFn(rt, 8);
+              if (sqlPtr > 0 && stmtPtrPtr > 0) {
+                rt.mem.dv.setInt32(stmtPtrPtr >>> 0, 0, true);
+                const prepRc = prepareFn(rt, sqlPtr, -1, stmtPtrPtr, 0);
+                const stmtPtr = rt.mem.dv.getInt32(stmtPtrPtr >>> 0, true);
+                freeFn(rt, sqlPtr);
+                freeFn(rt, stmtPtrPtr);
+                if (prepRc === 0 && stmtPtr > 0) {
+                  const stepRc = stepFn(rt, stmtPtr);
+                  if (stepRc === 100) {
+                    sqlResult = columnIntFn(rt, stmtPtr, 0);
+                  }
+                  const finRc = finalizeFn(rt, stmtPtr);
+                  sqlRc = stepRc === 100 && finRc === 0 ? 0 : (prepRc || stepRc || finRc);
+                } else {
+                  sqlRc = prepRc || -1;
+                }
+              }
+            }
+            if (dbCloseExported) {
+              dbCloseRc = closeFn(rt, dbPtr);
+            }
+          }
+        }
+      }
+
+      const requiredCapabilities = {
+        sqlite3_libversion: typeof libversion === "string" && libversion.length > 0,
+        sqlite3_libversion_number: typeof libversionNumber === "number" && libversionNumber > 0,
+        sqlite3_initialize: initExported && initRc === 0,
+        sqlite3_malloc: mallocExported && mallocPtr !== null && mallocPtr > 0 && mallocRoundTripOk === true,
+        sqlite3_free: freeExported && freeCalled === true && mallocRoundTripOk === true,
+        db_open: dbOpenExported && dbOpenRc === 0 && typeof dbPtr === "number" && dbPtr > 0,
+        sql_exec: sqlEntrypointExported && sqlRc === 0,
+        sql_result: sqlResult === sqlExpected,
+        db_close: dbCloseExported && dbCloseRc === 0,
+      };
+
       report.timingsMs.exec = +(performance.now() - tExec0).toFixed(3);
+      report.optionalProbes = {
+        performanceMemory: Boolean(performance && performance.memory),
+      };
+      report.capabilities = requiredCapabilities;
       report.results = {
         moduleName: meta.module || null,
         libversion,
         libversionNumber,
+        initExported,
         initRc,
+        mallocExported,
+        mallocPtr,
+        freeExported,
+        freeCalled,
         mallocRoundTripOk,
+        dbOpenExported,
+        dbOpenRc,
+        dbPtr,
+        sqlEntrypointExported,
+        sqlRc,
+        sqlExpected,
+        sqlResult,
+        dbCloseExported,
+        dbCloseRc,
         chunkCount: Object.keys(idxMod.chunks || {}).length,
         memPages: rt.mem.pages,
         memBytes: rt.mem.byte_len,
       };
-      report.ok =
-        typeof libversion === "string" &&
-        libversion.length > 0 &&
-        typeof libversionNumber === "number" &&
-        libversionNumber > 0 &&
-        (initRc === null || initRc === 0) &&
-        (mallocRoundTripOk === null || mallocRoundTripOk === true);
+      report.ok = Object.values(requiredCapabilities).every((v) => v === true);
     }
   } catch (err) {
     report.ok = false;
@@ -1020,8 +1317,9 @@ export async function runInHeadlessChromium({
   timeoutMs = 30000,
   harnessMjs = null,
   tmpRoot = "/tmp/unwasm_p26/tmp_g",
+  detectEnginesFn = detectBrowserEngines,
 } = {}) {
-  const engines = detectBrowserEngines();
+  const engines = detectEnginesFn();
   const audit = auditSplitDirForBrowser(splitDir);
 
   const engineStatus = {
@@ -1033,12 +1331,14 @@ export async function runInHeadlessChromium({
   if (!engines.chromium.installed) {
     return {
       ok: false,
+      status: CAPABILITY_STATUS.BLOCKED,
       skipped: true,
       reason: "No Chromium/Chrome binary found on PATH",
       engines,
       engineStatus,
       staticAudit: audit,
       browserReport: null,
+      qualification: null,
     };
   }
 
@@ -1047,6 +1347,7 @@ export async function runInHeadlessChromium({
   let cspPolicy = null;
   let browserReport = null;
   let runErr = null;
+  let reportEval = null;
 
   try {
     if (transport === "http" || transport === "auto") {
@@ -1093,17 +1394,19 @@ export async function runInHeadlessChromium({
     } else {
       throw new Error(`Unknown transport: ${transport}`);
     }
-    engineStatus.chromium = browserReport && browserReport.ok ? "PASS" : "FAIL";
+    reportEval = evaluateBrowserReport(browserReport, { mode });
+    engineStatus.chromium = reportEval.ok ? CAPABILITY_STATUS.PASS : CAPABILITY_STATUS.FAIL;
   } catch (err) {
     runErr = err;
-    engineStatus.chromium = "FAIL";
+    engineStatus.chromium = CAPABILITY_STATUS.FAIL;
   }
 
-  const ok = Boolean(audit.ok && browserReport && browserReport.ok && !runErr);
+  const ok = Boolean(audit.ok && reportEval && reportEval.ok && !runErr);
   return {
     ok,
+    status: ok ? CAPABILITY_STATUS.PASS : CAPABILITY_STATUS.FAIL,
     skipped: false,
-    reason: runErr ? String(runErr) : null,
+    reason: runErr ? String(runErr) : reportEval && !reportEval.ok ? reportEval.reason : null,
     transportUsed,
     fallbackReason,
     cspPolicy,
@@ -1111,6 +1414,7 @@ export async function runInHeadlessChromium({
     engineStatus,
     staticAudit: audit,
     browserReport,
+    qualification: reportEval ? reportEval.qualification : null,
   };
 }
 

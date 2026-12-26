@@ -66,13 +66,16 @@ function measureMoonJsBuild(projectDir) {
       jsBytes = statSync(bootJs).size;
       pureJs = auditPureJsNoWasm(bootJs);
     }
+    const bootExists = existsSync(bootJs);
+    const pureOk = pureJs === null ? false : pureJs.ok === true;
+    const ok = bootExists && pureOk;
     return {
-      ok: true,
+      ok,
       wall_ms: Number((t1 - t0).toFixed(2)),
-      boot_js_path: existsSync(bootJs) ? bootJs : null,
+      boot_js_path: bootExists ? bootJs : null,
       boot_js_bytes: jsBytes,
       pure_js_audit: pureJs,
-      reason: null,
+      reason: ok ? null : !bootExists ? "boot.js missing after build" : "pure_js_audit_failed",
     };
   } catch (err) {
     return {

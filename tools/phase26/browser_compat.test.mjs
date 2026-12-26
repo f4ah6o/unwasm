@@ -5,10 +5,13 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  CAPABILITY_STATUS,
   HTTP_CSP_HEADER,
   auditJsSourceForBrowser,
   auditSplitDirForBrowser,
   detectBrowserEngines,
+  evaluateBrowserReport,
+  evaluateSqliteQualification,
   runInHeadlessChromium,
   startBrowserHarnessServer,
 } from "./browser_compat.mjs";
@@ -197,3 +200,163 @@ test("headless Chromium executes unwasm-transpiled sqlite3.wasm Pure-JS with Web
   assert.equal(res.browserReport.results.initRc, 0);
   assert.equal(res.browserReport.results.mallocRoundTripOk, true);
 });
+
+function makeValidSqliteResults(overrides = {}) {
+  return {
+    libversion: "3.55.0",
+    libversionNumber: 3055000,
+    initExported: true,
+    initRc: 0,
+    mallocExported: true,
+    mallocPtr: 4096,
+    freeExported: true,
+    freeCalled: true,
+    mallocRoundTripOk: true,
+    dbOpenExported: true,
+    dbOpenRc: 0,
+    dbPtr: 8192,
+    sqlEntrypointExported: true,
+    sqlRc: 0,
+    sqlExpected: 42,
+    sqlResult: 42,
+    dbCloseExported: true,
+    dbCloseRc: 0,
+    ...overrides,
+  };
+}
+
+test("evaluateSqliteQualification passes when all 9 required capabilities pass and separates optional probes", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults(), {
+    optionalProbes: { performanceMemory: false, extraProbe: null },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.status, CAPABILITY_STATUS.PASS);
+  assert.equal(res.failures.length, 0);
+  assert.equal(res.optionalProbes.performanceMemory.required, false);
+  assert.equal(res.optionalProbes.performanceMemory.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.optionalProbes.extraProbe.status, CAPABILITY_STATUS.UNVERIFIED);
+});
+
+test("A2-01: missing init export fails (null initRc must NOT pass)", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ initExported: false, initRc: null }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_initialize.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sqlite3_initialize.reason, "missing_init_export");
+});
+
+test("A2-02: missing malloc export fails (null mallocRoundTripOk must NOT pass)", () => {
+  const res = evaluateSqliteQualification(
+    makeValidSqliteResults({ mallocExported: false, mallocPtr: null, mallocRoundTripOk: null }),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_malloc.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sqlite3_malloc.reason, "missing_malloc_export");
+});
+
+test("A2-03: missing free export fails", () => {
+  const res = evaluateSqliteQualification(
+    makeValidSqliteResults({ freeExported: false, freeCalled: false, mallocRoundTripOk: null }),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_free.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sqlite3_free.reason, "missing_free_export");
+});
+
+test("A2-04: initialization failure (non-zero initRc) fails", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ initRc: 1 }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_initialize.status, CAPABILITY_STATUS.FAIL);
+  assert.match(res.capabilities.sqlite3_initialize.reason, /init_failed_rc_1/);
+});
+
+test("A2-05: allocation failure (ptr === 0) fails", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ mallocPtr: 0, mallocRoundTripOk: false }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_malloc.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sqlite3_malloc.reason, "allocation_failed");
+});
+
+test("A2-06: memory mismatch (mallocRoundTripOk === false) fails", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ mallocPtr: 4096, mallocRoundTripOk: false }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sqlite3_malloc.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sqlite3_malloc.reason, "malloc_roundtrip_failed");
+});
+
+test("A2-07: missing SQL entrypoint fails", () => {
+  const res = evaluateSqliteQualification(
+    makeValidSqliteResults({ sqlEntrypointExported: false, sqlRc: null, sqlResult: null }),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sql_exec.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sql_exec.reason, "missing_sql_entrypoint");
+});
+
+test("A2-08: SQL error (non-zero sqlRc) fails", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ sqlRc: 1, sqlResult: null }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sql_exec.status, CAPABILITY_STATUS.FAIL);
+  assert.match(res.capabilities.sql_exec.reason, /sql_exec_failed_rc_1/);
+});
+
+test("A2-09: incorrect SQL result fails", () => {
+  const res = evaluateSqliteQualification(makeValidSqliteResults({ sqlExpected: 42, sqlResult: 99 }));
+  assert.equal(res.ok, false);
+  assert.equal(res.capabilities.sql_result.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(res.capabilities.sql_result.reason, "incorrect_sql_result");
+});
+
+test("A2-10: missing browser reports BLOCKED and ok: false", async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "unwasm-nobrowser-"));
+  try {
+    writeFileSync(path.join(tmp, "index.mjs"), `export const ok = 1;\n`, "utf8");
+    const res = await runInHeadlessChromium({
+      splitDir: tmp,
+      mode: "sqlite3",
+      detectEnginesFn: () => ({
+        chromium: { installed: false, binary: null, path: null, version: null, execPath: null },
+        firefox: { installed: false, binary: null, path: null, version: null },
+        webkit: { installed: false, binary: null, path: null, version: null },
+      }),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, CAPABILITY_STATUS.BLOCKED);
+    assert.equal(res.skipped, true);
+    assert.equal(res.engineStatus.chromium, "NOT_INSTALLED");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("A2-11: JavaScript exception in browser report fails", () => {
+  const ev = evaluateBrowserReport({
+    ok: false,
+    error: "ReferenceError: boom is not defined",
+    webassemblyDisabled: true,
+    webassemblyBeforeImport: "undefined",
+    webassemblyAfterExec: "undefined",
+    consoleErrorCount: 0,
+    pageErrorCount: 1,
+    results: makeValidSqliteResults(),
+  });
+  assert.equal(ev.ok, false);
+  assert.equal(ev.status, CAPABILITY_STATUS.FAIL);
+  assert.match(ev.reason, /js_exception/);
+});
+
+test("A2-12: WebAssembly fallback (WebAssembly not disabled) fails", () => {
+  const ev = evaluateBrowserReport({
+    ok: true,
+    error: null,
+    webassemblyDisabled: false,
+    webassemblyBeforeImport: "object",
+    webassemblyAfterExec: "object",
+    consoleErrorCount: 0,
+    pageErrorCount: 0,
+    results: makeValidSqliteResults(),
+  });
+  assert.equal(ev.ok, false);
+  assert.equal(ev.status, CAPABILITY_STATUS.FAIL);
+  assert.equal(ev.reason, "webassembly_fallback_detected");
+});
+

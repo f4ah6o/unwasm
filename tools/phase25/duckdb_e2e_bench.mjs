@@ -114,7 +114,7 @@ function aggregateWorkerRuns(runs) {
   for (const id of queryIds) {
     const qRuns = runs.map((r) => r.queries.find((q) => q.id === id))
     queries[id] = {
-      pass_all: qRuns.every((q) => q?.status === 'pass'),
+      pass_all: qRuns.length > 0 && qRuns.every((q) => q?.status === 'pass'),
       row_count: qRuns[0]?.table?.row_count ?? null,
       total_ms: compactStats(qRuns.map((q) => q.total_ms[0])),
       exec_ms: compactStats(qRuns.map((q) => q.exec_ms[0])),
@@ -125,7 +125,7 @@ function aggregateWorkerRuns(runs) {
 
   return {
     runs: runs.length,
-    all_passed: runs.every((r) => r.status === 'PASS'),
+    all_passed: runs.length > 0 && runs.every((r) => r.status === 'PASS'),
     duckdb_version: runs[0]?.duckdb_version ?? null,
     init_total_ms: initTotal,
     engine_load_ms: engineLoad,
@@ -376,7 +376,7 @@ function main() {
 
     // Roll up D3-D8 from generated JS runs
     for (const id of ['D3', 'D4', 'D5', 'D6', 'D7', 'D8']) {
-      const allReached = genRuns.every((r) => r.milestones?.[id]?.reached)
+      const allReached = genRuns.length > 0 && genRuns.every((r) => r.milestones?.[id]?.reached)
       const med = summarize(genRuns.map((r) => r.milestones?.[id]?.duration_ms)).median
       milestones[id] = makeStageResult({
         id,

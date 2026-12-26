@@ -100,14 +100,29 @@ export function sampleProcessTreeRssBytes(rootPid = process.pid) {
   }
 }
 
+export const STATUS = Object.freeze({
+  PASS: 'PASS',
+  FAIL: 'FAIL',
+  NOT_RUN: 'NOT_RUN',
+  UNVERIFIED: 'UNVERIFIED',
+  BLOCKED: 'BLOCKED',
+})
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+
 /**
  * Compute a deterministic SHA-256 digest over all files in `rootDir`.
  * Entries are sorted lexicographically by POSIX relative path.
+ * Also records empty files, missing/empty required files, and max file mtime.
  */
-export function hashOutputDirectory(rootDir) {
+export function hashOutputDirectory(rootDir, { requiredFiles = [] } = {}) {
   const absRoot = resolve(rootDir)
   if (!existsSync(absRoot)) {
     throw new Error(`Output directory does not exist: ${absRoot}`)
+  }
+  const rootStat = statSync(absRoot)
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Output path is not a directory: ${absRoot}`)
   }
   const relFiles = []
   const walk = (dir) => {
@@ -125,17 +140,42 @@ export function hashOutputDirectory(rootDir) {
 
   const h = createHash('sha256')
   let totalBytes = 0
+  let maxMtimeMs = 0
+  const emptyFiles = []
+  const fileSizes = new Map()
   for (const rel of relFiles) {
     const full = join(absRoot, rel)
+    const st = statSync(full)
+    if (st.mtimeMs > maxMtimeMs) maxMtimeMs = st.mtimeMs
     const buf = readFileSync(full)
     totalBytes += buf.length
+    fileSizes.set(rel, buf.length)
+    if (buf.length === 0) {
+      emptyFiles.push(rel)
+    }
     const fileHash = createHash('sha256').update(buf).digest('hex')
     h.update(`${rel}\0${buf.length}\0${fileHash}\n`)
   }
+
+  const missingRequiredFiles = []
+  const emptyRequiredFiles = []
+  for (const req of requiredFiles) {
+    const norm = String(req).split('\\').join('/')
+    if (!fileSizes.has(norm)) {
+      missingRequiredFiles.push(norm)
+    } else if (fileSizes.get(norm) === 0) {
+      emptyRequiredFiles.push(norm)
+    }
+  }
+
   return {
     file_count: relFiles.length,
     total_bytes: totalBytes,
     sha256: h.digest('hex'),
+    max_mtime_ms: maxMtimeMs,
+    empty_files: emptyFiles,
+    missing_required_files: missingRequiredFiles,
+    empty_required_files: emptyRequiredFiles,
   }
 }
 
@@ -143,12 +183,27 @@ export function hashOutputDirectory(rootDir) {
  * Run a build function across multiple concurrency levels (`jobsList`),
  * tracking wall-clock time, speedup relative to the baseline (`jobs === 1`
  * or the first entry), peak process-tree RSS, and deterministic output hash parity.
+ *
+ * Enforces strict verification invariants:
+ * - Explicit statuses: PASS, FAIL, NOT_RUN, UNVERIFIED, BLOCKED.
+ * - Every run must exit cleanly, return an existing non-empty output directory
+ *   with non-empty files (and non-empty requiredFiles), and produce a valid SHA-256.
+ * - Cross-configuration determinism requires >= 2 valid comparable configurations;
+ *   a single configuration reports determinism_status = UNVERIFIED (determinism_ok = false).
+ * - Stale output directories (pre-populated & unchanged, or older than run start) fail.
  */
 export async function runScalabilityBenchmark({
   jobsList = [1, 2],
   runBuildFn,
   rootPid = process.pid,
   sampleIntervalMs = 25,
+  requiredFiles = [],
+  expectedFileCount = null,
+  outputDirFn = null,
+  allowSingleRun = false,
+  allowEmptyFiles = false,
+  allowStaleOutput = false,
+  staleToleranceMs = 50,
 } = {}) {
   if (!Array.isArray(jobsList) || jobsList.length === 0) {
     throw new Error('jobsList must be a non-empty array of positive integers')
@@ -165,10 +220,23 @@ export async function runScalabilityBenchmark({
   const results = []
   let baselineWallMs = null
   let baselineHash = null
-  let determinismOk = true
   const determinismMismatches = []
+  const seenDirSnapshots = new Map()
 
   for (const jobs of jobsList) {
+    let preSnapshot = null
+    let expectedDir = null
+    if (typeof outputDirFn === 'function') {
+      expectedDir = outputDirFn(jobs)
+      if (typeof expectedDir === 'string' && existsSync(expectedDir) && statSync(expectedDir).isDirectory()) {
+        try {
+          preSnapshot = hashOutputDirectory(expectedDir)
+        } catch {
+          preSnapshot = null
+        }
+      }
+    }
+
     let peakRssBytes = 0
     let peakProcessCount = 1
     const sampleOnce = () => {
@@ -181,31 +249,150 @@ export async function runScalabilityBenchmark({
     const timer = setInterval(sampleOnce, sampleIntervalMs)
     if (typeof timer.unref === 'function') timer.unref()
 
+    const runStartEpochMs = Date.now()
     const t0 = performance.now()
     let buildOut
+    let buildErr = null
     try {
       buildOut = await runBuildFn(jobs)
+    } catch (err) {
+      buildErr = err
     } finally {
       sampleOnce()
       clearInterval(timer)
     }
     const wallMs = Number((performance.now() - t0).toFixed(2))
 
-    let outputHash = null
-    if (buildOut && typeof buildOut === 'object' && buildOut.outputDir) {
-      outputHash = hashOutputDirectory(buildOut.outputDir)
-    } else if (typeof buildOut === 'string' && existsSync(buildOut)) {
-      outputHash = hashOutputDirectory(buildOut)
-    }
-
     if (baselineWallMs === null) {
       baselineWallMs = wallMs
     }
-    if (outputHash) {
+
+    let runStatus = STATUS.PASS
+    let reason = null
+    let outputHash = null
+
+    if (buildErr !== null) {
+      runStatus = STATUS.FAIL
+      reason = `build_threw: ${buildErr && buildErr.message ? buildErr.message : String(buildErr)}`
+    } else if (buildOut === undefined) {
+      runStatus = STATUS.FAIL
+      reason = 'undefined_build_result'
+    } else if (buildOut === null) {
+      runStatus = STATUS.FAIL
+      reason = 'null_build_result'
+    } else if (typeof buildOut === 'object') {
+      if (buildOut.exitCode !== undefined && buildOut.exitCode !== 0) {
+        runStatus = STATUS.FAIL
+        reason = `nonzero_exit_code: ${buildOut.exitCode}`
+      } else if (
+        buildOut.status !== undefined &&
+        buildOut.status !== 0 &&
+        buildOut.status !== STATUS.PASS &&
+        buildOut.status !== 'ok'
+      ) {
+        runStatus = STATUS.FAIL
+        reason = `nonzero_exit_status: ${buildOut.status}`
+      } else if (buildOut.signal) {
+        runStatus = STATUS.FAIL
+        reason = `killed_by_signal: ${buildOut.signal}`
+      } else if (buildOut.ok === false) {
+        runStatus = STATUS.FAIL
+        reason = buildOut.reason ? `build_failed: ${buildOut.reason}` : 'build_reported_failure'
+      } else if (buildOut.partial === true || buildOut.incomplete === true) {
+        runStatus = STATUS.FAIL
+        reason = 'partial_artifact'
+      }
+    }
+
+    let outputDir = null
+    if (runStatus === STATUS.PASS) {
+      if (typeof buildOut === 'string') {
+        outputDir = buildOut
+      } else if (buildOut && typeof buildOut === 'object' && typeof buildOut.outputDir === 'string') {
+        outputDir = buildOut.outputDir
+      }
+
+      if (!outputDir || outputDir.trim() === '') {
+        runStatus = STATUS.FAIL
+        reason = 'missing_output_dir'
+      } else if (!existsSync(outputDir)) {
+        runStatus = STATUS.FAIL
+        reason = `output_dir_not_found: ${outputDir}`
+      } else if (!statSync(outputDir).isDirectory()) {
+        runStatus = STATUS.FAIL
+        reason = `output_path_not_directory: ${outputDir}`
+      }
+    }
+
+    if (runStatus === STATUS.PASS && outputDir) {
+      const effectiveRequired = [
+        ...requiredFiles,
+        ...(buildOut && typeof buildOut === 'object' && Array.isArray(buildOut.requiredFiles)
+          ? buildOut.requiredFiles
+          : []),
+      ]
+      try {
+        outputHash = hashOutputDirectory(outputDir, { requiredFiles: effectiveRequired })
+      } catch (err) {
+        runStatus = STATUS.FAIL
+        reason = `hash_failed: ${err && err.message ? err.message : String(err)}`
+      }
+    }
+
+    if (runStatus === STATUS.PASS && outputHash) {
+      const effectiveExpectedCount =
+        buildOut && typeof buildOut === 'object' && Number.isInteger(buildOut.expectedFileCount)
+          ? buildOut.expectedFileCount
+          : expectedFileCount
+
+      if (!SHA256_HEX_RE.test(outputHash.sha256 || '')) {
+        runStatus = STATUS.FAIL
+        reason = 'invalid_output_hash'
+      } else if (outputHash.file_count === 0) {
+        runStatus = STATUS.FAIL
+        reason = 'empty_output_dir'
+      } else if (outputHash.missing_required_files.length > 0) {
+        runStatus = STATUS.FAIL
+        reason = `missing_required_files: ${outputHash.missing_required_files.join(', ')}`
+      } else if (outputHash.empty_required_files.length > 0) {
+        runStatus = STATUS.FAIL
+        reason = `empty_required_files: ${outputHash.empty_required_files.join(', ')}`
+      } else if (!allowEmptyFiles && outputHash.empty_files.length > 0) {
+        runStatus = STATUS.FAIL
+        reason = `empty_artifact_files: ${outputHash.empty_files.join(', ')}`
+      } else if (outputHash.total_bytes === 0) {
+        runStatus = STATUS.FAIL
+        reason = 'zero_total_bytes'
+      } else if (effectiveExpectedCount !== null && outputHash.file_count < effectiveExpectedCount) {
+        runStatus = STATUS.FAIL
+        reason = `incomplete_file_count: expected ${effectiveExpectedCount}, got ${outputHash.file_count}`
+      }
+    }
+
+    if (runStatus === STATUS.PASS && outputHash && outputDir && !allowStaleOutput) {
+      const absOut = resolve(outputDir)
+      const priorSnap = preSnapshot || seenDirSnapshots.get(absOut) || null
+      if (
+        priorSnap &&
+        priorSnap.file_count > 0 &&
+        priorSnap.sha256 === outputHash.sha256 &&
+        outputHash.max_mtime_ms <= priorSnap.max_mtime_ms
+      ) {
+        runStatus = STATUS.FAIL
+        reason = 'stale_output_directory: unchanged from pre-existing snapshot'
+      } else if (!priorSnap && outputHash.max_mtime_ms < runStartEpochMs - staleToleranceMs) {
+        runStatus = STATUS.FAIL
+        reason = 'stale_output_directory: artifacts older than run start'
+      }
+      seenDirSnapshots.set(absOut, outputHash)
+    } else if (outputHash && outputDir) {
+      seenDirSnapshots.set(resolve(outputDir), outputHash)
+    }
+
+    if (runStatus === STATUS.PASS && outputHash) {
       if (baselineHash === null) {
         baselineHash = outputHash.sha256
       } else if (outputHash.sha256 !== baselineHash) {
-        determinismOk = false
         determinismMismatches.push({
           jobs,
           expected_sha256: baselineHash,
@@ -217,20 +404,56 @@ export async function runScalabilityBenchmark({
     const speedup = wallMs > 0 ? Number((baselineWallMs / wallMs).toFixed(2)) : 1
     results.push({
       jobs,
+      status: runStatus,
+      reason,
       wall_ms: wallMs,
       speedup_vs_baseline: speedup,
       peak_tree_rss_bytes: peakRssBytes,
       peak_tree_rss_mib: Number((peakRssBytes / (1024 * 1024)).toFixed(2)),
       peak_process_count: peakProcessCount,
-      output_hash: outputHash,
+      output_hash: runStatus === STATUS.PASS ? outputHash : null,
     })
   }
 
+  const validRuns = results.filter(
+    (r) => r.status === STATUS.PASS && r.output_hash && SHA256_HEX_RE.test(r.output_hash.sha256 || ''),
+  )
+  const allRunsPassed = results.length > 0 && validRuns.length === results.length
+
+  let determinismStatus = STATUS.UNVERIFIED
+  let determinismOk = false
+  let overallStatus = STATUS.FAIL
+  let ok = false
+
+  if (!allRunsPassed) {
+    determinismStatus = STATUS.FAIL
+    determinismOk = false
+    overallStatus = STATUS.FAIL
+    ok = false
+  } else if (validRuns.length < 2) {
+    determinismStatus = STATUS.UNVERIFIED
+    determinismOk = false
+    overallStatus = allowSingleRun ? STATUS.PASS : STATUS.UNVERIFIED
+    ok = Boolean(allowSingleRun && baselineHash !== null)
+  } else if (determinismMismatches.length > 0) {
+    determinismStatus = STATUS.FAIL
+    determinismOk = false
+    overallStatus = STATUS.FAIL
+    ok = false
+  } else {
+    determinismStatus = STATUS.PASS
+    determinismOk = true
+    overallStatus = STATUS.PASS
+    ok = true
+  }
+
   return {
-    ok: determinismOk,
+    ok,
+    status: overallStatus,
     baseline_jobs: jobsList[0],
     baseline_sha256: baselineHash,
     determinism_ok: determinismOk,
+    determinism_status: determinismStatus,
     determinism_mismatches: determinismMismatches,
     runs: results,
   }
