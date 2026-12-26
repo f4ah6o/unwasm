@@ -1,20 +1,33 @@
 #!/usr/bin/env node
-// Phase 25 Pure-JS unkernel Boot Harness (U0..U10)
+// Phase 25/26 Pure-JS unkernel Boot Harness (U0..U10c)
 // - Strictly disables globalThis.WebAssembly = undefined (no WebAssembly, no JSPI, no .wasm execution)
 // - Applies selective async/await continuation transform to split-JS chunks
 // - Boots actual unkernel-up.wasm (Linux 7.x) to interactive BusyBox shell
-// - Drives deterministic commands (echo, uname, pwd, ls, cat, arithmetic, repeated workload, shutdown)
+// - Uses Phase 26 lifecycle verifier (echo separation, line-anchored prompt detection,
+//   cryptographic nonces, dynamic arithmetic challenge, U9 8-command verification,
+//   U10a loop 1..5, U10b shutdown request, U10c genuine shutdown + scheduler stop)
+// - Supports --runs N for consecutive cold-boot soak metrics
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   applySelectiveAsync,
   createCooperativeSwitchHost,
   createRuntimeFromMeta,
 } from "./selective_async.mjs";
+import {
+  auditSplitJsPure,
+  createRunChallenge,
+  captureSchedulerSnapshot,
+  createUnkernelLifecycle,
+  disableWebAssemblyGlobal,
+} from "../phase26/unkernel_lifecycle.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+void __dirname;
 
 const ACTUAL_UNKERNEL_SHA256 =
   "00c447f7a6ff672b773d002b7e917982f436cf188a5a858f680d78798e084b69";
@@ -69,33 +82,15 @@ export function extractWasmCustomSections(wasmPath, names) {
   return out;
 }
 
-function auditSplitJsPure(splitDir) {
-  let totalBytes = 0;
-  let webassemblyRefs = 0;
-  let dotWasmRefs = 0;
-  for (const f of readdirSync(splitDir)) {
-    if (!f.endsWith(".mjs") && !f.endsWith(".js")) continue;
-    const src = readFileSync(path.join(splitDir, f), "utf8");
-    totalBytes += Buffer.byteLength(src, "utf8");
-    webassemblyRefs += (src.match(/\bWebAssembly\b/g) || []).length;
-    dotWasmRefs += (src.match(/\.wasm\b/g) || []).length;
-  }
-  return {
-    total_bytes: totalBytes,
-    webassembly_refs: webassemblyRefs,
-    dot_wasm_refs: dotWasmRefs,
-    pure_js_verified: webassemblyRefs === 0 && dotWasmRefs === 0,
-  };
-}
-
 function parseArgs(argv) {
   const opts = {
-    wasmPath: "/tmp/phase25-fixtures/unkernel-up.wasm",
+    wasmPath: "/tmp/unwasm_p26/fixtures/unkernel-up.wasm",
     genDir: "/tmp/phase25-unkernel/gen",
     splitDir: "/tmp/phase25-unkernel/split_js",
     timeoutMs: 60_000,
     reportOut: null,
     skipTransform: false,
+    runs: 1,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -105,87 +100,32 @@ function parseArgs(argv) {
     else if (a === "--timeout-ms" && argv[i + 1]) opts.timeoutMs = Number(argv[++i]);
     else if (a === "--report-out" && argv[i + 1]) opts.reportOut = argv[++i];
     else if (a === "--skip-transform") opts.skipTransform = true;
+    else if (a === "--runs" && argv[i + 1]) {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 1) {
+        throw new Error(`Invalid --runs value: ${argv[i]}`);
+      }
+      opts.runs = n;
+    }
   }
   return opts;
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  const tStart = performance.now();
-
-  const milestones = {};
-  const mark = (id, label, detail = {}) => {
-    if (!milestones[id]) {
-      milestones[id] = {
-        id,
-        label,
-        reached: true,
-        at_ms: Number((performance.now() - tStart).toFixed(1)),
-        ...detail,
-      };
-      console.error(`[${id}] ${label} (${milestones[id].at_ms} ms)`);
-    }
-  };
-
-  // U0: Verify fixture SHA-256 & extract initrd/cmdline custom sections
-  const sha = sha256File(opts.wasmPath);
-  if (sha !== ACTUAL_UNKERNEL_SHA256) {
-    throw new Error(`Unexpected unkernel-up.wasm SHA-256: ${sha}`);
-  }
-  const sections = extractWasmCustomSections(opts.wasmPath, [
-    "unkernel.initrd",
-    "unkernel.cmdline",
-  ]);
-  const initrdBin = sections["unkernel.initrd"] || new Uint8Array(0);
-  const cmdlineStr = sections["unkernel.cmdline"]
-    ? Buffer.from(sections["unkernel.cmdline"]).toString("utf8").replace(/\0+$/, "")
-    : "console=hvc0 rdinit=/init";
-  mark("U0", "fixture verified", {
-    sha256: sha,
-    initrd_bytes: initrdBin.length,
-    cmdline: cmdlineStr,
-  });
-
-  // U1 / U2: Verify transpiled project + split JS + apply selective async transform
-  const metaPath = path.join(opts.genDir, "w2m_meta.json");
-  const dataBinPath = path.join(opts.genDir, "data.bin");
-  if (!existsSync(metaPath) || !existsSync(dataBinPath)) {
-    throw new Error(`Missing w2m_meta.json or data.bin in ${opts.genDir}`);
-  }
-  mark("U1", "transpilation verified");
-
-  const asyncStats = applySelectiveAsync(opts.splitDir, metaPath);
-  const pureAudit = auditSplitJsPure(opts.splitDir);
-  if (!pureAudit.pure_js_verified) {
-    throw new Error(`Pure-JS audit failed: ${JSON.stringify(pureAudit)}`);
-  }
-  mark("U2", "Pure-JS split build & selective async transform completed", {
-    total_funcs: asyncStats.totalFuncs,
-    async_funcs: asyncStats.asyncFuncs,
-    async_pct: Number(((asyncStats.asyncFuncs / Math.max(1, asyncStats.totalFuncs)) * 100).toFixed(2)),
-    modified_chunks: asyncStats.modifiedChunks,
-    ...pureAudit,
-  });
-
-  // Strictly disable WebAssembly global BEFORE importing or running generated JS!
-  Object.defineProperty(globalThis, "WebAssembly", {
-    value: undefined,
-    configurable: true,
-    writable: true,
-  });
-  if (typeof globalThis.WebAssembly !== "undefined") {
-    throw new Error("Failed to disable globalThis.WebAssembly");
-  }
-
-  // U3: Load generated JS & create Pure-JS Runtime
-  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
-  const dataBin = new Uint8Array(readFileSync(dataBinPath));
-  const idxMod = await import(
-    pathToFileURL(path.join(opts.splitDir, "index.mjs")).href
-  );
+async function runSingleBoot({
+  runIndex,
+  idxMod,
+  meta,
+  dataBin,
+  initrdBin,
+  cmdlineStr,
+  baseMilestones,
+  opts,
+}) {
+  const tRunStart = performance.now();
+  const elapsedMs = () => Number((performance.now() - tRunStart).toFixed(1));
+  const challenge = createRunChallenge();
 
   // Console & stdin state
-  let consoleLog = "";
   const stdinQueue = [];
   const pushStdin = (str) => {
     for (const b of Buffer.from(str, "utf8")) stdinQueue.push(b);
@@ -193,93 +133,67 @@ async function main() {
 
   let initrdOpen = false;
   let initrdPos = 0;
-  let rngState = 0x123456789abcdef0n;
+  let rngState = 0x123456789abcdef0n ^ BigInt(runIndex + 1);
   const arg0 = Buffer.from("vmlinux\0", "utf8");
   const arg1 = Buffer.from(`${cmdlineStr}\0`, "utf8");
 
   let retFromForkFn = null;
   let rt = null;
   let shutdownResolve = null;
+  let shutdownSettled = false;
+  const resolveShutdown = (value) => {
+    if (!shutdownSettled) {
+      shutdownSettled = true;
+      shutdownResolve(value);
+    }
+  };
   const shutdownPromise = new Promise((resolve) => {
     shutdownResolve = resolve;
   });
+
+  const activeTimers = new Set();
+  const managedSetTimeout = (fn, ms) => {
+    const id = setTimeout(() => {
+      activeTimers.delete(id);
+      fn();
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  };
+  const clearAllTimers = () => {
+    for (const id of activeTimers) clearTimeout(id);
+    activeTimers.clear();
+  };
 
   const switcher = createCooperativeSwitchHost({
     onFork: (prev, next) => retFromForkFn(rt, prev, next),
     onError: (err) => {
       if (err instanceof ProcExitSignal) {
-        shutdownResolve({ kind: "proc_exit", code: err.code });
+        resolveShutdown({ kind: "proc_exit", code: err.code });
       } else {
         console.error("[task error]", err);
+        resolveShutdown({ kind: "error", error: String(err?.stack || err) });
       }
     },
   });
 
-  // Scripted shell driver state
-  let shellStage = 0;
-  const commandOutputs = {};
-  const checkConsoleMilestones = () => {
-    if (!milestones.U5 && consoleLog.includes("Linux version")) {
-      mark("U5", "Linux boot log emitted");
-    }
-    if (!milestones.U6 && switcher.switchCount >= 2) {
-      mark("U6", "real task switching active", {
-        switch_count: switcher.switchCount,
-        live_tasks: switcher.taskCount,
-      });
-    }
-    if (!milestones.U7 && consoleLog.includes("Run /init")) {
-      mark("U7", "userspace init started");
-    }
-    // Detect interactive shell prompt (e.g. "~ #" or "/ #" or "# ")
-    if (shellStage === 0 && /(?:~ #|\/ #|\$ |# )/.test(consoleLog.slice(-128))) {
-      mark("U8", "interactive shell prompt reached", {
-        switch_count: switcher.switchCount,
-      });
-      shellStage = 1;
-      pushStdin(
-        [
-          "echo P25_ECHO_OK",
-          "uname -a",
-          "pwd",
-          "ls /",
-          "cat /proc/version",
-          "echo P25_ARITH=$((6 * 7))",
-          "echo P25_U9_DONE",
-          "",
-        ].join("\n"),
-      );
-    } else if (shellStage === 1 && consoleLog.includes("P25_U9_DONE")) {
-      const hasEcho = consoleLog.includes("P25_ECHO_OK");
-      const hasArith = consoleLog.includes("P25_ARITH=42");
-      if (hasEcho && hasArith) {
-        mark("U9", "deterministic shell commands completed", {
-          echo_ok: hasEcho,
-          arith_ok: hasArith,
-          switch_count: switcher.switchCount,
-        });
-        shellStage = 2;
-        // Repeated workload + clean shutdown
-        pushStdin(
-          "for i in 1 2 3 4 5; do echo P25_LOOP_$i; done; echo P25_U10_DONE; poweroff -f\n",
-        );
-      }
-    } else if (shellStage === 2 && consoleLog.includes("P25_U10_DONE")) {
-      mark("U10", "repeated workload & shutdown completed", {
-        switch_count: switcher.switchCount,
-        max_live_tasks: switcher.maxLiveTasks,
-      });
-      shellStage = 3;
-      setTimeout(() => shutdownResolve({ kind: "u10_complete", code: 0 }), 300);
-    }
-  };
+  const lifecycle = createUnkernelLifecycle({
+    challenge,
+    pushStdin,
+    now: () => performance.now() - tRunStart,
+    onMilestone: (m) => {
+      console.error(`[run ${runIndex + 1}][${m.id}] ${m.status}: ${m.label} (${m.at_ms} ms)`);
+    },
+  });
 
   const debug = process.env.P25_DEBUG === "1";
   let pollCount = 0;
   const host = {
     unkernel_wasm_switch_to: (r, prev, next, isNew, prevDead) => {
       if (debug && switcher.switchCount % 50 === 0) {
-        console.error(`[debug] switch #${switcher.switchCount} live=${switcher.taskCount} polls=${pollCount} logLen=${consoleLog.length}`);
+        console.error(
+          `[debug] switch #${switcher.switchCount} live=${switcher.taskCount} polls=${pollCount} logLen=${lifecycle.rawConsole.length}`,
+        );
       }
       return switcher.importFn(r, prev, next, isNew, prevDead);
     },
@@ -308,18 +222,37 @@ async function main() {
     },
     wasi_snapshot_preview1_fd_write: (r, fd, iovs, iovsLen, nwrittenPtr) => {
       let total = 0;
+      let chunk = "";
       for (let i = 0; i < iovsLen; i++) {
         const ptr = r.mem.dv.getInt32(iovs + i * 8, true);
         const len = r.mem.dv.getInt32(iovs + i * 8 + 4, true);
         if ((fd === 1 || fd === 2) && len > 0) {
           const text = Buffer.from(r.mem.data.subarray(ptr, ptr + len)).toString("utf8");
-          consoleLog += text;
+          chunk += text;
           process.stdout.write(text);
         }
         total += len;
       }
       r.mem.dv.setInt32(nwrittenPtr, total, true);
-      checkConsoleMilestones();
+      if (chunk.length > 0) {
+        const event = lifecycle.onConsoleChunk(chunk, {
+          switchCount: switcher.switchCount,
+        });
+        if (event?.kind === "kernel_powerdown") {
+          resolveShutdown({ kind: "kernel_powerdown", code: 0, detail: event.line });
+        } else if (event?.kind === "kernel_panic") {
+          resolveShutdown({ kind: "kernel_panic", code: -1, detail: event.line });
+        } else if (event?.kind === "poweroff_error") {
+          resolveShutdown({
+            kind: "poweroff_error",
+            code: -1,
+            status: event.status,
+            reason: event.reason,
+          });
+        } else if (event?.kind === "missing_task_switch") {
+          resolveShutdown({ kind: "missing_task_switch", code: -1 });
+        }
+      }
       return 0;
     },
     wasi_snapshot_preview1_fd_read: (r, fd, iovs, iovsLen, nreadPtr) => {
@@ -358,9 +291,15 @@ async function main() {
       return 6;
     },
     wasi_snapshot_preview1_poll_oneoff: async (r, inPtr, outPtr, nsub, neventsPtr) => {
+      if (switcher.stopped) {
+        r.mem.dv.setInt32(neventsPtr, 0, true);
+        return 0;
+      }
       pollCount += 1;
       if (debug && pollCount % 50 === 0) {
-        console.error(`[debug] poll #${pollCount} switches=${switcher.switchCount} logLen=${consoleLog.length}`);
+        console.error(
+          `[debug] poll #${pollCount} switches=${switcher.switchCount} logLen=${lifecycle.rawConsole.length}`,
+        );
       }
       let hasFd0 = false;
       let fd0Ud = 0n;
@@ -382,7 +321,11 @@ async function main() {
         }
       }
       // Yield to JS event loop briefly
-      await new Promise((res) => setTimeout(res, stdinQueue.length > 0 ? 0 : 2));
+      await new Promise((res) => managedSetTimeout(res, stdinQueue.length > 0 ? 0 : 2));
+      if (switcher.stopped) {
+        r.mem.dv.setInt32(neventsPtr, 0, true);
+        return 0;
+      }
       let n = 0;
       if (hasFd0 && stdinQueue.length > 0) {
         const ev = outPtr + n * 32;
@@ -530,7 +473,14 @@ async function main() {
       await rt[sSig][sSlot](rt);
     }
   }
-  mark("U3", "Pure-JS instance created", { mem_pages: rt.mem.pages });
+  const u3 = {
+    id: "U3",
+    label: "Pure-JS instance created",
+    status: "PASS",
+    reached: true,
+    at_ms: elapsedMs(),
+    mem_pages: rt.mem.pages,
+  };
 
   // Resolve exported functions from w2m_meta.json exportsFn: { name: [sig, slot, funcIdx] }
   const exportsFn = meta.exportsFn || {};
@@ -551,12 +501,20 @@ async function main() {
   }
 
   const abiVersion = await kwAbiVersion(rt);
-  mark("U4", "ABI verified", { kw_abi_version: abiVersion });
+  const u4 = {
+    id: "U4",
+    label: "ABI verified",
+    status: "PASS",
+    reached: true,
+    at_ms: elapsedMs(),
+    kw_abi_version: abiVersion,
+  };
 
-  // Boot _start() with timeout guard
-  const timeoutPromise = new Promise((resolve) =>
-    setTimeout(() => resolve({ kind: "timeout", code: -1 }), opts.timeoutMs),
-  );
+  // Boot _start() with timeout guard (timeout NEVER counts as U10c PASS)
+  let timeoutId = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timeoutId = setTimeout(() => resolve({ kind: "timeout", code: -1 }), opts.timeoutMs);
+  });
   const startPromise = Promise.resolve()
     .then(() => startFn(rt))
     .then(() => ({ kind: "start_returned", code: 0 }))
@@ -566,26 +524,171 @@ async function main() {
     });
 
   const outcome = await Promise.race([startPromise, shutdownPromise, timeoutPromise]);
+  if (timeoutId !== null) clearTimeout(timeoutId);
 
+  // Capture pre-cleanup scheduler snapshot BEFORE host forced cleanup (switcher.stop)
+  const schedulerStateBeforeCleanup = captureSchedulerSnapshot(switcher);
+
+  // Stop scheduler and cancel/resolve pending continuations cleanly
+  const stopResult = switcher.stop(outcome.kind);
+  clearAllTimers();
+  const remainingTimers = typeof activeTimers !== "undefined" && activeTimers?.size ? activeTimers.size : 0;
+  const schedulerStateAfterCleanup = captureSchedulerSnapshot(switcher);
+
+  const memUsage = process.memoryUsage();
+  const report = lifecycle.finalize({
+    outcome,
+    switchCount: switcher.switchCount,
+    schedulerQuiescent: switcher.isQuiescent,
+    schedulerStateBeforeCleanup,
+    pendingContinuationsBeforeCleanup: schedulerStateBeforeCleanup.pending_continuations,
+    activeTasksBeforeCleanup: schedulerStateBeforeCleanup.active_tasks,
+    hostCleanupResult: stopResult,
+    schedulerStateAfterCleanup,
+    remainingTimers,
+  });
+
+  const timeToShellMs = report.milestones.U8?.at_ms ?? null;
+  const shutdownTimeMs = report.milestones.U10c?.shutdown_time_ms ?? null;
+
+  return {
+    run_index: runIndex,
+    ok: report.ok,
+    outcome,
+    scheduler_stop: stopResult,
+    metrics: {
+      total_ms: elapsedMs(),
+      time_to_shell_ms: timeToShellMs,
+      shutdown_time_ms: shutdownTimeMs,
+      switch_count: switcher.switchCount,
+      max_live_tasks: switcher.maxLiveTasks,
+      rss_mb: Number((memUsage.rss / (1024 * 1024)).toFixed(2)),
+      heap_used_mb: Number((memUsage.heapUsed / (1024 * 1024)).toFixed(2)),
+    },
+    echoed_lines_stripped: report.echoed_lines_stripped,
+    console_bytes: report.console_bytes,
+    challenge: report.challenge,
+    failure: report.failure,
+    milestones: {
+      ...baseMilestones,
+      U3: u3,
+      U4: u4,
+      ...report.milestones,
+    },
+  };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const tStart = performance.now();
+
+  const baseMilestones = {};
+  const mark = (id, label, detail = {}) => {
+    if (!baseMilestones[id]) {
+      baseMilestones[id] = {
+        id,
+        label,
+        status: "PASS",
+        reached: true,
+        at_ms: Number((performance.now() - tStart).toFixed(1)),
+        ...detail,
+      };
+      console.error(`[${id}] ${label} (${baseMilestones[id].at_ms} ms)`);
+    }
+  };
+
+  // U0: Verify fixture SHA-256 & extract initrd/cmdline custom sections
+  const sha = sha256File(opts.wasmPath);
+  if (sha !== ACTUAL_UNKERNEL_SHA256) {
+    throw new Error(`Unexpected unkernel-up.wasm SHA-256: ${sha}`);
+  }
+  const sections = extractWasmCustomSections(opts.wasmPath, [
+    "unkernel.initrd",
+    "unkernel.cmdline",
+  ]);
+  const initrdBin = sections["unkernel.initrd"] || new Uint8Array(0);
+  const cmdlineStr = sections["unkernel.cmdline"]
+    ? Buffer.from(sections["unkernel.cmdline"]).toString("utf8").replace(/\0+$/, "")
+    : "console=hvc0 rdinit=/init";
+  mark("U0", "fixture verified", {
+    sha256: sha,
+    initrd_bytes: initrdBin.length,
+    cmdline: cmdlineStr,
+  });
+
+  // U1 / U2: Verify transpiled project + split JS + apply selective async transform
+  const metaPath = path.join(opts.genDir, "w2m_meta.json");
+  const dataBinPath = path.join(opts.genDir, "data.bin");
+  if (!existsSync(metaPath) || !existsSync(dataBinPath)) {
+    throw new Error(`Missing w2m_meta.json or data.bin in ${opts.genDir}`);
+  }
+  mark("U1", "transpilation verified");
+
+  const asyncStats = opts.skipTransform
+    ? { totalFuncs: 0, asyncFuncs: 0, modifiedChunks: 0 }
+    : applySelectiveAsync(opts.splitDir, metaPath);
+
+  // Strictly disable WebAssembly global BEFORE auditing or importing generated JS!
+  disableWebAssemblyGlobal();
+
+  const pureAudit = auditSplitJsPure(opts.splitDir);
+  if (!pureAudit.pure_js_verified || !pureAudit.global_webassembly_disabled) {
+    throw new Error(`Pure-JS audit failed: ${JSON.stringify(pureAudit)}`);
+  }
+  mark("U2", "Pure-JS split build & selective async transform completed", {
+    total_funcs: asyncStats.totalFuncs,
+    async_funcs: asyncStats.asyncFuncs,
+    async_pct: Number(((asyncStats.asyncFuncs / Math.max(1, asyncStats.totalFuncs)) * 100).toFixed(2)),
+    modified_chunks: asyncStats.modifiedChunks,
+    ...pureAudit,
+  });
+
+  // Load generated JS & metadata once; each run instantiates a fresh cold runtime
+  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  const dataBin = new Uint8Array(readFileSync(dataBinPath));
+  const idxMod = await import(
+    pathToFileURL(path.join(opts.splitDir, "index.mjs")).href
+  );
+
+  const runs = [];
+  for (let i = 0; i < opts.runs; i++) {
+    const runResult = await runSingleBoot({
+      runIndex: i,
+      idxMod,
+      meta,
+      dataBin,
+      initrdBin,
+      cmdlineStr,
+      baseMilestones,
+      opts,
+    });
+    runs.push(runResult);
+  }
+
+  const allOk = runs.every((r) => r.ok);
+  const firstRun = runs[0];
   const report = {
-    schema: "unwasm-phase25-unkernel-pure-js-v1",
+    schema: "unwasm-phase26-unkernel-pure-js-v1",
     webassembly_disabled: typeof globalThis.WebAssembly === "undefined",
     pure_js_audit: pureAudit,
-    outcome,
-    switch_count: switcher.switchCount,
-    max_live_tasks: switcher.maxLiveTasks,
-    console_bytes: consoleLog.length,
-    milestones,
+    runs_requested: opts.runs,
+    runs_passed: runs.filter((r) => r.ok).length,
+    ok: allOk,
+    outcome: firstRun.outcome,
+    switch_count: firstRun.metrics.switch_count,
+    max_live_tasks: firstRun.metrics.max_live_tasks,
+    console_bytes: firstRun.console_bytes,
+    milestones: firstRun.milestones,
+    runs,
   };
 
   if (opts.reportOut) {
     writeFileSync(opts.reportOut, JSON.stringify(report, null, 2), "utf8");
   }
-  console.error("\n=== Phase 25 Pure-JS unkernel Boot Summary ===");
+  console.error("\n=== Phase 26 Pure-JS unkernel Boot Summary ===");
   console.error(JSON.stringify(report, null, 2));
 
-  const ok = Boolean(milestones.U8 && milestones.U9 && milestones.U10);
-  process.exit(ok ? 0 : 1);
+  process.exit(allOk ? 0 : 1);
 }
 
 main().catch((err) => {
