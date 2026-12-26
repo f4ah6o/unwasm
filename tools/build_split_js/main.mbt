@@ -353,20 +353,63 @@ fn main {
       chunk_sources.push(@sys.read_text(mjs_path))
     }
     let hoisted = @common.hoist_shared_split_chunks(chunk_sources)
+    let (final_shared, final_chunks) = if args.minify {
+      @common.finalize_hoisted_split_chunks(
+        hoisted.shared_code,
+        hoisted.chunks,
+        run_builtin_alias=!args.fast_minify,
+        run_merge_let=true,
+      )
+    } else {
+      (hoisted.shared_code, hoisted.chunks)
+    }
+    let shared_path = @common.path_join(split_dir, "_shared.mjs")
     if hoisted.hoisted_decls > 0 {
-      let shared_path = @common.path_join(split_dir, "_shared.mjs")
-      if @sys.write_text(shared_path, hoisted.shared_code) != 0 {
+      if @sys.write_text(shared_path, final_shared) != 0 {
         @sys.die("error: failed to write \{shared_path}")
       }
       for ci = 0; ci < built_chunks.length(); ci = ci + 1 {
         let mjs_path = @common.path_join(split_dir, "\{built_chunks[ci]}.mjs")
-        if @sys.write_text(mjs_path, hoisted.chunks[ci]) != 0 {
+        if @sys.write_text(mjs_path, final_chunks[ci]) != 0 {
           @sys.die("error: failed to write hoisted chunk \{mjs_path}")
         }
       }
       println(
-        "[split-js] Hoisted \{hoisted.hoisted_decls} shared helpers into _shared.mjs (saved \{hoisted.bytes_saved} bytes)",
+        "[split-js] Hoisted \{hoisted.hoisted_decls} shared helpers into _shared.mjs (pre-mangle saved \{hoisted.bytes_saved} bytes)",
       )
+    } else {
+      if @sys.is_file(shared_path) {
+        let _ = @sys.remove_file(shared_path)
+      }
+      if args.minify {
+        for ci = 0; ci < built_chunks.length(); ci = ci + 1 {
+          let mjs_path = @common.path_join(split_dir, "\{built_chunks[ci]}.mjs")
+          if @sys.write_text(mjs_path, final_chunks[ci]) != 0 {
+            @sys.die("error: failed to write finalized chunk \{mjs_path}")
+          }
+        }
+      }
+      println(
+        "[split-js] No shared helpers met hoist cost-model threshold; kept chunks unhoisted",
+      )
+    }
+  } else if args.hoist_shared && !args.bundle && args.minify {
+    let chunk_sources : Array[String] = Array(capacity=built_chunks.length())
+    for c in built_chunks {
+      let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
+      chunk_sources.push(@sys.read_text(mjs_path))
+    }
+    let (_, final_chunks) = @common.finalize_hoisted_split_chunks(
+      "",
+      chunk_sources,
+      run_builtin_alias=!args.fast_minify,
+      run_merge_let=true,
+    )
+    for ci = 0; ci < built_chunks.length(); ci = ci + 1 {
+      let mjs_path = @common.path_join(split_dir, "\{built_chunks[ci]}.mjs")
+      if @sys.write_text(mjs_path, final_chunks[ci]) != 0 {
+        @sys.die("error: failed to write finalized chunk \{mjs_path}")
+      }
     }
   } else if !args.bundle {
     let shared_path = @common.path_join(split_dir, "_shared.mjs")

@@ -809,10 +809,13 @@ test "parse_js_build_args supports --fast-minify and --hoist-shared" {
 
 ///|
 test "hoist_shared_split_chunks hoists stateless helpers and prunes unsafe deps" {
-  let c0 = "function $oob(){throw new Error('oob');}\nclass $PanicError extends Error{}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>d[a];\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_0(){$oob();return $load_i32(0,0);}\nexport{f_0};\n"
-  let c1 = "function $oob(){throw new Error('oob');}\nclass $PanicError extends Error{}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>d[a];\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_1(){$panic('x');return $uses_counter();}\nexport{f_1};\n"
-  let res = @common.hoist_shared_split_chunks([c0, c1])
+  // With 3 chunks and non-trivial helper bodies, hoisting yields strictly positive net savings.
+  let c0 = "function $oob(){throw new Error('Index out of bounds');}\nclass $PanicError extends Error{constructor(m){super(m);this.name='PanicError';}}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>(d[a]|(d[a+1]<<8)|(d[a+2]<<16)|(d[a+3]<<24))|0;\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_0(){$oob();return $load_i32(0,0);}\nexport{f_0};\n"
+  let c1 = "function $oob(){throw new Error('Index out of bounds');}\nclass $PanicError extends Error{constructor(m){super(m);this.name='PanicError';}}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>(d[a]|(d[a+1]<<8)|(d[a+2]<<16)|(d[a+3]<<24))|0;\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_1(){$panic('x');return $uses_counter();}\nexport{f_1};\n"
+  let c2 = "function $oob(){throw new Error('Index out of bounds');}\nclass $PanicError extends Error{constructor(m){super(m);this.name='PanicError';}}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>(d[a]|(d[a+1]<<8)|(d[a+2]<<16)|(d[a+3]<<24))|0;\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_2(){$panic('y');return $load_i32(0,4);}\nexport{f_2};\n"
+  let res = @common.hoist_shared_split_chunks([c0, c1, c2])
   assert_eq(res.hoisted_decls, 4)
+  assert_true(res.bytes_saved > 0)
   assert_true(res.shared_code.contains("function $oob()"))
   assert_true(res.shared_code.contains("class $PanicError"))
   assert_true(res.shared_code.contains("function $panic(m)"))
@@ -833,11 +836,108 @@ test "hoist_shared_split_chunks hoists stateless helpers and prunes unsafe deps"
 
 ///|
 test "hoist_shared_split_chunks tracks multi-declarator bindings and compound assignments" {
-  let c0 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(){return 42;}\nvar fn_mut=(x)=>x;\nfunction f0(){fn_mut??=(x)=>x;return uses_b()+ok();}\nexport{f0};\n"
-  let c1 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(){return 42;}\nvar fn_mut=(x)=>x;\nfunction f1(){return uses_b()+ok();}\nexport{f1};\n"
-  let res = @common.hoist_shared_split_chunks([c0, c1])
+  let c0 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(x){return ((x+1)|0)+((x+2)|0)+((x+3)|0)+((x+4)|0)+42;}\nvar fn_mut=(x)=>x;\nfunction f0(){fn_mut??=(x)=>x;return uses_b()+ok(1);}\nexport{f0};\n"
+  let c1 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(x){return ((x+1)|0)+((x+2)|0)+((x+3)|0)+((x+4)|0)+42;}\nvar fn_mut=(x)=>x;\nfunction f1(){return uses_b()+ok(2);}\nexport{f1};\n"
+  let c2 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(x){return ((x+1)|0)+((x+2)|0)+((x+3)|0)+((x+4)|0)+42;}\nvar fn_mut=(x)=>x;\nfunction f2(){return uses_b()+ok(3);}\nexport{f2};\n"
+  let res = @common.hoist_shared_split_chunks([c0, c1, c2])
   assert_eq(res.hoisted_decls, 1)
-  assert_true(res.shared_code.contains("function ok()"))
+  assert_true(res.bytes_saved > 0)
+  assert_true(res.shared_code.contains("function ok(x)"))
   assert_true(!res.shared_code.contains("uses_b"))
   assert_true(!res.shared_code.contains("fn_mut"))
+}
+
+///|
+test "estimate_hoist_savings computes exact cost model breakdown" {
+  // Single chunk never saves bytes
+  let single = @common.estimate_hoist_savings(
+    "helper_fn", "function helper_fn(x){return x+1;}", 1,
+  )
+  assert_eq(single.removed_duplicated_bytes, 0)
+  assert_eq(single.shared_helper_bytes, 0)
+  assert_eq(single.import_export_overhead, 0)
+  assert_eq(single.estimated_savings, 0)
+
+  // Tiny helper across 2 chunks: decl_bytes=20, gross=(2-1)*20=20,
+  // binding_bytes=8 ("tiny_fn,"), overhead=8*(1+2)=24 -> net=-4 (negative)
+  let tiny_stmt = "var tiny_fn=x=>x+1;"
+  let neg = @common.estimate_hoist_savings("tiny_fn", tiny_stmt, 2)
+  assert_eq(neg.removed_duplicated_bytes, 40)
+  assert_eq(neg.shared_helper_bytes, 20)
+  assert_eq(neg.import_export_overhead, 24)
+  assert_eq(neg.estimated_savings, -4)
+
+  // Larger helper across 3 chunks: positive savings without penalty
+  let big_stmt = "function _M0big_helper(a,b,c){return ((a+b)|0)+((b+c)|0)+((c+a)|0);}"
+  let pos = @common.estimate_hoist_savings("_M0big_helper", big_stmt, 3)
+  assert_true(pos.estimated_savings > 0)
+  assert_eq(
+    pos.estimated_savings,
+    pos.removed_duplicated_bytes -
+    pos.shared_helper_bytes -
+    pos.import_export_overhead -
+    pos.minification_penalty,
+  )
+
+  // Minification penalty flips positive savings to negative
+  let penalized = @common.estimate_hoist_savings(
+    "_M0big_helper",
+    big_stmt,
+    3,
+    minification_penalty=pos.estimated_savings,
+  )
+  assert_eq(penalized.estimated_savings, 0)
+}
+
+///|
+test "hoist_shared_split_chunks skips negative-savings helpers and respects minification penalty" {
+  // Tiny helper (`var tiny_helper_fn=x=>x;`) has negative estimated savings across 3 chunks
+  // (decl_bytes=23, gross=46, overhead=15*4=60, net=-14) and must not be hoisted.
+  let c0 = "var tiny_helper_fn=x=>x;\nfunction _M0long_shared_helper(a,b,c){return ((a+b)|0)+((b+c)|0)+((a*c)|0)+((a^b)|0)+123456;}\nfunction f0(){return tiny_helper_fn(_M0long_shared_helper(1,2,3));}\nexport{f0};\n"
+  let c1 = "var tiny_helper_fn=x=>x;\nfunction _M0long_shared_helper(a,b,c){return ((a+b)|0)+((b+c)|0)+((a*c)|0)+((a^b)|0)+123456;}\nfunction f1(){return tiny_helper_fn(_M0long_shared_helper(4,5,6));}\nexport{f1};\n"
+  let c2 = "var tiny_helper_fn=x=>x;\nfunction _M0long_shared_helper(a,b,c){return ((a+b)|0)+((b+c)|0)+((a*c)|0)+((a^b)|0)+123456;}\nfunction f2(){return tiny_helper_fn(_M0long_shared_helper(7,8,9));}\nexport{f2};\n"
+  let res = @common.hoist_shared_split_chunks([c0, c1, c2])
+  assert_eq(res.hoisted_decls, 1)
+  assert_true(res.shared_code.contains("_M0long_shared_helper"))
+  assert_true(!res.shared_code.contains("tiny_helper_fn"))
+  assert_true(res.bytes_saved > 0)
+
+  // Large minification penalty suppresses hoisting entirely
+  let suppressed = @common.hoist_shared_split_chunks(
+    [c0, c1, c2],
+    minification_penalty_per_decl=1000,
+  )
+  assert_eq(suppressed.hoisted_decls, 0)
+  assert_eq(suppressed.shared_code, "")
+  assert_eq(suppressed.bytes_saved, 0)
+  assert_eq(suppressed.chunks[0], c0)
+  assert_eq(suppressed.chunks[1], c1)
+  assert_eq(suppressed.chunks[2], c2)
+}
+
+///|
+test "finalize_hoisted_split_chunks mangles globals consistently across _shared.mjs and chunks" {
+  let shared = "function $oob(){throw new Error(\"Index out of bounds\");}\nfunction _M0shared_helper_alpha(x){return x+1;}\nexport{$oob,_M0shared_helper_alpha};\n"
+  let c0 = "import{$oob,_M0shared_helper_alpha}from\"./_shared.mjs\";\nfunction _M0chunk_only_beta(x){let a=x;let b=1;return _M0shared_helper_alpha(a+b);}\nexport function f0(){$oob();return _M0chunk_only_beta(2);}\n"
+  let c1 = "import{$oob,_M0shared_helper_alpha}from\"./_shared.mjs\";\nexport function f1(){return _M0shared_helper_alpha(3)+_M0shared_helper_alpha(4);}\n"
+  let (fin_shared, fin_chunks) = @common.finalize_hoisted_split_chunks(
+    shared,
+    [c0, c1],
+    run_builtin_alias=false,
+    run_merge_let=true,
+  )
+  // Original long names are mangled everywhere
+  assert_true(!fin_shared.contains("_M0shared_helper_alpha"))
+  assert_true(!fin_shared.contains("$oob"))
+  assert_true(!fin_chunks[0].contains("_M0shared_helper_alpha"))
+  assert_true(!fin_chunks[0].contains("_M0chunk_only_beta"))
+  assert_true(!fin_chunks[0].contains("$oob"))
+  assert_true(!fin_chunks[1].contains("_M0shared_helper_alpha"))
+  // Most frequent global (_M0shared_helper_alpha) becomes $a across all three files
+  assert_true(fin_shared.contains("function $a(x)"))
+  assert_true(fin_shared.contains("export{$b,$a};"))
+  assert_true(fin_chunks[0].contains("import{$b,$a}from\"./_shared.mjs\";"))
+  assert_true(fin_chunks[1].contains("import{$b,$a}from\"./_shared.mjs\";"))
+  // merge_let_decls runs on chunk bodies
+  assert_true(fin_chunks[0].contains("let a=x,b=1;"))
 }
