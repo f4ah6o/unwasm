@@ -644,10 +644,19 @@ fn v128_narrow_kind_tag(k : @ssa.V128NarrowKind) -> Int32 {
 }
 
 ///|
+priv enum HashWork {
+  HRegion(@ssa.Region)
+  HOps(Array[@ssa.Op], Int32)
+  HTerm(@ssa.Terminator)
+  HMixI32(Int32)
+  HCatchHeader(Int32?, Array[@ssa.SType])
+}
+
+///|
 fn hash_op_kind(
   h : Hasher128,
   kind : @ssa.OpKind,
-  op_count : Ref[Int32],
+  work : Array[HashWork],
 ) -> Unit {
   match kind {
     @ssa.Const(lit, out) => {
@@ -1129,34 +1138,34 @@ fn hash_op_kind(
       h.mix_i32(69)
       h.mix_values(entry)
       h.mix_values(out)
-      hash_region(h, inner, op_count)
+      work.push(HRegion(inner))
     }
     @ssa.Loop(entry, inner, out) => {
       h.mix_i32(70)
       h.mix_values(entry)
       h.mix_values(out)
-      hash_region(h, inner, op_count)
+      work.push(HRegion(inner))
     }
     @ssa.If(c, entry, then_r, else_r, out) => {
       h.mix_i32(71)
       h.mix_i32(c.index)
       h.mix_values(entry)
       h.mix_values(out)
-      hash_region(h, then_r, op_count)
-      hash_region(h, else_r, op_count)
+      work.push(HRegion(else_r))
+      work.push(HRegion(then_r))
     }
     @ssa.LegacyTry(entry, body, catches, delegate_depth, out) => {
       h.mix_i32(72)
       h.mix_values(entry)
       h.mix_opt_i32(delegate_depth)
       h.mix_values(out)
-      hash_region(h, body, op_count)
-      h.mix_i32(catches.length())
-      for c in catches {
-        h.mix_opt_i32(c.tag)
-        h.mix_stypes(c.payload_types)
-        hash_region(h, c.region, op_count)
+      for i = catches.length() - 1; i >= 0; i = i - 1 {
+        let c = catches[i]
+        work.push(HRegion(c.region))
+        work.push(HCatchHeader(c.tag, c.payload_types))
       }
+      work.push(HMixI32(catches.length()))
+      work.push(HRegion(body))
     }
     @ssa.BrIf(c, target, args) => {
       h.mix_i32(73)
@@ -1170,67 +1179,100 @@ fn hash_op_kind(
 ///|
 fn hash_region(
   h : Hasher128,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   op_count : Ref[Int32],
 ) -> Unit {
-  match region.label {
-    None => h.mix_i32(0)
-    Some(l) => {
-      h.mix_i32(1)
-      h.mix_i32(l.index)
-    }
-  }
-  h.mix_stypes(region.params)
-  h.mix_values(region.param_values)
-  h.mix_stypes(region.results)
-  h.mix_i32(region.value_param_count)
-  h.mix_i32(region.value_result_count)
-  h.mix_i32(region.ops.length())
-  for op in region.ops {
-    op_count.val = op_count.val + 1
-    h.mix_i32(op.pos)
-    hash_op_kind(h, op.kind, op_count)
-  }
-  match region.term {
-    @ssa.Yield(args) => {
-      h.mix_i32(101)
-      h.mix_values(args)
-    }
-    @ssa.Return(args) => {
-      h.mix_i32(102)
-      h.mix_values(args)
-    }
-    @ssa.Br(label, args) => {
-      h.mix_i32(103)
-      h.mix_i32(label.index)
-      h.mix_values(args)
-    }
-    @ssa.BrTable(idx, targets, args) => {
-      h.mix_i32(104)
-      h.mix_i32(idx.index)
-      h.mix_i32(targets.length())
-      for t in targets {
-        h.mix_branch_target(t)
+  let work : Array[HashWork] = [HRegion(root_region)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      HMixI32(v) => {
+        let _ = work.pop()
+        h.mix_i32(v)
       }
-      h.mix_values(args)
-    }
-    @ssa.Unreachable => h.mix_i32(105)
-    @ssa.Throw(tag, payload_types, args) => {
-      h.mix_i32(106)
-      h.mix_i32(tag)
-      h.mix_stypes(payload_types)
-      h.mix_values(args)
-    }
-    @ssa.Rethrow(label) => {
-      h.mix_i32(107)
-      h.mix_i32(label.index)
+      HCatchHeader(tag, payload_types) => {
+        let _ = work.pop()
+        h.mix_opt_i32(tag)
+        h.mix_stypes(payload_types)
+      }
+      HTerm(term) => {
+        let _ = work.pop()
+        match term {
+          @ssa.Yield(args) => {
+            h.mix_i32(101)
+            h.mix_values(args)
+          }
+          @ssa.Return(args) => {
+            h.mix_i32(102)
+            h.mix_values(args)
+          }
+          @ssa.Br(label, args) => {
+            h.mix_i32(103)
+            h.mix_i32(label.index)
+            h.mix_values(args)
+          }
+          @ssa.BrTable(idx, targets, args) => {
+            h.mix_i32(104)
+            h.mix_i32(idx.index)
+            h.mix_i32(targets.length())
+            for t in targets {
+              h.mix_branch_target(t)
+            }
+            h.mix_values(args)
+          }
+          @ssa.Unreachable => h.mix_i32(105)
+          @ssa.Throw(tag, payload_types, args) => {
+            h.mix_i32(106)
+            h.mix_i32(tag)
+            h.mix_stypes(payload_types)
+            h.mix_values(args)
+          }
+          @ssa.Rethrow(label) => {
+            h.mix_i32(107)
+            h.mix_i32(label.index)
+          }
+        }
+      }
+      HRegion(region) => {
+        let _ = work.pop()
+        match region.label {
+          None => h.mix_i32(0)
+          Some(l) => {
+            h.mix_i32(1)
+            h.mix_i32(l.index)
+          }
+        }
+        h.mix_stypes(region.params)
+        h.mix_values(region.param_values)
+        h.mix_stypes(region.results)
+        h.mix_i32(region.value_param_count)
+        h.mix_i32(region.value_result_count)
+        h.mix_i32(region.ops.length())
+        work.push(HTerm(region.term))
+        work.push(HOps(region.ops, 0))
+      }
+      HOps(ops, idx) => {
+        if idx >= ops.length() {
+          let _ = work.pop()
+          continue
+        }
+        work[top] = HOps(ops, idx + 1)
+        let op = ops[idx]
+        op_count.val = op_count.val + 1
+        h.mix_i32(op.pos)
+        hash_op_kind(h, op.kind, work)
+      }
     }
   }
 }
 
 ///|
 /// Exhaustive structural equality over `@ssa.Func` (zero catch-all wildcards).
-fn ssa_op_kind_equal(a : @ssa.OpKind, b : @ssa.OpKind) -> Bool {
+fn ssa_op_kind_equal(
+  a : @ssa.OpKind,
+  b : @ssa.OpKind,
+  pending : Array[(@ssa.Region, @ssa.Region)],
+) -> Bool {
   match a {
     @ssa.Const(la, oa) =>
       match b {
@@ -1626,42 +1668,51 @@ fn ssa_op_kind_equal(a : @ssa.OpKind, b : @ssa.OpKind) -> Bool {
     @ssa.Block(e1, r1, o1) =>
       match b {
         @ssa.Block(e2, r2, o2) =>
-          e1 == e2 && o1 == o2 && ssa_region_equal(r1, r2)
+          if e1 == e2 && o1 == o2 {
+            pending.push((r1, r2))
+            true
+          } else {
+            false
+          }
         _ => false
       }
     @ssa.Loop(e1, r1, o1) =>
       match b {
         @ssa.Loop(e2, r2, o2) =>
-          e1 == e2 && o1 == o2 && ssa_region_equal(r1, r2)
+          if e1 == e2 && o1 == o2 {
+            pending.push((r1, r2))
+            true
+          } else {
+            false
+          }
         _ => false
       }
     @ssa.If(c1, e1, t1, f1, o1) =>
       match b {
         @ssa.If(c2, e2, t2, f2, o2) =>
-          c1 == c2 &&
-          e1 == e2 &&
-          o1 == o2 &&
-          ssa_region_equal(t1, t2) &&
-          ssa_region_equal(f1, f2)
+          if c1 == c2 && e1 == e2 && o1 == o2 {
+            pending.push((f1, f2))
+            pending.push((t1, t2))
+            true
+          } else {
+            false
+          }
         _ => false
       }
     @ssa.LegacyTry(e1, body1, cs1, d1, o1) =>
       match b {
         @ssa.LegacyTry(e2, body2, cs2, d2, o2) => {
-          if e1 != e2 ||
-            d1 != d2 ||
-            o1 != o2 ||
-            cs1.length() != cs2.length() ||
-            !ssa_region_equal(body1, body2) {
+          if e1 != e2 || d1 != d2 || o1 != o2 || cs1.length() != cs2.length() {
             return false
           }
-          for i = 0; i < cs1.length(); i = i + 1 {
+          for i = cs1.length() - 1; i >= 0; i = i - 1 {
             if cs1[i].tag != cs2[i].tag ||
-              cs1[i].payload_types != cs2[i].payload_types ||
-              !ssa_region_equal(cs1[i].region, cs2[i].region) {
+              cs1[i].payload_types != cs2[i].payload_types {
               return false
             }
+            pending.push((cs1[i].region, cs2[i].region))
           }
+          pending.push((body1, body2))
           true
         }
         _ => false
@@ -1716,21 +1767,25 @@ fn ssa_term_equal(a : @ssa.Terminator, b : @ssa.Terminator) -> Bool {
 }
 
 ///|
-fn ssa_region_equal(a : @ssa.Region, b : @ssa.Region) -> Bool {
-  if a.label != b.label ||
-    a.params != b.params ||
-    a.param_values != b.param_values ||
-    a.results != b.results ||
-    a.value_param_count != b.value_param_count ||
-    a.value_result_count != b.value_result_count ||
-    a.ops.length() != b.ops.length() ||
-    !ssa_term_equal(a.term, b.term) {
-    return false
-  }
-  for i = 0; i < a.ops.length(); i = i + 1 {
-    if a.ops[i].pos != b.ops[i].pos ||
-      !ssa_op_kind_equal(a.ops[i].kind, b.ops[i].kind) {
+fn ssa_region_equal(root_a : @ssa.Region, root_b : @ssa.Region) -> Bool {
+  let pending : Array[(@ssa.Region, @ssa.Region)] = [(root_a, root_b)]
+  while pending.length() > 0 {
+    let (a, b) = pending.pop().unwrap()
+    if a.label != b.label ||
+      a.params != b.params ||
+      a.param_values != b.param_values ||
+      a.results != b.results ||
+      a.value_param_count != b.value_param_count ||
+      a.value_result_count != b.value_result_count ||
+      a.ops.length() != b.ops.length() ||
+      !ssa_term_equal(a.term, b.term) {
       return false
+    }
+    for i = 0; i < a.ops.length(); i = i + 1 {
+      if a.ops[i].pos != b.ops[i].pos ||
+        !ssa_op_kind_equal(a.ops[i].kind, b.ops[i].kind, pending) {
+        return false
+      }
     }
   }
   true

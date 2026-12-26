@@ -84,7 +84,33 @@ fn icall_promote_candidates(
 }
 
 ///|
-/// `instrs` を再帰的に走査し、promotion 可能な CallIndirect を書き換える。
+priv enum IcallFrameKind {
+  IcRoot
+  IcBlock(BlockType)
+  IcLoop(BlockType)
+  IcIfThen(BlockType, Array[Instr])
+  IcIfElse(BlockType, Array[Instr])
+  IcTryBody(BlockType, Array[LegacyCatch], Int32?)
+  IcTryCatch(
+    BlockType,
+    Array[Instr],
+    Array[LegacyCatch],
+    Array[LegacyCatch],
+    Int32,
+    Int32?,
+  )
+}
+
+///|
+priv struct IcallFrame {
+  src : Array[Instr]
+  mut idx : Int32
+  out : Array[Instr]
+  kind : IcallFrameKind
+}
+
+///|
+/// `instrs` を反復走査し、promotion 可能な CallIndirect を書き換える。
 /// 昇格サイトが 1 つ以上あると `st.sites` が増え、候補 callee が
 /// `st.callees` に記録される。
 fn icall_promote_instrs(
@@ -93,8 +119,63 @@ fn icall_promote_instrs(
   tmp_idx : Int32,
   st : IcallPromoteState,
 ) -> Array[Instr] {
-  let out : Array[Instr] = Array(capacity=instrs.length())
-  for instr in instrs {
+  let frames : Array[IcallFrame] = [
+    { src: instrs, idx: 0, out: Array(capacity=instrs.length()), kind: IcRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.src.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        IcRoot => return done.out
+        IcBlock(bt) => frames[frames.length() - 1].out.push(Block(bt, done.out))
+        IcLoop(bt) => frames[frames.length() - 1].out.push(Loop(bt, done.out))
+        IcIfThen(bt, else_b) =>
+          frames.push({
+            src: else_b,
+            idx: 0,
+            out: Array(capacity=else_b.length()),
+            kind: IcIfElse(bt, done.out),
+          })
+        IcIfElse(bt, then_out) =>
+          frames[frames.length() - 1].out.push(If(bt, then_out, done.out))
+        IcTryBody(bt, catches, delegate) =>
+          if catches.is_empty() {
+            frames[frames.length() - 1].out.push(
+              LegacyTry(bt, done.out, [], delegate),
+            )
+          } else {
+            frames.push({
+              src: catches[0].body,
+              idx: 0,
+              out: Array(capacity=catches[0].body.length()),
+              kind: IcTryCatch(bt, done.out, catches, [], 0, delegate),
+            })
+          }
+        IcTryCatch(bt, new_body, catches, new_catches, ci, delegate) => {
+          new_catches.push({ tag: catches[ci].tag, body: done.out, })
+          let next_ci = ci + 1
+          if next_ci < catches.length() {
+            frames.push({
+              src: catches[next_ci].body,
+              idx: 0,
+              out: Array(capacity=catches[next_ci].body.length()),
+              kind: IcTryCatch(
+                bt, new_body, catches, new_catches, next_ci, delegate,
+              ),
+            })
+          } else {
+            frames[frames.length() - 1].out.push(
+              LegacyTry(bt, new_body, new_catches, delegate),
+            )
+          }
+        }
+      }
+      continue
+    }
+    let instr = frame.src[frame.idx]
+    frame.idx += 1
     match instr {
       CallIndirect(typeidx, tableidx) =>
         if icall_promote_table_eligible(plan, tableidx) {
@@ -118,47 +199,52 @@ fn icall_promote_instrs(
               ]
               j -= 1
             }
-            out.push(LocalSet(tmp_idx))
+            frame.out.push(LocalSet(tmp_idx))
             for ins in nested {
-              out.push(ins)
+              frame.out.push(ins)
             }
             st.sites += 1
             for c in cands {
               st.callees[c.1] = true
             }
           } else {
-            out.push(instr)
+            frame.out.push(instr)
           }
         } else {
-          out.push(instr)
+          frame.out.push(instr)
         }
       Block(bt, body) =>
-        out.push(Block(bt, icall_promote_instrs(plan, body, tmp_idx, st)))
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          kind: IcBlock(bt),
+        })
       Loop(bt, body) =>
-        out.push(Loop(bt, icall_promote_instrs(plan, body, tmp_idx, st)))
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          kind: IcLoop(bt),
+        })
       If(bt, then_b, else_b) =>
-        out.push(
-          If(
-            bt,
-            icall_promote_instrs(plan, then_b, tmp_idx, st),
-            icall_promote_instrs(plan, else_b, tmp_idx, st),
-          ),
-        )
-      LegacyTry(bt, body, catches, delegate) => {
-        let new_body = icall_promote_instrs(plan, body, tmp_idx, st)
-        let new_catches : Array[LegacyCatch] = []
-        for c in catches {
-          new_catches.push({
-            tag: c.tag,
-            body: icall_promote_instrs(plan, c.body, tmp_idx, st),
-          })
-        }
-        out.push(LegacyTry(bt, new_body, new_catches, delegate))
-      }
-      _ => out.push(instr)
+        frames.push({
+          src: then_b,
+          idx: 0,
+          out: Array(capacity=then_b.length()),
+          kind: IcIfThen(bt, else_b),
+        })
+      LegacyTry(bt, body, catches, delegate) =>
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          kind: IcTryBody(bt, catches, delegate),
+        })
+      _ => frame.out.push(instr)
     }
   }
-  out
+  []
 }
 
 ///|

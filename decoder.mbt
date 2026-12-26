@@ -266,12 +266,11 @@ fn Reader::read_expr(self : Reader) -> Array[Instr] raise DecodeError {
 
 ///|
 /// 制御構造（block/loop/if/try）の入れ子の上限。
-/// デコーダは反復走査にし、lower も構造 op の fast path でスタック消費を
-/// 抑えたが、SSA 検証・lower の一部は入れ子を再帰で辿る。1 MB スタックの
-/// debug ネイティブビルド（Windows 既定相当）で全制御形状が 288 段まで
-/// 完走し 304 段で落ちる実測に基づき、安全率を見て 256 を上限とする。
-/// DuckDB base の最大深さは 153 段なので既存モジュールは拒否しない。
-const MAX_CONTROL_NESTING_DEPTH : Int32 = 256
+/// デコーダ・検証・SSA 構築・SSA 検証・最適化パス・lowering・AST 出力の
+/// 全ステージを明示スタックによる反復走査へ移行したため、C/ネイティブ
+/// スタック溢れを起こさずに 10,000 段超の入れ子を処理できる。
+/// 無制限入力に対する DoS ガードとして 16384 を既定上限とする。
+const MAX_CONTROL_NESTING_DEPTH : Int32 = 16384
 
 ///|
 /// 反復デコーダの制御フレーム。

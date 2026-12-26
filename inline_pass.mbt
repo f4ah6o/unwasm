@@ -19,19 +19,25 @@ const INLINE_MAX_ADDED_INSTRS : Int32 = 512
 ///|
 fn inline_count_instrs(instrs : Array[Instr]) -> Int32 {
   let mut count = 0
-  for instr in instrs {
-    count += 1
-    match instr {
-      Block(_, body) | Loop(_, body) => count += inline_count_instrs(body)
-      If(_, then_b, else_b) =>
-        count += inline_count_instrs(then_b) + inline_count_instrs(else_b)
-      LegacyTry(_, body, catches, _) => {
-        count += inline_count_instrs(body)
-        for c in catches {
-          count += inline_count_instrs(c.body)
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      count += 1
+      match instr {
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, then_b, else_b) => {
+          stack.push(else_b)
+          stack.push(then_b)
         }
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
   count
@@ -39,28 +45,25 @@ fn inline_count_instrs(instrs : Array[Instr]) -> Int32 {
 
 ///|
 fn inline_has_direct_call(instrs : Array[Instr]) -> Bool {
-  for instr in instrs {
-    match instr {
-      Call(_) => return true
-      Block(_, body) | Loop(_, body) =>
-        if inline_has_direct_call(body) {
-          return true
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        Call(_) => return true
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, then_b, else_b) => {
+          stack.push(else_b)
+          stack.push(then_b)
         }
-      If(_, then_b, else_b) =>
-        if inline_has_direct_call(then_b) || inline_has_direct_call(else_b) {
-          return true
-        }
-      LegacyTry(_, body, catches, _) => {
-        if inline_has_direct_call(body) {
-          return true
-        }
-        for c in catches {
-          if inline_has_direct_call(c.body) {
-            return true
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
           }
+          stack.push(body)
         }
+        _ => ()
       }
-      _ => ()
     }
   }
   false
@@ -80,61 +83,122 @@ fn inline_zero_instr(vt : ValType) -> Instr {
 }
 
 ///|
+priv enum RemapFrameKind {
+  RmRoot
+  RmBlock(BlockType)
+  RmLoop(BlockType)
+  RmIfThen(BlockType, Array[Instr])
+  RmIfElse(BlockType, Array[Instr])
+}
+
+///|
+priv struct RemapFrame {
+  src : Array[Instr]
+  mut idx : Int32
+  out : Array[Instr]
+  depth : Int32
+  kind : RemapFrameKind
+}
+
+///|
 fn inline_remap_body(
   instrs : Array[Instr],
   local_base : Int32,
   depth : Int32,
 ) -> Array[Instr] {
-  let out : Array[Instr] = Array(capacity=instrs.length())
-  for instr in instrs {
+  let frames : Array[RemapFrame] = [
+    {
+      src: instrs,
+      idx: 0,
+      out: Array(capacity=instrs.length()),
+      depth,
+      kind: RmRoot,
+    },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.src.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        RmRoot => return done.out
+        RmBlock(bt) => frames[frames.length() - 1].out.push(Block(bt, done.out))
+        RmLoop(bt) => frames[frames.length() - 1].out.push(Loop(bt, done.out))
+        RmIfThen(bt, else_b) =>
+          frames.push({
+            src: else_b,
+            idx: 0,
+            out: Array(capacity=else_b.length()),
+            depth: done.depth,
+            kind: RmIfElse(bt, done.out),
+          })
+        RmIfElse(bt, then_out) =>
+          frames[frames.length() - 1].out.push(If(bt, then_out, done.out))
+      }
+      continue
+    }
+    let instr = frame.src[frame.idx]
+    frame.idx += 1
     match instr {
-      LocalGet(i) => out.push(LocalGet(local_base + i))
-      LocalSet(i) => out.push(LocalSet(local_base + i))
-      LocalTee(i) => out.push(LocalTee(local_base + i))
-      Return => out.push(Br(depth))
+      LocalGet(i) => frame.out.push(LocalGet(local_base + i))
+      LocalSet(i) => frame.out.push(LocalSet(local_base + i))
+      LocalTee(i) => frame.out.push(LocalTee(local_base + i))
+      Return => frame.out.push(Br(frame.depth))
       Block(bt, body) =>
-        out.push(Block(bt, inline_remap_body(body, local_base, depth + 1)))
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          depth: frame.depth + 1,
+          kind: RmBlock(bt),
+        })
       Loop(bt, body) =>
-        out.push(Loop(bt, inline_remap_body(body, local_base, depth + 1)))
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          depth: frame.depth + 1,
+          kind: RmLoop(bt),
+        })
       If(bt, then_b, else_b) =>
-        out.push(
-          If(
-            bt,
-            inline_remap_body(then_b, local_base, depth + 1),
-            inline_remap_body(else_b, local_base, depth + 1),
-          ),
-        )
-      _ => out.push(instr)
+        frames.push({
+          src: then_b,
+          idx: 0,
+          out: Array(capacity=then_b.length()),
+          depth: frame.depth + 1,
+          kind: RmIfThen(bt, else_b),
+        })
+      _ => frame.out.push(instr)
     }
   }
-  out
+  []
 }
 
 ///|
 fn inline_targets_depth(instrs : Array[Instr], depth : Int32) -> Bool {
-  for instr in instrs {
-    match instr {
-      Br(d) | BrIf(d) => if d == depth { return true }
-      BrTable(targets, default) => {
-        if default == depth {
-          return true
-        }
-        for t in targets {
-          if t == depth {
+  let stack : Array[(Array[Instr], Int32)] = [(instrs, depth)]
+  while stack.length() > 0 {
+    let (cur, d_target) = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        Br(d) | BrIf(d) => if d == d_target { return true }
+        BrTable(targets, default) => {
+          if default == d_target {
             return true
           }
+          for t in targets {
+            if t == d_target {
+              return true
+            }
+          }
         }
+        Block(_, body) | Loop(_, body) => stack.push((body, d_target + 1))
+        If(_, then_b, else_b) => {
+          stack.push((else_b, d_target + 1))
+          stack.push((then_b, d_target + 1))
+        }
+        _ => ()
       }
-      Block(_, body) | Loop(_, body) =>
-        if inline_targets_depth(body, depth + 1) {
-          return true
-        }
-      If(_, then_b, else_b) =>
-        if inline_targets_depth(then_b, depth + 1) ||
-          inline_targets_depth(else_b, depth + 1) {
-          return true
-        }
-      _ => ()
     }
   }
   false
@@ -188,6 +252,34 @@ fn inline_can_inline(
 }
 
 ///|
+priv enum InlFrameKind {
+  InlRoot
+  InlBlock(BlockType)
+  InlLoop(BlockType)
+  InlIfThen(BlockType, Array[Instr])
+  InlIfElse(BlockType, Array[Instr])
+  InlTryBody(BlockType, Array[LegacyCatch], Int32?)
+  InlTryCatch(
+    BlockType,
+    Array[Instr],
+    Array[LegacyCatch],
+    Array[LegacyCatch],
+    Int32,
+    Int32?,
+  )
+  InlCall(Bool, BlockType)
+}
+
+///|
+priv struct InlFrame {
+  src : Array[Instr]
+  mut idx : Int32
+  out : Array[Instr]
+  depth : Int32
+  kind : InlFrameKind
+}
+
+///|
 fn inline_rewrite_instrs(
   m : WasmModule,
   plan : ModulePlan,
@@ -199,11 +291,87 @@ fn inline_rewrite_instrs(
   budget : Ref[Int32],
   inlined_counts : Map[Int32, Int32],
 ) -> Array[Instr] {
-  let out : Array[Instr] = Array(capacity=instrs.length())
-  for instr in instrs {
+  let frames : Array[InlFrame] = [
+    {
+      src: instrs,
+      idx: 0,
+      out: Array(capacity=instrs.length()),
+      depth,
+      kind: InlRoot,
+    },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.src.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        InlRoot => return done.out
+        InlBlock(bt) =>
+          frames[frames.length() - 1].out.push(Block(bt, done.out))
+        InlLoop(bt) => frames[frames.length() - 1].out.push(Loop(bt, done.out))
+        InlIfThen(bt, else_b) =>
+          frames.push({
+            src: else_b,
+            idx: 0,
+            out: Array(capacity=else_b.length()),
+            depth: done.depth,
+            kind: InlIfElse(bt, done.out),
+          })
+        InlIfElse(bt, then_out) =>
+          frames[frames.length() - 1].out.push(If(bt, then_out, done.out))
+        InlTryBody(bt, catches, delegate) =>
+          if catches.is_empty() {
+            frames[frames.length() - 1].out.push(
+              LegacyTry(bt, done.out, [], delegate),
+            )
+          } else {
+            frames.push({
+              src: catches[0].body,
+              idx: 0,
+              out: Array(capacity=catches[0].body.length()),
+              depth: done.depth,
+              kind: InlTryCatch(bt, done.out, catches, [], 0, delegate),
+            })
+          }
+        InlTryCatch(bt, new_body, catches, new_catches, ci, delegate) => {
+          new_catches.push({ tag: catches[ci].tag, body: done.out, })
+          let next_ci = ci + 1
+          if next_ci < catches.length() {
+            frames.push({
+              src: catches[next_ci].body,
+              idx: 0,
+              out: Array(capacity=catches[next_ci].body.length()),
+              depth: done.depth,
+              kind: InlTryCatch(
+                bt, new_body, catches, new_catches, next_ci, delegate,
+              ),
+            })
+          } else {
+            frames[frames.length() - 1].out.push(
+              LegacyTry(bt, new_body, new_catches, delegate),
+            )
+          }
+        }
+        InlCall(need_block, bt) => {
+          let _ = stack.pop()
+          let parent_out = frames[frames.length() - 1].out
+          if need_block {
+            parent_out.push(Block(bt, done.out))
+          } else {
+            for e in done.out {
+              parent_out.push(e)
+            }
+          }
+        }
+      }
+      continue
+    }
+    let instr = frame.src[frame.idx]
+    frame.idx += 1
     match instr {
       Call(callee_fidx) =>
-        if depth < INLINE_MAX_DEPTH {
+        if frame.depth < INLINE_MAX_DEPTH {
           match inline_can_inline(m, plan, callee_fidx, stack, budget.val) {
             Some((callee_ft, callee_fb, sz)) => {
               budget.val = budget.val - sz
@@ -218,107 +386,69 @@ fn inline_rewrite_instrs(
                 caller_locals.push(l)
               }
               for p = n_params - 1; p >= 0; p = p - 1 {
-                out.push(LocalSet(base + p))
+                frame.out.push(LocalSet(base + p))
               }
               for k = 0; k < callee_fb.locals.length(); k = k + 1 {
-                out.push(inline_zero_instr(callee_fb.locals[k]))
-                out.push(LocalSet(base + n_params + k))
+                frame.out.push(inline_zero_instr(callee_fb.locals[k]))
+                frame.out.push(LocalSet(base + n_params + k))
               }
               let remapped = inline_remap_body(callee_fb.body, base, 0)
               let need_block = inline_targets_depth(remapped, 0)
-              stack.push(callee_fidx)
-              let expanded = inline_rewrite_instrs(
-                m,
-                plan,
-                remapped,
-                caller_param_count,
-                caller_locals,
-                stack,
-                depth + 1,
-                budget,
-                inlined_counts,
-              )
-              let _ = stack.pop()
-              if need_block {
-                let bt : BlockType = if callee_ft.results.length() == 0 {
-                  Empty
-                } else {
-                  Val(callee_ft.results[0])
-                }
-                out.push(Block(bt, expanded))
+              let bt : BlockType = if callee_ft.results.length() == 0 {
+                Empty
               } else {
-                for e in expanded {
-                  out.push(e)
-                }
+                Val(callee_ft.results[0])
               }
+              stack.push(callee_fidx)
+              frames.push({
+                src: remapped,
+                idx: 0,
+                out: Array(capacity=remapped.length()),
+                depth: frame.depth + 1,
+                kind: InlCall(need_block, bt),
+              })
             }
-            None => out.push(instr)
+            None => frame.out.push(instr)
           }
         } else {
-          out.push(instr)
+          frame.out.push(instr)
         }
       Block(bt, body) =>
-        out.push(
-          Block(
-            bt,
-            inline_rewrite_instrs(
-              m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
-              inlined_counts,
-            ),
-          ),
-        )
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          depth: frame.depth,
+          kind: InlBlock(bt),
+        })
       Loop(bt, body) =>
-        out.push(
-          Loop(
-            bt,
-            inline_rewrite_instrs(
-              m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
-              inlined_counts,
-            ),
-          ),
-        )
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          depth: frame.depth,
+          kind: InlLoop(bt),
+        })
       If(bt, then_b, else_b) =>
-        out.push(
-          If(
-            bt,
-            inline_rewrite_instrs(
-              m, plan, then_b, caller_param_count, caller_locals, stack, depth, budget,
-              inlined_counts,
-            ),
-            inline_rewrite_instrs(
-              m, plan, else_b, caller_param_count, caller_locals, stack, depth, budget,
-              inlined_counts,
-            ),
-          ),
-        )
-      LegacyTry(bt, body, catches, delegate) => {
-        let new_body = inline_rewrite_instrs(
-          m, plan, body, caller_param_count, caller_locals, stack, depth, budget,
-          inlined_counts,
-        )
-        let new_catches : Array[LegacyCatch] = []
-        for c in catches {
-          new_catches.push({
-            tag: c.tag,
-            body: inline_rewrite_instrs(
-              m,
-              plan,
-              c.body,
-              caller_param_count,
-              caller_locals,
-              stack,
-              depth,
-              budget,
-              inlined_counts,
-            ),
-          })
-        }
-        out.push(LegacyTry(bt, new_body, new_catches, delegate))
-      }
-      _ => out.push(instr)
+        frames.push({
+          src: then_b,
+          idx: 0,
+          out: Array(capacity=then_b.length()),
+          depth: frame.depth,
+          kind: InlIfThen(bt, else_b),
+        })
+      LegacyTry(bt, body, catches, delegate) =>
+        frames.push({
+          src: body,
+          idx: 0,
+          out: Array(capacity=body.length()),
+          depth: frame.depth,
+          kind: InlTryBody(bt, catches, delegate),
+        })
+      _ => frame.out.push(instr)
     }
   }
-  out
+  []
 }
 
 ///|

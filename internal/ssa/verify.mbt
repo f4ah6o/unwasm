@@ -520,252 +520,256 @@ fn check_local_init_ops(ctx : VerifyCtx) -> Unit {
 /// 使用側のスコープ判定に使う定義領域パスを記録する。
 /// `skip_label` は If の then/else が同一ラベル（Wasm の if ラベル）を共有する
 /// 場合に、両枝で二重計上しないためのフラグ。
+priv enum CollectDefWork {
+  CdEnter(Region, RegionKind, Bool, Bool) // region, kind, skip_label, push_id
+  CdOps(Region, Int32)
+  CdPopPath(Int32, Int32) // rid, saved_cur_region
+}
+
+///|
 fn collect_defs(
   ctx : VerifyCtx,
-  region : Region,
-  path : Array[Int32],
-  kind : RegionKind,
+  root_region : Region,
+  root_path : Array[Int32],
+  root_kind : RegionKind,
   skip_label~ : Bool = false,
 ) -> Unit {
-  let is_body = kind is Body
-  let rid = ctx.cur_region
-  ctx.euler_clock = ctx.euler_clock + 1
-  while ctx.region_tin.length() <= rid {
-    ctx.region_tin.push(0)
-    ctx.region_tout.push(0)
-  }
-  ctx.region_tin[rid] = ctx.euler_clock
-  match region.label {
-    Some(label) => {
-      if is_body {
-        ctx.add(
-          BadLabel,
-          path,
-          -1,
-          "function body region must not have a label",
-        )
-      }
-      if !skip_label {
-        count_label(ctx, label, path)
-      }
-    }
-    None => ()
-  }
-  for i, v in region.param_values {
-    record_def(ctx, v, path, -1, "region param_values[\{i}]")
-  }
-  for op_index, op in region.ops {
-    // 合成ゼロ初期化（pos<0）は check_local_init_ops が検査する。定義点の収集は
-    // verify() が local_inits から行うため、ここでは二重定義にしない。
-    if op.pos < 0 {
-      continue
-    }
-    match op.kind {
-      Const(_, out) => record_def(ctx, out, path, op_index, "const output")
-      Bin(_, _, _, out) => record_def(ctx, out, path, op_index, "bin output")
-      Un(_, _, out) => record_def(ctx, out, path, op_index, "un output")
-      Cmp(_, _, _, out) => record_def(ctx, out, path, op_index, "cmp output")
-      LocalGet(_, _) => ()
-      LocalSet(_, _) => ()
-      LocalTee(_, _, out) =>
-        record_def(ctx, out, path, op_index, "local.tee output")
-      Select(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "select output")
-      Drop(_) => ()
-      // Phase 7-global: global.get は出力 1、global.set は出力なし。
-      GlobalGet(_, _, out) =>
-        record_def(ctx, out, path, op_index, "global.get output")
-      GlobalSet(_, _, _) => ()
-      ExtractLane(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "extract_lane output")
-      ReplaceLane(_, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "replace_lane output")
-      Splat(_, _, out) => record_def(ctx, out, path, op_index, "splat output")
-      Bitmask(_, _, out) =>
-        record_def(ctx, out, path, op_index, "bitmask output")
-      AllTrue(_, _, out) =>
-        record_def(ctx, out, path, op_index, "all_true output")
-      AnyTrue(_, out) => record_def(ctx, out, path, op_index, "any_true output")
-      // SIMD S4a: bitselect / shuffle は出力 1。
-      V128Bitselect(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.bitselect output")
-      I8x16Shuffle(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "i8x16.shuffle output")
-      // SIMD S4b/S4d/S4e: shift は出力 1。
-      V128Shift(_, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.shift output")
-      // SIMD S4c: 整数比較は出力 1（v128 のマスク）。
-      V128Cmp(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.cmp output")
-      // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot は出力 1。
-      V128Narrow(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.narrow output")
-      V128Extend(_, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.extend output")
-      V128ExtMul(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.extmul output")
-      V128ExtAddPairwise(_, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.extadd_pairwise output")
-      V128Dot(_, _, out) =>
-        record_def(ctx, out, path, op_index, "i32x4.dot_i16x8_s output")
-      // SIMD S5a: f32x4 / f64x2 浮動小数点命令はすべて出力 1。
-      F32x4Splat(_, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.splat output")
-      F64x2Splat(_, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.splat output")
-      F32x4ExtractLane(_, _, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.extract_lane output")
-      F64x2ExtractLane(_, _, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.extract_lane output")
-      F32x4ReplaceLane(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.replace_lane output")
-      F64x2ReplaceLane(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.replace_lane output")
-      F32x4Un(_, _, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.un output")
-      F64x2Un(_, _, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.un output")
-      F32x4Bin(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.bin output")
-      F64x2Bin(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.bin output")
-      // SIMD S5b: 比較・変換も出力 1（ともに v128）。
-      F32x4Cmp(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f32x4.cmp output")
-      F64x2Cmp(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "f64x2.cmp output")
-      V128Convert(_, _, out) =>
-        record_def(ctx, out, path, op_index, "v128.convert output")
-      // Phase 7-memory-1: load は出力 1、store は出力なし。
-      Load(_, _, _, out) => record_def(ctx, out, path, op_index, "load output")
-      Store(_, _, _, _) => ()
-      // SIMD S3b: lane load は出力 1、lane store は出力なし。
-      LoadLane(_, _, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "load_lane output")
-      StoreLane(_, _, _, _, _) => ()
-      // Phase 8: atomic load / rmw / cmpxchg / wait / notify は出力 1、
-      // atomic store / fence は出力なし。
-      AtomicLoad(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "atomic load output")
-      AtomicStore(_, _, _, _) => ()
-      AtomicRmw(_, _, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "atomic rmw output")
-      AtomicCmpxchg(_, _, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "atomic cmpxchg output")
-      AtomicWait(_, _, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "atomic wait output")
-      AtomicNotify(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "atomic notify output")
-      AtomicFence => ()
-      // Phase 7-bulk: memory.size / memory.grow は出力 1、bulk 系は出力なし。
-      MemorySize(_, out) =>
-        record_def(ctx, out, path, op_index, "memory.size output")
-      MemoryGrow(_, _, out) =>
-        record_def(ctx, out, path, op_index, "memory.grow output")
-      MemoryInit(_, _, _, _, _) => ()
-      DataDrop(_) => ()
-      MemoryCopy(_, _, _, _, _) => ()
-      MemoryFill(_, _, _, _) => ()
-      // Phase 7-ref/table: 参照型・table 命令の定義点。
-      RefIsNull(_, out) =>
-        record_def(ctx, out, path, op_index, "ref.is_null output")
-      RefFunc(_, out) => record_def(ctx, out, path, op_index, "ref.func output")
-      TableGet(_, _, _, out) =>
-        record_def(ctx, out, path, op_index, "table.get output")
-      TableSet(_, _, _, _) => ()
-      TableSize(_, out) =>
-        record_def(ctx, out, path, op_index, "table.size output")
-      TableGrow(_, _, _, _, out) =>
-        record_def(ctx, out, path, op_index, "table.grow output")
-      TableFill(_, _, _, _, _) => ()
-      TableCopy(_, _, _, _, _) => ()
-      TableInit(_, _, _, _, _) => ()
-      ElemDrop(_) => ()
-      // Phase 7-call: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
-      Call(_, _, _, _, _, _, results) =>
-        for v in results {
-          record_def(ctx, v, path, op_index, "call output")
-        }
-      // Phase 7-indirect: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
-      CallIndirect(_, _, _, _, _, _, _, results) =>
-        for v in results {
-          record_def(ctx, v, path, op_index, "call_indirect output")
-        }
-      BrIf(_, _, _) => ()
-      Block(_, child, out) => {
-        for v in out {
-          record_def(ctx, v, path, op_index, "block output")
-        }
-        let cid = ctx.next_region_id
-        ctx.next_region_id = cid + 1
-        let saved = enter_collect_region(ctx, cid)
-        path.push(cid)
-        collect_defs(ctx, child, path, Block)
-        ignore(path.pop())
+  let root_rid = ctx.cur_region
+  let path = root_path.copy()
+  let work : Array[CollectDefWork] = [
+    CdEnter(root_region, root_kind, skip_label, false),
+  ]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      CdPopPath(cid, saved) => {
+        let _ = work.pop()
+        let _ = path.pop()
         exit_collect_region(ctx, cid, saved)
       }
-      Loop(_, child, out) => {
-        for v in out {
-          record_def(ctx, v, path, op_index, "loop output")
-        }
-        let cid = ctx.next_region_id
-        ctx.next_region_id = cid + 1
-        let saved = enter_collect_region(ctx, cid)
-        path.push(cid)
-        collect_defs(ctx, child, path, Loop)
-        ignore(path.pop())
-        exit_collect_region(ctx, cid, saved)
-      }
-      LegacyTry(_, body, catches, _, out) => {
-        for v in out {
-          record_def(ctx, v, path, op_index, "legacy_try output")
-        }
-        let bid = ctx.next_region_id
-        ctx.next_region_id = bid + 1
-        let saved_b = enter_collect_region(ctx, bid)
-        path.push(bid)
-        collect_defs(ctx, body, path, Block)
-        ignore(path.pop())
-        exit_collect_region(ctx, bid, saved_b)
-        for c in catches {
+      CdEnter(region, kind, cur_skip_label, push_id) => {
+        let _ = work.pop()
+        if push_id {
           let cid = ctx.next_region_id
           ctx.next_region_id = cid + 1
-          let saved_c = enter_collect_region(ctx, cid)
+          let saved = enter_collect_region(ctx, cid)
           path.push(cid)
-          collect_defs(ctx, c.region, path, Block, skip_label=true)
-          ignore(path.pop())
-          exit_collect_region(ctx, cid, saved_c)
+          work.push(CdPopPath(cid, saved))
+        } else {
+          let rid = ctx.cur_region
+          ctx.euler_clock = ctx.euler_clock + 1
+          while ctx.region_tin.length() <= rid {
+            ctx.region_tin.push(0)
+            ctx.region_tout.push(0)
+          }
+          ctx.region_tin[rid] = ctx.euler_clock
         }
+        let is_body = kind is Body
+        match region.label {
+          Some(label) => {
+            if is_body {
+              ctx.add(
+                BadLabel,
+                path,
+                -1,
+                "function body region must not have a label",
+              )
+            }
+            if !cur_skip_label {
+              count_label(ctx, label, path)
+            }
+          }
+          None => ()
+        }
+        for i, v in region.param_values {
+          record_def(ctx, v, path, -1, "region param_values[\{i}]")
+        }
+        work.push(CdOps(region, 0))
       }
-      If(_, _, then_region, else_region, out) => {
-        for v in out {
-          record_def(ctx, v, path, op_index, "if output")
+      CdOps(region, op_index) => {
+        if op_index >= region.ops.length() {
+          let _ = work.pop()
+          continue
         }
-        let tid = ctx.next_region_id
-        ctx.next_region_id = tid + 1
-        let saved_t = enter_collect_region(ctx, tid)
-        path.push(tid)
-        let shared = if_arms_share_label(then_region, else_region)
-        if shared {
-          match then_region.label {
-            Some(label) => count_label(ctx, label, path)
-            None => ()
+        work[top] = CdOps(region, op_index + 1)
+        let op = region.ops[op_index]
+        // 合成ゼロ初期化（pos<0）は check_local_init_ops が検査する。定義点の収集は
+        // verify() が local_inits から行うため、ここでは二重定義にしない。
+        if op.pos < 0 {
+          continue
+        }
+        match op.kind {
+          Const(_, out) => record_def(ctx, out, path, op_index, "const output")
+          Bin(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "bin output")
+          Un(_, _, out) => record_def(ctx, out, path, op_index, "un output")
+          Cmp(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "cmp output")
+          LocalGet(_, _) => ()
+          LocalSet(_, _) => ()
+          LocalTee(_, _, out) =>
+            record_def(ctx, out, path, op_index, "local.tee output")
+          Select(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "select output")
+          Drop(_) => ()
+          // Phase 7-global: global.get は出力 1、global.set は出力なし。
+          GlobalGet(_, _, out) =>
+            record_def(ctx, out, path, op_index, "global.get output")
+          GlobalSet(_, _, _) => ()
+          ExtractLane(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "extract_lane output")
+          ReplaceLane(_, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "replace_lane output")
+          Splat(_, _, out) =>
+            record_def(ctx, out, path, op_index, "splat output")
+          Bitmask(_, _, out) =>
+            record_def(ctx, out, path, op_index, "bitmask output")
+          AllTrue(_, _, out) =>
+            record_def(ctx, out, path, op_index, "all_true output")
+          AnyTrue(_, out) =>
+            record_def(ctx, out, path, op_index, "any_true output")
+          // SIMD S4a: bitselect / shuffle は出力 1。
+          V128Bitselect(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.bitselect output")
+          I8x16Shuffle(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "i8x16.shuffle output")
+          // SIMD S4b/S4d/S4e: shift は出力 1。
+          V128Shift(_, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.shift output")
+          // SIMD S4c: 整数比較は出力 1（v128 のマスク）。
+          V128Cmp(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.cmp output")
+          // SIMD S4f: narrow / extend / extmul / extadd_pairwise / dot は出力 1。
+          V128Narrow(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.narrow output")
+          V128Extend(_, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.extend output")
+          V128ExtMul(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.extmul output")
+          V128ExtAddPairwise(_, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.extadd_pairwise output")
+          V128Dot(_, _, out) =>
+            record_def(ctx, out, path, op_index, "i32x4.dot_i16x8_s output")
+          // SIMD S5a: f32x4 / f64x2 浮動小数点命令はすべて出力 1。
+          F32x4Splat(_, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.splat output")
+          F64x2Splat(_, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.splat output")
+          F32x4ExtractLane(_, _, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.extract_lane output")
+          F64x2ExtractLane(_, _, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.extract_lane output")
+          F32x4ReplaceLane(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.replace_lane output")
+          F64x2ReplaceLane(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.replace_lane output")
+          F32x4Un(_, _, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.un output")
+          F64x2Un(_, _, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.un output")
+          F32x4Bin(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.bin output")
+          F64x2Bin(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.bin output")
+          // SIMD S5b: 比較・変換も出力 1（ともに v128）。
+          F32x4Cmp(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f32x4.cmp output")
+          F64x2Cmp(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "f64x2.cmp output")
+          V128Convert(_, _, out) =>
+            record_def(ctx, out, path, op_index, "v128.convert output")
+          // Phase 7-memory-1: load は出力 1、store は出力なし。
+          Load(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "load output")
+          Store(_, _, _, _) => ()
+          // SIMD S3b: lane load は出力 1、lane store は出力なし。
+          LoadLane(_, _, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "load_lane output")
+          StoreLane(_, _, _, _, _) => ()
+          // Phase 8: atomic load / rmw / cmpxchg / wait / notify は出力 1、
+          // atomic store / fence は出力なし。
+          AtomicLoad(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "atomic load output")
+          AtomicStore(_, _, _, _) => ()
+          AtomicRmw(_, _, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "atomic rmw output")
+          AtomicCmpxchg(_, _, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "atomic cmpxchg output")
+          AtomicWait(_, _, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "atomic wait output")
+          AtomicNotify(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "atomic notify output")
+          AtomicFence => ()
+          // Phase 7-bulk: memory.size / memory.grow は出力 1、bulk 系は出力なし。
+          MemorySize(_, out) =>
+            record_def(ctx, out, path, op_index, "memory.size output")
+          MemoryGrow(_, _, out) =>
+            record_def(ctx, out, path, op_index, "memory.grow output")
+          MemoryInit(_, _, _, _, _) => ()
+          DataDrop(_) => ()
+          MemoryCopy(_, _, _, _, _) => ()
+          MemoryFill(_, _, _, _) => ()
+          // Phase 7-ref/table: 参照型・table 命令の定義点。
+          RefIsNull(_, out) =>
+            record_def(ctx, out, path, op_index, "ref.is_null output")
+          RefFunc(_, out) =>
+            record_def(ctx, out, path, op_index, "ref.func output")
+          TableGet(_, _, _, out) =>
+            record_def(ctx, out, path, op_index, "table.get output")
+          TableSet(_, _, _, _) => ()
+          TableSize(_, out) =>
+            record_def(ctx, out, path, op_index, "table.size output")
+          TableGrow(_, _, _, _, out) =>
+            record_def(ctx, out, path, op_index, "table.grow output")
+          TableFill(_, _, _, _, _) => ()
+          TableCopy(_, _, _, _, _) => ()
+          TableInit(_, _, _, _, _) => ()
+          ElemDrop(_) => ()
+          // Phase 7-call: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
+          Call(_, _, _, _, _, _, results) =>
+            for v in results {
+              record_def(ctx, v, path, op_index, "call output")
+            }
+          // Phase 7-indirect: 結果は 0 個以上（多値対応）。各結果が新しい値の定義点。
+          CallIndirect(_, _, _, _, _, _, _, results) =>
+            for v in results {
+              record_def(ctx, v, path, op_index, "call_indirect output")
+            }
+          BrIf(_, _, _) => ()
+          Block(_, child, out) => {
+            for v in out {
+              record_def(ctx, v, path, op_index, "block output")
+            }
+            work.push(CdEnter(child, Block, false, true))
+          }
+          Loop(_, child, out) => {
+            for v in out {
+              record_def(ctx, v, path, op_index, "loop output")
+            }
+            work.push(CdEnter(child, Loop, false, true))
+          }
+          LegacyTry(_, body, catches, _, out) => {
+            for v in out {
+              record_def(ctx, v, path, op_index, "legacy_try output")
+            }
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              work.push(CdEnter(catches[i].region, Block, true, true))
+            }
+            work.push(CdEnter(body, Block, false, true))
+          }
+          If(_, _, then_region, else_region, out) => {
+            for v in out {
+              record_def(ctx, v, path, op_index, "if output")
+            }
+            let shared = if_arms_share_label(then_region, else_region)
+            work.push(CdEnter(else_region, If, shared, true))
+            work.push(CdEnter(then_region, If, false, true))
           }
         }
-        collect_defs(ctx, then_region, path, If, skip_label=shared)
-        ignore(path.pop())
-        exit_collect_region(ctx, tid, saved_t)
-        let eid = ctx.next_region_id
-        ctx.next_region_id = eid + 1
-        let saved_e = enter_collect_region(ctx, eid)
-        path.push(eid)
-        collect_defs(ctx, else_region, path, If, skip_label=shared)
-        ignore(path.pop())
-        exit_collect_region(ctx, eid, saved_e)
       }
     }
   }
-  ctx.region_tout[rid] = ctx.euler_clock
+  ctx.region_tout[root_rid] = ctx.euler_clock
 }
 
 ///|
@@ -1348,70 +1352,256 @@ fn check_region_shape(
 }
 
 ///|
+priv enum VerifyWork {
+  VEnter(Region, RegionKind, Bool) // region, kind, push_id
+  VOps(Region, RegionKind, Int32, Int32) // region, kind, op_index, last_pos
+  VFinishRegion(Region, Int32?) // region, saved_cur_region (Some if pushed)
+  VFinishBlockOut(Array[ValueId], Array[SType], Int32, Int32, String) // out, results, value_result_count, op_index, what
+}
+
+///|
 fn verify_region(
   ctx : VerifyCtx,
-  region : Region,
-  path : Array[Int32],
+  root_region : Region,
+  root_path : Array[Int32],
   stack : Array[RegionEntry],
-  kind : RegionKind,
+  root_kind : RegionKind,
 ) -> Unit {
-  check_region_shape(ctx, region, path, kind)
-  // 領域引数（param_values）は領域入口で定義済み。
-  for v in region.param_values {
-    if v.index >= 0 && v.index < ctx.f.values.length() {
-      if !ctx.defined[v.index] {
-        ctx.defined[v.index] = true
+  let path = root_path.copy()
+  let work : Array[VerifyWork] = [VEnter(root_region, root_kind, false)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      VFinishBlockOut(out, results, value_result_count, op_index, what) => {
+        let _ = work.pop()
+        check_block_out(ctx, out, results, path, op_index, what)
+        update_state_from_out(ctx, out, value_result_count)
+      }
+      VFinishRegion(region, saved_opt) => {
+        let _ = work.pop()
+        verify_terminator(ctx, region.term, region, path, stack)
+        let _ = stack.pop()
+        match saved_opt {
+          Some(saved) => {
+            let _ = path.pop()
+            ctx.cur_region = saved
+          }
+          None => ()
+        }
+      }
+      VEnter(region, kind, push_id) => {
+        let _ = work.pop()
+        let saved_opt : Int32? = if push_id {
+          let cid = ctx.next_region_id
+          ctx.next_region_id = cid + 1
+          let saved = ctx.cur_region
+          ctx.cur_region = cid
+          path.push(cid)
+          Some(saved)
+        } else {
+          None
+        }
+        check_region_shape(ctx, region, path, kind)
+        // 領域引数（param_values）は領域入口で定義済み。
+        for v in region.param_values {
+          if v.index >= 0 && v.index < ctx.f.values.length() {
+            if !ctx.defined[v.index] {
+              ctx.defined[v.index] = true
+            }
+          }
+        }
+        let entry = { region, kind, }
+        stack.push(entry)
+        // 領域に入ると状態写像を領域の状態引数へ束縛する（design §4.4）。
+        // 関数本体は params/results に状態を持たない（入口で初期化済み）。
+        match kind {
+          Body => ()
+          _ => bind_region_state(ctx, region)
+        }
+        work.push(VFinishRegion(region, saved_opt))
+        work.push(VOps(region, kind, 0, -1))
+      }
+      VOps(region, kind, op_index, last_pos) => {
+        if op_index >= region.ops.length() {
+          let _ = work.pop()
+          continue
+        }
+        let op = region.ops[op_index]
+        if op.pos < 0 {
+          // 合成ゼロ初期化 Const（関数入口専用）。効果順序・単調性の対象外。
+          if kind is Body {
+            // check_local_init_ops が位置・型・順序を検査済み。
+          } else {
+            ctx.add(
+              Init,
+              path,
+              op_index,
+              "synthetic op with pos \{op.pos} is only allowed at the function entry",
+            )
+          }
+          work[top] = VOps(region, kind, op_index + 1, last_pos)
+          continue
+        }
+        if op.pos <= last_pos {
+          ctx.add(
+            EffectOrder,
+            path,
+            op_index,
+            "op pos \{op.pos} is not strictly increasing in region",
+          )
+        }
+        let next_last_pos = op.pos
+        if op_orders_ops(op.kind) {
+          if op.pos <= ctx.last_effect_pos {
+            ctx.add(
+              EffectOrder,
+              path,
+              op_index,
+              "effect op pos \{op.pos} is not greater than previous effect pos \{ctx.last_effect_pos}",
+            )
+          }
+          ctx.last_effect_pos = op.pos
+        }
+        work[top] = VOps(region, kind, op_index + 1, next_last_pos)
+        match op.kind {
+          Block(entry_args, child, out) => {
+            check_args(
+              ctx,
+              entry_args,
+              child.params,
+              path,
+              op_index,
+              "block entry",
+              BlockInput,
+              BlockInput,
+            )
+            work.push(
+              VFinishBlockOut(
+                out,
+                child.results,
+                child.value_result_count,
+                op_index,
+                "block",
+              ),
+            )
+            work.push(VEnter(child, Block, true))
+          }
+          Loop(entry_args, child, out) => {
+            check_args(
+              ctx,
+              entry_args,
+              child.params,
+              path,
+              op_index,
+              "loop entry",
+              BlockInput,
+              BlockInput,
+            )
+            work.push(
+              VFinishBlockOut(
+                out,
+                child.results,
+                child.value_result_count,
+                op_index,
+                "loop",
+              ),
+            )
+            work.push(VEnter(child, Loop, true))
+          }
+          LegacyTry(entry_args, body, catches, _, out) => {
+            check_args(
+              ctx,
+              entry_args,
+              body.params,
+              path,
+              op_index,
+              "legacy_try entry",
+              BlockInput,
+              BlockInput,
+            )
+            work.push(
+              VFinishBlockOut(
+                out,
+                body.results,
+                body.value_result_count,
+                op_index,
+                "legacy_try",
+              ),
+            )
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              work.push(VEnter(catches[i].region, Block, true))
+            }
+            work.push(VEnter(body, Block, true))
+          }
+          If(cond, entry_args, then_region, else_region, out) => {
+            use_value(
+              ctx,
+              cond,
+              Some(I32),
+              TypeMismatch,
+              path,
+              op_index,
+              "if cond",
+            )
+            check_args(
+              ctx,
+              entry_args,
+              then_region.params,
+              path,
+              op_index,
+              "if entry",
+              BlockInput,
+              BlockInput,
+            )
+            if !type_lists_equal(then_region.params, else_region.params) {
+              ctx.add(
+                IfArm,
+                path,
+                op_index,
+                "if arm params \{list_value_types(then_region.params)} != \{list_value_types(else_region.params)}",
+              )
+            }
+            if !type_lists_equal(then_region.results, else_region.results) {
+              ctx.add(
+                IfArm,
+                path,
+                op_index,
+                "if arm results \{list_value_types(then_region.results)} != \{list_value_types(else_region.results)}",
+              )
+            }
+            if then_region.value_param_count != else_region.value_param_count {
+              ctx.add(
+                IfArm,
+                path,
+                op_index,
+                "if arm value_param_count \{then_region.value_param_count} != \{else_region.value_param_count}",
+              )
+            }
+            if then_region.value_result_count != else_region.value_result_count {
+              ctx.add(
+                IfArm,
+                path,
+                op_index,
+                "if arm value_result_count \{then_region.value_result_count} != \{else_region.value_result_count}",
+              )
+            }
+            work.push(
+              VFinishBlockOut(
+                out,
+                then_region.results,
+                then_region.value_result_count,
+                op_index,
+                "if",
+              ),
+            )
+            work.push(VEnter(else_region, If, true))
+            work.push(VEnter(then_region, If, true))
+          }
+          _ => verify_op(ctx, op, op_index, path, stack)
+        }
       }
     }
   }
-  let entry = { region, kind, }
-  stack.push(entry)
-  // 領域に入ると状態写像を領域の状態引数へ束縛する（design §4.4）。
-  // 関数本体は params/results に状態を持たない（入口で初期化済み）。
-  match kind {
-    Body => ()
-    _ => bind_region_state(ctx, region)
-  }
-  let mut last_pos = -1
-  for op_index, op in region.ops {
-    if op.pos < 0 {
-      // 合成ゼロ初期化 Const（関数入口専用）。効果順序・単調性の対象外。
-      if kind is Body {
-        // check_local_init_ops が位置・型・順序を検査済み。
-      } else {
-        ctx.add(
-          Init,
-          path,
-          op_index,
-          "synthetic op with pos \{op.pos} is only allowed at the function entry",
-        )
-      }
-      continue
-    }
-    if op.pos <= last_pos {
-      ctx.add(
-        EffectOrder,
-        path,
-        op_index,
-        "op pos \{op.pos} is not strictly increasing in region",
-      )
-    }
-    last_pos = op.pos
-    if op_orders_ops(op.kind) {
-      if op.pos <= ctx.last_effect_pos {
-        ctx.add(
-          EffectOrder,
-          path,
-          op_index,
-          "effect op pos \{op.pos} is not greater than previous effect pos \{ctx.last_effect_pos}",
-        )
-      }
-      ctx.last_effect_pos = op.pos
-    }
-    verify_op(ctx, op, op_index, path, stack)
-  }
-  verify_terminator(ctx, region.term, region, path, stack)
-  let _ = stack.pop()
 }
 
 ///|
@@ -3403,145 +3593,10 @@ fn verify_op(
           }
       }
     }
-    Block(entry_args, child, out) => {
-      check_args(
-        ctx,
-        entry_args,
-        child.params,
-        path,
-        op_index,
-        "block entry",
-        BlockInput,
-        BlockInput,
-      )
-      let cid = ctx.next_region_id
-      ctx.next_region_id = cid + 1
-      let saved = ctx.cur_region
-      ctx.cur_region = cid
-      path.push(cid)
-      verify_region(ctx, child, path, stack, Block)
-      ignore(path.pop())
-      ctx.cur_region = saved
-      check_block_out(ctx, out, child.results, path, op_index, "block")
-      update_state_from_out(ctx, out, child.value_result_count)
-    }
-    Loop(entry_args, child, out) => {
-      check_args(
-        ctx,
-        entry_args,
-        child.params,
-        path,
-        op_index,
-        "loop entry",
-        BlockInput,
-        BlockInput,
-      )
-      let cid = ctx.next_region_id
-      ctx.next_region_id = cid + 1
-      let saved = ctx.cur_region
-      ctx.cur_region = cid
-      path.push(cid)
-      verify_region(ctx, child, path, stack, Loop)
-      ignore(path.pop())
-      ctx.cur_region = saved
-      check_block_out(ctx, out, child.results, path, op_index, "loop")
-      update_state_from_out(ctx, out, child.value_result_count)
-    }
-    LegacyTry(entry_args, body, catches, _, out) => {
-      check_args(
-        ctx,
-        entry_args,
-        body.params,
-        path,
-        op_index,
-        "legacy_try entry",
-        BlockInput,
-        BlockInput,
-      )
-      let bid = ctx.next_region_id
-      ctx.next_region_id = bid + 1
-      let saved_b = ctx.cur_region
-      ctx.cur_region = bid
-      path.push(bid)
-      verify_region(ctx, body, path, stack, Block)
-      ignore(path.pop())
-      ctx.cur_region = saved_b
-      for c in catches {
-        let cid = ctx.next_region_id
-        ctx.next_region_id = cid + 1
-        let saved_c = ctx.cur_region
-        ctx.cur_region = cid
-        path.push(cid)
-        verify_region(ctx, c.region, path, stack, Block)
-        ignore(path.pop())
-        ctx.cur_region = saved_c
-      }
-      check_block_out(ctx, out, body.results, path, op_index, "legacy_try")
-      update_state_from_out(ctx, out, body.value_result_count)
-    }
-    If(cond, entry_args, then_region, else_region, out) => {
-      use_value(ctx, cond, Some(I32), TypeMismatch, path, op_index, "if cond")
-      check_args(
-        ctx,
-        entry_args,
-        then_region.params,
-        path,
-        op_index,
-        "if entry",
-        BlockInput,
-        BlockInput,
-      )
-      if !type_lists_equal(then_region.params, else_region.params) {
-        ctx.add(
-          IfArm,
-          path,
-          op_index,
-          "if arm params \{list_value_types(then_region.params)} != \{list_value_types(else_region.params)}",
-        )
-      }
-      if !type_lists_equal(then_region.results, else_region.results) {
-        ctx.add(
-          IfArm,
-          path,
-          op_index,
-          "if arm results \{list_value_types(then_region.results)} != \{list_value_types(else_region.results)}",
-        )
-      }
-      if then_region.value_param_count != else_region.value_param_count {
-        ctx.add(
-          IfArm,
-          path,
-          op_index,
-          "if arm value_param_count \{then_region.value_param_count} != \{else_region.value_param_count}",
-        )
-      }
-      if then_region.value_result_count != else_region.value_result_count {
-        ctx.add(
-          IfArm,
-          path,
-          op_index,
-          "if arm value_result_count \{then_region.value_result_count} != \{else_region.value_result_count}",
-        )
-      }
-      let tid = ctx.next_region_id
-      ctx.next_region_id = tid + 1
-      let saved_t = ctx.cur_region
-      ctx.cur_region = tid
-      path.push(tid)
-      verify_region(ctx, then_region, path, stack, If)
-      ignore(path.pop())
-      ctx.cur_region = saved_t
-      let eid = ctx.next_region_id
-      ctx.next_region_id = eid + 1
-      let saved_e = ctx.cur_region
-      ctx.cur_region = eid
-      path.push(eid)
-      verify_region(ctx, else_region, path, stack, If)
-      ignore(path.pop())
-      ctx.cur_region = saved_e
-      check_block_out(ctx, out, then_region.results, path, op_index, "if")
-      update_state_from_out(ctx, out, then_region.value_result_count)
-    }
+    Block(_, _, _)
+    | Loop(_, _, _)
+    | LegacyTry(_, _, _, _, _)
+    | If(_, _, _, _, _) => ()
   }
 }
 

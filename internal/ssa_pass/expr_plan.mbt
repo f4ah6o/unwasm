@@ -220,98 +220,102 @@ fn expr_record_op_uses(
 /// Region を DFS で走査し、定義位置・使用（Region と順序・重み）・候補 op を集める。
 fn expr_collect_region(
   ctx : ExprCtx,
-  region : @ssa.Region,
-  region_id : Int32,
-  parent : Int32,
+  root_region : @ssa.Region,
+  root_region_id : Int32,
+  root_parent : Int32,
 ) -> Unit {
-  ctx.region_parent[region_id] = parent
-  for pv in region.param_values {
-    expr_define(ctx, pv, region_id, 0)
-  }
-  let mut seq = 0
-  for op in region.ops {
-    seq = seq + 1
-    match op.kind {
-      @ssa.Block(entry, child, outs) => {
-        let cid = expr_new_region(ctx)
-        for v in entry {
-          expr_record_use(ctx, v, cid, 0, 1)
-        }
-        expr_collect_region(ctx, child, cid, region_id)
-        for v in outs {
-          expr_define(ctx, v, region_id, seq)
-        }
-      }
-      @ssa.Loop(entry, child, outs) => {
-        let cid = expr_new_region(ctx)
-        for v in entry {
-          expr_record_use(ctx, v, cid, 0, 1)
-        }
-        expr_collect_region(ctx, child, cid, region_id)
-        for v in outs {
-          expr_define(ctx, v, region_id, seq)
-        }
-      }
-      @ssa.If(cond, entry, then_region, else_region, outs) => {
-        expr_record_use(ctx, cond, region_id, seq, 1)
-        let tid = expr_new_region(ctx)
-        let eid = expr_new_region(ctx)
-        for v in entry {
-          expr_record_use(ctx, v, tid, 0, 1)
-          expr_record_use(ctx, v, eid, 0, 1)
-        }
-        expr_collect_region(ctx, then_region, tid, region_id)
-        expr_collect_region(ctx, else_region, eid, region_id)
-        for v in outs {
-          expr_define(ctx, v, region_id, seq)
-        }
-      }
-      @ssa.LegacyTry(entry, body, catches, _, outs) => {
-        let bid = expr_new_region(ctx)
-        for v in entry {
-          expr_record_use(ctx, v, bid, 0, 1)
-        }
-        expr_collect_region(ctx, body, bid, region_id)
-        for c in catches {
+  let stack : Array[(@ssa.Region, Int32, Int32)] = [
+    (root_region, root_region_id, root_parent),
+  ]
+  while stack.length() > 0 {
+    let (region, region_id, parent) = stack.pop().unwrap()
+    ctx.region_parent[region_id] = parent
+    for pv in region.param_values {
+      expr_define(ctx, pv, region_id, 0)
+    }
+    let mut seq = 0
+    for op in region.ops {
+      seq = seq + 1
+      match op.kind {
+        @ssa.Block(entry, child, outs) | @ssa.Loop(entry, child, outs) => {
           let cid = expr_new_region(ctx)
-          expr_collect_region(ctx, c.region, cid, region_id)
+          for v in entry {
+            expr_record_use(ctx, v, cid, 0, 1)
+          }
+          stack.push((child, cid, region_id))
+          for v in outs {
+            expr_define(ctx, v, region_id, seq)
+          }
         }
-        for v in outs {
-          expr_define(ctx, v, region_id, seq)
+        @ssa.If(cond, entry, then_region, else_region, outs) => {
+          expr_record_use(ctx, cond, region_id, seq, 1)
+          let tid = expr_new_region(ctx)
+          let eid = expr_new_region(ctx)
+          for v in entry {
+            expr_record_use(ctx, v, tid, 0, 1)
+            expr_record_use(ctx, v, eid, 0, 1)
+          }
+          stack.push((else_region, eid, region_id))
+          stack.push((then_region, tid, region_id))
+          for v in outs {
+            expr_define(ctx, v, region_id, seq)
+          }
         }
-      }
-      _ => {
-        expr_record_op_uses(ctx, op.kind, region_id, seq)
-        let outs = expr_op_outputs(op.kind)
-        for v in outs {
-          expr_define(ctx, v, region_id, seq)
+        @ssa.LegacyTry(entry, body, catches, _, outs) => {
+          let bid = expr_new_region(ctx)
+          for v in entry {
+            expr_record_use(ctx, v, bid, 0, 1)
+          }
+          let cids : Array[Int32] = []
+          for _ in catches {
+            cids.push(expr_new_region(ctx))
+          }
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push((catches[i].region, cids[i], region_id))
+          }
+          stack.push((body, bid, region_id))
+          for v in outs {
+            expr_define(ctx, v, region_id, seq)
+          }
         }
-        if op.pos >= 0 && outs.length() > 0 {
-          ctx.cands.push({ pos: op.pos, kind: op.kind, region: region_id, seq, })
+        _ => {
+          expr_record_op_uses(ctx, op.kind, region_id, seq)
+          let outs = expr_op_outputs(op.kind)
+          for v in outs {
+            expr_define(ctx, v, region_id, seq)
+          }
+          if op.pos >= 0 && outs.length() > 0 {
+            ctx.cands.push({
+              pos: op.pos,
+              kind: op.kind,
+              region: region_id,
+              seq,
+            })
+          }
         }
       }
     }
-  }
-  let tseq = seq + 1
-  match region.term {
-    @ssa.Yield(args)
-    | @ssa.Return(args)
-    | @ssa.Br(_, args)
-    | @ssa.Throw(_, _, args) =>
-      for v in args {
-        expr_record_use(ctx, v, region_id, tseq, 1)
+    let tseq = seq + 1
+    match region.term {
+      @ssa.Yield(args)
+      | @ssa.Return(args)
+      | @ssa.Br(_, args)
+      | @ssa.Throw(_, _, args) =>
+        for v in args {
+          expr_record_use(ctx, v, region_id, tseq, 1)
+        }
+      @ssa.BrTable(index, targets, args) => {
+        let n = targets.length()
+        if n > 1 {
+          expr_record_use(ctx, index, region_id, tseq, n - 1)
+        }
+        let arg_mult = if n > 0 { n } else { 1 }
+        for v in args {
+          expr_record_use(ctx, v, region_id, tseq, arg_mult)
+        }
       }
-    @ssa.BrTable(index, targets, args) => {
-      let n = targets.length()
-      if n > 1 {
-        expr_record_use(ctx, index, region_id, tseq, n - 1)
-      }
-      let arg_mult = if n > 0 { n } else { 1 }
-      for v in args {
-        expr_record_use(ctx, v, region_id, tseq, arg_mult)
-      }
+      @ssa.Rethrow(_) | @ssa.Unreachable => ()
     }
-    @ssa.Rethrow(_) | @ssa.Unreachable => ()
   }
 }
 

@@ -94,101 +94,105 @@ fn store_elim_trap_safe(
 ///|
 fn store_elim_region(
   ctx : RuleCtx,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   ranges : RangeAnalysis,
   info : MemPlanInfo,
 ) -> Unit {
-  let pending : Array[StoreElimPending] = []
-  let guards : Array[StoreElimGuard] = []
-  for op in region.ops {
-    if op.pos < 0 {
-      continue
-    }
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
-        store_elim_flush(ctx, pending, "barrier")
-        store_elim_region(ctx, child, ranges, info)
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    let pending : Array[StoreElimPending] = []
+    let guards : Array[StoreElimGuard] = []
+    for op in region.ops {
+      if op.pos < 0 {
+        continue
       }
-      @ssa.If(_, _, then_region, else_region, _) => {
-        store_elim_flush(ctx, pending, "barrier")
-        store_elim_region(ctx, then_region, ranges, info)
-        store_elim_region(ctx, else_region, ranges, info)
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        store_elim_flush(ctx, pending, "barrier")
-        store_elim_region(ctx, body, ranges, info)
-        for c in catches {
-          store_elim_region(ctx, c.region, ranges, info)
-        }
-      }
-      @ssa.Store(kind, memarg, addr, _) => {
-        let width = kind.width()
-        let safe = store_elim_trap_safe(
-          ranges,
-          info,
-          addr,
-          memarg.offset,
-          width,
-          guards,
-        )
-        if !safe {
-          // 上書き側が trap し得る場合、trap 時に pending の書き込みが
-          // 観測されるため pending も消せない。
-          store_elim_flush(ctx, pending, "trap-preserved")
-          ctx.reject_with("store-elim", "trap-preserved")
-        } else {
-          // trap しない store だけが pending を削除・維持できる。
-          // - 完全上書き: 削除（新しい store が trap しないので旧 store も
-          //   trap せず、書き込みは新しい store に置き換わる）。
-          // - 非エイリアス: pending のまま保持。
-          // - それ以外: 重なる/別名の可能性があるため barrier で flush。
-          let kept : Array[StoreElimPending] = []
-          for p in pending {
-            if p.offset == memarg.offset &&
-              phase10_addr_equal(ranges, p.addr, addr) &&
-              width >= p.width {
-              ctx.removed[p.pos] = true
-              ctx.apply()
-            } else if phase10_mem_disjoint(
-                ranges,
-                p.addr,
-                p.offset,
-                p.width,
-                addr,
-                memarg.offset,
-                width,
-              ) {
-              kept.push(p)
-            } else {
-              ctx.reject_with("store-elim", "barrier")
-            }
-          }
-          pending.clear()
-          for p in kept {
-            pending.push(p)
-          }
-          pending.push({ pos: op.pos, addr, offset: memarg.offset, width, })
-        }
-      }
-      @ssa.Load(kind, memarg, addr, _) => {
-        store_elim_flush(ctx, pending, "observed")
-        guards.push({ addr, offset: memarg.offset, width: kind.width(), })
-      }
-      @ssa.LoadLane(kind, memarg, _, addr, _, _) => {
-        store_elim_flush(ctx, pending, "observed")
-        guards.push({ addr, offset: memarg.offset, width: kind.width(), })
-      }
-      @ssa.StoreLane(_, _, _, _, _) => {
-        store_elim_flush(ctx, pending, "barrier")
-        ctx.reject_with("store-elim", "lane-unsupported")
-      }
-      kind =>
-        if !phase10_op_transparent(kind) {
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => {
           store_elim_flush(ctx, pending, "barrier")
+          stack.push(child)
         }
+        @ssa.If(_, _, then_region, else_region, _) => {
+          store_elim_flush(ctx, pending, "barrier")
+          stack.push(else_region)
+          stack.push(then_region)
+        }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          store_elim_flush(ctx, pending, "barrier")
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        @ssa.Store(kind, memarg, addr, _) => {
+          let width = kind.width()
+          let safe = store_elim_trap_safe(
+            ranges,
+            info,
+            addr,
+            memarg.offset,
+            width,
+            guards,
+          )
+          if !safe {
+            // 上書き側が trap し得る場合、trap 時に pending の書き込みが
+            // 観測されるため pending も消せない。
+            store_elim_flush(ctx, pending, "trap-preserved")
+            ctx.reject_with("store-elim", "trap-preserved")
+          } else {
+            // trap しない store だけが pending を削除・維持できる。
+            // - 完全上書き: 削除（新しい store が trap しないので旧 store も
+            //   trap せず、書き込みは新しい store に置き換わる）。
+            // - 非エイリアス: pending のまま保持。
+            // - それ以外: 重なる/別名の可能性があるため barrier で flush。
+            let kept : Array[StoreElimPending] = []
+            for p in pending {
+              if p.offset == memarg.offset &&
+                phase10_addr_equal(ranges, p.addr, addr) &&
+                width >= p.width {
+                ctx.removed[p.pos] = true
+                ctx.apply()
+              } else if phase10_mem_disjoint(
+                  ranges,
+                  p.addr,
+                  p.offset,
+                  p.width,
+                  addr,
+                  memarg.offset,
+                  width,
+                ) {
+                kept.push(p)
+              } else {
+                ctx.reject_with("store-elim", "barrier")
+              }
+            }
+            pending.clear()
+            for p in kept {
+              pending.push(p)
+            }
+            pending.push({ pos: op.pos, addr, offset: memarg.offset, width, })
+          }
+        }
+        @ssa.Load(kind, memarg, addr, _) => {
+          store_elim_flush(ctx, pending, "observed")
+          guards.push({ addr, offset: memarg.offset, width: kind.width(), })
+        }
+        @ssa.LoadLane(kind, memarg, _, addr, _, _) => {
+          store_elim_flush(ctx, pending, "observed")
+          guards.push({ addr, offset: memarg.offset, width: kind.width(), })
+        }
+        @ssa.StoreLane(_, _, _, _, _) => {
+          store_elim_flush(ctx, pending, "barrier")
+          ctx.reject_with("store-elim", "lane-unsupported")
+        }
+        kind =>
+          if !phase10_op_transparent(kind) {
+            store_elim_flush(ctx, pending, "barrier")
+          }
+      }
     }
+    store_elim_flush(ctx, pending, "not-overwritten")
   }
-  store_elim_flush(ctx, pending, "not-overwritten")
 }
 
 ///|

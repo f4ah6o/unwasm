@@ -260,49 +260,41 @@ fn walk_region_loop_store_sink(
   f : @ssa.Func,
   ranges : RangeAnalysis,
   info : MemPlanInfo,
-  region : @ssa.Region,
+  root_region : @ssa.Region,
   entries : Map[Int32, LoopStoreSink],
   rejected : Map[String, Int32],
 ) -> Unit {
-  for op in region.ops {
-    match op.kind {
-      @ssa.Loop(_, child, outs) => {
-        analyze_loop_store_sink(
-          f,
-          ranges,
-          info,
-          op.pos,
-          child,
-          outs,
-          entries,
-          rejected,
-        )
-        walk_region_loop_store_sink(f, ranges, info, child, entries, rejected)
-      }
-      @ssa.Block(_, child, _) =>
-        walk_region_loop_store_sink(f, ranges, info, child, entries, rejected)
-      @ssa.If(_, _, then_region, else_region, _) => {
-        walk_region_loop_store_sink(
-          f, ranges, info, then_region, entries, rejected,
-        )
-        walk_region_loop_store_sink(
-          f, ranges, info, else_region, entries, rejected,
-        )
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        walk_region_loop_store_sink(f, ranges, info, body, entries, rejected)
-        for c in catches {
-          walk_region_loop_store_sink(
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op.kind {
+        @ssa.Loop(_, child, outs) => {
+          analyze_loop_store_sink(
             f,
             ranges,
             info,
-            c.region,
+            op.pos,
+            child,
+            outs,
             entries,
             rejected,
           )
+          stack.push(child)
         }
+        @ssa.Block(_, child, _) => stack.push(child)
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push(else_region)
+          stack.push(then_region)
+        }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
 }

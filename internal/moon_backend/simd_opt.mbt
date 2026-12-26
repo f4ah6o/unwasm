@@ -147,56 +147,42 @@ fn collect_scalar_spans(
   total_count : Ref[Int32],
   has_loop_access : Ref[Bool],
 ) -> Unit {
-  for stmt in stmts {
-    match stmt {
-      @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
-        match scalar_expr_span(e, in_loop) {
-          Some(c) => {
-            spans[c] = true
-            total_count.val = total_count.val + 1
-            if in_loop {
-              has_loop_access.val = true
+  let stack : Array[(Array[@moon_ast.MStmt], Bool)] = [(stmts, in_loop)]
+  while stack.length() > 0 {
+    let (cur, cur_in_loop) = stack.pop().unwrap()
+    for stmt in cur {
+      match stmt {
+        @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
+          match scalar_expr_span(e, cur_in_loop) {
+            Some(c) => {
+              spans[c] = true
+              total_count.val = total_count.val + 1
+              if cur_in_loop {
+                has_loop_access.val = true
+              }
             }
+            None => ()
           }
-          None => ()
+        @moon_ast.If(_, then_s, else_s) => {
+          stack.push((else_s, cur_in_loop))
+          stack.push((then_s, cur_in_loop))
         }
-      @moon_ast.If(_, then_s, else_s) => {
-        collect_scalar_spans(
-          then_s, spans, in_loop, total_count, has_loop_access,
-        )
-        collect_scalar_spans(
-          else_s, spans, in_loop, total_count, has_loop_access,
-        )
-      }
-      @moon_ast.IfOnly(_, then_s) =>
-        collect_scalar_spans(
-          then_s, spans, in_loop, total_count, has_loop_access,
-        )
-      @moon_ast.Match(_, arms, default_s) => {
-        for arm in arms {
-          collect_scalar_spans(
-            arm.1,
-            spans,
-            in_loop,
-            total_count,
-            has_loop_access,
-          )
+        @moon_ast.IfOnly(_, then_s) => stack.push((then_s, cur_in_loop))
+        @moon_ast.Match(_, arms, default_s) => {
+          stack.push((default_s, cur_in_loop))
+          for arm in arms {
+            stack.push((arm.1, cur_in_loop))
+          }
         }
-        collect_scalar_spans(
-          default_s, spans, in_loop, total_count, has_loop_access,
-        )
+        @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
+          stack.push((body, true))
+        @moon_ast.LabeledBlock(_, body) => stack.push((body, cur_in_loop))
+        @moon_ast.TryThrown(body, _, _, _, handler) => {
+          stack.push((handler, cur_in_loop))
+          stack.push((body, cur_in_loop))
+        }
+        _ => ()
       }
-      @moon_ast.While(_, body) | @moon_ast.LabeledWhile(_, body) =>
-        collect_scalar_spans(body, spans, true, total_count, has_loop_access)
-      @moon_ast.LabeledBlock(_, body) =>
-        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
-      @moon_ast.TryThrown(body, _, _, _, handler) => {
-        collect_scalar_spans(body, spans, in_loop, total_count, has_loop_access)
-        collect_scalar_spans(
-          handler, spans, in_loop, total_count, has_loop_access,
-        )
-      }
-      _ => ()
     }
   }
 }
@@ -275,56 +261,61 @@ fn expr_may_grow_memory(expr : @moon_ast.MExpr) -> Bool {
 
 ///|
 fn stmts_may_grow_memory(stmts : Array[@moon_ast.MStmt]) -> Bool {
-  for stmt in stmts {
-    match stmt {
-      @moon_ast.Let(_, e) | @moon_ast.Expr(e) | @moon_ast.GlobalSet(_, _, e) =>
-        if expr_may_grow_memory(e) {
-          return true
-        }
-      @moon_ast.LetMut(binds) =>
-        for b in binds {
-          if expr_may_grow_memory(b.expr) {
+  let stack : Array[Array[@moon_ast.MStmt]] = [stmts]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for stmt in cur {
+      match stmt {
+        @moon_ast.Let(_, e)
+        | @moon_ast.Expr(e)
+        | @moon_ast.GlobalSet(_, _, e) =>
+          if expr_may_grow_memory(e) {
             return true
           }
-        }
-      @moon_ast.Assign(_, rhs) => if expr_may_grow_memory(rhs) { return true }
-      @moon_ast.If(c, t, e) =>
-        if expr_may_grow_memory(c) ||
-          stmts_may_grow_memory(t) ||
-          stmts_may_grow_memory(e) {
-          return true
-        }
-      @moon_ast.IfOnly(c, t) =>
-        if expr_may_grow_memory(c) || stmts_may_grow_memory(t) {
-          return true
-        }
-      @moon_ast.Match(scrut, arms, default_s) => {
-        if expr_may_grow_memory(scrut) {
-          return true
-        }
-        for arm in arms {
-          if stmts_may_grow_memory(arm.1) {
+        @moon_ast.LetMut(binds) =>
+          for b in binds {
+            if expr_may_grow_memory(b.expr) {
+              return true
+            }
+          }
+        @moon_ast.Assign(_, rhs) => if expr_may_grow_memory(rhs) { return true }
+        @moon_ast.If(c, t, e) => {
+          if expr_may_grow_memory(c) {
             return true
           }
+          stack.push(e)
+          stack.push(t)
         }
-        if stmts_may_grow_memory(default_s) {
-          return true
+        @moon_ast.IfOnly(c, t) => {
+          if expr_may_grow_memory(c) {
+            return true
+          }
+          stack.push(t)
         }
+        @moon_ast.Match(scrut, arms, default_s) => {
+          if expr_may_grow_memory(scrut) {
+            return true
+          }
+          stack.push(default_s)
+          for arm in arms {
+            stack.push(arm.1)
+          }
+        }
+        @moon_ast.While(c, b) => {
+          if expr_may_grow_memory(c) {
+            return true
+          }
+          stack.push(b)
+        }
+        @moon_ast.LabeledWhile(_, b) | @moon_ast.LabeledBlock(_, b) =>
+          stack.push(b)
+        @moon_ast.TryThrown(body, _, _, _, handler) => {
+          stack.push(handler)
+          stack.push(body)
+        }
+        @moon_ast.Return(Some(e)) => if expr_may_grow_memory(e) { return true }
+        @moon_ast.Return(None) | @moon_ast.Raise(_) => ()
       }
-      @moon_ast.While(c, b) =>
-        if expr_may_grow_memory(c) || stmts_may_grow_memory(b) {
-          return true
-        }
-      @moon_ast.LabeledWhile(_, b) | @moon_ast.LabeledBlock(_, b) =>
-        if stmts_may_grow_memory(b) {
-          return true
-        }
-      @moon_ast.TryThrown(body, _, _, _, handler) =>
-        if stmts_may_grow_memory(body) || stmts_may_grow_memory(handler) {
-          return true
-        }
-      @moon_ast.Return(Some(e)) => if expr_may_grow_memory(e) { return true }
-      @moon_ast.Return(None) | @moon_ast.Raise(_) => ()
     }
   }
   false
@@ -335,32 +326,36 @@ fn collect_simd_spans(
   stmts : Array[@moon_ast.MStmt],
   spans : Map[Int32, Bool],
 ) -> Unit {
-  for stmt in stmts {
-    match stmt {
-      @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
-        match simd_expr_span(e) {
-          Some(c) => spans[c] = true
-          None => ()
+  let stack : Array[Array[@moon_ast.MStmt]] = [stmts]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for stmt in cur {
+      match stmt {
+        @moon_ast.Let(_, e) | @moon_ast.Expr(e) =>
+          match simd_expr_span(e) {
+            Some(c) => spans[c] = true
+            None => ()
+          }
+        @moon_ast.If(_, then_s, else_s) => {
+          stack.push(else_s)
+          stack.push(then_s)
         }
-      @moon_ast.If(_, then_s, else_s) => {
-        collect_simd_spans(then_s, spans)
-        collect_simd_spans(else_s, spans)
-      }
-      @moon_ast.IfOnly(_, then_s) => collect_simd_spans(then_s, spans)
-      @moon_ast.Match(_, arms, default_s) => {
-        for arm in arms {
-          collect_simd_spans(arm.1, spans)
+        @moon_ast.IfOnly(_, then_s) => stack.push(then_s)
+        @moon_ast.Match(_, arms, default_s) => {
+          stack.push(default_s)
+          for arm in arms {
+            stack.push(arm.1)
+          }
         }
-        collect_simd_spans(default_s, spans)
+        @moon_ast.While(_, body)
+        | @moon_ast.LabeledWhile(_, body)
+        | @moon_ast.LabeledBlock(_, body) => stack.push(body)
+        @moon_ast.TryThrown(body, _, _, _, handler) => {
+          stack.push(handler)
+          stack.push(body)
+        }
+        _ => ()
       }
-      @moon_ast.While(_, body)
-      | @moon_ast.LabeledWhile(_, body)
-      | @moon_ast.LabeledBlock(_, body) => collect_simd_spans(body, spans)
-      @moon_ast.TryThrown(body, _, _, _, handler) => {
-        collect_simd_spans(body, spans)
-        collect_simd_spans(handler, spans)
-      }
-      _ => ()
     }
   }
 }
@@ -384,36 +379,40 @@ fn collect_immutable_consts(
   i64_map : Map[String, Int64],
   mutated : Map[String, Bool],
 ) -> Unit {
-  for stmt in stmts {
-    match stmt {
-      @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI32(k))) => i32_map[name] = k
-      @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI64(k))) => i64_map[name] = k
-      @moon_ast.LetMut(binds) =>
-        for b in binds {
-          mutated[b.name] = true
+  let stack : Array[Array[@moon_ast.MStmt]] = [stmts]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for stmt in cur {
+      match stmt {
+        @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI32(k))) =>
+          i32_map[name] = k
+        @moon_ast.Let(name, @moon_ast.Lit(@moon_ast.MI64(k))) =>
+          i64_map[name] = k
+        @moon_ast.LetMut(binds) =>
+          for b in binds {
+            mutated[b.name] = true
+          }
+        @moon_ast.Assign(@moon_ast.Var(name), _) => mutated[name] = true
+        @moon_ast.If(_, t, e) => {
+          stack.push(e)
+          stack.push(t)
         }
-      @moon_ast.Assign(@moon_ast.Var(name), _) => mutated[name] = true
-      @moon_ast.If(_, t, e) => {
-        collect_immutable_consts(t, i32_map, i64_map, mutated)
-        collect_immutable_consts(e, i32_map, i64_map, mutated)
-      }
-      @moon_ast.IfOnly(_, t) =>
-        collect_immutable_consts(t, i32_map, i64_map, mutated)
-      @moon_ast.Match(_, arms, default_s) => {
-        for arm in arms {
-          collect_immutable_consts(arm.1, i32_map, i64_map, mutated)
+        @moon_ast.IfOnly(_, t) => stack.push(t)
+        @moon_ast.Match(_, arms, default_s) => {
+          stack.push(default_s)
+          for arm in arms {
+            stack.push(arm.1)
+          }
         }
-        collect_immutable_consts(default_s, i32_map, i64_map, mutated)
+        @moon_ast.While(_, b)
+        | @moon_ast.LabeledWhile(_, b)
+        | @moon_ast.LabeledBlock(_, b) => stack.push(b)
+        @moon_ast.TryThrown(body, _, _, _, handler) => {
+          stack.push(handler)
+          stack.push(body)
+        }
+        _ => ()
       }
-      @moon_ast.While(_, b)
-      | @moon_ast.LabeledWhile(_, b)
-      | @moon_ast.LabeledBlock(_, b) =>
-        collect_immutable_consts(b, i32_map, i64_map, mutated)
-      @moon_ast.TryThrown(body, _, _, _, handler) => {
-        collect_immutable_consts(body, i32_map, i64_map, mutated)
-        collect_immutable_consts(handler, i32_map, i64_map, mutated)
-      }
-      _ => ()
     }
   }
 }
@@ -1122,19 +1121,162 @@ fn rewrite_stmts(
 }
 
 ///|
+priv enum RwFrameKind {
+  RwRoot
+  RwIfThen(@moon_ast.MExpr, Array[@moon_ast.MStmt])
+  RwIfElse(@moon_ast.MExpr, Array[@moon_ast.MStmt])
+  RwIfOnly(@moon_ast.MExpr)
+  RwWhile(@moon_ast.MExpr)
+  RwLabeledWhile(String)
+  RwLabeledBlock(String)
+  RwTryBody(String, String, String, Array[@moon_ast.MStmt])
+  RwTryHandler(Array[@moon_ast.MStmt], String, String, String)
+  RwMatchArm(
+    @moon_ast.MExpr,
+    Array[(Array[Int32], Array[@moon_ast.MStmt])],
+    Array[(Array[Int32], Array[@moon_ast.MStmt])],
+    Int32,
+    Array[@moon_ast.MStmt],
+  )
+  RwMatchDefault(@moon_ast.MExpr, Array[(Array[Int32], Array[@moon_ast.MStmt])])
+}
+
+///|
+priv struct RwFrame {
+  stmts : Array[@moon_ast.MStmt]
+  mut idx : Int32
+  in_loop : Bool
+  out : Array[@moon_ast.MStmt]
+  checked_spans : Map[String, Int32]
+  kind : RwFrameKind
+}
+
+///|
 fn rewrite_stmts_inner(
   ctx : SimdOptCtx,
-  stmts : Array[@moon_ast.MStmt],
-  in_loop : Bool,
+  root_stmts : Array[@moon_ast.MStmt],
+  root_in_loop : Bool,
 ) -> Array[@moon_ast.MStmt] {
-  let out : Array[@moon_ast.MStmt] = []
-  let checked_spans : Map[String, Int32] = Map([])
   let mem_len_expr : @moon_ast.MExpr = @moon_ast.Field(
     @moon_ast.Field(@moon_ast.Var("rt"), "mem"),
     "byte_len",
   )
-  for idx = 0; idx < stmts.length(); idx = idx + 1 {
-    let stmt = stmts[idx]
+  let frames : Array[RwFrame] = [
+    {
+      stmts: root_stmts,
+      idx: 0,
+      in_loop: root_in_loop,
+      out: [],
+      checked_spans: Map([]),
+      kind: RwRoot,
+    },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.stmts.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        RwRoot => return done.out
+        RwIfThen(new_cond, else_s) =>
+          frames.push({
+            stmts: else_s,
+            idx: 0,
+            in_loop: done.in_loop,
+            out: [],
+            checked_spans: Map([]),
+            kind: RwIfElse(new_cond, done.out),
+          })
+        RwIfElse(new_cond, new_then) => {
+          let parent_out = frames[frames.length() - 1].out
+          if ctx.simplify_cfg && done.out.length() == 0 {
+            parent_out.push(@moon_ast.IfOnly(new_cond, new_then))
+          } else {
+            parent_out.push(@moon_ast.If(new_cond, new_then, done.out))
+          }
+        }
+        RwIfOnly(new_cond) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.IfOnly(new_cond, done.out),
+          )
+        RwWhile(new_cond) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.While(new_cond, done.out),
+          )
+        RwLabeledWhile(lbl) => {
+          let final_body = if ctx.unwrap_b2i {
+            invert_loop_tail_br_if(ctx.simplify_cfg, lbl, done.out)
+          } else {
+            done.out
+          }
+          frames[frames.length() - 1].out.push(
+            @moon_ast.LabeledWhile(lbl, final_body),
+          )
+        }
+        RwLabeledBlock(lbl) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.LabeledBlock(lbl, done.out),
+          )
+        RwTryBody(tv, av, sv, handler) =>
+          frames.push({
+            stmts: handler,
+            idx: 0,
+            in_loop: done.in_loop,
+            out: [],
+            checked_spans: Map([]),
+            kind: RwTryHandler(done.out, tv, av, sv),
+          })
+        RwTryHandler(new_body, tv, av, sv) => {
+          let new_handler = if ctx.reload_len_on_call {
+            let h : Array[@moon_ast.MStmt] = []
+            emit_mem_len_reload(ctx, mem_len_expr, h)
+            for s in done.out {
+              h.push(s)
+            }
+            h
+          } else {
+            done.out
+          }
+          frames[frames.length() - 1].out.push(
+            @moon_ast.TryThrown(new_body, tv, av, sv, new_handler),
+          )
+        }
+        RwMatchArm(new_scrut, arms, new_arms, ai, default_s) => {
+          new_arms.push((arms[ai].0, done.out))
+          let next_ai = ai + 1
+          if next_ai < arms.length() {
+            frames.push({
+              stmts: arms[next_ai].1,
+              idx: 0,
+              in_loop: done.in_loop,
+              out: [],
+              checked_spans: Map([]),
+              kind: RwMatchArm(new_scrut, arms, new_arms, next_ai, default_s),
+            })
+          } else {
+            frames.push({
+              stmts: default_s,
+              idx: 0,
+              in_loop: done.in_loop,
+              out: [],
+              checked_spans: Map([]),
+              kind: RwMatchDefault(new_scrut, new_arms),
+            })
+          }
+        }
+        RwMatchDefault(new_scrut, new_arms) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.Match(new_scrut, new_arms, done.out),
+          )
+      }
+      continue
+    }
+    let idx = frame.idx
+    let stmt = frame.stmts[idx]
+    frame.idx += 1
+    let in_loop = frame.in_loop
+    let out = frame.out
+    let checked_spans = frame.checked_spans
     match stmt {
       @moon_ast.Let(name, e) => {
         let coalesced_span : Int32? = match
@@ -1148,7 +1290,12 @@ fn rewrite_stmts_inner(
               None
             } else {
               let max_s = lookahead_max_load_span(
-                ctx, stmts, idx, base, span, in_loop,
+                ctx,
+                frame.stmts,
+                idx,
+                base,
+                span,
+                in_loop,
               )
               if max_s > span {
                 Some(max_s)
@@ -1219,13 +1366,14 @@ fn rewrite_stmts_inner(
         } else {
           cond
         }
-        let new_then = rewrite_stmts_inner(ctx, then_s, in_loop)
-        let new_else = rewrite_stmts_inner(ctx, else_s, in_loop)
-        if ctx.simplify_cfg && new_else.length() == 0 {
-          out.push(@moon_ast.IfOnly(new_cond, new_then))
-        } else {
-          out.push(@moon_ast.If(new_cond, new_then, new_else))
-        }
+        frames.push({
+          stmts: then_s,
+          idx: 0,
+          in_loop,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwIfThen(new_cond, else_s),
+        })
       }
       @moon_ast.IfOnly(cond, then_s) => {
         let new_cond = if ctx.unwrap_b2i {
@@ -1233,9 +1381,14 @@ fn rewrite_stmts_inner(
         } else {
           cond
         }
-        out.push(
-          @moon_ast.IfOnly(new_cond, rewrite_stmts_inner(ctx, then_s, in_loop)),
-        )
+        frames.push({
+          stmts: then_s,
+          idx: 0,
+          in_loop,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwIfOnly(new_cond),
+        })
       }
       @moon_ast.Match(scrut, arms, default_s) => {
         let new_scrut = if ctx.unwrap_b2i {
@@ -1243,17 +1396,25 @@ fn rewrite_stmts_inner(
         } else {
           scrut
         }
-        let new_arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
-        for arm in arms {
-          new_arms.push((arm.0, rewrite_stmts_inner(ctx, arm.1, in_loop)))
+        if arms.is_empty() {
+          frames.push({
+            stmts: default_s,
+            idx: 0,
+            in_loop,
+            out: [],
+            checked_spans: Map([]),
+            kind: RwMatchDefault(new_scrut, []),
+          })
+        } else {
+          frames.push({
+            stmts: arms[0].1,
+            idx: 0,
+            in_loop,
+            out: [],
+            checked_spans: Map([]),
+            kind: RwMatchArm(new_scrut, arms, [], 0, default_s),
+          })
         }
-        out.push(
-          @moon_ast.Match(
-            new_scrut,
-            new_arms,
-            rewrite_stmts_inner(ctx, default_s, in_loop),
-          ),
-        )
       }
       @moon_ast.While(cond, body) => {
         let new_cond = if ctx.unwrap_b2i {
@@ -1261,41 +1422,42 @@ fn rewrite_stmts_inner(
         } else {
           cond
         }
-        out.push(
-          @moon_ast.While(new_cond, rewrite_stmts_inner(ctx, body, true)),
-        )
+        frames.push({
+          stmts: body,
+          idx: 0,
+          in_loop: true,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwWhile(new_cond),
+        })
       }
-      @moon_ast.LabeledWhile(lbl, body) => {
-        // ループのガード付きバージョニングとアンロールは loop_unroll.mbt の
-        // 単一パス（`transform_counted_loops`）が担当する。ここでは境界検査を
-        // インライン化した checked ループを作るだけにして、二重変換を避ける。
-        let raw_body = rewrite_stmts_inner(ctx, body, true)
-        let final_body = if ctx.unwrap_b2i {
-          invert_loop_tail_br_if(ctx.simplify_cfg, lbl, raw_body)
-        } else {
-          raw_body
-        }
-        out.push(@moon_ast.LabeledWhile(lbl, final_body))
-      }
+      @moon_ast.LabeledWhile(lbl, body) =>
+        frames.push({
+          stmts: body,
+          idx: 0,
+          in_loop: true,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwLabeledWhile(lbl),
+        })
       @moon_ast.LabeledBlock(lbl, body) =>
-        out.push(
-          @moon_ast.LabeledBlock(lbl, rewrite_stmts_inner(ctx, body, in_loop)),
-        )
-      @moon_ast.TryThrown(body, tv, av, sv, handler) => {
-        let new_body = rewrite_stmts_inner(ctx, body, in_loop)
-        let rewritten_handler = rewrite_stmts_inner(ctx, handler, in_loop)
-        let new_handler = if ctx.reload_len_on_call {
-          let h : Array[@moon_ast.MStmt] = []
-          emit_mem_len_reload(ctx, mem_len_expr, h)
-          for s in rewritten_handler {
-            h.push(s)
-          }
-          h
-        } else {
-          rewritten_handler
-        }
-        out.push(@moon_ast.TryThrown(new_body, tv, av, sv, new_handler))
-      }
+        frames.push({
+          stmts: body,
+          idx: 0,
+          in_loop,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwLabeledBlock(lbl),
+        })
+      @moon_ast.TryThrown(body, tv, av, sv, handler) =>
+        frames.push({
+          stmts: body,
+          idx: 0,
+          in_loop,
+          out: [],
+          checked_spans: Map([]),
+          kind: RwTryBody(tv, av, sv, handler),
+        })
       @moon_ast.Return(Some(e)) =>
         if ctx.unwrap_b2i {
           out.push(@moon_ast.Return(Some(rewrite_b2i_expr(ctx, e))))
@@ -1312,7 +1474,7 @@ fn rewrite_stmts_inner(
       }
     }
   }
-  out
+  []
 }
 
 ///|

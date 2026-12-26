@@ -68,24 +68,32 @@ fn constprop_pass(f : @ssa.Func) -> RuleOutcome {
 }
 
 ///|
-fn constprop_region(ctx : RuleCtx, region : @ssa.Region) -> Unit {
-  for op in region.ops {
+fn constprop_region(ctx : RuleCtx, root_region : @ssa.Region) -> Unit {
+  let stack : Array[(@ssa.Region, Int32)] = [(root_region, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (region, idx) = stack[top]
+    if idx >= region.ops.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (region, idx + 1)
+    let op = region.ops[idx]
     if op.pos < 0 {
       continue
     }
     constprop_op(ctx, op)
     match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        constprop_region(ctx, child)
+      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push((child, 0))
       @ssa.If(_, _, then_region, else_region, _) => {
-        constprop_region(ctx, then_region)
-        constprop_region(ctx, else_region)
+        stack.push((else_region, 0))
+        stack.push((then_region, 0))
       }
       @ssa.LegacyTry(_, body, catches, _, _) => {
-        constprop_region(ctx, body)
-        for c in catches {
-          constprop_region(ctx, c.region)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          stack.push((catches[i].region, 0))
         }
+        stack.push((body, 0))
       }
       _ => ()
     }

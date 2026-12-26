@@ -1380,31 +1380,34 @@ fn collect_fn_meta_edges(
   indirect_sigs : Map[Int32, Bool],
   ref_funcs : Map[Int32, Bool],
 ) -> Unit {
-  for instr in instrs {
-    match instr {
-      Call(fidx) =>
-        match func_ref_symbol(plan, fidx) {
-          Some(sym) => direct[sym] = true
-          None => ()
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        Call(fidx) =>
+          match func_ref_symbol(plan, fidx) {
+            Some(sym) => direct[sym] = true
+            None => ()
+          }
+        CallIndirect(tidx, _) =>
+          if tidx >= 0 && tidx < plan.type_to_sig.length() {
+            indirect_sigs[plan.type_to_sig[tidx]] = true
+          }
+        RefFunc(fidx) => ref_funcs[fidx] = true
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
+          }
+          stack.push(body)
         }
-      CallIndirect(tidx, _) =>
-        if tidx >= 0 && tidx < plan.type_to_sig.length() {
-          indirect_sigs[plan.type_to_sig[tidx]] = true
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, then_b, else_b) => {
+          stack.push(else_b)
+          stack.push(then_b)
         }
-      RefFunc(fidx) => ref_funcs[fidx] = true
-      LegacyTry(_, body, catches, _) => {
-        collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
-        for c in catches {
-          collect_fn_meta_edges(c.body, plan, direct, indirect_sigs, ref_funcs)
-        }
+        _ => ()
       }
-      Block(_, body) | Loop(_, body) =>
-        collect_fn_meta_edges(body, plan, direct, indirect_sigs, ref_funcs)
-      If(_, then_b, else_b) => {
-        collect_fn_meta_edges(then_b, plan, direct, indirect_sigs, ref_funcs)
-        collect_fn_meta_edges(else_b, plan, direct, indirect_sigs, ref_funcs)
-      }
-      _ => ()
     }
   }
 }

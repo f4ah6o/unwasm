@@ -2014,25 +2014,30 @@ fn ssa_simd_mnemonic(instr : Instr) -> String? {
 /// 到達不能コードも含める）。Legacy の明示エラーと、SSA でフォールバックを
 /// 禁止する関数の判定に使う。
 fn ssa_find_simd_mnemonic(instrs : Array[Instr]) -> String? {
-  for instr in instrs {
+  let stack : Array[(Array[Instr], Int32)] = [(instrs, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (cur, idx) = stack[top]
+    if idx >= cur.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (cur, idx + 1)
+    let instr = cur[idx]
     match ssa_simd_mnemonic(instr) {
       Some(op) => return Some(op)
       None =>
         match instr {
-          Block(_, body) | Loop(_, body) =>
-            match ssa_find_simd_mnemonic(body) {
-              Some(op) => return Some(op)
-              None => ()
-            }
+          Block(_, body) | Loop(_, body) => stack.push((body, 0))
           If(_, then_b, else_b) => {
-            match ssa_find_simd_mnemonic(then_b) {
-              Some(op) => return Some(op)
-              None => ()
+            stack.push((else_b, 0))
+            stack.push((then_b, 0))
+          }
+          LegacyTry(_, body, catches, _) => {
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              stack.push((catches[i].body, 0))
             }
-            match ssa_find_simd_mnemonic(else_b) {
-              Some(op) => return Some(op)
-              None => ()
-            }
+            stack.push((body, 0))
           }
           _ => ()
         }
@@ -2168,60 +2173,50 @@ fn SsaScan::close_region(self : SsaScan) -> Bool {
 }
 
 ///|
-fn SsaScan::scan_legacy_try(
-  self : SsaScan,
-  m : WasmModule,
-  plan : ModulePlan,
-  bt : BlockType,
-  body : Array[Instr],
-  catches : Array[LegacyCatch],
-  _delegate : Int32?,
-  num_locals : Int32,
-  idx : Int32,
-) -> Bool {
-  match ssa_blocktype_shape(m, bt) {
-    Err(r) => {
-      self.set_reason(r)
-      return false
-    }
-    Ok(shape) =>
-      match ssa_blocktype_reason(shape) {
-        Some(r) => {
-          self.set_reason(r)
-          return false
-        }
-        None => ()
-      }
-  }
-  self.kinds.push(SsaScanBlock)
-  self.exits.push(false)
-  let mut any_fall = self.scan_instrs(m, plan, body, num_locals)
-  for c in catches {
-    match c.tag {
-      Some(tag) =>
-        if tag < 0 || tag >= m.tags.length() {
-          self.set_reason("catch-invalid-tag@\{idx}")
-        } else {
-          let tidx = m.tags[tag]
-          for vt in m.types[tidx].params {
-            match vt {
-              I32 | I64 | F32 | F64 => ()
-              _ => self.set_reason("catch-nonnumeric-payload@\{idx}")
-            }
-          }
-        }
-      None => ()
-    }
-    if self.scan_instrs(m, plan, c.body, num_locals) {
-      any_fall = true
-    }
-  }
-  let exited = self.close_region()
-  any_fall || exited
+priv enum ScanFrameKind {
+  ScanRoot
+  ScanBlock
+  ScanLoop
+  ScanIfThen(Array[Instr])
+  ScanIfElse(Bool)
+  ScanTryBody(Array[LegacyCatch], Int32)
+  ScanTryCatch(Array[LegacyCatch], Int32, Bool, Int32)
 }
 
 ///|
-/// 命令列を深さ優先で走査し、終端まで到達可能（fallthrough する）なら true。
+priv struct ScanFrame {
+  instrs : Array[Instr]
+  mut idx : Int32
+  mut reachable : Bool
+  kind : ScanFrameKind
+}
+
+///|
+fn SsaScan::validate_catch_tag(
+  self : SsaScan,
+  m : WasmModule,
+  c : LegacyCatch,
+  idx : Int32,
+) -> Unit {
+  match c.tag {
+    Some(tag) =>
+      if tag < 0 || tag >= m.tags.length() {
+        self.set_reason("catch-invalid-tag@\{idx}")
+      } else {
+        let tidx = m.tags[tag]
+        for vt in m.types[tidx].params {
+          match vt {
+            I32 | I64 | F32 | F64 => ()
+            _ => self.set_reason("catch-nonnumeric-payload@\{idx}")
+          }
+        }
+      }
+    None => ()
+  }
+}
+
+///|
+/// 命令列を深さ優先で反復走査し、終端まで到達可能（fallthrough する）なら true。
 /// 到達不能になった時点で残りは走査しない（設計 §5.5）。構造命令は
 /// 子領域の走査結果と分岐先フラグから親の後続への到達性を決める:
 /// - Block: 子が fallthrough するか、Block 自身への br があれば到達可能
@@ -2234,40 +2229,170 @@ fn SsaScan::scan_instrs(
   instrs : Array[Instr],
   num_locals : Int32,
 ) -> Bool {
-  let mut reachable = true
-  for instr in instrs {
-    if !reachable || self.reason is Some(_) {
-      break
+  let frames : Array[ScanFrame] = [
+    { instrs, idx: 0, reachable: true, kind: ScanRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if !frame.reachable ||
+      self.reason is Some(_) ||
+      frame.idx >= frame.instrs.length() {
+      let done = frames.pop().unwrap()
+      let falls = done.reachable
+      match done.kind {
+        ScanRoot => return falls
+        ScanBlock => {
+          let exit = self.close_region()
+          frames[frames.length() - 1].reachable = falls || exit
+        }
+        ScanLoop => {
+          let _ = self.close_region()
+          frames[frames.length() - 1].reachable = falls
+        }
+        ScanIfThen(else_b) =>
+          frames.push({
+            instrs: else_b,
+            idx: 0,
+            reachable: true,
+            kind: ScanIfElse(falls),
+          })
+        ScanIfElse(then_falls) => {
+          let exit = self.close_region()
+          frames[frames.length() - 1].reachable = then_falls || falls || exit
+        }
+        ScanTryBody(catches, instr_idx) =>
+          if catches.is_empty() {
+            let exited = self.close_region()
+            frames[frames.length() - 1].reachable = falls || exited
+          } else {
+            self.validate_catch_tag(m, catches[0], instr_idx)
+            frames.push({
+              instrs: catches[0].body,
+              idx: 0,
+              reachable: true,
+              kind: ScanTryCatch(catches, 1, falls, instr_idx),
+            })
+          }
+        ScanTryCatch(catches, next_ci, any_fall, instr_idx) => {
+          let any_fall2 = any_fall || falls
+          if next_ci < catches.length() {
+            self.validate_catch_tag(m, catches[next_ci], instr_idx)
+            frames.push({
+              instrs: catches[next_ci].body,
+              idx: 0,
+              reachable: true,
+              kind: ScanTryCatch(catches, next_ci + 1, any_fall2, instr_idx),
+            })
+          } else {
+            let exited = self.close_region()
+            frames[frames.length() - 1].reachable = any_fall2 || exited
+          }
+        }
+      }
+      continue
     }
+    let instr = frame.instrs[frame.idx]
+    frame.idx += 1
     let idx = self.next_idx
     self.next_idx += 1
     match instr {
       Block(bt, body) =>
-        reachable = self.scan_braced(
-          m,
-          plan,
-          bt,
-          body,
-          num_locals,
-          SsaScanBlock,
-          idx,
-        )
+        match ssa_blocktype_shape(m, bt) {
+          Err(key) => {
+            self.set_reason(key + "@" + idx.to_string())
+            frame.reachable = false
+          }
+          Ok(shape) =>
+            match ssa_blocktype_reason(shape) {
+              Some(key) => {
+                self.set_reason(key)
+                frame.reachable = false
+              }
+              None => {
+                self.kinds.push(SsaScanBlock)
+                self.exits.push(false)
+                frames.push({
+                  instrs: body,
+                  idx: 0,
+                  reachable: true,
+                  kind: ScanBlock,
+                })
+              }
+            }
+        }
       Loop(bt, body) =>
-        reachable = self.scan_braced(
-          m,
-          plan,
-          bt,
-          body,
-          num_locals,
-          SsaScanLoop,
-          idx,
-        )
+        match ssa_blocktype_shape(m, bt) {
+          Err(key) => {
+            self.set_reason(key + "@" + idx.to_string())
+            frame.reachable = false
+          }
+          Ok(shape) =>
+            match ssa_blocktype_reason(shape) {
+              Some(key) => {
+                self.set_reason(key)
+                frame.reachable = false
+              }
+              None => {
+                self.kinds.push(SsaScanLoop)
+                self.exits.push(false)
+                frames.push({
+                  instrs: body,
+                  idx: 0,
+                  reachable: true,
+                  kind: ScanLoop,
+                })
+              }
+            }
+        }
       If(bt, then_b, else_b) =>
-        reachable = self.scan_if(m, plan, bt, then_b, else_b, num_locals, idx)
-      LegacyTry(bt, body, catches, delegate) =>
-        reachable = self.scan_legacy_try(
-          m, plan, bt, body, catches, delegate, num_locals, idx,
-        )
+        match ssa_blocktype_shape(m, bt) {
+          Err(key) => {
+            self.set_reason(key + "@" + idx.to_string())
+            frame.reachable = false
+          }
+          Ok(shape) =>
+            match ssa_blocktype_reason(shape) {
+              Some(key) => {
+                self.set_reason(key)
+                frame.reachable = false
+              }
+              None => {
+                self.kinds.push(SsaScanIf)
+                self.exits.push(false)
+                frames.push({
+                  instrs: then_b,
+                  idx: 0,
+                  reachable: true,
+                  kind: ScanIfThen(else_b),
+                })
+              }
+            }
+        }
+      LegacyTry(bt, body, catches, _delegate) =>
+        match ssa_blocktype_shape(m, bt) {
+          Err(r) => {
+            self.set_reason(r)
+            frame.reachable = false
+          }
+          Ok(shape) =>
+            match ssa_blocktype_reason(shape) {
+              Some(r) => {
+                self.set_reason(r)
+                frame.reachable = false
+              }
+              None => {
+                self.kinds.push(SsaScanBlock)
+                self.exits.push(false)
+                frames.push({
+                  instrs: body,
+                  idx: 0,
+                  reachable: true,
+                  kind: ScanTryBody(catches, idx),
+                })
+              }
+            }
+        }
       Throw(tag) => {
         if tag < 0 || tag >= m.tags.length() {
           self.set_reason("throw-invalid-tag@\{idx}")
@@ -2280,12 +2405,12 @@ fn SsaScan::scan_instrs(
             }
           }
         }
-        reachable = false
+        frame.reachable = false
       }
-      Rethrow(_) => reachable = false
+      Rethrow(_) => frame.reachable = false
       Br(depth) => {
         self.mark_branch_exit(depth)
-        reachable = false
+        frame.reachable = false
       }
       BrIf(depth) => self.mark_branch_exit(depth)
       BrTable(targets, default) => {
@@ -2293,10 +2418,10 @@ fn SsaScan::scan_instrs(
         for t in targets {
           self.mark_branch_exit(t)
         }
-        reachable = false
+        frame.reachable = false
       }
-      Unreachable => reachable = false
-      Return => reachable = false
+      Unreachable => frame.reachable = false
+      Return => frame.reachable = false
       _ =>
         match
           ssa_instr_reason(m, plan, instr, num_locals, idx, self.allow_dropped) {
@@ -2305,80 +2430,7 @@ fn SsaScan::scan_instrs(
         }
     }
   }
-  reachable
-}
-
-///|
-/// block/loop の本体を走査する。
-fn SsaScan::scan_braced(
-  self : SsaScan,
-  m : WasmModule,
-  plan : ModulePlan,
-  bt : BlockType,
-  body : Array[Instr],
-  num_locals : Int32,
-  kind : SsaScanKind,
-  idx : Int32,
-) -> Bool {
-  match ssa_blocktype_shape(m, bt) {
-    Err(key) => {
-      self.set_reason(key + "@" + idx.to_string())
-      false
-    }
-    Ok(shape) =>
-      match ssa_blocktype_reason(shape) {
-        Some(key) => {
-          self.set_reason(key)
-          false
-        }
-        None => {
-          self.kinds.push(kind)
-          self.exits.push(false)
-          let falls = self.scan_instrs(m, plan, body, num_locals)
-          let exit = self.close_region()
-          match kind {
-            SsaScanLoop => falls
-            _ => falls || exit
-          }
-        }
-      }
-  }
-}
-
-///|
-/// if の両枝を走査する。then/else は同じ If ラベルを共有するため、
-/// どちらの枝の `br` も If の正常出口として数える。
-fn SsaScan::scan_if(
-  self : SsaScan,
-  m : WasmModule,
-  plan : ModulePlan,
-  bt : BlockType,
-  then_b : Array[Instr],
-  else_b : Array[Instr],
-  num_locals : Int32,
-  idx : Int32,
-) -> Bool {
-  match ssa_blocktype_shape(m, bt) {
-    Err(key) => {
-      self.set_reason(key + "@" + idx.to_string())
-      false
-    }
-    Ok(shape) =>
-      match ssa_blocktype_reason(shape) {
-        Some(key) => {
-          self.set_reason(key)
-          false
-        }
-        None => {
-          self.kinds.push(SsaScanIf)
-          self.exits.push(false)
-          let then_falls = self.scan_instrs(m, plan, then_b, num_locals)
-          let else_falls = self.scan_instrs(m, plan, else_b, num_locals)
-          let exit = self.close_region()
-          then_falls || else_falls || exit
-        }
-      }
-  }
+  false
 }
 
 ///|
@@ -2873,7 +2925,18 @@ fn ssa_emit_leaf(
 }
 
 ///|
-/// 関数本体の命令列を深さ優先で構築する。
+priv enum BuildWork {
+  BuildSeq(Array[Instr], Int32)
+  BuildEndBlock
+  BuildEndLoop
+  BuildElse
+  BuildEndIf
+  BuildCatch(Int32?, Array[@ssa.SType])
+  BuildEndTry(Int32?)
+}
+
+///|
+/// 関数本体の命令列を深さ優先で反復構築する。
 ///
 /// 現在の領域が到達不能になったら（`is_terminated()`）その領域の残り命令は
 /// 構築しない（設計 §5.5）。構造命令は Builder のイベント列 API へ写す。
@@ -2885,169 +2948,205 @@ fn ssa_build_instrs(
   stats : SsaBuildStats,
   preserve_try~ : Bool = false,
 ) -> Unit raise @ssa.BuildError {
-  for instr in instrs {
-    if b.is_terminated() {
-      break
-    }
-    if !ssa_emit_leaf(m, plan, b, instr, stats) {
-      match instr {
-        Block(bt, body) => {
-          let (params, results) = ssa_blocktype_build(m, bt)
-          b.block(params, results)
-          stats.record_op("block")
-          ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
-          b.end_block()
+  let work : Array[BuildWork] = [BuildSeq(instrs, 0)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      BuildEndBlock => {
+        let _ = work.pop()
+        b.end_block()
+      }
+      BuildEndLoop => {
+        let _ = work.pop()
+        b.end_loop()
+      }
+      BuildElse => {
+        let _ = work.pop()
+        b.else_()
+      }
+      BuildEndIf => {
+        let _ = work.pop()
+        b.end_if()
+      }
+      BuildCatch(tag, payload_types) => {
+        let _ = work.pop()
+        b.catch_(tag, payload_types)
+      }
+      BuildEndTry(delegate) => {
+        let _ = work.pop()
+        b.end_try(delegate)
+      }
+      BuildSeq(cur, idx) => {
+        if b.is_terminated() || idx >= cur.length() {
+          let _ = work.pop()
+          continue
         }
-        Loop(bt, body) => {
-          let (params, results) = ssa_blocktype_build(m, bt)
-          b.loop_(params, results)
-          stats.record_op("loop")
-          ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
-          b.end_loop()
-        }
-        If(bt, then_b, else_b) => {
-          let (params, results) = ssa_blocktype_build(m, bt)
-          b.if_(params, results)
-          stats.record_op("if")
-          ssa_build_instrs(m, plan, b, then_b, stats, preserve_try~)
-          b.else_()
-          ssa_build_instrs(m, plan, b, else_b, stats, preserve_try~)
-          b.end_if()
-        }
-        LegacyTry(bt, body, catches, delegate) => {
-          let (params, results) = ssa_blocktype_build(m, bt)
-          if (catches.is_empty() && delegate is None) ||
-            (!preserve_try && !can_raise_wasm(body)) {
-            b.block(params, results)
-            stats.record_op("block")
-            ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
-            b.end_block()
-          } else {
-            b.try_(params, results)
-            stats.record_op("try")
-            ssa_build_instrs(m, plan, b, body, stats, preserve_try~)
-            for c in catches {
-              let payload_types = match c.tag {
-                Some(tag) => eh_tag_param_stypes(m, tag)
-                None => []
-              }
-              b.catch_(c.tag, payload_types)
-              ssa_build_instrs(m, plan, b, c.body, stats, preserve_try~)
+        work[top] = BuildSeq(cur, idx + 1)
+        let instr = cur[idx]
+        if !ssa_emit_leaf(m, plan, b, instr, stats) {
+          match instr {
+            Block(bt, body) => {
+              let (params, results) = ssa_blocktype_build(m, bt)
+              b.block(params, results)
+              stats.record_op("block")
+              work.push(BuildEndBlock)
+              work.push(BuildSeq(body, 0))
             }
-            b.end_try(delegate)
+            Loop(bt, body) => {
+              let (params, results) = ssa_blocktype_build(m, bt)
+              b.loop_(params, results)
+              stats.record_op("loop")
+              work.push(BuildEndLoop)
+              work.push(BuildSeq(body, 0))
+            }
+            If(bt, then_b, else_b) => {
+              let (params, results) = ssa_blocktype_build(m, bt)
+              b.if_(params, results)
+              stats.record_op("if")
+              work.push(BuildEndIf)
+              work.push(BuildSeq(else_b, 0))
+              work.push(BuildElse)
+              work.push(BuildSeq(then_b, 0))
+            }
+            LegacyTry(bt, body, catches, delegate) => {
+              let (params, results) = ssa_blocktype_build(m, bt)
+              if (catches.is_empty() && delegate is None) ||
+                (!preserve_try && !can_raise_wasm(body)) {
+                b.block(params, results)
+                stats.record_op("block")
+                work.push(BuildEndBlock)
+                work.push(BuildSeq(body, 0))
+              } else {
+                b.try_(params, results)
+                stats.record_op("try")
+                work.push(BuildEndTry(delegate))
+                for i = catches.length() - 1; i >= 0; i = i - 1 {
+                  let c = catches[i]
+                  let payload_types = match c.tag {
+                    Some(tag) => eh_tag_param_stypes(m, tag)
+                    None => []
+                  }
+                  work.push(BuildSeq(c.body, 0))
+                  work.push(BuildCatch(c.tag, payload_types))
+                }
+                work.push(BuildSeq(body, 0))
+              }
+            }
+            Throw(tag) => {
+              let payload_types = eh_tag_param_stypes(m, tag)
+              b.throw_op(tag, payload_types)
+              stats.record_op("throw")
+            }
+            Rethrow(depth) => {
+              b.rethrow_op(depth)
+              stats.record_op("rethrow")
+            }
+            Br(depth) => {
+              b.br(depth)
+              stats.record_op("br")
+            }
+            BrIf(depth) => {
+              b.br_if(depth)
+              stats.record_op("br_if")
+            }
+            BrTable(targets, default) => {
+              // Builder の API は default を先頭にした深さ列を取る（設計 §4.2 の
+              // BrTable は「先頭が default」）。
+              let depths : Array[Int32] = [default]
+              for t in targets {
+                depths.push(t)
+              }
+              b.br_table(depths)
+              stats.record_op("br_table")
+            }
+            Nop => {
+              stats.record_op("nop")
+              b.nop()
+            }
+            Unreachable => {
+              b.unreachable_()
+              stats.record_op("unreachable")
+            }
+            Return => {
+              b.return_()
+              stats.record_op("return")
+            }
+            LocalGet(idx) => {
+              b.local_get(idx)
+              stats.record_op("local.get")
+            }
+            LocalSet(idx) => {
+              b.local_set(idx)
+              stats.record_op("local.set")
+            }
+            LocalTee(idx) => {
+              b.local_tee(idx)
+              stats.record_op("local.tee")
+            }
+            Select(_) => {
+              // typed select の注釈は Builder がオペランド型から再検査する。
+              b.select()
+              stats.record_op("select")
+            }
+            Drop => {
+              b.drop()
+              stats.record_op("drop")
+            }
+            I32Const(v) => {
+              b.const_i32(v.to_int())
+              stats.record_op("i32.const")
+            }
+            I64Const(v) => {
+              b.const_i64(v)
+              stats.record_op("i64.const")
+            }
+            // Phase 6: float 定数は AST の Float/Double からビットを復元して
+            // IR に入れる（decoder が `reinterpret_from_int` 系で作った値を
+            // そのまま往復する。十進小数経由にしない）。
+            F32Const(v) => {
+              b.const_f32_bits(v.reinterpret_as_int())
+              stats.record_op("f32.const")
+            }
+            F64Const(v) => {
+              b.const_f64_bits(v.reinterpret_as_int64())
+              stats.record_op("f64.const")
+            }
+            V128Const(w0, w1) => {
+              b.const_v128(w0, w1)
+              stats.record_op("v128.const")
+            }
+            // SIMD S2: 整数 lane 命令。lane 範囲は decode/Builder/Verifier が
+            // それぞれ検査し、ここでは shape を IR へ写すだけにする。
+            V128ExtractLane(shape, lane) => {
+              b.extract_lane(ssa_lane_kind(shape), lane)
+              stats.record_op(instr_mnemonic(instr))
+            }
+            V128ReplaceLane(shape, lane) => {
+              b.replace_lane(ssa_lane_kind(shape), lane)
+              stats.record_op(instr_mnemonic(instr))
+            }
+            V128Splat(shape) => {
+              b.splat(ssa_lane_kind(shape))
+              stats.record_op(instr_mnemonic(instr))
+            }
+            V128Bitmask(shape) => {
+              b.bitmask(ssa_lane_kind(shape))
+              stats.record_op(instr_mnemonic(instr))
+            }
+            V128AllTrue(shape) => {
+              b.all_true(ssa_lane_kind(shape))
+              stats.record_op(instr_mnemonic(instr))
+            }
+            V128AnyTrue => {
+              b.any_true()
+              stats.record_op("v128.any_true")
+            }
+            _ =>
+              abort(
+                "internal error: unsupported instruction reached SSA builder",
+              )
           }
         }
-        Throw(tag) => {
-          let payload_types = eh_tag_param_stypes(m, tag)
-          b.throw_op(tag, payload_types)
-          stats.record_op("throw")
-        }
-        Rethrow(depth) => {
-          b.rethrow_op(depth)
-          stats.record_op("rethrow")
-        }
-        Br(depth) => {
-          b.br(depth)
-          stats.record_op("br")
-        }
-        BrIf(depth) => {
-          b.br_if(depth)
-          stats.record_op("br_if")
-        }
-        BrTable(targets, default) => {
-          // Builder の API は default を先頭にした深さ列を取る（設計 §4.2 の
-          // BrTable は「先頭が default」）。
-          let depths : Array[Int32] = [default]
-          for t in targets {
-            depths.push(t)
-          }
-          b.br_table(depths)
-          stats.record_op("br_table")
-        }
-        Nop => {
-          stats.record_op("nop")
-          b.nop()
-        }
-        Unreachable => {
-          b.unreachable_()
-          stats.record_op("unreachable")
-        }
-        Return => {
-          b.return_()
-          stats.record_op("return")
-        }
-        LocalGet(idx) => {
-          b.local_get(idx)
-          stats.record_op("local.get")
-        }
-        LocalSet(idx) => {
-          b.local_set(idx)
-          stats.record_op("local.set")
-        }
-        LocalTee(idx) => {
-          b.local_tee(idx)
-          stats.record_op("local.tee")
-        }
-        Select(_) => {
-          // typed select の注釈は Builder がオペランド型から再検査する。
-          b.select()
-          stats.record_op("select")
-        }
-        Drop => {
-          b.drop()
-          stats.record_op("drop")
-        }
-        I32Const(v) => {
-          b.const_i32(v.to_int())
-          stats.record_op("i32.const")
-        }
-        I64Const(v) => {
-          b.const_i64(v)
-          stats.record_op("i64.const")
-        }
-        // Phase 6: float 定数は AST の Float/Double からビットを復元して
-        // IR に入れる（decoder が `reinterpret_from_int` 系で作った値を
-        // そのまま往復する。十進小数経由にしない）。
-        F32Const(v) => {
-          b.const_f32_bits(v.reinterpret_as_int())
-          stats.record_op("f32.const")
-        }
-        F64Const(v) => {
-          b.const_f64_bits(v.reinterpret_as_int64())
-          stats.record_op("f64.const")
-        }
-        V128Const(w0, w1) => {
-          b.const_v128(w0, w1)
-          stats.record_op("v128.const")
-        }
-        // SIMD S2: 整数 lane 命令。lane 範囲は decode/Builder/Verifier が
-        // それぞれ検査し、ここでは shape を IR へ写すだけにする。
-        V128ExtractLane(shape, lane) => {
-          b.extract_lane(ssa_lane_kind(shape), lane)
-          stats.record_op(instr_mnemonic(instr))
-        }
-        V128ReplaceLane(shape, lane) => {
-          b.replace_lane(ssa_lane_kind(shape), lane)
-          stats.record_op(instr_mnemonic(instr))
-        }
-        V128Splat(shape) => {
-          b.splat(ssa_lane_kind(shape))
-          stats.record_op(instr_mnemonic(instr))
-        }
-        V128Bitmask(shape) => {
-          b.bitmask(ssa_lane_kind(shape))
-          stats.record_op(instr_mnemonic(instr))
-        }
-        V128AllTrue(shape) => {
-          b.all_true(ssa_lane_kind(shape))
-          stats.record_op(instr_mnemonic(instr))
-        }
-        V128AnyTrue => {
-          b.any_true()
-          stats.record_op("v128.any_true")
-        }
-        _ =>
-          abort("internal error: unsupported instruction reached SSA builder")
       }
     }
   }
@@ -3418,25 +3517,25 @@ fn emit_ssa_function(
 
 ///|
 fn can_raise_wasm(instrs : Array[Instr]) -> Bool {
-  for instr in instrs {
-    match instr {
-      Throw(_) | Rethrow(_) | Call(_) | CallIndirect(_, _) => return true
-      Block(_, body) | Loop(_, body) => if can_raise_wasm(body) { return true }
-      If(_, lhs, rhs) =>
-        if can_raise_wasm(lhs) || can_raise_wasm(rhs) {
-          return true
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        Throw(_) | Rethrow(_) | Call(_) | CallIndirect(_, _) => return true
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, lhs, rhs) => {
+          stack.push(rhs)
+          stack.push(lhs)
         }
-      LegacyTry(_, body, catches, _) => {
-        if can_raise_wasm(body) {
-          return true
-        }
-        for c in catches {
-          if can_raise_wasm(c.body) {
-            return true
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
           }
+          stack.push(body)
         }
+        _ => ()
       }
-      _ => ()
     }
   }
   false

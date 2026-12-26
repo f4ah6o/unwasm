@@ -492,51 +492,63 @@ fn collect_table_mutations(
   instrs : Array[Instr],
   mutated : FixedArray[Bool],
 ) -> Unit {
-  for instr in instrs {
-    match instr {
-      TableSet(t) | TableGrow(t) | TableFill(t) =>
-        if t >= 0 && t.to_int() < mutated.length() {
-          mutated[t] = true
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        TableSet(t) | TableGrow(t) | TableFill(t) =>
+          if t >= 0 && t.to_int() < mutated.length() {
+            mutated[t] = true
+          }
+        TableInit(_, t) =>
+          if t >= 0 && t.to_int() < mutated.length() {
+            mutated[t] = true
+          }
+        TableCopy(dst, _) =>
+          if dst >= 0 && dst.to_int() < mutated.length() {
+            mutated[dst] = true
+          }
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, then_b, else_b) => {
+          stack.push(else_b)
+          stack.push(then_b)
         }
-      TableInit(_, t) =>
-        if t >= 0 && t.to_int() < mutated.length() {
-          mutated[t] = true
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
+          }
+          stack.push(body)
         }
-      TableCopy(dst, _) =>
-        if dst >= 0 && dst.to_int() < mutated.length() {
-          mutated[dst] = true
-        }
-      Block(_, body) | Loop(_, body) => collect_table_mutations(body, mutated)
-      If(_, then_b, else_b) => {
-        collect_table_mutations(then_b, mutated)
-        collect_table_mutations(else_b, mutated)
+        _ => ()
       }
-      LegacyTry(_, body, catches, _) => {
-        collect_table_mutations(body, mutated)
-        for c in catches {
-          collect_table_mutations(c.body, mutated)
-        }
-      }
-      _ => ()
     }
   }
 }
 
 ///|
 fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
-  for instr in instrs {
-    match instr {
+  let stack : Array[(Array[Instr], Int32)] = [(instrs, 0)]
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (cur, idx) = stack[top]
+    if idx >= cur.length() {
+      let _ = stack.pop()
+      continue
+    }
+    stack[top] = (cur, idx + 1)
+    match cur[idx] {
       Call(fidx) | RefFunc(fidx) => out.push(fidx)
-      Block(_, body) | Loop(_, body) => collect_instr_refs(body, out)
+      Block(_, body) | Loop(_, body) => stack.push((body, 0))
       If(_, then_b, else_b) => {
-        collect_instr_refs(then_b, out)
-        collect_instr_refs(else_b, out)
+        stack.push((else_b, 0))
+        stack.push((then_b, 0))
       }
       LegacyTry(_, body, catches, _) => {
-        collect_instr_refs(body, out)
-        for c in catches {
-          collect_instr_refs(c.body, out)
+        for i = catches.length() - 1; i >= 0; i = i - 1 {
+          stack.push((catches[i].body, 0))
         }
+        stack.push((body, 0))
       }
       _ => ()
     }
@@ -610,21 +622,25 @@ fn collect_modified_locals(
   instrs : Array[Instr],
   modified : Map[Int32, Bool],
 ) -> Unit {
-  for instr in instrs {
-    match instr {
-      LocalSet(idx) | LocalTee(idx) => modified[idx] = true
-      Block(_, body) | Loop(_, body) => collect_modified_locals(body, modified)
-      If(_, then_b, else_b) => {
-        collect_modified_locals(then_b, modified)
-        collect_modified_locals(else_b, modified)
-      }
-      LegacyTry(_, body, catches, _) => {
-        collect_modified_locals(body, modified)
-        for c in catches {
-          collect_modified_locals(c.body, modified)
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        LocalSet(idx) | LocalTee(idx) => modified[idx] = true
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, then_b, else_b) => {
+          stack.push(else_b)
+          stack.push(then_b)
         }
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push(c.body)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
 }
@@ -648,58 +664,38 @@ fn collect_call_weights(
   src_u : Int32,
   out_edges : Map[Int32, Int32],
 ) -> Unit {
-  for instr in instrs {
-    match instr {
-      Call(fidx) =>
-        if fidx >= num_imported_funcs {
-          let def_i = fidx - num_imported_funcs
-          if def_i >= 0 && def_i < def_to_live.length() {
-            let v = def_to_live[def_i]
-            if v >= 0 && v != src_u {
-              let shift = if loop_depth * 3 > 12 { 12 } else { loop_depth * 3 }
-              let w = 1 << shift
-              let prev = out_edges.get(v).unwrap_or(0)
-              out_edges[v] = sat_add_i32(prev, w)
+  let stack : Array[(Array[Instr], Int32)] = [(instrs, loop_depth)]
+  while stack.length() > 0 {
+    let (cur, ld) = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        Call(fidx) =>
+          if fidx >= num_imported_funcs {
+            let def_i = fidx - num_imported_funcs
+            if def_i >= 0 && def_i < def_to_live.length() {
+              let v = def_to_live[def_i]
+              if v >= 0 && v != src_u {
+                let shift = if ld * 3 > 12 { 12 } else { ld * 3 }
+                let w = 1 << shift
+                let prev = out_edges.get(v).unwrap_or(0)
+                out_edges[v] = sat_add_i32(prev, w)
+              }
             }
           }
+        Block(_, body) => stack.push((body, ld))
+        Loop(_, body) => stack.push((body, ld + 1))
+        If(_, then_b, else_b) => {
+          stack.push((else_b, ld))
+          stack.push((then_b, ld))
         }
-      Block(_, body) =>
-        collect_call_weights(
-          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
-        )
-      Loop(_, body) =>
-        collect_call_weights(
-          body,
-          loop_depth + 1,
-          num_imported_funcs,
-          def_to_live,
-          src_u,
-          out_edges,
-        )
-      If(_, then_b, else_b) => {
-        collect_call_weights(
-          then_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
-        )
-        collect_call_weights(
-          else_b, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
-        )
-      }
-      LegacyTry(_, body, catches, _) => {
-        collect_call_weights(
-          body, loop_depth, num_imported_funcs, def_to_live, src_u, out_edges,
-        )
-        for c in catches {
-          collect_call_weights(
-            c.body,
-            loop_depth,
-            num_imported_funcs,
-            def_to_live,
-            src_u,
-            out_edges,
-          )
+        LegacyTry(_, body, catches, _) => {
+          for c in catches {
+            stack.push((c.body, ld))
+          }
+          stack.push((body, ld))
         }
+        _ => ()
       }
-      _ => ()
     }
   }
 }
@@ -985,18 +981,19 @@ fn match_override_glob(name : String, pattern : String) -> Bool {
 
 ///|
 fn has_legacy_eh_instrs(instrs : Array[Instr]) -> Bool {
-  for instr in instrs {
-    match instr {
-      LegacyTry(_, _, _, _) | Throw(_) | Rethrow(_) => return true
-      Block(_, body) | Loop(_, body) =>
-        if has_legacy_eh_instrs(body) {
-          return true
+  let stack : Array[Array[Instr]] = [instrs]
+  while stack.length() > 0 {
+    let cur = stack.pop().unwrap()
+    for instr in cur {
+      match instr {
+        LegacyTry(_, _, _, _) | Throw(_) | Rethrow(_) => return true
+        Block(_, body) | Loop(_, body) => stack.push(body)
+        If(_, lhs, rhs) => {
+          stack.push(rhs)
+          stack.push(lhs)
         }
-      If(_, lhs, rhs) =>
-        if has_legacy_eh_instrs(lhs) || has_legacy_eh_instrs(rhs) {
-          return true
-        }
-      _ => ()
+        _ => ()
+      }
     }
   }
   false

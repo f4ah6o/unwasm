@@ -1865,82 +1865,171 @@ fn lu_try_rewrite_loop(
 }
 
 ///|
+priv enum LuFrameKind {
+  LuRoot
+  LuLabeledWhile(String)
+  LuIfOnly(@moon_ast.MExpr)
+  LuWhile(@moon_ast.MExpr)
+  LuLabeledBlock(String)
+  LuIfThen(@moon_ast.MExpr, Array[@moon_ast.MStmt])
+  LuIfElse(@moon_ast.MExpr, Array[@moon_ast.MStmt])
+  LuTryBody(String, String, String, Array[@moon_ast.MStmt])
+  LuTryHandler(Array[@moon_ast.MStmt], String, String, String)
+  LuMatchArm(
+    @moon_ast.MExpr,
+    Array[(Array[Int32], Array[@moon_ast.MStmt])],
+    Array[(Array[Int32], Array[@moon_ast.MStmt])],
+    Int32,
+    Array[@moon_ast.MStmt],
+  )
+  LuMatchDefault(@moon_ast.MExpr, Array[(Array[Int32], Array[@moon_ast.MStmt])])
+}
+
+///|
+priv struct LuFrame {
+  src : Array[@moon_ast.MStmt]
+  mut idx : Int32
+  out : Array[@moon_ast.MStmt]
+  kind : LuFrameKind
+}
+
+///|
 fn lu_transform_stmts(
   ctx : LuCtx,
-  stmts : Array[@moon_ast.MStmt],
+  root_stmts : Array[@moon_ast.MStmt],
   plan : LoopOptPlan,
   stats : LoopTransformStats,
 ) -> Array[@moon_ast.MStmt] {
-  let out : Array[@moon_ast.MStmt] = []
-  for stmt in stmts {
+  let frames : Array[LuFrame] = [
+    { src: root_stmts, idx: 0, out: [], kind: LuRoot, },
+  ]
+  while frames.length() > 0 {
+    let top = frames.length() - 1
+    let frame = frames[top]
+    if frame.idx >= frame.src.length() {
+      let done = frames.pop().unwrap()
+      match done.kind {
+        LuRoot => return done.out
+        LuLabeledWhile(lbl) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.LabeledWhile(lbl, done.out),
+          )
+        LuIfOnly(cond) =>
+          frames[frames.length() - 1].out.push(@moon_ast.IfOnly(cond, done.out))
+        LuWhile(cond) =>
+          frames[frames.length() - 1].out.push(@moon_ast.While(cond, done.out))
+        LuLabeledBlock(lbl) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.LabeledBlock(lbl, done.out),
+          )
+        LuIfThen(cond, else_s) =>
+          frames.push({
+            src: else_s,
+            idx: 0,
+            out: [],
+            kind: LuIfElse(cond, done.out),
+          })
+        LuIfElse(cond, then_out) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.If(cond, then_out, done.out),
+          )
+        LuTryBody(tv, av, sv, handler) =>
+          frames.push({
+            src: handler,
+            idx: 0,
+            out: [],
+            kind: LuTryHandler(done.out, tv, av, sv),
+          })
+        LuTryHandler(body_out, tv, av, sv) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.TryThrown(body_out, tv, av, sv, done.out),
+          )
+        LuMatchArm(scrut, arms, new_arms, ai, default_s) => {
+          new_arms.push((arms[ai].0, done.out))
+          let next_ai = ai + 1
+          if next_ai < arms.length() {
+            frames.push({
+              src: arms[next_ai].1,
+              idx: 0,
+              out: [],
+              kind: LuMatchArm(scrut, arms, new_arms, next_ai, default_s),
+            })
+          } else {
+            frames.push({
+              src: default_s,
+              idx: 0,
+              out: [],
+              kind: LuMatchDefault(scrut, new_arms),
+            })
+          }
+        }
+        LuMatchDefault(scrut, new_arms) =>
+          frames[frames.length() - 1].out.push(
+            @moon_ast.Match(scrut, new_arms, done.out),
+          )
+      }
+      continue
+    }
+    let stmt = frame.src[frame.idx]
+    frame.idx += 1
     match stmt {
       @moon_ast.LabeledWhile(lbl, body) =>
         match lu_try_rewrite_loop(ctx, lbl, body, plan, stats) {
           Some(repl) =>
             for s in repl {
-              out.push(s)
+              frame.out.push(s)
             }
           None =>
-            out.push(
-              @moon_ast.LabeledWhile(
-                lbl,
-                lu_transform_stmts(ctx, body, plan, stats),
-              ),
-            )
+            frames.push({
+              src: body,
+              idx: 0,
+              out: [],
+              kind: LuLabeledWhile(lbl),
+            })
         }
       @moon_ast.IfOnly(cond, then_s) =>
-        out.push(
-          @moon_ast.IfOnly(cond, lu_transform_stmts(ctx, then_s, plan, stats)),
-        )
+        frames.push({ src: then_s, idx: 0, out: [], kind: LuIfOnly(cond), })
       @moon_ast.While(cond, body) =>
-        out.push(
-          @moon_ast.While(cond, lu_transform_stmts(ctx, body, plan, stats)),
-        )
+        frames.push({ src: body, idx: 0, out: [], kind: LuWhile(cond), })
       @moon_ast.LabeledBlock(lbl, body) =>
-        out.push(
-          @moon_ast.LabeledBlock(
-            lbl,
-            lu_transform_stmts(ctx, body, plan, stats),
-          ),
-        )
-      @moon_ast.Match(scrut, arms, default_s) => {
-        let new_arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
-        for arm in arms {
-          new_arms.push((arm.0, lu_transform_stmts(ctx, arm.1, plan, stats)))
+        frames.push({ src: body, idx: 0, out: [], kind: LuLabeledBlock(lbl), })
+      @moon_ast.Match(scrut, arms, default_s) =>
+        if arms.is_empty() {
+          frames.push({
+            src: default_s,
+            idx: 0,
+            out: [],
+            kind: LuMatchDefault(scrut, []),
+          })
+        } else {
+          frames.push({
+            src: arms[0].1,
+            idx: 0,
+            out: [],
+            kind: LuMatchArm(scrut, arms, [], 0, default_s),
+          })
         }
-        out.push(
-          @moon_ast.Match(
-            scrut,
-            new_arms,
-            lu_transform_stmts(ctx, default_s, plan, stats),
-          ),
-        )
-      }
       @moon_ast.TryThrown(body, tv, av, sv, handler) =>
-        out.push(
-          @moon_ast.TryThrown(
-            lu_transform_stmts(ctx, body, plan, stats),
-            tv,
-            av,
-            sv,
-            lu_transform_stmts(ctx, handler, plan, stats),
-          ),
-        )
+        frames.push({
+          src: body,
+          idx: 0,
+          out: [],
+          kind: LuTryBody(tv, av, sv, handler),
+        })
       _ =>
         match lu_if_parts(stmt) {
           Some((cond, then_s, else_s)) =>
-            out.push(
-              @moon_ast.If(
-                cond,
-                lu_transform_stmts(ctx, then_s, plan, stats),
-                lu_transform_stmts(ctx, else_s, plan, stats),
-              ),
-            )
-          None => out.push(stmt)
+            frames.push({
+              src: then_s,
+              idx: 0,
+              out: [],
+              kind: LuIfThen(cond, else_s),
+            })
+          None => frame.out.push(stmt)
         }
     }
   }
-  out
+  []
 }
 
 ///|

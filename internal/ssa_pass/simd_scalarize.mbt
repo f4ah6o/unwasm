@@ -112,69 +112,75 @@ fn simd_unop_category(op : @ssa.UnOp) -> String? {
 }
 
 ///|
-fn simd_scan_region(region : @ssa.Region, counts : Map[String, Int32]) -> Unit {
-  for op in region.ops {
-    match op.kind {
-      @ssa.Const(@ssa.V128(_, _), _) => simd_bump_category(counts, "const")
-      @ssa.Bin(binop, _, _, _) =>
-        match simd_binop_category(binop) {
-          Some(cat) => simd_bump_category(counts, cat)
-          None => ()
-        }
-      @ssa.Un(unop, _, _) =>
-        match simd_unop_category(unop) {
-          Some(cat) => simd_bump_category(counts, cat)
-          None => ()
-        }
-      @ssa.ExtractLane(_, _, _, _)
-      | @ssa.ReplaceLane(_, _, _, _, _)
-      | @ssa.Splat(_, _, _)
-      | @ssa.Bitmask(_, _, _)
-      | @ssa.AllTrue(_, _, _)
-      | @ssa.AnyTrue(_, _) => simd_bump_category(counts, "lane")
-      @ssa.V128Bitselect(_, _, _, _) => simd_bump_category(counts, "bitwise")
-      @ssa.I8x16Shuffle(_, _, _, _) => simd_bump_category(counts, "shuffle")
-      @ssa.V128Shift(_, _, _, _, _) => simd_bump_category(counts, "int_shift")
-      @ssa.V128Cmp(_, _, _, _) => simd_bump_category(counts, "int_cmp")
-      @ssa.V128Narrow(_, _, _, _)
-      | @ssa.V128Extend(_, _, _)
-      | @ssa.V128ExtMul(_, _, _, _)
-      | @ssa.V128ExtAddPairwise(_, _, _)
-      | @ssa.V128Dot(_, _, _) => simd_bump_category(counts, "convert")
-      @ssa.F32x4Splat(_, _)
-      | @ssa.F64x2Splat(_, _)
-      | @ssa.F32x4ExtractLane(_, _, _)
-      | @ssa.F64x2ExtractLane(_, _, _)
-      | @ssa.F32x4ReplaceLane(_, _, _, _)
-      | @ssa.F64x2ReplaceLane(_, _, _, _)
-      | @ssa.F32x4Un(_, _, _)
-      | @ssa.F64x2Un(_, _, _)
-      | @ssa.F32x4Bin(_, _, _, _)
-      | @ssa.F64x2Bin(_, _, _, _)
-      | @ssa.F32x4Cmp(_, _, _, _)
-      | @ssa.F64x2Cmp(_, _, _, _) => simd_bump_category(counts, "float")
-      @ssa.V128Convert(_, _, _) => simd_bump_category(counts, "convert")
-      @ssa.Load(kind, _, _, _) =>
-        if simd_is_load_kind(kind) {
+fn simd_scan_region(
+  root_region : @ssa.Region,
+  counts : Map[String, Int32],
+) -> Unit {
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      match op.kind {
+        @ssa.Const(@ssa.V128(_, _), _) => simd_bump_category(counts, "const")
+        @ssa.Bin(binop, _, _, _) =>
+          match simd_binop_category(binop) {
+            Some(cat) => simd_bump_category(counts, cat)
+            None => ()
+          }
+        @ssa.Un(unop, _, _) =>
+          match simd_unop_category(unop) {
+            Some(cat) => simd_bump_category(counts, cat)
+            None => ()
+          }
+        @ssa.ExtractLane(_, _, _, _)
+        | @ssa.ReplaceLane(_, _, _, _, _)
+        | @ssa.Splat(_, _, _)
+        | @ssa.Bitmask(_, _, _)
+        | @ssa.AllTrue(_, _, _)
+        | @ssa.AnyTrue(_, _) => simd_bump_category(counts, "lane")
+        @ssa.V128Bitselect(_, _, _, _) => simd_bump_category(counts, "bitwise")
+        @ssa.I8x16Shuffle(_, _, _, _) => simd_bump_category(counts, "shuffle")
+        @ssa.V128Shift(_, _, _, _, _) => simd_bump_category(counts, "int_shift")
+        @ssa.V128Cmp(_, _, _, _) => simd_bump_category(counts, "int_cmp")
+        @ssa.V128Narrow(_, _, _, _)
+        | @ssa.V128Extend(_, _, _)
+        | @ssa.V128ExtMul(_, _, _, _)
+        | @ssa.V128ExtAddPairwise(_, _, _)
+        | @ssa.V128Dot(_, _, _) => simd_bump_category(counts, "convert")
+        @ssa.F32x4Splat(_, _)
+        | @ssa.F64x2Splat(_, _)
+        | @ssa.F32x4ExtractLane(_, _, _)
+        | @ssa.F64x2ExtractLane(_, _, _)
+        | @ssa.F32x4ReplaceLane(_, _, _, _)
+        | @ssa.F64x2ReplaceLane(_, _, _, _)
+        | @ssa.F32x4Un(_, _, _)
+        | @ssa.F64x2Un(_, _, _)
+        | @ssa.F32x4Bin(_, _, _, _)
+        | @ssa.F64x2Bin(_, _, _, _)
+        | @ssa.F32x4Cmp(_, _, _, _)
+        | @ssa.F64x2Cmp(_, _, _, _) => simd_bump_category(counts, "float")
+        @ssa.V128Convert(_, _, _) => simd_bump_category(counts, "convert")
+        @ssa.Load(kind, _, _, _) =>
+          if simd_is_load_kind(kind) {
+            simd_bump_category(counts, "memory")
+          }
+        @ssa.Store(@ssa.V128Store, _, _, _) =>
           simd_bump_category(counts, "memory")
+        @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
+          simd_bump_category(counts, "memory")
+        @ssa.Block(_, inner, _) | @ssa.Loop(_, inner, _) => stack.push(inner)
+        @ssa.If(_, _, then_r, else_r, _) => {
+          stack.push(else_r)
+          stack.push(then_r)
         }
-      @ssa.Store(@ssa.V128Store, _, _, _) =>
-        simd_bump_category(counts, "memory")
-      @ssa.LoadLane(_, _, _, _, _, _) | @ssa.StoreLane(_, _, _, _, _) =>
-        simd_bump_category(counts, "memory")
-      @ssa.Block(_, inner, _) | @ssa.Loop(_, inner, _) =>
-        simd_scan_region(inner, counts)
-      @ssa.If(_, _, then_r, else_r, _) => {
-        simd_scan_region(then_r, counts)
-        simd_scan_region(else_r, counts)
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        simd_scan_region(body, counts)
-        for c in catches {
-          simd_scan_region(c.region, counts)
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for c in catches {
+            stack.push(c.region)
+          }
+          stack.push(body)
         }
+        _ => ()
       }
-      _ => ()
     }
   }
 }

@@ -242,26 +242,29 @@ fn mem_plan_op(ctx : MemPlanCtx, op : @ssa.Op) -> Unit {
 }
 
 ///|
-fn mem_plan_region(ctx : MemPlanCtx, region : @ssa.Region) -> Unit {
-  for op in region.ops {
-    if op.pos < 0 {
-      continue
-    }
-    mem_plan_op(ctx, op)
-    match op.kind {
-      @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) =>
-        mem_plan_region(ctx, child)
-      @ssa.If(_, _, then_region, else_region, _) => {
-        mem_plan_region(ctx, then_region)
-        mem_plan_region(ctx, else_region)
+fn mem_plan_region(ctx : MemPlanCtx, root_region : @ssa.Region) -> Unit {
+  let stack : Array[@ssa.Region] = [root_region]
+  while stack.length() > 0 {
+    let region = stack.pop().unwrap()
+    for op in region.ops {
+      if op.pos < 0 {
+        continue
       }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        mem_plan_region(ctx, body)
-        for c in catches {
-          mem_plan_region(ctx, c.region)
+      mem_plan_op(ctx, op)
+      match op.kind {
+        @ssa.Block(_, child, _) | @ssa.Loop(_, child, _) => stack.push(child)
+        @ssa.If(_, _, then_region, else_region, _) => {
+          stack.push(else_region)
+          stack.push(then_region)
         }
+        @ssa.LegacyTry(_, body, catches, _, _) => {
+          for i = catches.length() - 1; i >= 0; i = i - 1 {
+            stack.push(catches[i].region)
+          }
+          stack.push(body)
+        }
+        _ => ()
       }
-      _ => ()
     }
   }
 }

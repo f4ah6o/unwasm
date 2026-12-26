@@ -169,114 +169,125 @@ fn licm_inputs_all_in(
 }
 
 ///|
-fn licm_plan_loop(
-  ctx : LicmCtx,
-  child : @ssa.Region,
-  loop_pos : Int32,
-  loop_depth : Int32,
-) -> Unit {
-  let def_mark = ctx.defined_trail.length()
-  let hoist_mark = ctx.hoisted_trail.length()
-  let positions : Array[Int32] = []
-  for v in child.param_values {
-    licm_mark_defined(ctx, v, loop_depth)
-  }
-  for op in child.ops {
-    if op.pos < 0 {
-      licm_mark_outputs(ctx, op.kind, loop_depth)
-      continue
-    }
-    if phase10_op_hoistable(op.kind) {
-      let inputs = op_inputs(op.kind)
-      if licm_inputs_all_in(ctx, inputs, loop_depth) {
-        match op_output(op.kind) {
-          Some(out) => {
-            licm_mark_hoisted(ctx, out)
-            positions.push(op.pos)
-            ctx.applied = ctx.applied + 1
-          }
-          None => ()
-        }
-      } else {
-        licm_reject(ctx, "not-invariant")
-      }
-    } else {
-      match phase10_licm_exclusion_reason(op.kind) {
-        Some(reason) =>
-          if licm_inputs_all_in(ctx, op_inputs(op.kind), loop_depth) {
-            licm_reject(ctx, reason)
-          }
-        None => ()
-      }
-    }
-    // ネストした構造 op の中の Loop も個別に計画する。
-    match op.kind {
-      @ssa.Block(_, nested, _) => {
-        licm_walk_region(ctx, nested, loop_depth + 1)
-        licm_mark_outputs(ctx, op.kind, loop_depth)
-      }
-      @ssa.Loop(_, nested, _) => {
-        licm_plan_loop(ctx, nested, op.pos, loop_depth + 1)
-        licm_mark_outputs(ctx, op.kind, loop_depth)
-      }
-      @ssa.If(_, _, then_region, else_region, _) => {
-        licm_walk_region(ctx, then_region, loop_depth + 1)
-        licm_walk_region(ctx, else_region, loop_depth + 1)
-        licm_mark_outputs(ctx, op.kind, loop_depth)
-      }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        licm_walk_region(ctx, body, loop_depth + 1)
-        for c in catches {
-          licm_walk_region(ctx, c.region, loop_depth + 1)
-        }
-        licm_mark_outputs(ctx, op.kind, loop_depth)
-      }
-      _ => licm_mark_outputs(ctx, op.kind, loop_depth)
-    }
-  }
-  if positions.length() > 0 {
-    ctx.hoists[loop_pos] = positions
-  }
-  licm_unwind_hoisted(ctx, hoist_mark)
-  licm_unwind_defined(ctx, def_mark)
+priv enum LicmWork {
+  LicmEnterRegion(@ssa.Region, Int32)
+  LicmEnterLoop(@ssa.Region, Int32, Int32)
+  LicmOps(@ssa.Region, Int32, Int32, Array[Int32]?)
+  LicmMarkOutputs(@ssa.OpKind, Int32)
+  LicmExitRegion(Int32)
+  LicmExitLoop(Int32, Array[Int32], Int32, Int32)
 }
 
 ///|
-fn licm_walk_region(ctx : LicmCtx, region : @ssa.Region, depth : Int32) -> Unit {
-  let def_mark = ctx.defined_trail.length()
-  for v in region.param_values {
-    licm_mark_defined(ctx, v, depth)
-  }
-  for op in region.ops {
-    if op.pos < 0 {
-      licm_mark_outputs(ctx, op.kind, depth)
-      continue
-    }
-    match op.kind {
-      @ssa.Block(_, child, _) => {
-        licm_walk_region(ctx, child, depth + 1)
-        licm_mark_outputs(ctx, op.kind, depth)
+fn licm_walk_region(
+  ctx : LicmCtx,
+  root_region : @ssa.Region,
+  root_depth : Int32,
+) -> Unit {
+  let work : Array[LicmWork] = [LicmEnterRegion(root_region, root_depth)]
+  while work.length() > 0 {
+    let top = work.length() - 1
+    match work[top] {
+      LicmMarkOutputs(kind, depth) => {
+        let _ = work.pop()
+        licm_mark_outputs(ctx, kind, depth)
       }
-      @ssa.If(_, _, then_region, else_region, _) => {
-        licm_walk_region(ctx, then_region, depth + 1)
-        licm_walk_region(ctx, else_region, depth + 1)
-        licm_mark_outputs(ctx, op.kind, depth)
+      LicmExitRegion(def_mark) => {
+        let _ = work.pop()
+        licm_unwind_defined(ctx, def_mark)
       }
-      @ssa.LegacyTry(_, body, catches, _, _) => {
-        licm_walk_region(ctx, body, depth + 1)
-        for c in catches {
-          licm_walk_region(ctx, c.region, depth + 1)
+      LicmExitLoop(loop_pos, positions, hoist_mark, def_mark) => {
+        let _ = work.pop()
+        if positions.length() > 0 {
+          ctx.hoists[loop_pos] = positions
         }
-        licm_mark_outputs(ctx, op.kind, depth)
+        licm_unwind_hoisted(ctx, hoist_mark)
+        licm_unwind_defined(ctx, def_mark)
       }
-      @ssa.Loop(_, child, _) => {
-        licm_plan_loop(ctx, child, op.pos, depth + 1)
-        licm_mark_outputs(ctx, op.kind, depth)
+      LicmEnterRegion(region, depth) => {
+        let _ = work.pop()
+        let def_mark = ctx.defined_trail.length()
+        for v in region.param_values {
+          licm_mark_defined(ctx, v, depth)
+        }
+        work.push(LicmExitRegion(def_mark))
+        work.push(LicmOps(region, 0, depth, None))
       }
-      _ => licm_mark_outputs(ctx, op.kind, depth)
+      LicmEnterLoop(child, loop_pos, loop_depth) => {
+        let _ = work.pop()
+        let def_mark = ctx.defined_trail.length()
+        let hoist_mark = ctx.hoisted_trail.length()
+        let positions : Array[Int32] = []
+        for v in child.param_values {
+          licm_mark_defined(ctx, v, loop_depth)
+        }
+        work.push(LicmExitLoop(loop_pos, positions, hoist_mark, def_mark))
+        work.push(LicmOps(child, 0, loop_depth, Some(positions)))
+      }
+      LicmOps(region, idx, depth, loop_positions) => {
+        if idx >= region.ops.length() {
+          let _ = work.pop()
+          continue
+        }
+        work[top] = LicmOps(region, idx + 1, depth, loop_positions)
+        let op = region.ops[idx]
+        if op.pos < 0 {
+          licm_mark_outputs(ctx, op.kind, depth)
+          continue
+        }
+        match loop_positions {
+          Some(positions) =>
+            if phase10_op_hoistable(op.kind) {
+              let inputs = op_inputs(op.kind)
+              if licm_inputs_all_in(ctx, inputs, depth) {
+                match op_output(op.kind) {
+                  Some(out) => {
+                    licm_mark_hoisted(ctx, out)
+                    positions.push(op.pos)
+                    ctx.applied = ctx.applied + 1
+                  }
+                  None => ()
+                }
+              } else {
+                licm_reject(ctx, "not-invariant")
+              }
+            } else {
+              match phase10_licm_exclusion_reason(op.kind) {
+                Some(reason) =>
+                  if licm_inputs_all_in(ctx, op_inputs(op.kind), depth) {
+                    licm_reject(ctx, reason)
+                  }
+                None => ()
+              }
+            }
+          None => ()
+        }
+        match op.kind {
+          @ssa.Block(_, child, _) => {
+            work.push(LicmMarkOutputs(op.kind, depth))
+            work.push(LicmEnterRegion(child, depth + 1))
+          }
+          @ssa.Loop(_, child, _) => {
+            work.push(LicmMarkOutputs(op.kind, depth))
+            work.push(LicmEnterLoop(child, op.pos, depth + 1))
+          }
+          @ssa.If(_, _, then_region, else_region, _) => {
+            work.push(LicmMarkOutputs(op.kind, depth))
+            work.push(LicmEnterRegion(else_region, depth + 1))
+            work.push(LicmEnterRegion(then_region, depth + 1))
+          }
+          @ssa.LegacyTry(_, body, catches, _, _) => {
+            work.push(LicmMarkOutputs(op.kind, depth))
+            for i = catches.length() - 1; i >= 0; i = i - 1 {
+              work.push(LicmEnterRegion(catches[i].region, depth + 1))
+            }
+            work.push(LicmEnterRegion(body, depth + 1))
+          }
+          _ => licm_mark_outputs(ctx, op.kind, depth)
+        }
+      }
     }
   }
-  licm_unwind_defined(ctx, def_mark)
 }
 
 ///|
