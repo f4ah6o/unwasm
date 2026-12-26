@@ -522,3 +522,9 @@ test("P26 recovery: Mode A/B/C cold-boot separation and run count defaults", () 
   assert.equal(coldOk.ok, true);
   assert.equal(coldOk.total_ms.median, 120);
 });
+
+test("Phase 29: isPromptLine accepts single-token label prefix like unkernel 'base ~ # '", () => {
+  assert.equal(isPromptLine("\x1b[33mbase\x1b[0m ~ # "), true);
+  assert.equal(isPromptLine("base ~ # "), true);
+  assert.equal(isPromptLine("two words ~ # "), false);
+});

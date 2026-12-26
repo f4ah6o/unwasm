@@ -240,7 +240,7 @@ export function normalizeConsoleText(text) {
   return stripAnsi(text).replace(/\r\n/g, "\n").replace(/\r/g, "");
 }
 
-const PROMPT_PREFIX_RE = /^(?:(?:[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n#$]*\s*)?[#$]\s*/;
+const PROMPT_PREFIX_RE = /^(?:(?:[A-Za-z0-9_.\-]+\s+|[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n#$]*\s*)?[#$]\s*/;
 
 /**
  * Line-anchored BusyBox / POSIX interactive shell prompt check.
@@ -249,12 +249,12 @@ const PROMPT_PREFIX_RE = /^(?:(?:[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n#$
 export function isPromptLine(line) {
   const clean = stripAnsi(line).replace(/\r/g, "");
   if (clean.length === 0) return false;
-  // Root BusyBox ash prompts: "~ # ", "/ # ", "/tmp # ", "# ", "root@host:/# "
-  if (/^(?:(?:[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n#]*\s*)?#\s*$/.test(clean)) {
+  // Root BusyBox ash prompts: "~ # ", "/ # ", "/tmp # ", "# ", "root@host:/# ", "base ~ # "
+  if (/^(?:(?:[A-Za-z0-9_.\-]+\s+|[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n#]*\s*)?#\s*$/.test(clean)) {
     return true;
   }
   // Non-root prompt with explicit user/path prefix
-  if (/^(?:[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n$]*\s*\$\s*$/.test(clean)) {
+  if (/^(?:[A-Za-z0-9_.\-]+\s+|[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+:)?[~\/][^\n$]*\s*\$\s*$/.test(clean)) {
     return true;
   }
   return false;
