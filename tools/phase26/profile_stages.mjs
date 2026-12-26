@@ -85,22 +85,190 @@ export function probeV8Flags({ nodeBin = process.execPath } = {}) {
  * Uses `process.hrtime.bigint()` to produce microsecond intervals aligned to
  * a CPU profile's `startTime` (or relative offsets from tracker creation).
  */
+
+export const TIME_ORIGIN_MONOTONIC = 'hrtime_monotonic'
+export const TIME_ORIGIN_V8_PROFILE = 'v8_profile_start'
+export const STAGE_BOUNDARY_RULE = 'proportional'
+
+export function monotonicNowUs() {
+  return Number(process.hrtime.bigint() / 1000n)
+}
+
+export function validateTimestampUnit(unit = 'us') {
+  if (unit !== 'us' && unit !== 'ms') {
+    throw new Error(`Invalid timestamp unit: ${unit} (expected 'us' or 'ms')`)
+  }
+  return unit
+}
+
+export function toMicroseconds(value, unit = 'us') {
+  validateTimestampUnit(unit)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`Non-finite timestamp value: ${value}`)
+  }
+  return unit === 'ms' ? value * 1000 : value
+}
+
+export function validateCpuProfile(profile) {
+  if (!profile || typeof profile !== 'object') {
+    throw new Error('Incomplete CPU profile: profile object is missing')
+  }
+  if (!Array.isArray(profile.nodes) || profile.nodes.length === 0) {
+    throw new Error('Incomplete CPU profile: nodes array is missing or empty')
+  }
+  if (!Array.isArray(profile.samples) || !Array.isArray(profile.timeDeltas)) {
+    throw new Error('Incomplete CPU profile: samples or timeDeltas missing')
+  }
+  if (profile.samples.length !== profile.timeDeltas.length) {
+    throw new Error(
+      `Incomplete CPU profile: samples.length (${profile.samples.length}) !== timeDeltas.length (${profile.timeDeltas.length})`,
+    )
+  }
+  const startTime = profile.startTime
+  const endTime = profile.endTime
+  if (typeof startTime !== 'number' || !Number.isFinite(startTime)) {
+    throw new Error(`Incomplete CPU profile: invalid startTime (${startTime})`)
+  }
+  if (typeof endTime !== 'number' || !Number.isFinite(endTime) || endTime < startTime) {
+    throw new Error(`Incomplete CPU profile: invalid endTime (${endTime} < ${startTime})`)
+  }
+  return {
+    start_time_us: startTime,
+    end_time_us: endTime,
+    duration_us: endTime - startTime,
+    sample_count: profile.samples.length,
+    time_origin: TIME_ORIGIN_V8_PROFILE,
+    timestamp_unit: 'us',
+  }
+}
+
+export function validateAndNormalizeStageRanges(stageInput, profileMeta, { allowOverlap = false, expectedWorkerId = null } = {}) {
+  const isPayload = stageInput && !Array.isArray(stageInput) && Array.isArray(stageInput.ranges)
+  const rawRanges = isPayload ? stageInput.ranges : stageInput
+  if (!Array.isArray(rawRanges) || rawRanges.length === 0) {
+    throw new Error('Stage ranges are missing or empty')
+  }
+  const payloadMode = isPayload ? stageInput.timestamp_mode ?? null : null
+  const payloadUnit = isPayload ? stageInput.timestamp_unit ?? 'us' : 'us'
+  const payloadCal = isPayload ? stageInput.calibration ?? null : null
+  const payloadWorker = isPayload ? stageInput.worker_id ?? null : null
+  const payloadCalibrated = isPayload ? stageInput.calibrated : undefined
+
+  if (expectedWorkerId !== null && payloadWorker !== null && String(payloadWorker) !== String(expectedWorkerId)) {
+    throw new Error(`Worker identity mismatch: expected ${expectedWorkerId}, got ${payloadWorker}`)
+  }
+
+  const firstMode = rawRanges[0]?.timestamp_mode ?? payloadMode ?? 'relative'
+  if (firstMode !== 'relative' && firstMode !== 'absolute') {
+    throw new Error(`Invalid timestamp_mode: ${firstMode}`)
+  }
+  if (firstMode === 'relative' && payloadCalibrated === false) {
+    throw new Error('Missing clock alignment: stage payload explicitly marked uncalibrated')
+  }
+
+  let offsetToRelativeUs = 0
+  let calibrated = firstMode === 'relative'
+  if (firstMode === 'absolute') {
+    if (!payloadCal || typeof payloadCal.profile_start_us !== 'number' || typeof payloadCal.monotonic_at_start_us !== 'number') {
+      throw new Error('Missing clock alignment: absolute stage markers require explicit calibration against profile.startTime')
+    }
+    if (payloadCal.profile_start_us !== profileMeta.start_time_us) {
+      throw new Error(
+        `Clock calibration mismatch: calibration.profile_start_us (${payloadCal.profile_start_us}) !== profile.startTime (${profileMeta.start_time_us})`,
+      )
+    }
+    offsetToRelativeUs = -payloadCal.monotonic_at_start_us
+    calibrated = true
+  }
+
+  const normalized = []
+  for (let i = 0; i < rawRanges.length; i++) {
+    const r = rawRanges[i]
+    const mode = r.timestamp_mode ?? payloadMode ?? firstMode
+    if (mode !== firstMode) {
+      throw new Error(`Mixed timestamp_mode in stage ranges at index ${i}: ${mode} !== ${firstMode}`)
+    }
+    const unit = validateTimestampUnit(r.timestamp_unit ?? payloadUnit ?? 'us')
+    const rawStart = toMicroseconds(r.start_us ?? r.start, unit)
+    const rawEnd = toMicroseconds(r.end_us ?? r.end, unit)
+    if (rawEnd < rawStart) {
+      throw new Error(`Invalid stage range '${r.name}': end (${rawEnd}) < start (${rawStart})`)
+    }
+    const startUs = rawStart + offsetToRelativeUs
+    const endUs = rawEnd + offsetToRelativeUs
+    if (startUs < -1) {
+      throw new Error(`Stage range '${r.name}' starts before profile origin (${startUs}us)`)
+    }
+    normalized.push({
+      name: String(r.name),
+      start_us: Math.max(0, startUs),
+      end_us: Math.max(0, endUs),
+      timestamp_mode: 'relative',
+      timestamp_unit: 'us',
+      calibrated,
+      worker_id: r.worker_id ?? payloadWorker ?? null,
+    })
+  }
+
+  normalized.sort((a, b) => a.start_us - b.start_us || a.end_us - b.end_us)
+  if (!allowOverlap) {
+    for (let i = 1; i < normalized.length; i++) {
+      if (normalized[i].start_us < normalized[i - 1].end_us) {
+        throw new Error(
+          `Overlapping stage ranges: '${normalized[i - 1].name}' [${normalized[i - 1].start_us}, ${normalized[i - 1].end_us}) overlaps '${normalized[i].name}' [${normalized[i].start_us}, ${normalized[i].end_us})`,
+        )
+      }
+    }
+  }
+  return { ranges: normalized, calibrated, boundary_rule: STAGE_BOUNDARY_RULE }
+}
+
 export class StageTracker {
-  constructor(epochUs = 0) {
-    this.epochUs = epochUs
+  constructor(epochUsOrOpts = 0) {
+    const opts = typeof epochUsOrOpts === 'object' && epochUsOrOpts !== null ? epochUsOrOpts : { epochUs: epochUsOrOpts }
+    this.epochUs = opts.epochUs ?? 0
+    this.timestampMode = opts.timestampMode ?? 'relative'
+    this.timestampUnit = validateTimestampUnit(opts.timestampUnit ?? 'us')
+    this.pid = opts.pid ?? process.pid
+    this.workerId = opts.workerId ?? 'main'
     this.t0 = process.hrtime.bigint()
+    this.createdMonotonicUs = Number(this.t0 / 1000n)
+    this.calibration = null
     this.active = null
     this.ranges = []
   }
 
+  calibrate({ profileStartTimeUs, monotonicAtStartUs = null } = {}) {
+    if (typeof profileStartTimeUs !== 'number' || !Number.isFinite(profileStartTimeUs)) {
+      throw new Error(`Invalid profileStartTimeUs for calibration: ${profileStartTimeUs}`)
+    }
+    const anchor = monotonicAtStartUs ?? this.createdMonotonicUs
+    this.calibration = {
+      profile_start_us: profileStartTimeUs,
+      monotonic_at_start_us: anchor,
+      time_origin: TIME_ORIGIN_MONOTONIC,
+    }
+    return this.calibration
+  }
+
   nowUs() {
+    if (this.timestampMode === 'absolute') {
+      return Number(process.hrtime.bigint() / 1000n)
+    }
     return this.epochUs + Number((process.hrtime.bigint() - this.t0) / 1000n)
   }
 
   start(name) {
     const now = this.nowUs()
     if (this.active) {
-      this.ranges.push({ name: this.active.name, start_us: this.active.start_us, end_us: now })
+      this.ranges.push({
+        name: this.active.name,
+        start_us: this.active.start_us,
+        end_us: now,
+        timestamp_mode: this.timestampMode,
+        timestamp_unit: 'us',
+        worker_id: this.workerId,
+      })
     }
     this.active = { name, start_us: now }
   }
@@ -109,7 +277,14 @@ export class StageTracker {
     if (!this.active) return
     if (name && this.active.name !== name) return
     const now = this.nowUs()
-    this.ranges.push({ name: this.active.name, start_us: this.active.start_us, end_us: now })
+    this.ranges.push({
+      name: this.active.name,
+      start_us: this.active.start_us,
+      end_us: now,
+      timestamp_mode: this.timestampMode,
+      timestamp_unit: 'us',
+      worker_id: this.workerId,
+    })
     this.active = null
   }
 
@@ -120,9 +295,29 @@ export class StageTracker {
   toRanges() {
     const out = this.ranges.slice()
     if (this.active) {
-      out.push({ name: this.active.name, start_us: this.active.start_us, end_us: this.nowUs() })
+      out.push({
+        name: this.active.name,
+        start_us: this.active.start_us,
+        end_us: this.nowUs(),
+        timestamp_mode: this.timestampMode,
+        timestamp_unit: 'us',
+        worker_id: this.workerId,
+      })
     }
     return out
+  }
+
+  toPayload() {
+    return {
+      time_origin: TIME_ORIGIN_MONOTONIC,
+      timestamp_mode: this.timestampMode,
+      timestamp_unit: 'us',
+      pid: this.pid,
+      worker_id: this.workerId,
+      calibrated: this.timestampMode === 'relative' ? true : this.calibration !== null,
+      calibration: this.calibration,
+      ranges: this.toRanges(),
+    }
   }
 }
 
@@ -584,4 +779,75 @@ function main() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main()
+}
+
+export function analyzeStageAlignedProfile(
+  profile,
+  stageInput,
+  { symbolMap = null, allowOverlap = false, expectedWorkerId = null, topN = 20 } = {},
+) {
+  const profileMeta = validateCpuProfile(profile)
+  const { ranges, calibrated, boundary_rule } = validateAndNormalizeStageRanges(stageInput, profileMeta, {
+    allowOverlap,
+    expectedWorkerId,
+  })
+  const nodeMap = new Map()
+  for (const n of profile.nodes) nodeMap.set(n.id, n)
+
+  const stages = {}
+  for (const r of ranges) {
+    if (!stages[r.name]) {
+      stages[r.name] = { name: r.name, total_us: 0, total_ms: 0, sample_count: 0 }
+    }
+  }
+
+  let elapsedUs = 0
+  let totalUs = 0
+  let unattributedUs = 0
+  let boundarySplitSamples = 0
+
+  for (let i = 0; i < profile.samples.length; i++) {
+    const dt = profile.timeDeltas[i] || 0
+    const segStart = elapsedUs
+    const segEnd = elapsedUs + dt
+    elapsedUs = segEnd
+    if (dt <= 0) continue
+    totalUs += dt
+
+    let matchedUs = 0
+    let hitStages = 0
+    for (const r of ranges) {
+      const ovStart = Math.max(segStart, r.start_us)
+      const ovEnd = Math.min(segEnd, r.end_us)
+      if (ovEnd > ovStart) {
+        const ov = ovEnd - ovStart
+        stages[r.name].total_us += ov
+        stages[r.name].sample_count += 1
+        matchedUs += ov
+        hitStages += 1
+      }
+    }
+    if (hitStages > 1 || (hitStages === 1 && matchedUs < dt)) {
+      boundarySplitSamples += 1
+    }
+    if (matchedUs < dt) {
+      unattributedUs += dt - matchedUs
+    }
+  }
+
+  for (const st of Object.values(stages)) {
+    st.total_ms = Number((st.total_us / 1000).toFixed(4))
+  }
+
+  return {
+    profile_meta: profileMeta,
+    calibrated,
+    boundary_rule,
+    boundary_split_samples: boundarySplitSamples,
+    total_us: totalUs,
+    total_ms: Number((totalUs / 1000).toFixed(4)),
+    unattributed_us: unattributedUs,
+    unattributed_ms: Number((unattributedUs / 1000).toFixed(4)),
+    stages,
+  }
 }

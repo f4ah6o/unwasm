@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import inspector from 'node:inspector'
 import test from 'node:test'
 import {
   buildSymbolMap,
@@ -11,7 +12,12 @@ import {
 } from './symbol_map.mjs'
 import {
   STAGE_NAMES,
+  STAGE_BOUNDARY_RULE,
   StageTracker,
+  analyzeStageAlignedProfile,
+  monotonicNowUs,
+  validateAndNormalizeStageRanges,
+  validateCpuProfile,
   analyzeCpuProfileTree,
   formatMarkdownReport,
   parseV8DeoptTrace,
@@ -262,4 +268,207 @@ test('StageTracker records ordered microsecond ranges for canonical stages', () 
     assert.equal(ranges[i].name, STAGE_NAMES[i])
     assert.ok(ranges[i].end_us >= ranges[i].start_us)
   }
+})
+
+
+function makeSyntheticProfile({ startTime = 0, endTime = 100000, samples = [1, 1], timeDeltas = [50000, 50000] } = {}) {
+  return {
+    nodes: [{ id: 1, callFrame: { functionName: 'hot', scriptId: '1', url: 'chunk_000.mjs', lineNumber: 10, columnNumber: 2 } }],
+    startTime,
+    endTime,
+    samples,
+    timeDeltas,
+  }
+}
+
+test('P1 #1: non-zero profile.startTime aligns calibrated absolute markers accurately', () => {
+  const profile = makeSyntheticProfile({ startTime: 9_500_000, endTime: 9_600_000, samples: [1, 1], timeDeltas: [40000, 60000] })
+  const anchor = 123_000_000
+  const payload = {
+    timestamp_mode: 'absolute',
+    timestamp_unit: 'us',
+    calibration: { profile_start_us: 9_500_000, monotonic_at_start_us: anchor },
+    ranges: [
+      { name: 'init', start_us: anchor, end_us: anchor + 40000 },
+      { name: 'sql', start_us: anchor + 40000, end_us: anchor + 100000 },
+    ],
+  }
+  const res = analyzeStageAlignedProfile(profile, payload)
+  assert.equal(res.calibrated, true)
+  assert.equal(res.stages.init.total_us, 40000)
+  assert.equal(res.stages.sql.total_us, 60000)
+  assert.equal(res.unattributed_us, 0)
+})
+
+test('P1 #2: delayed StageTracker creation requires calibration in absolute mode', () => {
+  const profile = makeSyntheticProfile({ startTime: 500_000, endTime: 600_000 })
+  const tracker = new StageTracker({ timestampMode: 'absolute' })
+  tracker.start('late')
+  tracker.end('late')
+  assert.throws(() => analyzeStageAlignedProfile(profile, tracker.toPayload()), /Missing clock alignment/)
+})
+
+test('P1 #3: 2 second offset between profiler start and StageTracker is calibrated accurately', () => {
+  const profile = makeSyntheticProfile({ startTime: 10_000_000, endTime: 13_000_000, samples: [1, 1], timeDeltas: [2_000_000, 1_000_000] })
+  const anchor = 50_000_000
+  const payload = {
+    timestamp_mode: 'absolute',
+    timestamp_unit: 'us',
+    calibration: { profile_start_us: 10_000_000, monotonic_at_start_us: anchor },
+    ranges: [{ name: 'after_2s', start_us: anchor + 2_000_000, end_us: anchor + 3_000_000 }],
+  }
+  const res = analyzeStageAlignedProfile(profile, payload)
+  assert.equal(res.unattributed_us, 2_000_000)
+  assert.equal(res.stages.after_2s.total_us, 1_000_000)
+})
+
+test('P1 #4: microseconds vs milliseconds unit conversion and invalid unit rejection', () => {
+  const profile = makeSyntheticProfile({ startTime: 0, endTime: 100_000, samples: [1, 1], timeDeltas: [50_000, 50_000] })
+  const res = analyzeStageAlignedProfile(profile, {
+    timestamp_mode: 'relative',
+    timestamp_unit: 'ms',
+    ranges: [
+      { name: 'a', start: 0, end: 50 },
+      { name: 'b', start: 50, end: 100 },
+    ],
+  })
+  assert.equal(res.stages.a.total_us, 50_000)
+  assert.equal(res.stages.b.total_us, 50_000)
+  assert.throws(
+    () => analyzeStageAlignedProfile(profile, { timestamp_mode: 'relative', timestamp_unit: 'ns', ranges: [{ name: 'x', start: 0, end: 10 }] }),
+    /Invalid timestamp unit/,
+  )
+})
+
+test('P1 #5: overlapping stage ranges are rejected by default', () => {
+  const profile = makeSyntheticProfile()
+  assert.throws(
+    () =>
+      analyzeStageAlignedProfile(profile, [
+        { name: 'a', start_us: 0, end_us: 60000 },
+        { name: 'b', start_us: 40000, end_us: 100000 },
+      ]),
+    /Overlapping stage ranges/,
+  )
+})
+
+test('P1 #6: missing or empty stage ranges are rejected', () => {
+  const profile = makeSyntheticProfile()
+  assert.throws(() => analyzeStageAlignedProfile(profile, []), /missing or empty/)
+  assert.throws(() => analyzeStageAlignedProfile(profile, null), /missing or empty/)
+})
+
+test('P1 #7: adjacent stages (prev.end_us === cur.start_us) are allowed without overlap error', () => {
+  const profile = makeSyntheticProfile({ samples: [1, 1], timeDeltas: [30000, 70000] })
+  const res = analyzeStageAlignedProfile(profile, [
+    { name: 's1', start_us: 0, end_us: 30000 },
+    { name: 's2', start_us: 30000, end_us: 100000 },
+  ])
+  assert.equal(res.stages.s1.total_us, 30000)
+  assert.equal(res.stages.s2.total_us, 70000)
+})
+
+test('P1 #8: samples crossing stage boundaries are split proportionally without double-counting', () => {
+  const profile = makeSyntheticProfile({ samples: [1], timeDeltas: [100000] })
+  const res = analyzeStageAlignedProfile(profile, [
+    { name: 'left', start_us: 0, end_us: 25000 },
+    { name: 'right', start_us: 25000, end_us: 100000 },
+  ])
+  assert.equal(res.boundary_rule, STAGE_BOUNDARY_RULE)
+  assert.equal(res.boundary_split_samples, 1)
+  assert.equal(res.stages.left.total_us, 25000)
+  assert.equal(res.stages.right.total_us, 75000)
+  assert.equal(res.stages.left.total_us + res.stages.right.total_us + res.unattributed_us, 100000)
+})
+
+test('P1 #9: incomplete CPU profile is rejected', () => {
+  assert.throws(() => validateCpuProfile({ nodes: [], samples: [], timeDeltas: [], startTime: 0, endTime: 10 }), /Incomplete CPU profile/)
+  assert.throws(() => validateCpuProfile({ nodes: [{ id: 1 }], samples: [1, 1], timeDeltas: [10], startTime: 0, endTime: 10 }), /samples\.length/)
+  assert.throws(() => validateCpuProfile({ nodes: [{ id: 1 }], samples: [1], timeDeltas: [10], startTime: 100, endTime: 50 }), /invalid endTime/)
+})
+
+test('P1 #10: multiple independent workers isolate identity and reject cross-worker mismatch', () => {
+  const profile = makeSyntheticProfile()
+  const w1 = new StageTracker({ workerId: 'worker-1' })
+  w1.start('work')
+  w1.end('work')
+  const w2 = new StageTracker({ workerId: 'worker-2' })
+  w2.start('work')
+  w2.end('work')
+  assert.equal(w1.toPayload().worker_id, 'worker-1')
+  assert.equal(w2.toPayload().worker_id, 'worker-2')
+  assert.throws(() => analyzeStageAlignedProfile(profile, w1.toPayload(), { expectedWorkerId: 'worker-2' }), /Worker identity mismatch/)
+})
+
+test('P1 integration: real V8 CPU profile via node:inspector aligns calibrated stages', async () => {
+  const session = new inspector.Session()
+  session.connect()
+  const post = (method, params = {}) =>
+    new Promise((resolve, reject) => session.post(method, params, (err, res) => (err ? reject(err) : resolve(res))))
+  try {
+    await post('Profiler.enable')
+    await post('Profiler.setSamplingInterval', { interval: 200 })
+    const anchorBefore = monotonicNowUs()
+    await post('Profiler.start')
+    const tracker = new StageTracker({ timestampMode: 'absolute', workerId: 'inspector-main' })
+    tracker.start('ddl_load')
+    let acc = 0
+    for (let i = 0; i < 350000; i++) acc = (acc + Math.imul(i, 2654435761)) | 0
+    tracker.start('sql_exec')
+    for (let i = 0; i < 350000; i++) acc = (acc ^ Math.imul(i, 2246822519)) | 0
+    tracker.end('sql_exec')
+    assert.ok(typeof acc === 'number')
+    const { profile } = await post('Profiler.stop')
+    tracker.calibrate({ profileStartTimeUs: profile.startTime, monotonicAtStartUs: anchorBefore })
+    const res = analyzeStageAlignedProfile(profile, tracker.toPayload(), { expectedWorkerId: 'inspector-main' })
+    assert.equal(res.calibrated, true)
+    assert.ok(res.profile_meta.sample_count > 0)
+    assert.ok(res.stages.ddl_load.total_us + res.stages.sql_exec.total_us > 0)
+  } finally {
+    session.disconnect()
+  }
+})
+
+test('Reverse symbol mapping: bare minified identifier, duplicates, anonymous, and scriptId mismatch return unknown', () => {
+  const mockMap = {
+    by_url_js_name: {},
+    by_js_name: { $aZ: { wasm_func_index: 7, wasm_name: 'hot_fn' } },
+    script_id_to_url: { '42': 'chunk_000.mjs' },
+    candidates_by_url_js_name: {
+      'chunk_000.mjs::$dup': [
+        { wasm_func_index: 1, wasm_name: 'fn_a', generated_line: 10, generated_column: 0 },
+        { wasm_func_index: 2, wasm_name: 'fn_b', generated_line: 50, generated_column: 0 },
+      ],
+    },
+    anonymous_by_url: {
+      'chunk_000.mjs': [
+        { wasm_func_index: 9, wasm_name: 'anon_9', generated_line: 88, generated_column: 4 },
+      ],
+    },
+  }
+  // Bare minified identifier MUST return unknown
+  const bare = resolveSymbol(mockMap, { functionName: '$aZ' })
+  assert.equal(bare.status, 'unknown')
+  assert.equal(bare.reason, 'insufficient_qualifiers')
+
+  // Duplicate name without line/col MUST return unknown (ambiguous)
+  const dupAmb = resolveSymbol(mockMap, { functionName: '$dup', chunkUrl: 'chunk_000.mjs' })
+  assert.equal(dupAmb.status, 'unknown')
+  assert.equal(dupAmb.ambiguous, true)
+
+  // Duplicate name WITH line/col resolves uniquely
+  const dupOk = resolveSymbol(mockMap, { functionName: '$dup', chunkUrl: 'chunk_000.mjs', generatedLine: 50, generatedColumn: 0 })
+  assert.equal(dupOk.status, 'resolved')
+  assert.equal(dupOk.wasm_func_index, 2)
+
+  // Anonymous without location returns unknown; with location resolves
+  const anonNoLoc = resolveSymbol(mockMap, { functionName: '', chunkUrl: 'chunk_000.mjs' })
+  assert.equal(anonNoLoc.status, 'unknown')
+  const anonOk = resolveSymbol(mockMap, { functionName: '', chunkUrl: 'chunk_000.mjs', generatedLine: 88, generatedColumn: 4 })
+  assert.equal(anonOk.wasm_func_index, 9)
+
+  // scriptId + chunkUrl mismatch returns unknown
+  const mismatch = resolveSymbol(mockMap, { functionName: '$dup', scriptId: '42', chunkUrl: 'chunk_999.mjs' })
+  assert.equal(mismatch.status, 'unknown')
+  assert.equal(mismatch.reason, 'script_id_url_mismatch')
 })

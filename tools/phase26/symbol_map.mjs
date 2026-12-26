@@ -494,7 +494,20 @@ export function buildSymbolMap({
  * Resolve a V8 callFrame (`functionName`, `url`) or Wasm function index against
  * a symbol map returned by `buildSymbolMap`.
  */
-export function resolveSymbol(symbolMap, { functionName = '', url = '', wasmFuncIndex = null } = {}) {
+export function resolveSymbol(
+  symbolMap,
+  {
+    functionName = '',
+    url = '',
+    chunkUrl = '',
+    scriptId = null,
+    generatedLine = null,
+    generatedColumn = null,
+    line = null,
+    column = null,
+    wasmFuncIndex = null,
+  } = {},
+) {
   if (!symbolMap) return null
   const fn = String(functionName ?? '')
   const u = String(url ?? '')
@@ -510,13 +523,77 @@ export function resolveSymbol(symbolMap, { functionName = '', url = '', wasmFunc
     for (const [key, val] of Object.entries(symbolMap.by_url_js_name)) {
       if (key.endsWith(`::${fn}`)) {
         const filePart = key.slice(0, key.length - fn.length - 2)
-        if (normUrl.endsWith(filePart)) return val
+        if (normUrl === filePart || normUrl.endsWith('/' + filePart)) return val
       }
     }
   }
-  // 3. Unique bare JS name (e.g. bundled mode `$aZ`)
-  if (fn && symbolMap.by_js_name?.[fn]) {
-    return symbolMap.by_js_name[fn]
+  // 3. NEVER identify by bare minified identifier alone without chunkUrl/scriptId/location/wasmFuncIndex.
+  const effUrl = String(chunkUrl || url || '')
+  const effLine = generatedLine ?? line
+  const effCol = generatedColumn ?? column
+  if (scriptId != null && symbolMap.script_id_to_url?.[String(scriptId)]) {
+    const mappedUrl = symbolMap.script_id_to_url[String(scriptId)]
+    if (effUrl && !effUrl.endsWith(mappedUrl) && !mappedUrl.endsWith(basename(effUrl.replace(/^file:\/\//, '')))) {
+      return {
+        match_status: 'unknown',
+        status: 'unknown',
+        ambiguous: false,
+        reason: 'script_id_url_mismatch',
+        wasm_func_index: null,
+        wasm_name: null,
+      }
+    }
+  }
+  const urlForLookup = effUrl || (scriptId != null ? symbolMap.script_id_to_url?.[String(scriptId)] || '' : '')
+  const baseForLookup = urlForLookup ? basename(urlForLookup.replace(/^file:\/\//, '')) : ''
+  // Check duplicate/ambiguous candidates in chunk when registered
+  if (baseForLookup && fn && Array.isArray(symbolMap.candidates_by_url_js_name?.[`${baseForLookup}::${fn}`])) {
+    const cands = symbolMap.candidates_by_url_js_name[`${baseForLookup}::${fn}`]
+    if (cands.length > 1) {
+      if (effLine != null) {
+        const byLoc = cands.filter(
+          (c) => c.generated_line === effLine && (effCol == null || c.generated_column == null || c.generated_column === effCol),
+        )
+        if (byLoc.length === 1) return { ...byLoc[0], match_status: 'resolved', status: 'resolved', ambiguous: false }
+      }
+      return {
+        match_status: 'unknown',
+        status: 'unknown',
+        ambiguous: true,
+        reason: 'ambiguous_duplicate_name',
+        candidate_count: cands.length,
+        wasm_func_index: null,
+        wasm_name: null,
+      }
+    }
+  }
+  // Anonymous function resolution requires location (chunkUrl/scriptId + generatedLine)
+  if (!fn && baseForLookup && Array.isArray(symbolMap.anonymous_by_url?.[baseForLookup])) {
+    const anons = symbolMap.anonymous_by_url[baseForLookup]
+    if (effLine != null) {
+      const byLoc = anons.filter(
+        (c) => c.generated_line === effLine && (effCol == null || c.generated_column == null || c.generated_column === effCol),
+      )
+      if (byLoc.length === 1) return { ...byLoc[0], match_status: 'resolved', status: 'resolved', ambiguous: false }
+    }
+    return {
+      match_status: 'unknown',
+      status: 'unknown',
+      ambiguous: anons.length > 1,
+      reason: 'anonymous_requires_location',
+      wasm_func_index: null,
+      wasm_name: null,
+    }
+  }
+  if (!urlForLookup && scriptId == null && wasmFuncIndex == null && fn && !/(chunk_+\d+).*?(f_+\d+)/.test(fn)) {
+    return {
+      match_status: 'unknown',
+      status: 'unknown',
+      ambiguous: false,
+      reason: 'insufficient_qualifiers',
+      wasm_func_index: null,
+      wasm_name: null,
+    }
   }
   // 4. Unminified MoonBit mangled name: e.g. `_M0FP34test7hashmix10chunk__0004f__0`
   //    (length-prefixed: `10` + `chunk__000` + `4` + `f__0`)
