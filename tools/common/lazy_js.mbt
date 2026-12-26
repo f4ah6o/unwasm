@@ -89,6 +89,12 @@ fn parse_register_assigns(
                   m += 1
                 }
                 if m > k + 3 {
+                  if m + 3 <= n &&
+                    chars[m] == '_' &&
+                    chars[m + 1] == 'e' &&
+                    chars[m + 2] == 'h' {
+                    m += 3
+                  }
                   let fn_name = slice_chars(chars, fn_start, m)
                   assigns.push((sig, slot, cname, fn_name))
                   i = m

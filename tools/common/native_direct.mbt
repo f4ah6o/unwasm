@@ -33,7 +33,7 @@ pub fn is_c_abi_scalar_type(ty : String) -> Bool {
 /// Return true if a chunk function's signature can be safely passed across
 /// `#borrow(rt) extern "C"` without boxing/tuples/V128.
 pub fn is_c_abi_eligible_func(cf : ChunkFunc) -> Bool {
-  if !is_c_abi_scalar_type(cf.ret_type) {
+  if cf.raises || !is_c_abi_scalar_type(cf.ret_type) {
     return false
   }
   let chars = cf.params.to_array()

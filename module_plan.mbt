@@ -33,6 +33,7 @@ priv struct ModulePlan {
   mem_max : Int32
   mem_shared : Bool
   eh : Bool
+  func_may_throw : Array[Bool]
   has_memory : Bool
   table_types : Array[ValType]
   table_mins : Array[Int32]
@@ -470,6 +471,12 @@ fn build_module_plan(
     mem_max,
     mem_shared,
     eh: module_has_legacy_eh(m),
+    func_may_throw: compute_func_may_throw(
+      m,
+      module_has_legacy_eh(m),
+      funcs,
+      num_imported_funcs,
+    ),
     has_memory,
     table_types,
     table_mins,
@@ -1010,4 +1017,106 @@ fn module_has_legacy_eh(m : WasmModule) -> Bool {
     }
   }
   false
+}
+
+///|
+/// Phase 29-C: Whole-module conservative fixed-point analysis determining which
+/// functions may raise `@rt.WasmException`.
+///
+/// A function is conservatively marked `may_throw = true` if:
+/// - it is an imported function or has an override field,
+/// - its body contains `LegacyTry`, `Throw`, `Rethrow`, or `CallIndirect`,
+/// - it directly calls a function in a different chunk (dispatched via `rt.fn_sig_*`,
+///   which has raising signature) or an overridden/imported function,
+/// - or it transitively calls another `may_throw` function in the same chunk.
+///
+/// Functions with `may_throw == false` are emitted without `raise @rt.WasmException`
+/// (eliminating MoonBit JS `Result` boxing on hot internal paths), while a thin
+/// `f_<N>_eh` boundary wrapper adapts them for `rt.fn_sig_*` table registration.
+fn compute_func_may_throw(
+  m : WasmModule,
+  eh : Bool,
+  funcs : Array[FuncPlan],
+  num_imported_funcs : Int32,
+) -> Array[Bool] {
+  let total_funcs = funcs.length()
+  let may_throw : Array[Bool] = Array::make(total_funcs, false)
+  if !eh {
+    return may_throw
+  }
+  for i = 0; i < num_imported_funcs; i = i + 1 {
+    if i < total_funcs {
+      may_throw[i] = true
+    }
+  }
+  let num_defs = m.codes.length()
+  let same_chunk_callees : Array[Array[Int32]] = Array::make(num_defs, [])
+  for def_i = 0; def_i < num_defs; def_i = def_i + 1 {
+    let fidx = num_imported_funcs + def_i
+    if fidx < 0 || fidx >= total_funcs {
+      continue
+    }
+    let fp = funcs[fidx]
+    if fp.chunk_id < 0 || fp.override_field is Some(_) {
+      may_throw[fidx] = true
+      continue
+    }
+    let callees : Array[Int32] = []
+    let mut throws = false
+    let stack : Array[Array[Instr]] = [m.codes[def_i].body]
+    while stack.length() > 0 && !throws {
+      let cur = stack.pop().unwrap()
+      for instr in cur {
+        match instr {
+          LegacyTry(_, _, _, _) | Throw(_) | Rethrow(_) | CallIndirect(_, _) => {
+            throws = true
+            break
+          }
+          Call(callee) =>
+            if callee < 0 || callee >= total_funcs {
+              throws = true
+              break
+            } else {
+              let cfp = funcs[callee]
+              if cfp.chunk_id != fp.chunk_id || cfp.override_field is Some(_) {
+                // Cross-chunk, imported, or overridden calls go through
+                // `rt.fn_sig_*`, whose signature carries `raise WasmException`.
+                throws = true
+                break
+              }
+              callees.push(callee)
+            }
+          Block(_, body) | Loop(_, body) => stack.push(body)
+          If(_, lhs, rhs) => {
+            stack.push(rhs)
+            stack.push(lhs)
+          }
+          _ => ()
+        }
+      }
+    }
+    if throws {
+      may_throw[fidx] = true
+    } else {
+      same_chunk_callees[def_i] = callees
+    }
+  }
+  let mut changed = true
+  while changed {
+    changed = false
+    for def_i = 0; def_i < num_defs; def_i = def_i + 1 {
+      let fidx = num_imported_funcs + def_i
+      if fidx < 0 || fidx >= total_funcs || may_throw[fidx] {
+        continue
+      }
+      for callee in same_chunk_callees[def_i] {
+        if may_throw[callee] {
+          may_throw[fidx] = true
+          changed = true
+          break
+        }
+      }
+    }
+  }
+  may_throw
 }
