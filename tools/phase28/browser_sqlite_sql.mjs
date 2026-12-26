@@ -45,7 +45,266 @@ const __dirname = path.dirname(__filename);
 
 export const EXPECTED_UTF8_SAMPLE = "日本語テスト🚀";
 export const EXPECTED_BLOB_BYTES = [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x42];
-export const EXPECTED_BIGINT_STR = "9007199254740991";
+export const EXPECTED_BIGINT_VALUES = Object.freeze([
+  Object.freeze({ label: "max_safe_plus_1", str: "9007199254740993", id: 10 }),
+  Object.freeze({ label: "min_safe_minus_1", str: "-9007199254740993", id: 11 }),
+  Object.freeze({ label: "int64_max", str: "9223372036854775807", id: 12 }),
+  Object.freeze({ label: "int64_min", str: "-9223372036854775808", id: 13 }),
+]);
+export const EXPECTED_BIGINT_STR = EXPECTED_BIGINT_VALUES[0].str;
+
+export const REQUIRED_SQLITE_ASSERTION_IDS = Object.freeze([
+  "openMemory",
+  "createTable",
+  "insertRows",
+  "selectCount",
+  "selectValueById",
+  "transactionRollback",
+  "preparedStatement",
+  "nullHandling",
+  "utf8RoundTrip",
+  "blobRoundTrip",
+  "int64BigInt",
+  "syntaxErrorRecovery",
+  "closeAndReopen",
+]);
+
+/**
+ * Unified SQLite assertion-suite validator used by BOTH browser execution and Node tests.
+ * Rejects empty suites, missing required IDs, duplicate IDs, unexpected IDs, unexecuted
+ * assertions, and failed assertions.
+ */
+export function evaluateSqliteAssertionSuite(
+  assertions,
+  requiredIds = REQUIRED_SQLITE_ASSERTION_IDS,
+) {
+  const requiredList = Array.isArray(requiredIds) ? requiredIds : [];
+  const requiredSet = new Set(requiredList);
+  const missingIds = [];
+  const duplicateIds = [];
+  const unexpectedIds = [];
+  const unexecutedIds = [];
+  const failedIds = [];
+
+  if (requiredList.length === 0 || requiredSet.size !== requiredList.length) {
+    return {
+      ok: false,
+      total: 0,
+      passed: 0,
+      requiredCount: requiredList.length,
+      missingIds: [...requiredList],
+      duplicateIds: [],
+      unexpectedIds: [],
+      unexecutedIds: [],
+      failedIds: [],
+      reason: "invalid_required_ids",
+    };
+  }
+
+  if (assertions === null || typeof assertions !== "object") {
+    return {
+      ok: false,
+      total: 0,
+      passed: 0,
+      requiredCount: requiredList.length,
+      missingIds: [...requiredList],
+      duplicateIds: [],
+      unexpectedIds: [],
+      unexecutedIds: [],
+      failedIds: [],
+      reason: "assertions_missing_or_invalid",
+    };
+  }
+
+  const rawEntries = [];
+  if (Array.isArray(assertions)) {
+    for (let i = 0; i < assertions.length; i++) {
+      const item = assertions[i];
+      if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string") {
+        rawEntries.push([item[0], item[1]]);
+      } else if (item && typeof item === "object" && typeof item.id === "string") {
+        rawEntries.push([item.id, item]);
+      } else {
+        rawEntries.push([`__invalid_entry_${i}`, item]);
+      }
+    }
+  } else {
+    for (const [id, entry] of Object.entries(assertions)) {
+      rawEntries.push([id, entry]);
+    }
+  }
+
+  if (rawEntries.length === 0) {
+    return {
+      ok: false,
+      total: 0,
+      passed: 0,
+      requiredCount: requiredList.length,
+      missingIds: [...requiredList],
+      duplicateIds: [],
+      unexpectedIds: [],
+      unexecutedIds: [],
+      failedIds: [],
+      reason: "empty_assertions",
+    };
+  }
+
+  const seen = new Set();
+  const duplicateSet = new Set();
+  let passed = 0;
+
+  for (const [id, entry] of rawEntries) {
+    if (seen.has(id)) {
+      if (!duplicateSet.has(id)) {
+        duplicateSet.add(id);
+        duplicateIds.push(id);
+      }
+      continue;
+    }
+    seen.add(id);
+
+    if (!requiredSet.has(id)) {
+      unexpectedIds.push(id);
+    }
+
+    if (entry === null || typeof entry !== "object") {
+      unexecutedIds.push(id);
+      continue;
+    }
+
+    const status = typeof entry.status === "string" ? entry.status.toLowerCase() : null;
+    if (
+      entry.executed === false ||
+      status === "skipped" ||
+      status === "pending" ||
+      status === "unexecuted"
+    ) {
+      unexecutedIds.push(id);
+      continue;
+    }
+
+    const hasOk = Object.prototype.hasOwnProperty.call(entry, "ok");
+    const hasPass = Object.prototype.hasOwnProperty.call(entry, "pass");
+    const isPassed =
+      (hasOk || hasPass) &&
+      (!hasOk || entry.ok === true) &&
+      (!hasPass || entry.pass === true);
+
+    if (!isPassed) {
+      failedIds.push(id);
+    } else if (requiredSet.has(id)) {
+      passed++;
+    }
+  }
+
+  for (const id of requiredList) {
+    if (!seen.has(id)) {
+      missingIds.push(id);
+    }
+  }
+
+  const ok =
+    rawEntries.length > 0 &&
+    missingIds.length === 0 &&
+    duplicateIds.length === 0 &&
+    unexpectedIds.length === 0 &&
+    unexecutedIds.length === 0 &&
+    failedIds.length === 0 &&
+    passed === requiredList.length;
+
+  let reason = null;
+  if (!ok) {
+    if (missingIds.length > 0) reason = "missing_required_assertions";
+    else if (duplicateIds.length > 0) reason = "duplicate_assertion_ids";
+    else if (unexpectedIds.length > 0) reason = "unexpected_assertion_ids";
+    else if (unexecutedIds.length > 0) reason = "unexecuted_assertions";
+    else if (failedIds.length > 0) reason = "failed_assertions";
+    else reason = "assertion_count_mismatch";
+  }
+
+  return {
+    ok,
+    total: rawEntries.length,
+    passed,
+    requiredCount: requiredList.length,
+    missingIds,
+    duplicateIds,
+    unexpectedIds,
+    unexecutedIds,
+    failedIds,
+    reason,
+  };
+}
+
+/**
+ * Validates exact 64-bit signed integer roundtrip results against string expectations
+ * converted via BigInt (NEVER via Number).
+ */
+export function validateInt64BigIntResults(
+  cases,
+  expectedCases = EXPECTED_BIGINT_VALUES,
+) {
+  if (!Array.isArray(cases) || cases.length === 0) {
+    return { ok: false, reason: "empty_int64_cases", failedLabels: [] };
+  }
+  const expectedByLabel = new Map(expectedCases.map((c) => [c.label, c]));
+  const seen = new Set();
+  const failedLabels = [];
+  const duplicateLabels = [];
+
+  for (const entry of cases) {
+    if (!entry || typeof entry !== "object" || typeof entry.label !== "string") {
+      failedLabels.push("__invalid_case");
+      continue;
+    }
+    if (seen.has(entry.label)) {
+      duplicateLabels.push(entry.label);
+      continue;
+    }
+    seen.add(entry.label);
+    const exp = expectedByLabel.get(entry.label);
+    if (!exp) {
+      failedLabels.push(entry.label);
+      continue;
+    }
+    const expBig = BigInt(exp.str);
+    const actualBig =
+      typeof entry.value === "bigint"
+        ? entry.value
+        : typeof entry.value === "string" && /^-?\d+$/.test(entry.value)
+          ? BigInt(entry.value)
+          : null;
+    const isExact =
+      entry.valueType === "bigint" &&
+      actualBig !== null &&
+      actualBig === expBig &&
+      (typeof entry.value !== "string" || entry.value === exp.str);
+    if (!isExact) {
+      failedLabels.push(entry.label);
+    }
+  }
+
+  const missingLabels = expectedCases
+    .map((c) => c.label)
+    .filter((label) => !seen.has(label));
+
+  const ok =
+    duplicateLabels.length === 0 &&
+    missingLabels.length === 0 &&
+    failedLabels.length === 0 &&
+    seen.size === expectedCases.length;
+
+  return {
+    ok,
+    checked: seen.size,
+    expectedCount: expectedCases.length,
+    missingLabels,
+    duplicateLabels,
+    failedLabels,
+    reason: ok ? null : "int64_precision_mismatch",
+  };
+}
+
 
 /**
  * Generates the browser ES module that:
@@ -388,6 +647,11 @@ function createSqliteAdapter(rt, meta) {
   };
 }
 
+const REQUIRED_SQLITE_ASSERTION_IDS = ${JSON.stringify(REQUIRED_SQLITE_ASSERTION_IDS)};
+const EXPECTED_BIGINT_VALUES = ${JSON.stringify(EXPECTED_BIGINT_VALUES)};
+${evaluateSqliteAssertionSuite.toString()}
+${validateInt64BigIntResults.toString()}
+
 async function run() {
   const t0 = performance.now();
   const report = {
@@ -408,6 +672,8 @@ async function run() {
     memory: null,
     sqlite: {},
     assertions: {},
+    assertionEntries: [],
+    assertionSummary: null,
     consoleErrorCount: 0,
     pageErrorCount: 0,
     consoleErrors: [],
@@ -481,26 +747,32 @@ async function run() {
 
     const tSql0 = performance.now();
     const a = report.assertions;
+    const recordAssertion = (id, details) => {
+      const passed = Boolean(details && details.pass === true);
+      const entry = { id, executed: true, ok: passed, ...details, pass: passed };
+      a[id] = entry;
+      report.assertionEntries.push(entry);
+    };
 
     // 1. Open :memory: DB
     const opened1 = sq.openDb(":memory:");
-    a.openMemory = { rc: opened1.rc, dbHandlePositive: opened1.db > 0, pass: opened1.rc === SQLITE_OK && opened1.db > 0 };
+    recordAssertion("openMemory", { rc: opened1.rc, dbHandlePositive: opened1.db > 0, pass: opened1.rc === SQLITE_OK && opened1.db > 0 });
     const db = opened1.db;
 
     // 2. CREATE TABLE & INSERT
     const createRes = sq.execSql(db, "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT);");
-    a.createTable = { rc: createRes.rc, errmsg: createRes.errmsg, pass: createRes.rc === SQLITE_OK };
+    recordAssertion("createTable", { rc: createRes.rc, errmsg: createRes.errmsg, pass: createRes.rc === SQLITE_OK });
 
     const insertRes = sq.execSql(db, "INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');");
-    a.insertRows = { rc: insertRes.rc, errmsg: insertRes.errmsg, pass: insertRes.rc === SQLITE_OK };
+    recordAssertion("insertRows", { rc: insertRes.rc, errmsg: insertRes.errmsg, pass: insertRes.rc === SQLITE_OK });
 
     // 3. SELECT COUNT(*) -> 2
     const countRes = sq.queryScalar(db, "SELECT COUNT(*) FROM items;");
-    a.selectCount = { value: countRes.value, pass: countRes.stepRc === SQLITE_ROW && countRes.value === 2 };
+    recordAssertion("selectCount", { value: countRes.value, pass: countRes.stepRc === SQLITE_ROW && countRes.value === 2 });
 
     // 4. SELECT value WHERE id = 2 -> 'beta'
     const valRes = sq.queryScalar(db, "SELECT value FROM items WHERE id = 2;");
-    a.selectValueById = { value: valRes.value, pass: valRes.stepRc === SQLITE_ROW && valRes.value === "beta" };
+    recordAssertion("selectValueById", { value: valRes.value, pass: valRes.stepRc === SQLITE_ROW && valRes.value === "beta" });
 
     // 5. Transaction + ROLLBACK
     const txBegin = sq.execSql(db, "BEGIN;");
@@ -509,7 +781,7 @@ async function run() {
     const txRollback = sq.execSql(db, "ROLLBACK;");
     const txCountAfter = sq.queryScalar(db, "SELECT COUNT(*) FROM items;").value;
     const txId3After = sq.queryScalar(db, "SELECT COUNT(*) FROM items WHERE id = 3;").value;
-    a.transactionRollback = {
+    recordAssertion("transactionRollback", {
       beginRc: txBegin.rc,
       insertRc: txInsert.rc,
       countInsideTx: txCountInside,
@@ -523,7 +795,7 @@ async function run() {
         txRollback.rc === SQLITE_OK &&
         txCountAfter === 2 &&
         txId3After === 0,
-    };
+    });
 
     // 6. Prepared statement: bind_int, bind_int64 (BigInt), bind_text (UTF-8), bind_null, bind_blob
     const createRich = sq.execSql(
@@ -532,7 +804,8 @@ async function run() {
     );
     const utf8Text = ${JSON.stringify(EXPECTED_UTF8_SAMPLE)};
     const blobBytes = new Uint8Array(${JSON.stringify(EXPECTED_BLOB_BYTES)});
-    const bigIntVal = BigInt(${JSON.stringify(EXPECTED_BIGINT_STR)});
+    const primaryBigIntCase = EXPECTED_BIGINT_VALUES[0];
+    const primaryBigIntVal = BigInt(primaryBigIntCase.str);
 
     const insPrep = sq.prepare(db, "INSERT INTO rich(id, i64, txt, nullable, raw) VALUES (?, ?, ?, ?, ?);");
     const txtAlloc = sq.allocCStr(utf8Text);
@@ -541,8 +814,8 @@ async function run() {
     let insStepRc = -1;
     let insFinRc = -1;
     try {
-      bindRcs.id = sq.c.bind_int(rt, insPrep.stmt, 1, 10);
-      bindRcs.i64 = sq.c.bind_int64(rt, insPrep.stmt, 2, bigIntVal);
+      bindRcs.id = sq.c.bind_int(rt, insPrep.stmt, 1, primaryBigIntCase.id);
+      bindRcs.i64 = sq.c.bind_int64(rt, insPrep.stmt, 2, primaryBigIntVal);
       bindRcs.txt = sq.c.bind_text(rt, insPrep.stmt, 3, txtAlloc.ptr, txtAlloc.byteLen, SQLITE_TRANSIENT);
       bindRcs.nullable = sq.c.bind_null(rt, insPrep.stmt, 4);
       bindRcs.raw = sq.c.bind_blob(rt, insPrep.stmt, 5, blobAlloc, blobBytes.length, SQLITE_TRANSIENT);
@@ -565,7 +838,7 @@ async function run() {
     let outBlobLen = null;
     let outBlob = null;
     try {
-      selBindRc = sq.c.bind_int(rt, selPrep.stmt, 1, 10);
+      selBindRc = sq.c.bind_int(rt, selPrep.stmt, 1, primaryBigIntCase.id);
       selStepRc = sq.c.step(rt, selPrep.stmt);
       if (selStepRc === SQLITE_ROW) {
         outId = sq.c.column_int(rt, selPrep.stmt, 0);
@@ -582,7 +855,7 @@ async function run() {
     }
 
     const allBindsOk = Object.values(bindRcs).every((v) => v === SQLITE_OK);
-    a.preparedStatement = {
+    recordAssertion("preparedStatement", {
       createRichRc: createRich.rc,
       prepareInsertRc: insPrep.rc,
       bindRcs,
@@ -605,20 +878,20 @@ async function run() {
         selStepRc === SQLITE_ROW &&
         selDoneRc === SQLITE_DONE &&
         selFinRc === SQLITE_OK &&
-        outId === 10,
-    };
-    a.nullHandling = {
+        outId === primaryBigIntCase.id,
+    });
+    recordAssertion("nullHandling", {
       columnType: outNullType,
       expectedType: SQLITE_NULL,
       pass: outNullType === SQLITE_NULL,
-    };
-    a.utf8RoundTrip = {
+    });
+    recordAssertion("utf8RoundTrip", {
       value: outTxt,
       expected: utf8Text,
       pass: outTxt === utf8Text,
-    };
+    });
     const expectedBlobArr = Array.from(blobBytes);
-    a.blobRoundTrip = {
+    recordAssertion("blobRoundTrip", {
       byteLength: outBlobLen,
       bytes: outBlob,
       expected: expectedBlobArr,
@@ -627,24 +900,78 @@ async function run() {
         Array.isArray(outBlob) &&
         outBlob.length === expectedBlobArr.length &&
         outBlob.every((b, i) => b === expectedBlobArr[i]),
-    };
-    const outI64Str = typeof outI64 === "bigint" ? outI64.toString() : String(outI64);
-    a.int64BigInt = {
-      valueType: typeof outI64,
-      value: outI64Str,
-      expected: bigIntVal.toString(),
-      pass: outI64 === bigIntVal,
-    };
+    });
+
+    // 6b. True 64-bit BigInt roundtrip across ALL 4 boundary values (never via Number)
+    const int64Results = [];
+    for (const tc of EXPECTED_BIGINT_VALUES) {
+      const expectedBig = BigInt(tc.str);
+      let actualVal = null;
+      let insertRc = SQLITE_OK;
+      let selectRc = SQLITE_OK;
+      if (tc.id === primaryBigIntCase.id) {
+        actualVal = outI64;
+      } else {
+        const ins64 = sq.prepare(db, "INSERT INTO rich(id, i64, txt, nullable, raw) VALUES (?, ?, '', NULL, X'');");
+        try {
+          const bId = sq.c.bind_int(rt, ins64.stmt, 1, tc.id);
+          const bI64 = sq.c.bind_int64(rt, ins64.stmt, 2, expectedBig);
+          const stRc = sq.c.step(rt, ins64.stmt);
+          insertRc = bId === SQLITE_OK && bI64 === SQLITE_OK && stRc === SQLITE_DONE ? SQLITE_OK : -1;
+        } finally {
+          sq.c.finalize(rt, ins64.stmt);
+        }
+        const sel64 = sq.prepare(db, "SELECT i64 FROM rich WHERE id = ?;");
+        try {
+          const bId = sq.c.bind_int(rt, sel64.stmt, 1, tc.id);
+          const stRc = sq.c.step(rt, sel64.stmt);
+          if (bId === SQLITE_OK && stRc === SQLITE_ROW) {
+            actualVal = sq.c.column_int64(rt, sel64.stmt, 0);
+          } else {
+            selectRc = -1;
+          }
+        } finally {
+          sq.c.finalize(rt, sel64.stmt);
+        }
+      }
+      const actualStr = typeof actualVal === "bigint" ? actualVal.toString() : String(actualVal);
+      int64Results.push({
+        label: tc.label,
+        id: tc.id,
+        valueType: typeof actualVal,
+        value: actualStr,
+        expected: tc.str,
+        insertRc,
+        selectRc,
+        pass:
+          insertRc === SQLITE_OK &&
+          selectRc === SQLITE_OK &&
+          typeof actualVal === "bigint" &&
+          actualVal === expectedBig &&
+          actualStr === tc.str,
+      });
+    }
+    const int64Validation = validateInt64BigIntResults(int64Results, EXPECTED_BIGINT_VALUES);
+    const allInt64Pass =
+      int64Validation.ok && int64Results.every((item) => item.pass === true);
+    recordAssertion("int64BigInt", {
+      valueType: int64Results.every((x) => x.valueType === "bigint") ? "bigint" : "mixed",
+      value: int64Results[0] ? int64Results[0].value : null,
+      expected: primaryBigIntCase.str,
+      cases: int64Results,
+      validation: int64Validation,
+      pass: allInt64Pass,
+    });
 
     // 7. SQL syntax error handling + continued valid query
     const badRes = sq.execSql(db, "SELEC BROKEN SYNTAX;;;");
     const afterErrCount = sq.queryScalar(db, "SELECT COUNT(*) FROM items;").value;
-    a.syntaxErrorRecovery = {
+    recordAssertion("syntaxErrorRecovery", {
       errorRc: badRes.rc,
       errmsg: badRes.errmsg,
       countAfterError: afterErrCount,
       pass: badRes.rc !== SQLITE_OK && badRes.errmsg.length > 0 && afterErrCount === 2,
-    };
+    });
 
     // 8. Close and reopen fresh DB handle
     const close1Rc = sq.closeDb(db);
@@ -659,7 +986,7 @@ async function run() {
       reopenValue = sq.queryScalar(opened2.db, "SELECT k FROM reopen_check;").value;
       close2Rc = sq.closeDb(opened2.db);
     }
-    a.closeAndReopen = {
+    recordAssertion("closeAndReopen", {
       closeExportUsed: sq.closeExportName,
       close1Rc,
       reopenRc: opened2.rc,
@@ -676,12 +1003,16 @@ async function run() {
         reopenInsertRc === SQLITE_OK &&
         reopenValue === "fresh-ok" &&
         close2Rc === SQLITE_OK,
-    };
+    });
 
     report.timingsMs.sqlTotal = +(performance.now() - tSql0).toFixed(3);
     report.sqlite.memPagesEnd = rt.mem.pages;
     report.sqlite.memBytesEnd = rt.mem.byte_len;
-    report.ok = Object.values(a).every((item) => item && item.pass === true);
+    report.assertionSummary = evaluateSqliteAssertionSuite(
+      report.assertionEntries,
+      REQUIRED_SQLITE_ASSERTION_IDS,
+    );
+    report.ok = report.assertionSummary.ok;
   } catch (err) {
     report.ok = false;
     report.error = err && err.stack ? err.stack : String(err);
@@ -1083,17 +1414,19 @@ export async function runBrowserSqliteSql({
   transport = "auto",
   timeoutMs = 30000,
   tmpRoot = "/tmp/unwasm_p28/tmp_f",
+  detectEnginesFn = detectBrowserEngines,
 } = {}) {
   const staticAudit = auditSplitDirForBrowser(splitDir);
-  const engines = detectBrowserEngines();
-  if (!engines.chromium.installed) {
+  const engines = detectEnginesFn();
+  if (!engines || !engines.chromium || !engines.chromium.installed) {
     return {
       ok: false,
       skipped: true,
       reason: "Chromium not installed",
-      engines,
+      engines: engines || null,
       staticAudit,
       browserReport: null,
+      assertionSummary: evaluateSqliteAssertionSuite(null, REQUIRED_SQLITE_ASSERTION_IDS),
     };
   }
 
@@ -1113,15 +1446,55 @@ export async function runBrowserSqliteSql({
     }
   }
 
+  const report = res.browserReport;
+  const sourceAssertions =
+    report && Array.isArray(report.assertionEntries)
+      ? report.assertionEntries
+      : report
+        ? report.assertions
+        : null;
+  const assertionSummary = evaluateSqliteAssertionSuite(
+    sourceAssertions,
+    REQUIRED_SQLITE_ASSERTION_IDS,
+  );
+  const int64Validation = validateInt64BigIntResults(
+    report?.assertions?.int64BigInt?.cases,
+    EXPECTED_BIGINT_VALUES,
+  );
+  const hasRuntimeErrors =
+    Boolean(report?.error) ||
+    (report?.consoleErrorCount ?? 0) > 0 ||
+    (report?.pageErrorCount ?? 0) > 0;
+  const wasmDisabledOk =
+    report?.webassemblyBeforeImport === "undefined" &&
+    report?.webassemblyAfterExec === "undefined" &&
+    report?.webassemblyDisabled === true;
+
+  const ok =
+    staticAudit.ok &&
+    Boolean(report) &&
+    Boolean(report.ok) &&
+    assertionSummary.ok &&
+    int64Validation.ok &&
+    !hasRuntimeErrors &&
+    wasmDisabledOk;
+
+  if (report) {
+    report.assertionSummary = assertionSummary;
+    report.ok = ok && staticAudit.ok;
+  }
+
   return {
-    ok: staticAudit.ok && Boolean(res.browserReport?.ok),
+    ok,
     skipped: false,
     transportUsed: res.transportUsed,
     fallbackReason,
     cspPolicy: res.cspPolicy,
     engines,
     staticAudit,
-    browserReport: res.browserReport,
+    assertionSummary,
+    int64Validation,
+    browserReport: report,
   };
 }
 
