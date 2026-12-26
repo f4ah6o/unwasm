@@ -21,6 +21,7 @@ import {
 import {
   auditSplitJsPure,
   createRunChallenge,
+  captureSchedulerSnapshot,
   createUnkernelLifecycle,
   disableWebAssemblyGlobal,
 } from "../phase26/unkernel_lifecycle.mjs";
@@ -525,15 +526,26 @@ async function runSingleBoot({
   const outcome = await Promise.race([startPromise, shutdownPromise, timeoutPromise]);
   if (timeoutId !== null) clearTimeout(timeoutId);
 
+  // Capture pre-cleanup scheduler snapshot BEFORE host forced cleanup (switcher.stop)
+  const schedulerStateBeforeCleanup = captureSchedulerSnapshot(switcher);
+
   // Stop scheduler and cancel/resolve pending continuations cleanly
   const stopResult = switcher.stop(outcome.kind);
   clearAllTimers();
+  const remainingTimers = typeof activeTimers !== "undefined" && activeTimers?.size ? activeTimers.size : 0;
+  const schedulerStateAfterCleanup = captureSchedulerSnapshot(switcher);
 
   const memUsage = process.memoryUsage();
   const report = lifecycle.finalize({
     outcome,
     switchCount: switcher.switchCount,
     schedulerQuiescent: switcher.isQuiescent,
+    schedulerStateBeforeCleanup,
+    pendingContinuationsBeforeCleanup: schedulerStateBeforeCleanup.pending_continuations,
+    activeTasksBeforeCleanup: schedulerStateBeforeCleanup.active_tasks,
+    hostCleanupResult: stopResult,
+    schedulerStateAfterCleanup,
+    remainingTimers,
   });
 
   const timeToShellMs = report.milestones.U8?.at_ms ?? null;

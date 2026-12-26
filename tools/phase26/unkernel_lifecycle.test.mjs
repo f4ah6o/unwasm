@@ -13,7 +13,11 @@ import {
   auditSplitJsPure,
   createRunChallenge,
   createUnkernelLifecycle,
+  BOOT_MODES,
+  defaultRunsForMode,
   evaluateShutdownOutcome,
+  normalizeBootMode,
+  summarizeModeRuns,
   extractGuestOutputLines,
   hasBusyBoxPrompt,
   isPromptLine,
@@ -220,7 +224,7 @@ test("NEG 1: terminal echo only (no real guest output) must NEVER pass U9", () =
   const ch = makeFixedChallenge();
   const lc = createUnkernelLifecycle({ challenge: ch });
 
-  lc.onConsoleChunk("~ # ", { switchCount: 5 });
+  lc.onConsoleChunk("Linux version 7.0.0\r\nRun /init as init process\r\n~ # ", { switchCount: 5 });
   // Echo the exact uname command back with prompt, but NO guest output
   lc.onConsoleChunk(`${lc.sentCommands[0]}\r\n~ # `, { switchCount: 6 });
 
@@ -283,7 +287,7 @@ test("NEG 4: wrong arithmetic result must FAIL U9", () => {
   const ch = makeFixedChallenge();
   const lc = createUnkernelLifecycle({ challenge: ch });
 
-  lc.onConsoleChunk("~ # ", { switchCount: 5 });
+  lc.onConsoleChunk("Linux version 7.0.0\r\nRun /init as init process\r\n~ # ", { switchCount: 5 });
   // Steps 1..4 pass
   lc.onConsoleChunk(
     `${lc.sentCommands[0]}\r\nLinux unkernel 7.0.0\r\n${ch.nonce}_U9_1_E0\r\n~ # `,
@@ -408,4 +412,113 @@ test("NEG 9: host forced termination (host timer / SIGKILL / u10_complete) canno
     assert.equal(res.status, "FAIL", `Expected ${kind} to FAIL U10c`);
     assert.equal(res.confirmed, false, `Expected ${kind} not to confirm shutdown`);
   }
+});
+
+
+test("P26 recovery: missing U5 fails overallOk", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({ challenge });
+  lc.onConsoleChunk("Run /init as init process\n/ # ", 3);
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 3, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U5.status, "FAIL");
+});
+
+test("P26 recovery: missing U7 fails overallOk", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({ challenge });
+  lc.onConsoleChunk("Linux version 6.1.0\n/ # ", 3);
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 3, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U7.status, "FAIL");
+});
+
+test("P26 recovery: missing ABI result (U4) fails overallOk when host milestones supplied", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({
+    challenge,
+    initialMilestones: {
+      U0: { id: "U0", status: "PASS", reached: true, at_ms: 1 },
+      U1: { id: "U1", status: "PASS", reached: true, at_ms: 2 },
+      U2: { id: "U2", status: "PASS", reached: true, at_ms: 3 },
+      U3: { id: "U3", status: "PASS", reached: true, at_ms: 4 },
+    },
+  });
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 3, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U4.status, "FAIL");
+});
+
+test("P26 recovery: shell prompt only without U9/U10a/U10b fails overallOk", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({ challenge });
+  lc.onConsoleChunk("Linux version 6.1.0\nRun /init as init process\n/ # ", { switchCount: 4 });
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 4, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U9.status, "FAIL");
+});
+
+test("P26 recovery: shell output before kernel initialization fails U8 and overallOk", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({ challenge });
+  lc.onConsoleChunk("/ # ", { switchCount: 4 });
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 4, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U8.status, "FAIL");
+});
+
+test("P26 recovery: out-of-order events (/init before kernel banner) fail U7 and overallOk", () => {
+  const challenge = createRunChallenge();
+  const lc = createUnkernelLifecycle({ challenge });
+  lc.onConsoleChunk("Run /init as init process\nLinux version 6.1.0\n", { switchCount: 4 });
+  const report = lc.finalize({ outcome: { kind: "proc_exit", code: 0 }, switchCount: 4, schedulerQuiescent: true });
+  assert.equal(report.ok, false);
+  assert.equal(report.milestones.U7.status, "FAIL");
+});
+
+test("P26 recovery: scheduler cleanup independence records pre/post state and rejects host-only cleanup", () => {
+  const res = evaluateShutdownOutcome({
+    outcome: { kind: "timeout", code: -1 },
+    consoleText: "",
+    schedulerQuiescent: true,
+    shutdownRequested: true,
+    schedulerStateBeforeCleanup: { stopped: false, quiescent: false, pending_continuations: 2, active_tasks: 3 },
+    hostCleanupResult: { cancelled: 2 },
+    schedulerStateAfterCleanup: { stopped: true, quiescent: true, pending_continuations: 0, active_tasks: 0 },
+    remainingTimers: 0,
+  });
+  assert.equal(res.status, "FAIL");
+  assert.equal(res.guest_shutdown_confirmed, false);
+  assert.equal(res.host_forced_cleanup_only, true);
+  assert.equal(res.pending_continuations_before_cleanup, 2);
+  assert.equal(res.active_tasks_before_cleanup, 3);
+  assert.equal(res.scheduler_state_after_cleanup.quiescent, true);
+
+  const leaked = evaluateShutdownOutcome({
+    outcome: { kind: "proc_exit", code: 0 },
+    consoleText: "",
+    schedulerQuiescent: true,
+    shutdownRequested: true,
+    remainingTimers: 1,
+  });
+  assert.equal(leaked.status, "FAIL");
+  assert.equal(leaked.remaining_timers, 1);
+});
+
+test("P26 recovery: Mode A/B/C cold-boot separation and run count defaults", () => {
+  assert.equal(normalizeBootMode("cold-process"), BOOT_MODES.COLD_PROCESS);
+  assert.equal(normalizeBootMode("fresh-instance"), BOOT_MODES.FRESH_INSTANCE);
+  assert.equal(normalizeBootMode("warm-instance"), BOOT_MODES.WARM_INSTANCE);
+  assert.equal(defaultRunsForMode("cold-process"), 5);
+  assert.equal(defaultRunsForMode("fresh-instance"), 1);
+  assert.equal(defaultRunsForMode("warm-instance"), 3);
+
+  const coldTooFew = summarizeModeRuns("cold-process", [{ ok: true, metrics: { total_ms: 100 } }]);
+  assert.equal(coldTooFew.ok, false);
+  const coldOk = summarizeModeRuns(
+    "cold-process",
+    [100, 110, 120, 130, 140].map((t) => ({ ok: true, metrics: { total_ms: t } })),
+  );
+  assert.equal(coldOk.ok, true);
+  assert.equal(coldOk.total_ms.median, 120);
 });

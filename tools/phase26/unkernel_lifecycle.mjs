@@ -27,6 +27,143 @@ const EMBEDDED_WASM_PATTERNS = [
  * no WebAssembly API refs, no .wasm file refs, no JSPI refs,
  * no fallback Wasm runtime refs, and no embedded Wasm binary magic.
  */
+
+export const MANDATORY_MILESTONES = Object.freeze([
+  "U0", "U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9", "U10a", "U10b", "U10c",
+]);
+
+export const MANDATORY_GUEST_MILESTONES = Object.freeze([
+  "U5", "U6", "U7", "U8", "U9", "U10a", "U10b", "U10c",
+]);
+
+export const MILESTONE_DEPENDENCIES = Object.freeze({
+  U0: [],
+  U1: ["U0"],
+  U2: ["U1"],
+  U3: ["U2"],
+  U4: ["U3"],
+  U5: ["U4"],
+  U6: ["U5"],
+  U7: ["U6"],
+  U8: ["U7"],
+  U9: ["U8"],
+  U10a: ["U9"],
+  U10b: ["U10a"],
+  U10c: ["U10b"],
+});
+
+export const BOOT_MODES = Object.freeze({
+  COLD_PROCESS: "cold-process",
+  FRESH_INSTANCE: "fresh-instance",
+  WARM_INSTANCE: "warm-instance",
+});
+
+export const BOOT_MODE_META = Object.freeze({
+  "cold-process": Object.freeze({
+    id: "A",
+    name: "cold-process",
+    process_per_run: true,
+    fresh_instance_per_run: true,
+    module_reused: false,
+    default_runs: 5,
+    min_runs: 5,
+  }),
+  "fresh-instance": Object.freeze({
+    id: "B",
+    name: "fresh-instance",
+    process_per_run: false,
+    fresh_instance_per_run: true,
+    module_reused: true,
+    default_runs: 1,
+    min_runs: 1,
+  }),
+  "warm-instance": Object.freeze({
+    id: "C",
+    name: "warm-instance",
+    process_per_run: false,
+    fresh_instance_per_run: false,
+    module_reused: true,
+    default_runs: 3,
+    min_runs: 1,
+  }),
+});
+
+export function normalizeBootMode(mode = "cold-process") {
+  const m = String(mode || "cold-process").toLowerCase().trim();
+  if (m === "a" || m === "mode-a" || m === "cold" || m === "cold-process") return BOOT_MODES.COLD_PROCESS;
+  if (m === "b" || m === "mode-b" || m === "fresh" || m === "fresh-instance") return BOOT_MODES.FRESH_INSTANCE;
+  if (m === "c" || m === "mode-c" || m === "warm" || m === "warm-instance") return BOOT_MODES.WARM_INSTANCE;
+  throw new Error(`Unknown boot mode: ${mode} (expected cold-process | fresh-instance | warm-instance)`);
+}
+
+export function defaultRunsForMode(mode = "cold-process") {
+  return BOOT_MODE_META[normalizeBootMode(mode)].default_runs;
+}
+
+export function summarizeModeRuns(mode, runs) {
+  const norm = normalizeBootMode(mode);
+  const meta = BOOT_MODE_META[norm];
+  const validRuns = Array.isArray(runs) ? runs : [];
+  const totals = validRuns
+    .map((r) => r?.metrics?.total_ms)
+    .filter((v) => typeof v === "number" && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const median = totals.length ? totals[Math.floor(totals.length / 2)] : null;
+  const min = totals.length ? totals[0] : null;
+  const max = totals.length ? totals[totals.length - 1] : null;
+  const allPassed = validRuns.length >= meta.min_runs && validRuns.every((r) => r && r.ok === true);
+  return {
+    mode: norm,
+    mode_meta: meta,
+    run_count: validRuns.length,
+    min_required_runs: meta.min_runs,
+    ok: allPassed,
+    total_ms: { min, median, max },
+  };
+}
+
+export function captureSchedulerSnapshot(switcher) {
+  if (!switcher) {
+    return { stopped: null, quiescent: null, pending_continuations: null, active_tasks: null, switch_count: 0 };
+  }
+  const pendingContinuations =
+    typeof switcher.pendingContinuationCount === "number"
+      ? switcher.pendingContinuationCount
+      : switcher.pending?.size ?? (switcher.isQuiescent ? 0 : 1);
+  const activeTasks =
+    typeof switcher.liveTaskCount === "number"
+      ? switcher.liveTaskCount
+      : switcher.activeTasks ?? (switcher.isQuiescent ? 0 : 1);
+  return {
+    stopped: Boolean(switcher.stopped),
+    quiescent: Boolean(switcher.isQuiescent),
+    pending_continuations: pendingContinuations,
+    active_tasks: activeTasks,
+    switch_count: switcher.switchCount ?? 0,
+  };
+}
+
+export function validateMilestoneOrder(milestones, requiredList = MANDATORY_GUEST_MILESTONES) {
+  const errors = [];
+  let prevAt = -Infinity;
+  let prevId = null;
+  for (const id of requiredList) {
+    const m = milestones?.[id];
+    if (!m || m.status !== "PASS" || m.reached !== true) {
+      errors.push(`missing_or_failed_${id}`);
+      continue;
+    }
+    if (typeof m.at_ms === "number" && Number.isFinite(m.at_ms)) {
+      if (m.at_ms < prevAt) {
+        errors.push(`out_of_order:${id}(${m.at_ms}ms)<${prevId}(${prevAt}ms)`);
+      }
+      prevAt = m.at_ms;
+      prevId = id;
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 export function auditSplitJsPure(splitDir) {
   let totalBytes = 0;
   let fileCount = 0;
@@ -371,40 +508,52 @@ export function evaluateShutdownOutcome({
   consoleText = "",
   schedulerQuiescent = false,
   shutdownRequested = false,
+  schedulerStateBeforeCleanup = null,
+  pendingContinuationsBeforeCleanup = null,
+  activeTasksBeforeCleanup = null,
+  hostCleanupResult = null,
+  schedulerStateAfterCleanup = null,
+  remainingTimers = 0,
 }) {
+  const postQuiescent =
+    schedulerStateAfterCleanup?.quiescent !== undefined
+      ? Boolean(schedulerStateAfterCleanup.quiescent)
+      : Boolean(schedulerQuiescent);
+  const hostCleanupRan = Boolean(hostCleanupResult || schedulerStateAfterCleanup?.stopped);
+  const cleanupReport = {
+    guest_shutdown_event: null,
+    guest_exit_status: typeof outcome?.code === "number" ? outcome.code : null,
+    scheduler_state_before_cleanup: schedulerStateBeforeCleanup,
+    pending_continuations_before_cleanup:
+      pendingContinuationsBeforeCleanup ?? schedulerStateBeforeCleanup?.pending_continuations ?? null,
+    active_tasks_before_cleanup:
+      activeTasksBeforeCleanup ?? schedulerStateBeforeCleanup?.active_tasks ?? null,
+    host_cleanup_result: hostCleanupResult,
+    scheduler_state_after_cleanup: schedulerStateAfterCleanup ?? { quiescent: postQuiescent },
+    remaining_timers: typeof remainingTimers === "number" ? remainingTimers : 0,
+    guest_shutdown_confirmed: false,
+    host_forced_cleanup_only: false,
+  };
+
   if (!shutdownRequested) {
-    return {
-      status: "FAIL",
-      confirmed: false,
-      reason: "shutdown_not_requested",
-    };
+    return { ...cleanupReport, status: "FAIL", confirmed: false, reason: "shutdown_not_requested" };
   }
   const panic = detectKernelPanic(consoleText);
   if (panic) {
-    return {
-      status: "FAIL",
-      confirmed: false,
-      reason: "kernel_panic",
-      detail: panic.line,
-    };
+    return { ...cleanupReport, status: "FAIL", confirmed: false, reason: "kernel_panic", detail: panic.line };
   }
   const poweroffErr = detectPoweroffError(consoleText);
   if (poweroffErr) {
-    return {
-      status: poweroffErr.status,
-      confirmed: false,
-      reason: poweroffErr.reason,
-    };
+    return { ...cleanupReport, status: poweroffErr.status, confirmed: false, reason: poweroffErr.reason };
   }
   if (!outcome || typeof outcome !== "object") {
-    return {
-      status: "FAIL",
-      confirmed: false,
-      reason: "missing_shutdown_outcome",
-    };
+    return { ...cleanupReport, status: "FAIL", confirmed: false, reason: "missing_shutdown_outcome" };
   }
   if (!GENUINE_SHUTDOWN_KINDS.has(outcome.kind)) {
     return {
+      ...cleanupReport,
+      guest_shutdown_confirmed: false,
+      host_forced_cleanup_only: Boolean(hostCleanupRan || postQuiescent),
       status: "FAIL",
       confirmed: false,
       reason: `non_genuine_shutdown_kind:${outcome.kind || "unknown"}`,
@@ -412,33 +561,40 @@ export function evaluateShutdownOutcome({
   }
   if (outcome.kind === "kernel_powerdown") {
     if (!detectKernelPowerdown(consoleText)) {
-      return {
-        status: "FAIL",
-        confirmed: false,
-        reason: "kernel_powerdown_log_missing",
-      };
+      return { ...cleanupReport, status: "FAIL", confirmed: false, reason: "kernel_powerdown_log_missing" };
     }
-    if (!schedulerQuiescent) {
-      return {
-        status: "FAIL",
-        confirmed: false,
-        reason: "scheduler_not_quiescent",
-      };
+    if (!postQuiescent) {
+      return { ...cleanupReport, status: "FAIL", confirmed: false, reason: "scheduler_not_quiescent" };
     }
   }
   if (outcome.kind === "proc_exit" && typeof outcome.code === "number" && outcome.code !== 0) {
     return {
+      ...cleanupReport,
+      guest_shutdown_event: `proc_exit_${outcome.code}`,
       status: "FAIL",
       confirmed: false,
       reason: `nonzero_proc_exit:${outcome.code}`,
     };
   }
+  if (cleanupReport.remaining_timers > 0) {
+    return {
+      ...cleanupReport,
+      guest_shutdown_event: outcome.kind,
+      guest_shutdown_confirmed: true,
+      status: "FAIL",
+      confirmed: false,
+      reason: `remaining_timers_leaked:${cleanupReport.remaining_timers}`,
+    };
+  }
   return {
+    ...cleanupReport,
+    guest_shutdown_event: outcome.kind,
+    guest_shutdown_confirmed: true,
     status: "PASS",
     confirmed: true,
     kind: outcome.kind,
     code: outcome.code ?? 0,
-    scheduler_quiescent: schedulerQuiescent,
+    scheduler_quiescent: postQuiescent,
   };
 }
 
@@ -457,11 +613,13 @@ export function createUnkernelLifecycle({
   now = () => Date.now(),
   onMilestone = () => {},
   poweroffCommand = "poweroff -f",
+  initialMilestones = null,
 } = {}) {
   const u9Steps = buildU9Steps(challenge);
   const u10aCommand = buildU10aCommand(challenge);
   const sentCommands = [];
-  const milestones = {};
+  const milestones = initialMilestones ? { ...initialMilestones } : {};
+  const hasHostMilestones = Boolean(initialMilestones);
   const stepResults = [];
 
   let rawConsole = "";
@@ -712,7 +870,9 @@ export function createUnkernelLifecycle({
       return { kind: "kernel_panic", line: panic.line };
     }
 
-    if (!milestones.U5 && rawConsole.includes("Linux version")) {
+    const linuxIdx = rawConsole.indexOf("Linux version");
+    const initIdx = rawConsole.indexOf("Run /init");
+    if (!milestones.U5 && linuxIdx !== -1) {
       setMilestone("U5", "PASS", "Linux boot log emitted");
     }
     if (!milestones.U6 && switchCount >= 2) {
@@ -720,8 +880,13 @@ export function createUnkernelLifecycle({
         switch_count: switchCount,
       });
     }
-    if (!milestones.U7 && rawConsole.includes("Run /init")) {
-      setMilestone("U7", "PASS", "userspace init started");
+    if (!milestones.U7 && initIdx !== -1) {
+      if (linuxIdx === -1 || initIdx < linuxIdx) {
+        setMilestone("U7", "FAIL", "out_of_order_events: /init appeared before Linux kernel banner (U5)");
+        failure = failure || "out_of_order_events";
+      } else {
+        setMilestone("U7", "PASS", "userspace init started");
+      }
     }
 
     if (phase === "boot" && hasBusyBoxPrompt(rawConsole)) {
@@ -730,6 +895,16 @@ export function createUnkernelLifecycle({
           switch_count: switchCount,
         });
         return { kind: "missing_task_switch", switchCount };
+      }
+      if (!milestones.U5 || milestones.U5.status !== "PASS") {
+        setMilestone("U8", "FAIL", "shell_before_kernel_init: shell prompt appeared before kernel banner (U5)");
+        failure = failure || "shell_before_kernel_init";
+        return null;
+      }
+      if (!milestones.U7 || milestones.U7.status !== "PASS") {
+        setMilestone("U8", "FAIL", "out_of_order_events: shell prompt appeared before /init (U7)");
+        failure = failure || "out_of_order_events";
+        return null;
       }
       setMilestone("U8", "PASS", "interactive shell prompt reached", {
         switch_count: switchCount,
@@ -759,7 +934,17 @@ export function createUnkernelLifecycle({
   /**
    * Finalize lifecycle evaluation after guest exits, kernel powers down, or timeout fires.
    */
-  function finalize({ outcome, switchCount = 0, schedulerQuiescent = false }) {
+  function finalize({
+    outcome,
+    switchCount = 0,
+    schedulerQuiescent = false,
+    schedulerStateBeforeCleanup = null,
+    pendingContinuationsBeforeCleanup = null,
+    activeTasksBeforeCleanup = null,
+    hostCleanupResult = null,
+    schedulerStateAfterCleanup = null,
+    remainingTimers = null,
+  }) {
     // Re-check U6 task switching requirement
     if (!milestones.U6 || switchCount < 2) {
       setMilestone("U6", "FAIL", `missing task switch: switchCount=${switchCount} < 2`, {
@@ -800,6 +985,12 @@ export function createUnkernelLifecycle({
         consoleText: rawConsole.slice(u10bStartOffset),
         schedulerQuiescent,
         shutdownRequested: milestones.U10b?.status === "PASS",
+        schedulerStateBeforeCleanup,
+        pendingContinuationsBeforeCleanup,
+        activeTasksBeforeCleanup,
+        hostCleanupResult,
+        schedulerStateAfterCleanup,
+        remainingTimers,
       });
       setMilestone("U10c", shutdownEval.status, shutdownEval.reason || "guest shutdown confirmed", {
         ...shutdownEval,
@@ -815,13 +1006,35 @@ export function createUnkernelLifecycle({
   }
 
   function getReport({ outcome = null, switchCount = 0, schedulerQuiescent = false } = {}) {
+    if (!milestones.U5) {
+      setMilestone("U5", "FAIL", "missing_u5: Linux kernel boot banner not observed");
+    }
+    if (!milestones.U7) {
+      setMilestone("U7", "FAIL", "missing_u7: /init userspace start not observed");
+    }
+    if (hasHostMilestones) {
+      for (const id of ["U0", "U1", "U2", "U3", "U4"]) {
+        if (!milestones[id]) {
+          setMilestone(id, "FAIL", id === "U4" ? "missing_abi_result: kw_abi_version not verified" : `missing_${id}`);
+        }
+      }
+    }
+    const requiredList = hasHostMilestones ? MANDATORY_MILESTONES : MANDATORY_GUEST_MILESTONES;
+    const orderCheck = validateMilestoneOrder(milestones, requiredList);
+    const u10c = milestones.U10c;
     const overallOk =
+      orderCheck.ok &&
+      milestones.U5?.status === "PASS" &&
       milestones.U6?.status === "PASS" &&
+      milestones.U7?.status === "PASS" &&
       milestones.U8?.status === "PASS" &&
       milestones.U9?.status === "PASS" &&
       milestones.U10a?.status === "PASS" &&
       milestones.U10b?.status === "PASS" &&
-      milestones.U10c?.status === "PASS" &&
+      u10c?.status === "PASS" &&
+      u10c?.guest_shutdown_confirmed !== false &&
+      u10c?.host_forced_cleanup_only !== true &&
+      (u10c?.remaining_timers ?? 0) === 0 &&
       !detectKernelPanic(rawConsole);
 
     return {
