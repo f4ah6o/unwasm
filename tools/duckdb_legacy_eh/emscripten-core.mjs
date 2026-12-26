@@ -141,25 +141,89 @@ export function makeDuckDbEngine({
     if (shared) {
       assertSharedMemoryMaxPages(memory);
     }
-    let view = new Uint8Array(memory.buffer);
+    let cachedBuf = null;
+    let view = null;
+    let cachedLen = 0;
+    let cachedPages = 0;
     const mem = {
       w2m_memory: memory,
-      get data() {
-        if (view.buffer !== memory.buffer) view = new Uint8Array(memory.buffer);
-        return view;
-      },
-      set data(bytes) {
-        const delta = bytes.length - memory.buffer.byteLength;
-        if (delta < 0 || delta % pg !== 0) throw new Error('unsupported guest memory resize');
-        if (delta > 0) memory.grow(delta / pg);
-        this.data.set(bytes);
-      },
-      get pages() { return memory.buffer.byteLength / pg; },
-      set pages(p) { if (p !== this.pages) throw new Error('inconsistent pages'); },
-      get byte_len() { return memory.buffer.byteLength; },
-      set byte_len(n) { if (n !== this.byte_len) throw new Error('inconsistent byte_len'); },
+      data: null,
+      pages: 0,
+      byte_len: 0,
       max_pages: shared ? Math.min(meta.memMax, MAX_SHARED_PAGES) : meta.memMax,
+      _w2m_data: null,
+      _w2m_dv_data: null,
+      _w2m_u16: null,
+      _w2m_i16: null,
+      _w2m_i32: null,
+      _w2m_i64: null,
+      _w2m_f32: null,
+      _w2m_f64: null,
+      _w2m_dv: null,
+      _w2m_sync: null,
     };
+    const syncViews = () => {
+      const buf = memory.buffer;
+      if (buf === cachedBuf && view !== null) return;
+      cachedBuf = buf;
+      cachedLen = buf.byteLength;
+      cachedPages = cachedLen / pg;
+      view = new Uint8Array(buf);
+      mem._w2m_data = view;
+      mem._w2m_dv_data = view;
+      mem._w2m_u16 = new Uint16Array(buf, 0, cachedLen >>> 1);
+      mem._w2m_i16 = new Int16Array(buf, 0, cachedLen >>> 1);
+      mem._w2m_i32 = new Int32Array(buf, 0, cachedLen >>> 2);
+      mem._w2m_i64 = new BigInt64Array(buf, 0, cachedLen >>> 3);
+      mem._w2m_f32 = new Float32Array(buf, 0, cachedLen >>> 2);
+      mem._w2m_f64 = new Float64Array(buf, 0, cachedLen >>> 3);
+      mem._w2m_dv = new DataView(buf, 0, cachedLen);
+      if (!shared) {
+        mem.data = view;
+        mem.pages = cachedPages;
+        mem.byte_len = cachedLen;
+      }
+    };
+    mem._w2m_sync = syncViews;
+    syncViews();
+    if (shared) {
+      Object.defineProperties(mem, {
+        data: {
+          configurable: true,
+          enumerable: true,
+          get() {
+            if (memory.buffer !== cachedBuf) syncViews();
+            return view;
+          },
+        },
+        pages: {
+          configurable: true,
+          enumerable: true,
+          get() {
+            if (memory.buffer !== cachedBuf) syncViews();
+            return cachedPages;
+          },
+        },
+        byte_len: {
+          configurable: true,
+          enumerable: true,
+          get() {
+            if (memory.buffer !== cachedBuf) syncViews();
+            return cachedLen;
+          },
+        },
+      });
+    }
+    const rawGrow = memory.grow.bind(memory);
+    Object.defineProperty(memory, 'grow', {
+      configurable: true,
+      writable: true,
+      value(delta) {
+        const prev = rawGrow(delta);
+        syncViews();
+        return prev;
+      },
+    });
     const rt = {
       mem,
       host: Object.create(null),

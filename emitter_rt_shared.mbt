@@ -207,18 +207,56 @@ fn emit_rt_shared_memory_js() -> String {
     #|  #|   if (init > 32767) throw new WebAssembly.RuntimeError("shared memory exceeds generated 31-bit address range");
     #|  #|   const cappedMax = Math.min(max, 32767);
     #|  #|   const memory = new WebAssembly.Memory({initial: init, maximum: cappedMax, shared: true});
-    #|  #|   let bytes;
-    #|  #|   return {
+    #|  #|   let cachedBuf = null;
+    #|  #|   let bytes = null;
+    #|  #|   let cachedLen = 0;
+    #|  #|   let cachedPages = 0;
+    #|  #|   const mem = {
     #|  #|     w2m_memory: memory,
+    #|  #|     max_pages: cappedMax,
+    #|  #|     _w2m_data: null,
+    #|  #|     _w2m_dv_data: null,
+    #|  #|     _w2m_u16: null,
+    #|  #|     _w2m_i16: null,
+    #|  #|     _w2m_i32: null,
+    #|  #|     _w2m_i64: null,
+    #|  #|     _w2m_f32: null,
+    #|  #|     _w2m_f64: null,
+    #|  #|     _w2m_dv: null,
+    #|  #|     _w2m_sync: null,
     #|  #|     get data() {
-    #|  #|       const buffer = memory.buffer;
-    #|  #|       if (!bytes || bytes.buffer !== buffer) bytes = new Uint8Array(buffer);
+    #|  #|       if (memory.buffer !== cachedBuf) syncViews();
     #|  #|       return bytes;
     #|  #|     },
-    #|  #|     get pages() { return memory.buffer.byteLength / 65536; },
-    #|  #|     get byte_len() { return memory.buffer.byteLength; },
-    #|  #|     max_pages: cappedMax,
+    #|  #|     get pages() {
+    #|  #|       if (memory.buffer !== cachedBuf) syncViews();
+    #|  #|       return cachedPages;
+    #|  #|     },
+    #|  #|     get byte_len() {
+    #|  #|       if (memory.buffer !== cachedBuf) syncViews();
+    #|  #|       return cachedLen;
+    #|  #|     },
     #|  #|   };
+    #|  #|   const syncViews = () => {
+    #|  #|     const buffer = memory.buffer;
+    #|  #|     if (buffer === cachedBuf && bytes !== null) return;
+    #|  #|     cachedBuf = buffer;
+    #|  #|     cachedLen = buffer.byteLength;
+    #|  #|     cachedPages = cachedLen / 65536;
+    #|  #|     bytes = new Uint8Array(buffer);
+    #|  #|     mem._w2m_data = bytes;
+    #|  #|     mem._w2m_dv_data = bytes;
+    #|  #|     mem._w2m_u16 = new Uint16Array(buffer, 0, cachedLen >>> 1);
+    #|  #|     mem._w2m_i16 = new Int16Array(buffer, 0, cachedLen >>> 1);
+    #|  #|     mem._w2m_i32 = new Int32Array(buffer, 0, cachedLen >>> 2);
+    #|  #|     mem._w2m_i64 = new BigInt64Array(buffer, 0, cachedLen >>> 3);
+    #|  #|     mem._w2m_f32 = new Float32Array(buffer, 0, cachedLen >>> 2);
+    #|  #|     mem._w2m_f64 = new Float64Array(buffer, 0, cachedLen >>> 3);
+    #|  #|     mem._w2m_dv = new DataView(buffer, 0, cachedLen);
+    #|  #|   };
+    #|  #|   mem._w2m_sync = syncViews;
+    #|  #|   syncViews();
+    #|  #|   return mem;
     #|  #| }
     #|
     #|///|
@@ -237,6 +275,7 @@ fn emit_rt_shared_memory_js() -> String {
     #|  #|     if (prev + d > 32767 || memory.buffer.byteLength > 32767 * 65536) {
     #|  #|       throw new WebAssembly.RuntimeError("shared memory exceeds generated 31-bit address range");
     #|  #|     }
+    #|  #|     if (mem._w2m_sync) mem._w2m_sync();
     #|  #|     return prev;
     #|  #|   } catch (e) {
     #|  #|     if (e instanceof RangeError) return -1;
@@ -319,7 +358,7 @@ fn emit_rt_shared_memory_js() -> String {
     )
   }
   sb.to_string() +
-  emit_rt_memory_unchecked_js() +
+  emit_rt_memory_unchecked_js_core() +
   emit_rt_shared_atomic_intrinsic(false) +
   emit_rt_shared_atomic_intrinsic(true) +
   emit_rt_shared_wait_methods() +
