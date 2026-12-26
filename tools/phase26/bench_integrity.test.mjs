@@ -20,6 +20,7 @@ import {
   buildExpectedStageIdentity,
   hashDirectoryTree,
   recordCompletedStageManifest,
+  runStageBuildAtomic,
   validateStageChain,
   verifyJsSyntax,
   verifyStageArtifactReuse,
@@ -34,6 +35,8 @@ import {
   verifyAllIterationsAgainstOracle,
   verifyOracleSelfConsistency,
   verifyQueryAgainstOracle,
+  validateRunConfig,
+  verifyCrossRunConsistency,
   verifyRunAgainstOracle,
 } from '../phase25/duckdb_sql_worker.mjs'
 
@@ -744,4 +747,84 @@ test('P1-02 extra: CLI fails fast when --mode generated omits --oracle-json', ()
   )
   assert.notEqual(res.status, 0)
   assert.match(res.stderr, /--oracle-json is MANDATORY/)
+})
+
+
+test('P26 recovery (4): runStageBuildAtomic never publishes failed build over existing artifact', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unwasm-atomic-'))
+  try {
+    const target = join(dir, 'stage_out')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'good.mjs'), 'export const v = 1;\n')
+    assert.throws(
+      () =>
+        runStageBuildAtomic({
+          targetDir: target,
+          buildFn: (staging) => {
+            writeFileSync(join(staging, 'good.mjs'), 'export const v = 2;\n')
+            throw new Error('simulated build crash')
+          },
+        }),
+      /simulated build crash/,
+    )
+    assert.equal(readFileSync(join(target, 'good.mjs'), 'utf8'), 'export const v = 1;\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P26 recovery (4b): runStageBuildAtomic rolls back when manifest recording fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unwasm-atomic-rb-'))
+  try {
+    const target = join(dir, 'stage_out')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'good.mjs'), 'export const v = 10;\n')
+    assert.throws(
+      () =>
+        runStageBuildAtomic({
+          targetDir: target,
+          buildFn: (staging) => {
+            writeFileSync(join(staging, 'good.mjs'), 'export const v = 20;\n')
+          },
+          recordManifestFn: () => {
+            throw new Error('manifest write failed')
+          },
+        }),
+      /rolled back/,
+    )
+    assert.equal(readFileSync(join(target, 'good.mjs'), 'utf8'), 'export const v = 10;\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P26 recovery (6): validateRunConfig rejects 0, negative, NaN, Infinity, non-integer', () => {
+  for (const bad of [0, -1, -5, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 'abc']) {
+    assert.equal(validateRunConfig({ iters: bad }).ok, false, `iters=${bad} must fail`)
+    assert.equal(validateRunConfig({ runs: bad }).ok, false, `runs=${bad} must fail`)
+  }
+  assert.equal(validateRunConfig({ iters: 3, runs: 2, warmup: 0 }).ok, true)
+})
+
+test('P26 recovery (7): verifyRunAgainstOracle and verifyCrossRunConsistency report explicit comparison counts', () => {
+  const oracle = makeSampleOracle()
+  const actualQueries = [
+    { id: 'q_int', approx: false, tables: [oracle.queries[0].table] },
+    { id: 'q_float', approx: true, tables: [oracle.queries[1].table] },
+  ]
+  const single = verifyRunAgainstOracle(actualQueries, oracle, DEFAULT_FLOAT_TOLERANCE)
+  assert.equal(single.ok, true)
+  assert.equal(single.comparedQueryCount, 2)
+  assert.equal(single.passedComparisonCount, 2)
+  assert.equal(single.failedComparisonCount, 0)
+
+  const cross = verifyCrossRunConsistency([{ queries: actualQueries }, { queries: actualQueries }], oracle, DEFAULT_FLOAT_TOLERANCE)
+  assert.equal(cross.ok, true)
+  assert.equal(cross.runsChecked, 2)
+  assert.equal(cross.comparedQueryCount, 4)
+  assert.equal(cross.passedComparisonCount, 4)
+
+  const emptyCross = verifyCrossRunConsistency([], oracle, DEFAULT_FLOAT_TOLERANCE)
+  assert.equal(emptyCross.ok, false)
+  assert.equal(emptyCross.comparedQueryCount, 0)
 })

@@ -10,8 +10,8 @@
 //
 // Node 18+ compatible (avoids import.meta.dirname).
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, rmSync, renameSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sha256File } from '../phase20/lib.mjs'
@@ -916,3 +916,65 @@ export function validateStageChain({
 }
 
 export const PHASE26_ARTIFACT_DIR = __dirname
+
+
+/**
+ * Execute a stage build in an isolated staging directory and atomically swap it
+ * into `targetDir` only after pre-publish validation succeeds.
+ * On failure, the previous `targetDir` (if any) is preserved untouched and
+ * rollback errors are reported explicitly.
+ */
+export function runStageBuildAtomic({
+  targetDir,
+  buildFn,
+  verifyFn = null,
+  recordManifestFn = null,
+}) {
+  const absTarget = resolve(targetDir)
+  const parentDir = dirname(absTarget)
+  mkdirSync(parentDir, { recursive: true })
+  const tag = `${process.pid}.${randomUUID()}`
+  const stagingDir = `${absTarget}.staging.${tag}`
+  const backupDir = `${absTarget}.backup.${tag}`
+  mkdirSync(stagingDir, { recursive: true })
+  try {
+    const buildResult = buildFn(stagingDir)
+    if (verifyFn) {
+      const vr = verifyFn(stagingDir, buildResult)
+      if (vr && vr.ok === false) {
+        throw new Error(`pre-publish verification failed: ${(vr.reasons || [vr.reason || 'unknown']).join('; ')}`)
+      }
+    }
+    const hadExisting = existsSync(absTarget)
+    if (hadExisting) {
+      renameSync(absTarget, backupDir)
+    }
+    try {
+      renameSync(stagingDir, absTarget)
+      if (recordManifestFn) {
+        recordManifestFn(absTarget, buildResult)
+      }
+    } catch (swapErr) {
+      let rollbackNote = ''
+      if (hadExisting && existsSync(backupDir)) {
+        try {
+          if (existsSync(absTarget)) rmSync(absTarget, { recursive: true, force: true })
+          renameSync(backupDir, absTarget)
+          rollbackNote = ' (rolled back to previous artifact)'
+        } catch (rbErr) {
+          rollbackNote = ` (ROLLBACK FAILED: ${rbErr.message}; previous artifact preserved at ${backupDir})`
+        }
+      }
+      throw new Error(`atomic stage publish failed: ${swapErr.message}${rollbackNote}`)
+    }
+    if (hadExisting && existsSync(backupDir)) {
+      rmSync(backupDir, { recursive: true, force: true })
+    }
+    return { ok: true, targetDir: absTarget, buildResult }
+  } catch (err) {
+    if (existsSync(stagingDir)) {
+      try { rmSync(stagingDir, { recursive: true, force: true }) } catch {}
+    }
+    throw err
+  }
+}

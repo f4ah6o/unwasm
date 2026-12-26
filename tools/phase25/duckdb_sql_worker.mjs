@@ -186,6 +186,62 @@ function isValidTableShape(table) {
   )
 }
 
+
+export function validateRunConfig({ iters = 1, runs = 1, warmup = 0, relTol = 1e-6, absTol = 1e-9 } = {}) {
+  const errors = []
+  if (!Number.isInteger(iters) || iters <= 0) {
+    errors.push(`invalid iters: ${iters} (must be positive integer >= 1)`)
+  }
+  if (!Number.isInteger(runs) || runs <= 0) {
+    errors.push(`invalid runs: ${runs} (must be positive integer >= 1)`)
+  }
+  if (!Number.isInteger(warmup) || warmup < 0) {
+    errors.push(`invalid warmup: ${warmup} (must be non-negative integer)`)
+  }
+  if (typeof relTol !== 'number' || !Number.isFinite(relTol) || relTol < 0) {
+    errors.push(`invalid relTol: ${relTol}`)
+  }
+  if (typeof absTol !== 'number' || !Number.isFinite(absTol) || absTol < 0) {
+    errors.push(`invalid absTol: ${absTol}`)
+  }
+  return { ok: errors.length === 0, errors }
+}
+
+export function verifyCrossRunConsistency(runs, oracleData, tolerance = DEFAULT_FLOAT_TOLERANCE) {
+  const failures = []
+  if (!Array.isArray(runs) || runs.length === 0) {
+    return { ok: false, comparedQueryCount: 0, passedComparisonCount: 0, failedComparisonCount: 0, failures: ['no_runs_recorded'] }
+  }
+  const ov = validateOraclePayload(oracleData)
+  if (!ov.ok) {
+    return { ok: false, comparedQueryCount: 0, passedComparisonCount: 0, failedComparisonCount: 0, failures: ov.reasons }
+  }
+  let comparedQueryCount = 0
+  let passedComparisonCount = 0
+  let failedComparisonCount = 0
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]
+    const res = verifyRunAgainstOracle(run?.queries ?? [], oracleData, tolerance)
+    comparedQueryCount += res.comparedQueryCount
+    passedComparisonCount += res.passedComparisonCount
+    failedComparisonCount += res.failedComparisonCount
+    if (!res.ok) {
+      failures.push(...res.failures.map((f) => `run[${i}]: ${f}`))
+    }
+  }
+  if (comparedQueryCount === 0) {
+    failures.push('zero_cross_run_comparisons')
+  }
+  return {
+    ok: failures.length === 0 && comparedQueryCount > 0 && passedComparisonCount === comparedQueryCount,
+    runsChecked: runs.length,
+    comparedQueryCount,
+    passedComparisonCount,
+    failedComparisonCount,
+    failures,
+  }
+}
+
 export function encodeValue(value) {
   if (value === null || value === undefined) return null
   if (typeof value === 'bigint') return { $bigint: value.toString() }
@@ -619,6 +675,9 @@ export function verifyRunAgainstOracle(
     ok: reasons.length === 0,
     status: reasons.length === 0 ? 'PASS' : 'FAIL',
     verified_queries: verifiedCount,
+    comparedQueryCount: actualQueries.length,
+    passedComparisonCount: verifiedCount,
+    failedComparisonCount: Math.max(0, actualQueries.length - verifiedCount),
     reasons,
     per_query: perQuery,
     tolerance: { relTol, absTol },
@@ -860,6 +919,9 @@ async function main() {
     duckdb_version: duckdbVersion,
     tolerance,
     verified_queries: verifiedQueries,
+    comparedQueryCount: queriesOut.length,
+    passedComparisonCount: verifiedQueries,
+    failedComparisonCount: Math.max(0, queriesOut.length - verifiedQueries),
     milestones,
     timings: {
       module_require_ms,
