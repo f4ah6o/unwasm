@@ -778,3 +778,66 @@ test "split header preserves vector arguments represented by tuples" {
   assert_eq(f.raises, true)
   assert_eq(@common.extract_param_names(f.params), ["rt", "p_0", "p_1"])
 }
+
+///|
+test "parse_js_build_args supports --fast-minify and --hoist-shared" {
+  match
+    @common.parse_js_build_args([
+      "proj", "out", "--fast-minify", "--hoist-shared",
+    ]) {
+    Ok(a) => {
+      assert_true(a.minify)
+      assert_true(a.fast_minify)
+      assert_true(a.hoist_shared)
+      assert_true(!a.bundle)
+    }
+    Err(e) => fail("unexpected err: \{e}")
+  }
+  match @common.parse_js_build_args(["proj", "--no-minify"]) {
+    Ok(a) => {
+      assert_true(!a.minify)
+      assert_true(!a.fast_minify)
+      assert_true(!a.hoist_shared)
+    }
+    Err(e) => fail("unexpected err: \{e}")
+  }
+  match @common.parse_js_build_args(["proj", "--bundle", "--hoist-shared"]) {
+    Ok(_) => fail("expected conflict error")
+    Err(e) => assert_true(e.contains("--hoist-shared"))
+  }
+}
+
+///|
+test "hoist_shared_split_chunks hoists stateless helpers and prunes unsafe deps" {
+  let c0 = "function $oob(){throw new Error('oob');}\nclass $PanicError extends Error{}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>d[a];\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_0(){$oob();return $load_i32(0,0);}\nexport{f_0};\n"
+  let c1 = "function $oob(){throw new Error('oob');}\nclass $PanicError extends Error{}\nfunction $panic(m){throw new $PanicError(m);}\nvar $load_i32=(d,a)=>d[a];\nvar $counter=0;\nfunction $uses_counter(){$counter+=1;return $counter;}\nfunction f_1(){$panic('x');return $uses_counter();}\nexport{f_1};\n"
+  let res = @common.hoist_shared_split_chunks([c0, c1])
+  assert_eq(res.hoisted_decls, 4)
+  assert_true(res.shared_code.contains("function $oob()"))
+  assert_true(res.shared_code.contains("class $PanicError"))
+  assert_true(res.shared_code.contains("function $panic(m)"))
+  assert_true(res.shared_code.contains("var $load_i32="))
+  assert_true(!res.shared_code.contains("$counter"))
+  assert_true(!res.shared_code.contains("$uses_counter"))
+  assert_true(
+    res.shared_code.contains("export{$oob,$PanicError,$panic,$load_i32};"),
+  )
+  assert_true(
+    res.chunks[0].has_prefix(
+      "import{$oob,$PanicError,$panic,$load_i32}from\"./_shared.mjs\";",
+    ),
+  )
+  assert_true(res.chunks[0].contains("var $counter=0;"))
+  assert_true(res.chunks[1].contains("function $uses_counter()"))
+}
+
+///|
+test "hoist_shared_split_chunks tracks multi-declarator bindings and compound assignments" {
+  let c0 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(){return 42;}\nvar fn_mut=(x)=>x;\nfunction f0(){fn_mut??=(x)=>x;return uses_b()+ok();}\nexport{f0};\n"
+  let c1 = "var a=1,b=2;\nfunction uses_b(){return b;}\nfunction ok(){return 42;}\nvar fn_mut=(x)=>x;\nfunction f1(){return uses_b()+ok();}\nexport{f1};\n"
+  let res = @common.hoist_shared_split_chunks([c0, c1])
+  assert_eq(res.hoisted_decls, 1)
+  assert_true(res.shared_code.contains("function ok()"))
+  assert_true(!res.shared_code.contains("uses_b"))
+  assert_true(!res.shared_code.contains("fn_mut"))
+}

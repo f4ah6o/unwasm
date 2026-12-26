@@ -44,6 +44,8 @@ pub fn gen_register_js(String, Array[String]) -> (String, Int32)
 
 pub fn has_register_chunk(String) -> Bool
 
+pub fn hoist_shared_split_chunks(Array[String], shared_specifier? : String) -> SharedHoistResult
+
 pub fn is_c_abi_eligible_func(ChunkFunc) -> Bool
 
 pub fn is_c_abi_scalar_type(String) -> Bool
@@ -139,6 +141,8 @@ pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
   minify : Bool
+  fast_minify : Bool
+  hoist_shared : Bool
   bundle : Bool
   lazy_load : Bool
   override_slots : Array[String]
@@ -177,6 +181,13 @@ pub(all) struct NativeBuildArgs {
   strip : Bool
   direct_cross_chunk : Bool
   show_help : Bool
+}
+
+pub(all) struct SharedHoistResult {
+  shared_code : String
+  chunks : Array[String]
+  hoisted_decls : Int32
+  bytes_saved : Int32
 }
 
 // Type aliases
