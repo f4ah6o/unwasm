@@ -567,7 +567,74 @@ test "icall_promote: 2 to 4 candidates become nested if-else dispatch with fallb
 }
 
 ///|
-test "icall_promote: more than 4 candidates leaves CallIndirect unchanged" {
+test "icall_promote: 5 to 8 candidates use balanced I32LtU binary dispatch with fallbacks" {
+  let ft = icall_test_i32_to_i32()
+  let callee : FuncBody = { locals: [], body: [LocalGet(0)], }
+  let caller : FuncBody = {
+    locals: [],
+    body: [LocalGet(0), I32Const(0), CallIndirect(0, 0)],
+  }
+  // 5 candidates: slots 0..4
+  let m5 = icall_test_module(
+    [ft],
+    [0, 0, 0, 0, 0, 0, 0],
+    [callee, callee, callee, callee, callee, callee, caller],
+    [{ name: "run", kind: Func, index: 6, }],
+    [icall_test_active(0, 0, [0, 1, 2, 3, 4])],
+  )
+  let plan5 = build_module_plan(m5, icall_test_cfg())
+  let r5 = icall_promote_func(plan5, ft, m5.codes[6])
+  assert_eq(r5.promoted_sites, 1)
+  assert_eq(r5.promoted_callees, [0, 1, 2, 3, 4])
+  assert_eq(r5.body.locals, [I32])
+  assert_eq(icall_test_count_call(r5.body.body), 5)
+  assert_true(icall_test_count_call_indirect(r5.body.body) >= 1)
+  // Root split for 5 candidates uses I32LtU on slot 2 (mid = 2).
+  assert_true(r5.body.body[3] is LocalGet(1))
+  assert_true(r5.body.body[4] is I32Const(2))
+  assert_true(r5.body.body[5] is I32LtU)
+  // 8 candidates: slots 0..7 -> balanced binary tree (depth <= 4).
+  let m8 = icall_test_module(
+    [ft],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [
+      callee, callee, callee, callee, callee, callee, callee, callee, callee, caller,
+    ],
+    [{ name: "run", kind: Func, index: 9, }],
+    [icall_test_active(0, 0, [0, 1, 2, 3, 4, 5, 6, 7])],
+  )
+  let plan8 = build_module_plan(m8, icall_test_cfg())
+  let r8 = icall_promote_func(plan8, ft, m8.codes[9])
+  assert_eq(r8.promoted_sites, 1)
+  assert_eq(r8.promoted_callees, [0, 1, 2, 3, 4, 5, 6, 7])
+  assert_eq(icall_test_count_call(r8.body.body), 8)
+  assert_true(r8.body.body[4] is I32Const(4))
+  assert_true(r8.body.body[5] is I32LtU)
+  assert_eq(icall_test_max_if_depth(r8.body.body), 4)
+}
+
+///|
+fn icall_test_max_if_depth(instrs : Array[Instr]) -> Int32 {
+  let mut best : Int32 = 0
+  for ins in instrs {
+    match ins {
+      If(_, t, e) => {
+        let dt = icall_test_max_if_depth(t)
+        let de = icall_test_max_if_depth(e)
+        let child = if dt > de { dt } else { de }
+        let d = 1 + child
+        if d > best {
+          best = d
+        }
+      }
+      _ => ()
+    }
+  }
+  best
+}
+
+///|
+test "icall_promote: more than 8 candidates leaves CallIndirect unchanged" {
   let ft = icall_test_i32_to_i32()
   let callee : FuncBody = { locals: [], body: [LocalGet(0)], }
   let caller : FuncBody = {
@@ -576,13 +643,16 @@ test "icall_promote: more than 4 candidates leaves CallIndirect unchanged" {
   }
   let m = icall_test_module(
     [ft],
-    [0, 0, 0, 0, 0, 0, 0],
-    [callee, callee, callee, callee, callee, callee, caller],
-    [{ name: "run", kind: Func, index: 6, }],
-    [icall_test_active(0, 0, [0, 1, 2, 3, 4])],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [
+      callee, callee, callee, callee, callee, callee, callee, callee, callee, callee,
+      caller,
+    ],
+    [{ name: "run", kind: Func, index: 10, }],
+    [icall_test_active(0, 0, [0, 1, 2, 3, 4, 5, 6, 7, 8])],
   )
   let plan = build_module_plan(m, icall_test_cfg())
-  let res = icall_promote_func(plan, ft, m.codes[6])
+  let res = icall_promote_func(plan, ft, m.codes[10])
   assert_eq(res.promoted_sites, 0)
   assert_eq(res.body.locals.length(), 0)
   assert_true(res.body.body[2] is CallIndirect(0, 0))

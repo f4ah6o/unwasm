@@ -338,6 +338,171 @@ test "wave2: br_table emits grouped match when enable_expr is true" {
 }
 
 ///|
+test "phase26: br_table emits identical grouped match for enable_expr false and true with 16+ targets" {
+  let b0_label : @ssa.LabelId = { index: 0, }
+  let b1_label : @ssa.LabelId = { index: 1, }
+  let b2_label : @ssa.LabelId = { index: 2, }
+  // 18 targets total: [default=b0, 0..16 cycling b1/b2/b0]
+  let targets : Array[@ssa.BranchTarget] = [@ssa.Label(b0_label)]
+  for i = 0; i < 17; i = i + 1 {
+    if i % 3 == 0 {
+      targets.push(@ssa.Label(b1_label))
+    } else if i % 3 == 1 {
+      targets.push(@ssa.Label(b2_label))
+    } else {
+      targets.push(@ssa.Label(b0_label))
+    }
+  }
+  let body : @ssa.Region = {
+    label: None,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
+    results: [@ssa.I32],
+    value_result_count: 1,
+    ops: [
+      p10_op(
+        1,
+        @ssa.Block(
+          [],
+          {
+            label: Some(b0_label),
+            params: [],
+            param_values: [],
+            value_param_count: 0,
+            results: [],
+            value_result_count: 0,
+            ops: [
+              p10_op(
+                2,
+                @ssa.Block(
+                  [],
+                  {
+                    label: Some(b1_label),
+                    params: [],
+                    param_values: [],
+                    value_param_count: 0,
+                    results: [],
+                    value_result_count: 0,
+                    ops: [
+                      p10_op(
+                        3,
+                        @ssa.Block(
+                          [],
+                          {
+                            label: Some(b2_label),
+                            params: [],
+                            param_values: [],
+                            value_param_count: 0,
+                            results: [],
+                            value_result_count: 0,
+                            ops: [],
+                            term: @ssa.BrTable(p10_v(0), targets, []),
+                          },
+                          [],
+                        ),
+                      ),
+                    ],
+                    term: @ssa.Yield([]),
+                  },
+                  [],
+                ),
+              ),
+            ],
+            term: @ssa.Yield([]),
+          },
+          [],
+        ),
+      ),
+      p10_op(4, @ssa.Const(@ssa.I32(99), p10_v(1))),
+    ],
+    term: @ssa.Return([p10_v(1)]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32],
+    results: [@ssa.I32],
+    locals: [],
+    mutable_locals: [],
+    local_inits: [],
+    values: [@ssa.I32, @ssa.I32],
+    body,
+  }
+  let (mf_off, _) = lower_func_with_opts(
+    "br_table_16",
+    [],
+    f,
+    LowerMemOpts::none(),
+  )
+  let (mf_on, _) = lower_func_with_opts("br_table_16", [], f, {
+    ..LowerMemOpts::none(),
+    enable_expr: true,
+  })
+  let rendered_off = @moon_ast.print_func(mf_off)
+  let rendered_on = @moon_ast.print_func(mf_on)
+  let match_block = "        match p_0 {\n          0 | 3 | 6 | 9 | 12 | 15 => {\n            break b1~\n          }\n          1 | 4 | 7 | 10 | 13 | 16 => {\n            break b2~\n          }\n          _ => {\n            break b0~\n          }\n        }"
+  assert_true(rendered_off.contains(match_block))
+  assert_true(rendered_on.contains(match_block))
+  assert_false(rendered_off.contains("if p_0 !="))
+  assert_false(rendered_on.contains("if p_0 !="))
+}
+
+///|
+test "phase26: br_table with all targets equal to default skips match and keeps index evaluation" {
+  let b0_label : @ssa.LabelId = { index: 0, }
+  let body : @ssa.Region = {
+    label: None,
+    params: [],
+    param_values: [],
+    value_param_count: 0,
+    results: [@ssa.I32],
+    value_result_count: 1,
+    ops: [
+      p10_op(
+        1,
+        @ssa.Block(
+          [],
+          {
+            label: Some(b0_label),
+            params: [],
+            param_values: [],
+            value_param_count: 0,
+            results: [],
+            value_result_count: 0,
+            ops: [],
+            term: @ssa.BrTable(
+              p10_v(0),
+              [@ssa.Label(b0_label), @ssa.Label(b0_label), @ssa.Label(b0_label)],
+              [],
+            ),
+          },
+          [],
+        ),
+      ),
+      p10_op(2, @ssa.Const(@ssa.I32(7), p10_v(1))),
+    ],
+    term: @ssa.Return([p10_v(1)]),
+  }
+  let f : @ssa.Func = {
+    params: [@ssa.I32],
+    results: [@ssa.I32],
+    locals: [],
+    mutable_locals: [],
+    local_inits: [],
+    values: [@ssa.I32, @ssa.I32],
+    body,
+  }
+  let (mf, _) = lower_func_with_opts(
+    "br_table_all_default",
+    [],
+    f,
+    LowerMemOpts::none(),
+  )
+  let rendered = @moon_ast.print_func(mf)
+  assert_false(rendered.contains("match "))
+  assert_true(rendered.contains("if p_0 != 0"))
+}
+
+///|
 test "wave2: simple value-returning if lowers directly to expression if without rs_ slot" {
   let body : @ssa.Region = {
     label: None,

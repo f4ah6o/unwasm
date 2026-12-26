@@ -6,12 +6,15 @@
 /// `(slot, func_idx)` のうち canonical シグネチャが一致するものだけを集めて
 /// 直接 `Call(func_idx)` に昇格する。
 ///
-/// 候補数 |S| が 1〜4 のときだけ書き換える:
+/// 候補数 |S| が 1〜8 のときだけ書き換える:
 ///   - |S| == 0: 元の CallIndirect をそのまま残す（常に trap する経路を保存）。
-///   - |S| >= 5: コードサイズ増を避けるため書き換えない。
-///   - 1 <= |S| <= 4: `idx == k` ガード付きで分岐し、不一致時は元の
-///     CallIndirect にフォールバックする。ガードは決して省略しない
-///     （idx != k は OOB / 未初期化 / 型不一致 trap を維持しなければならない）。
+///   - |S| >= 9: コードサイズ増を避けるため書き換えない。
+///   - 1 <= |S| <= 4: `idx == k` ガード付きの線形 if-else で分岐し、不一致時は
+///     元の CallIndirect にフォールバックする。
+///   - 5 <= |S| <= 8: `I32LtU` による平衡二分探索木（最大深さ 4）で分岐し、
+///     各葉で `idx == k` を検査して不一致時は CallIndirect にフォールバックする。
+///   - ガードは決して省略しない（idx != k は OOB / 未初期化 / 型不一致 trap を
+///     維持しなければならない）。
 ///
 /// スタック安全な lower:
 ///   元の CallIndirect はスタック `[args..., idx]` を消費し、idx は最上位。
@@ -28,7 +31,7 @@
 /// そのため昇格後の直接 Call は通常の小関数インライン化の対象になる。
 
 ///|
-const ICALL_PROMOTE_MAX_CANDIDATES : Int32 = 4
+const ICALL_PROMOTE_MAX_CANDIDATES : Int32 = 8
 
 ///|
 priv struct IcallPromoteResult {
@@ -110,6 +113,68 @@ priv struct IcallFrame {
 }
 
 ///|
+/// 候補 `cands[lo..hi)` のディスパッチ列を構築する。
+/// - 1〜4 候補（呼び出し元で直接渡されるか、再帰の葉 `hi - lo <= 2`）は
+///   slot 昇順の線形 `if-else` チェーン（単一 fallback）。
+/// - 5〜8 候補は `I32LtU` で中央 slot を分割する平衡二分探索木（最大深さ 4）。
+///   負の i32 や OOB index・null slot・型不一致 slot は各葉の `I32Eq` で弾かれ、
+///   元の `CallIndirect(typeidx, tableidx)` へフォールバックする。
+fn icall_promote_build_linear(
+  cands : Array[(Int32, Int32)],
+  lo : Int32,
+  hi : Int32,
+  tmp_idx : Int32,
+  typeidx : Int32,
+  tableidx : Int32,
+) -> Array[Instr] {
+  let mut nested : Array[Instr] = [
+    LocalGet(tmp_idx),
+    CallIndirect(typeidx, tableidx),
+  ]
+  let mut j = hi - 1
+  while j >= lo {
+    let (slot, fidx) = cands[j]
+    nested = [
+      LocalGet(tmp_idx),
+      I32Const(slot),
+      I32Eq,
+      If(TypeIdx(typeidx), [Call(fidx)], nested),
+    ]
+    j -= 1
+  }
+  nested
+}
+
+///|
+fn icall_promote_build_binary(
+  cands : Array[(Int32, Int32)],
+  lo : Int32,
+  hi : Int32,
+  tmp_idx : Int32,
+  typeidx : Int32,
+  tableidx : Int32,
+) -> Array[Instr] {
+  let count = hi - lo
+  if count <= 2 {
+    return icall_promote_build_linear(cands, lo, hi, tmp_idx, typeidx, tableidx)
+  }
+  let mid = lo + count / 2
+  let split_slot = cands[mid].0
+  let left = icall_promote_build_binary(
+    cands, lo, mid, tmp_idx, typeidx, tableidx,
+  )
+  let right = icall_promote_build_binary(
+    cands, mid, hi, tmp_idx, typeidx, tableidx,
+  )
+  [
+    LocalGet(tmp_idx),
+    I32Const(split_slot),
+    I32LtU,
+    If(TypeIdx(typeidx), left, right),
+  ]
+}
+
+///|
 /// `instrs` を反復走査し、promotion 可能な CallIndirect を書き換える。
 /// 昇格サイトが 1 つ以上あると `st.sites` が増え、候補 callee が
 /// `st.callees` に記録される。
@@ -182,22 +247,24 @@ fn icall_promote_instrs(
           let cands = icall_promote_candidates(plan, typeidx, tableidx)
           if cands.length() >= 1 &&
             cands.length() <= ICALL_PROMOTE_MAX_CANDIDATES {
-            // 最内側の else 枝: 元の間接呼び出しへフォールバック（trap 保存）。
-            let mut nested : Array[Instr] = [
-              LocalGet(tmp_idx),
-              CallIndirect(typeidx, tableidx),
-            ]
-            // 候補を slot 昇順に並べた if-else チェーンを内側から組む。
-            let mut j = cands.length() - 1
-            while j >= 0 {
-              let (slot, fidx) = cands[j]
-              nested = [
-                LocalGet(tmp_idx),
-                I32Const(slot),
-                I32Eq,
-                If(TypeIdx(typeidx), [Call(fidx)], nested),
-              ]
-              j -= 1
+            let nested = if cands.length() <= 4 {
+              icall_promote_build_linear(
+                cands,
+                0,
+                cands.length(),
+                tmp_idx,
+                typeidx,
+                tableidx,
+              )
+            } else {
+              icall_promote_build_binary(
+                cands,
+                0,
+                cands.length(),
+                tmp_idx,
+                typeidx,
+                tableidx,
+              )
             }
             frame.out.push(LocalSet(tmp_idx))
             for ins in nested {
