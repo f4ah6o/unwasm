@@ -159,6 +159,8 @@ pub(all) struct JsBuildArgs {
   project_dir : String
   output_dir : String?
   minify : Bool
+  fast_minify : Bool
+  hoist_shared : Bool
   bundle : Bool
   lazy_load : Bool
   override_slots : Array[String]
@@ -169,6 +171,8 @@ pub(all) struct JsBuildArgs {
 pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] {
   let positional : Array[String] = []
   let mut minify = true
+  let mut fast_minify = false
+  let mut hoist_shared = false
   let mut bundle = false
   let mut lazy_load = false
   let override_slots : Array[String] = []
@@ -180,6 +184,8 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
         project_dir: "",
         output_dir: None,
         minify,
+        fast_minify,
+        hoist_shared,
         bundle,
         lazy_load,
         override_slots,
@@ -187,8 +193,15 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
       })
     } else if a == "--no-minify" {
       minify = false
+      fast_minify = false
     } else if a == "--minify" {
       minify = true
+      fast_minify = false
+    } else if a == "--fast-minify" {
+      minify = true
+      fast_minify = true
+    } else if a == "--hoist-shared" {
+      hoist_shared = true
     } else if a == "--bundle" {
       bundle = true
     } else if a == "--lazy" {
@@ -209,6 +222,9 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
   if bundle && lazy_load {
     return Err("error: --lazy and --bundle cannot be combined")
   }
+  if bundle && hoist_shared {
+    return Err("error: --hoist-shared and --bundle cannot be combined")
+  }
   if positional.length() < 1 {
     return Err("error: missing <generated_project_dir>")
   }
@@ -221,6 +237,8 @@ pub fn parse_js_build_args(args : Array[String]) -> Result[JsBuildArgs, String] 
     project_dir: positional[0],
     output_dir,
     minify,
+    fast_minify,
+    hoist_shared,
     bundle,
     lazy_load,
     override_slots,

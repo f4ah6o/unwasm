@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify] [--bundle] [--lazy] [--override-slot <sig>:<slot>]",
+    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir] [--no-minify|--minify|--fast-minify] [--hoist-shared] [--bundle] [--lazy] [--override-slot <sig>:<slot>]",
   )
 }
 
@@ -178,7 +178,7 @@ fn main {
   } else {
     "split"
   }
-  let cur_stamp = "mode=\{mode_tag};minify=\{args.minify};use_chunk_reg=\{use_chunk_reg};chunks=\{chunks.length()}\n"
+  let cur_stamp = "mode=\{mode_tag};minify=\{args.minify};fast_minify=\{args.fast_minify};hoist_shared=\{args.hoist_shared};use_chunk_reg=\{use_chunk_reg};chunks=\{chunks.length()}\n"
   let stamp_path = @common.path_join(split_dir, ".unwasm_split_stamp")
   let stamp_changed = !@sys.is_file(stamp_path) ||
     @sys.read_text(stamp_path) != cur_stamp
@@ -214,6 +214,7 @@ fn main {
     )
     let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
     if !args.bundle &&
+      !args.hoist_shared &&
       !stamp_changed &&
       @sys.is_file(mjs_path) &&
       @sys.is_file(chunk_core) &&
@@ -308,7 +309,7 @@ fn main {
           }
           let _ = @sys.remove_file(proc.out_log)
           let _ = @sys.remove_file(proc.err_log)
-          if args.bundle {
+          if args.bundle || (args.hoist_shared && args.minify) {
             let raw_js = @sys.read_text(proc.job.mjs_path)
             let pre_js = @common.minify_js_chunk_for_bundle(raw_js)
             if @sys.write_text(proc.job.mjs_path, pre_js) != 0 {
@@ -319,7 +320,11 @@ fn main {
             }
           } else if args.minify {
             let raw_js = @sys.read_text(proc.job.mjs_path)
-            let min_js = @common.minify_js_chunk(raw_js)
+            let min_js = if args.fast_minify {
+              @common.minify_js_chunk_fast(raw_js)
+            } else {
+              @common.minify_js_chunk(raw_js)
+            }
             if @sys.write_text(proc.job.mjs_path, min_js) != 0 {
               let _ = @sys.remove_dir_all(log_dir)
               @sys.die("error: failed to write minified \{proc.job.mjs_path}")
@@ -340,6 +345,35 @@ fn main {
   let _ = @sys.remove_dir_all(log_dir)
   let _ = @sys.write_text(stamp_path, cur_stamp)
   built_chunks.sort_by(fn(a, b) { a.compare(b) })
+
+  if args.hoist_shared && !args.bundle && built_chunks.length() >= 2 {
+    let chunk_sources : Array[String] = Array(capacity=built_chunks.length())
+    for c in built_chunks {
+      let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
+      chunk_sources.push(@sys.read_text(mjs_path))
+    }
+    let hoisted = @common.hoist_shared_split_chunks(chunk_sources)
+    if hoisted.hoisted_decls > 0 {
+      let shared_path = @common.path_join(split_dir, "_shared.mjs")
+      if @sys.write_text(shared_path, hoisted.shared_code) != 0 {
+        @sys.die("error: failed to write \{shared_path}")
+      }
+      for ci = 0; ci < built_chunks.length(); ci = ci + 1 {
+        let mjs_path = @common.path_join(split_dir, "\{built_chunks[ci]}.mjs")
+        if @sys.write_text(mjs_path, hoisted.chunks[ci]) != 0 {
+          @sys.die("error: failed to write hoisted chunk \{mjs_path}")
+        }
+      }
+      println(
+        "[split-js] Hoisted \{hoisted.hoisted_decls} shared helpers into _shared.mjs (saved \{hoisted.bytes_saved} bytes)",
+      )
+    }
+  } else if !args.bundle {
+    let shared_path = @common.path_join(split_dir, "_shared.mjs")
+    if @sys.is_file(shared_path) {
+      let _ = @sys.remove_file(shared_path)
+    }
+  }
 
   // Step 3: Either bundle all chunks into a single devirtualized ESM module,
   // or generate the split-ESM registerAll(rt) entrypoint.
