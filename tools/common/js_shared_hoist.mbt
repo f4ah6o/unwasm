@@ -674,7 +674,11 @@ pub fn hoist_shared_split_chunks(
 }
 
 ///|
-fn count_global_ident_freqs(src : String, freq : Map[String, Int32]) -> Unit {
+fn count_global_ident_freqs(
+  src : String,
+  freq : Map[String, Int32],
+  reserved : Map[String, Bool],
+) -> Unit {
   let n = src.length()
   let mut i = 0
   let mut prev_non_ws = 0
@@ -717,6 +721,10 @@ fn count_global_ident_freqs(src : String, freq : Map[String, Int32]) -> Unit {
       let ident = slice_str(src, start, i)
       if is_global_renameable_ident(ident, prev_non_ws) {
         freq[ident] = freq.get(ident).unwrap_or(0) + 1
+      } else if prev_non_ws != 46 &&
+        ident.length() > 0 &&
+        ident.code_unit_at(0).to_int() == 36 {
+        reserved[ident] = true
       }
       prev_non_ws = 97
       continue
@@ -808,11 +816,12 @@ pub fn finalize_hoisted_split_chunks(
   run_merge_let~ : Bool = true,
 ) -> (String, Array[String]) {
   let global_freq : Map[String, Int32] = Map([])
+  let reserved : Map[String, Bool] = Map([])
   if shared_code.length() > 0 {
-    count_global_ident_freqs(shared_code, global_freq)
+    count_global_ident_freqs(shared_code, global_freq, reserved)
   }
   for c in chunks {
-    count_global_ident_freqs(c, global_freq)
+    count_global_ident_freqs(c, global_freq, reserved)
   }
   let pairs : Array[(String, Int32)] = Array(capacity=global_freq.length())
   global_freq.each(fn(k, v) { pairs.push((k, v)) })
@@ -824,11 +833,17 @@ pub fn finalize_hoisted_split_chunks(
     }
   })
   let global_rename : Map[String, String] = Map([])
+  let mut next_idx = 0
   for idx = 0; idx < pairs.length(); idx = idx + 1 {
     let orig = pairs[idx].0
-    let short_name = encode_global_name(idx)
+    let mut short_name = encode_global_name(next_idx)
+    while reserved.contains(short_name) || global_freq.contains(short_name) {
+      next_idx += 1
+      short_name = encode_global_name(next_idx)
+    }
     if short_name.length() < orig.length() {
       global_rename[orig] = short_name
+      next_idx += 1
     }
   }
   let finalize_one = fn(src : String) -> String {

@@ -394,6 +394,10 @@ fn main {
       )
     }
   } else if args.hoist_shared && !args.bundle && args.minify {
+    let shared_path = @common.path_join(split_dir, "_shared.mjs")
+    if @sys.is_file(shared_path) {
+      let _ = @sys.remove_file(shared_path)
+    }
     let chunk_sources : Array[String] = Array(capacity=built_chunks.length())
     for c in built_chunks {
       let mjs_path = @common.path_join(split_dir, "\{c}.mjs")

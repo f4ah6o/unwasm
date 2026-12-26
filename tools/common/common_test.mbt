@@ -941,3 +941,58 @@ test "finalize_hoisted_split_chunks mangles globals consistently across _shared.
   // merge_let_decls runs on chunk bodies
   assert_true(fin_chunks[0].contains("let a=x,b=1;"))
 }
+
+///|
+test "finalize_hoisted_split_chunks avoids colliding with existing $-prefixed identifiers" {
+  let shared = "function _M0alpha(){return 1;}function _M0beta(){return 2;}export{_M0alpha,_M0beta};"
+  let c0 = "import{_M0alpha,_M0beta}from\"./_shared.mjs\";function $a(){return 99;}export function f0(o){return $a()+_M0alpha()+_M0beta()+o.$a+\"$a _M0alpha\";}"
+  let (out_shared, out_chunks) = @common.finalize_hoisted_split_chunks(
+    shared,
+    [c0],
+    run_builtin_alias=false,
+    run_merge_let=false,
+  )
+  assert_true(!out_shared.contains("function $a("))
+  assert_true(out_shared.contains("function $b("))
+  assert_true(out_chunks[0].contains("function $a(){return 99;}"))
+  assert_true(out_chunks[0].contains("o.$a"))
+  assert_true(out_chunks[0].contains("\"$a _M0alpha\""))
+}
+
+///|
+test "hoist_shared_split_chunks skips differing same-named bindings across chunks" {
+  let c0 = "function _M0dup(){return 1;}export function f0(){return _M0dup();}"
+  let c1 = "function _M0dup(){return 2;}export function f1(){return _M0dup();}"
+  let res = @common.hoist_shared_split_chunks([c0, c1])
+  assert_eq(res.hoisted_decls, 0)
+  assert_eq(res.shared_code, "")
+}
+
+///|
+test "finalize_hoisted_split_chunks preserves import alias with reserved $a" {
+  let shared = "const _M0shared_val=42;export{_M0shared_val};"
+  let c0 = "import{$a as ext_a}from\"./ext.mjs\";import{_M0shared_val}from\"./_shared.mjs\";export function f0(){return ext_a+_M0shared_val;}"
+  let (out_shared, out_chunks) = @common.finalize_hoisted_split_chunks(
+    shared,
+    [c0],
+    run_builtin_alias=false,
+    run_merge_let=false,
+  )
+  assert_true(!out_shared.contains("const $a="))
+  assert_true(out_shared.contains("const $b=42"))
+  assert_true(out_chunks[0].contains("import{$a as ext_a}from\"./ext.mjs\";"))
+}
+
+///|
+test "finalize_hoisted_split_chunks does not over-reserve property-only .$a" {
+  let shared = "const _M0only_one=7;export{_M0only_one};"
+  let c0 = "import{_M0only_one}from\"./_shared.mjs\";export function f0(o){return o.$a+_M0only_one;}"
+  let (out_shared, out_chunks) = @common.finalize_hoisted_split_chunks(
+    shared,
+    [c0],
+    run_builtin_alias=false,
+    run_merge_let=false,
+  )
+  assert_true(out_shared.contains("const $a=7"))
+  assert_true(out_chunks[0].contains("o.$a+$a"))
+}
