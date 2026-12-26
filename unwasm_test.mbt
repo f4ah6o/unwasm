@@ -830,9 +830,7 @@ test "perf: rt/memory.mbt uses 32-bit mem_addr, intrinsic i64 load, blit_from_by
   // Intrinsic-backed i64 load on native, DataView fast path on JS
   assert_true(mem_native.contains("unsafe_read_uint64_le(addr)"))
   assert_true(
-    mem_js.contains(
-      "new DataView(data.buffer, data.byteOffset, data.byteLength)",
-    ),
+    mem_js.contains("new DataView(d.buffer, d.byteOffset, d.byteLength)"),
   )
   assert_true(rt_pkg.contains("\"memory_js.mbt\": [\"js\"]"))
   // Bulk blit_from_bytes for write_bytes / write_slice

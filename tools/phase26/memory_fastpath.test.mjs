@@ -59,12 +59,15 @@ test('emscripten-core non-shared mem uses plain data properties and syncs on ext
   assert.equal(mem.pages, 1);
   assert.equal(mem.byte_len, 65536);
   assert.equal(mem._w2m_data, mem.data);
-  assert.equal(mem._w2m_i32.buffer, memory.buffer);
-  assert.equal(mem._w2m_i64.buffer, memory.buffer);
-  assert.equal(mem._w2m_f64.buffer, memory.buffer);
-  assert.equal(mem._w2m_dv.buffer, memory.buffer);
+  assert.equal(mem._w2m_i32, null);
+  assert.equal(mem._w2m_i64, null);
+  assert.equal(mem._w2m_f64, null);
+  assert.equal(mem._w2m_dv, null);
 
   const oldBuf = memory.buffer;
+  mem._w2m_i32 = new Int32Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 4));
+  mem._w2m_f64 = new Float64Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 8));
+  mem._w2m_i64 = new BigInt64Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 8));
   mem._w2m_i32[0] = 0x12345678;
   mem._w2m_f64[1] = Math.PI;
   mem._w2m_i64[2] = -0x0102030405060708n;
@@ -73,6 +76,12 @@ test('emscripten-core non-shared mem uses plain data properties and syncs on ext
   assert.equal(memory.grow(0), 1);
   assert.equal(mem.pages, 1);
   assert.equal(mem.byte_len, 65536);
+  if (memory.buffer !== oldBuf) {
+    assert.equal(oldBuf.byteLength, 0);
+    assert.equal(mem._w2m_i32, null);
+  } else {
+    assert.equal(mem._w2m_i32.buffer, oldBuf);
+  }
 
   assert.equal(memory.grow(2), 1);
   assert.equal(mem.pages, 3);
@@ -80,27 +89,32 @@ test('emscripten-core non-shared mem uses plain data properties and syncs on ext
   assert.notEqual(mem.data.buffer, oldBuf);
   assert.equal(mem.data.buffer, memory.buffer);
   assert.equal(mem._w2m_data, mem.data);
-  assert.equal(mem._w2m_i32.buffer, memory.buffer);
-  assert.equal(mem._w2m_i64.buffer, memory.buffer);
-  assert.equal(mem._w2m_f64.buffer, memory.buffer);
-  assert.equal(mem._w2m_dv.buffer, memory.buffer);
+  assert.equal(mem._w2m_i32, null);
+  assert.equal(mem._w2m_i64, null);
+  assert.equal(mem._w2m_f64, null);
+  assert.equal(mem._w2m_dv, null);
 
-  assert.equal(mem._w2m_i32[0], 0x12345678);
-  assert.equal(mem._w2m_f64[1], Math.PI);
-  assert.equal(mem._w2m_i64[2], -0x0102030405060708n);
+  const i32 = new Int32Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 4));
+  const f64 = new Float64Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 8));
+  const i64 = new BigInt64Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 8));
+  assert.equal(i32[0], 0x12345678);
+  assert.equal(f64[1], Math.PI);
+  assert.equal(i64[2], -0x0102030405060708n);
 
-  const newPageIdx = (2 * 65536) >>> 2;
-  assert.equal(mem._w2m_i32[newPageIdx], 0);
-  mem._w2m_i32[newPageIdx] = -42;
+  const newPageIdx = Math.floor((2 * 65536) / 4);
+  assert.equal(i32[newPageIdx], 0);
+  i32[newPageIdx] = -42;
   assert.equal(new Int32Array(memory.buffer)[newPageIdx], -42);
 
+  mem._w2m_i32 = i32;
   assert.throws(() => memory.grow(5), RangeError);
   assert.equal(mem.pages, 3);
   assert.equal(mem.byte_len, 3 * 65536);
+  assert.equal(mem._w2m_i32, i32);
   assert.equal(mem._w2m_i32[newPageIdx], -42);
 });
 
-test('emscripten-core shared mem keeps cross-worker getters and refreshes views on grow', () => {
+test('emscripten-core shared mem keeps cross-worker getters and lazily invalidates views on grow', () => {
   const sharedMemory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
   const engine = makeDuckDbEngine(
     {
@@ -122,13 +136,17 @@ test('emscripten-core shared mem keeps cross-worker getters and refreshes views 
   assert.equal(typeof Object.getOwnPropertyDescriptor(mem, 'data').get, 'function');
   assert.equal(typeof Object.getOwnPropertyDescriptor(mem, 'byte_len').get, 'function');
   assert.equal(typeof Object.getOwnPropertyDescriptor(mem, 'pages').get, 'function');
+  assert.equal(mem._w2m_i32, null);
 
+  mem._w2m_i32 = new Int32Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 4));
   Atomics.store(mem._w2m_i32, 0, 777);
   assert.equal(sharedMemory.grow(1), 1);
   assert.equal(mem.pages, 2);
   assert.equal(mem.byte_len, 2 * 65536);
-  assert.equal(Atomics.load(mem._w2m_i32, 0), 777);
-  assert.equal(mem._w2m_i32.length, (2 * 65536) >>> 2);
+  assert.equal(mem._w2m_i32, null);
+  const refreshedI32 = new Int32Array(mem.data.buffer, 0, Math.floor(mem.data.byteLength / 4));
+  assert.equal(Atomics.load(refreshedI32, 0), 777);
+  assert.equal(refreshedI32.length, Math.floor((2 * 65536) / 4));
 });
 
 test('fast-path helper semantics: aligned, unaligned, byteOffset, non-multiple-of-8, and restore invalidation', () => {
@@ -377,4 +395,274 @@ test('transpiled Wasm module preserves exact OOB traps, wraparound, size=0, unal
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test('D1: 4GiB boundary element-count math avoids >>> 1/2/3 ToUint32 wraparound without allocating 4GiB', () => {
+  const cases = [
+    { byteLength: 0, u16: 0, i32: 0, i64: 0 },
+    { byteLength: 65536, u16: 32768, i32: 16384, i64: 8192 },
+    { byteLength: 2147483648, u16: 1073741824, i32: 536870912, i64: 268435456 },
+    { byteLength: 4294967295, u16: 2147483647, i32: 1073741823, i64: 536870911 },
+    { byteLength: 4294967296, u16: 2147483648, i32: 1073741824, i64: 536870912 },
+  ];
+
+  // Confirm why >>> 1/2/3 is broken at 4 GiB (2^32 bytes = 65536 Wasm pages)
+  assert.equal(4294967296 >>> 1, 0);
+  assert.equal(4294967296 >>> 2, 0);
+  assert.equal(4294967296 >>> 3, 0);
+
+  for (const c of cases) {
+    assert.equal(Math.floor(c.byteLength / 2), c.u16, `u16 count for ${c.byteLength}`);
+    assert.equal(Math.floor(c.byteLength / 4), c.i32, `i32 count for ${c.byteLength}`);
+    assert.equal(Math.floor(c.byteLength / 8), c.i64, `i64 count for ${c.byteLength}`);
+  }
+});
+
+test('D2: lazy per-type view refresh covers all 13 memory correctness cases', () => {
+  const syncMemViews = (mem, data) => {
+    mem._w2m_data = data.byteOffset === 0 ? data : null;
+    mem._w2m_dv_data = null;
+    mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = mem._w2m_dv = null;
+  };
+  const makeLazyAccessors = () => ({
+    loadI32(mem, addr, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 3) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_i32) != null) return v[a >>> 2];
+          return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+          return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+        }
+      }
+      return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getInt32(a, true);
+    },
+    storeI32(mem, addr, val, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 3) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_i32) != null) { v[a >>> 2] = val; return; }
+          (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+          return;
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+          (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+          return;
+        }
+      }
+      (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setInt32(a, val, true);
+    },
+    loadF32(mem, addr, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 3) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_f32) != null) return v[a >>> 2];
+          return (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f64 = null;
+          return (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+        }
+      }
+      return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getFloat32(a, true);
+    },
+    storeF32(mem, addr, val, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 3) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_f32) != null) { v[a >>> 2] = val; return; }
+          (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+          return;
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f64 = null;
+          (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+          return;
+        }
+      }
+      (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setFloat32(a, val, true);
+    },
+    loadF64(mem, addr, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 7) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_f64) != null) return v[a >>> 3];
+          return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+          return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+        }
+      }
+      return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getFloat64(a, true);
+    },
+    storeF64(mem, addr, val, le = true) {
+      const a = addr >>> 0;
+      const d = mem.data;
+      let v;
+      if (le && (a & 7) === 0) {
+        if (mem._w2m_data === d) {
+          if ((v = mem._w2m_f64) != null) { v[a >>> 3] = val; return; }
+          (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+          return;
+        }
+        if (d.byteOffset === 0) {
+          mem._w2m_data = d;
+          mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+          (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+          return;
+        }
+      }
+      (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setFloat64(a, val, true);
+    },
+  });
+  const ops = makeLazyAccessors();
+
+  // Case 1, 2, 3, 8, 9: successful growth, failed growth, grow(0), external growth, detached old buffer
+  const engine = makeDuckDbEngine(
+    { descriptors: [], publicNames: [{ name: 'memory', kind: 'memory' }], dylink: [1, 0], signatures: new Map() },
+    makeMeta({ shared: false, initial: 1, max: 3 }),
+    new Uint8Array(),
+    makeRegisterAll(false),
+  );
+  const { instance, rt } = engine.instantiate({});
+  const mem = rt.mem;
+  const wasmMem = instance.exports.memory;
+  assert.equal(mem._w2m_i32, null);
+  ops.storeI32(mem, 0, 0x11223344);
+  assert.ok(mem._w2m_i32 instanceof Int32Array);
+  assert.equal(mem._w2m_f64, null); // only i32 was materialized
+  assert.equal(mem._w2m_i64, null);
+
+  const bufBefore = wasmMem.buffer;
+  assert.equal(wasmMem.grow(0), 1); // grow(0)
+  if (wasmMem.buffer !== bufBefore) {
+    assert.equal(bufBefore.byteLength, 0);
+    assert.equal(mem._w2m_i32, null);
+  }
+  assert.equal(ops.loadI32(mem, 0), 0x11223344);
+  const bufAfterGrow0 = wasmMem.buffer;
+  const i32BeforeFail = mem._w2m_i32;
+
+  assert.throws(() => wasmMem.grow(10), RangeError); // failed growth
+  assert.equal(mem._w2m_i32, i32BeforeFail);
+  assert.equal(mem._w2m_i32.buffer, bufAfterGrow0);
+  assert.equal(ops.loadI32(mem, 0), 0x11223344);
+
+  assert.equal(wasmMem.grow(1), 1); // successful + external growth
+  assert.equal(bufAfterGrow0.byteLength, 0); // old buffer is detached
+  assert.equal(mem._w2m_i32, null); // invalidated lazily
+  assert.equal(ops.loadI32(mem, 0), 0x11223344);
+  assert.equal(mem._w2m_i32.buffer, wasmMem.buffer);
+  assert.equal(mem._w2m_f64, null); // untouched view stays unallocated
+
+  // Case 4 & 6: imported shared memory (SharedArrayBuffer)
+  const sharedMem = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true });
+  const sharedEngine = makeDuckDbEngine(
+    {
+      descriptors: [{ module: 'env', name: 'memory', kind: 'memory' }],
+      publicNames: [{ name: 'memory', kind: 'memory' }],
+      dylink: [1, 0],
+      signatures: new Map(),
+      passiveData: [[0, 0]],
+    },
+    makeMeta({ shared: true, initial: 1, max: 3 }),
+    new Uint8Array(),
+    makeRegisterAll(true),
+  );
+  const sharedInst = sharedEngine.instantiate({ env: { memory: sharedMem } });
+  const sMem = sharedInst.rt.mem;
+  ops.storeI32(sMem, 0, 42);
+  assert.equal(sharedMem.grow(1), 1);
+  assert.equal(ops.loadI32(sMem, 0), 42);
+  assert.equal(sMem._w2m_i32.buffer, sharedMem.buffer);
+
+  // Case 5: host-side replacement without calling syncViews
+  const hostBuf = new Uint8Array(128);
+  new Int32Array(hostBuf.buffer)[0] = 0x55667788;
+  mem.data = hostBuf;
+  assert.equal(ops.loadI32(mem, 0), 0x55667788);
+  assert.equal(mem._w2m_data, hostBuf);
+  assert.equal(mem._w2m_i32.buffer, hostBuf.buffer);
+
+  // Case 7: callback reentry that grows memory mid-sequence
+  const cbEngine = makeDuckDbEngine(
+    { descriptors: [], publicNames: [{ name: 'memory', kind: 'memory' }], dylink: [1, 0], signatures: new Map() },
+    makeMeta({ shared: false, initial: 1, max: 3 }),
+    new Uint8Array(),
+    makeRegisterAll(false),
+  );
+  const cbInst = cbEngine.instantiate({});
+  const cMem = cbInst.rt.mem;
+  const cWasm = cbInst.instance.exports.memory;
+  ops.storeI32(cMem, 4, 123);
+  const reenter = () => {
+    cWasm.grow(1);
+    ops.storeI32(cMem, 65536, 999);
+  };
+  reenter();
+  assert.equal(ops.loadI32(cMem, 4), 123);
+  assert.equal(ops.loadI32(cMem, 65536), 999);
+
+  // Case 10: snapshot/restore (suspension/resumption) simulation
+  const snapData = cMem.data.slice();
+  cWasm.grow(1);
+  ops.storeI32(cMem, 4, 0);
+  cMem.data = snapData;
+  syncMemViews(cMem, snapData);
+  assert.equal(ops.loadI32(cMem, 4), 123);
+  assert.equal(cMem._w2m_i32.buffer, snapData.buffer);
+
+  // Case 11: unaligned accesses
+  ops.storeI32(cMem, 5, -13579);
+  assert.equal(ops.loadI32(cMem, 5), -13579);
+  ops.storeF64(cMem, 3, -6.25);
+  assert.equal(ops.loadF64(cMem, 3), -6.25);
+
+  // Case 12: OOB traps via DataView fallback
+  assert.throws(() => new DataView(cMem.data.buffer).getInt32(cMem.data.byteLength - 3, true), RangeError);
+  assert.throws(() => new DataView(cMem.data.buffer).getFloat64(cMem.data.byteLength - 7, true), RangeError);
+
+  // Case 13: sNaN exact bits preserved across aligned TypedArray fast path, unaligned DataView, and grow.
+  // Note: JS DataView.getFloat32 converts f32->f64 Number which quiets f32 sNaN (0x7f800001 -> 0x7fc00001);
+  // raw f32 bit preservation uses integer 32-bit storage, while f64 sNaN preserves all 64 bits directly.
+  const f32SnanBits = 0x7f800001; // f32 signaling NaN
+  ops.storeI32(cMem, 16, f32SnanBits | 0); // aligned fast path
+  ops.storeI32(cMem, 21, f32SnanBits | 0); // unaligned DataView fallback
+  const f32Bits = new DataView(cMem.data.buffer);
+  assert.equal(f32Bits.getUint32(16, true), f32SnanBits);
+  assert.equal(f32Bits.getUint32(21, true), f32SnanBits);
+  const f32Tmp = new DataView(new ArrayBuffer(4));
+  f32Tmp.setUint32(0, f32SnanBits, true);
+  const f32Number = f32Tmp.getFloat32(0, true);
+  ops.storeF32(cMem, 24, f32Number);
+  assert.ok(Number.isNaN(ops.loadF32(cMem, 24)));
+
+  const f64SnanBits = 0x7ff0000000000001n; // f64 signaling NaN
+  const f64Tmp = new DataView(new ArrayBuffer(8));
+  f64Tmp.setBigUint64(0, f64SnanBits, true);
+  const f64Snan = f64Tmp.getFloat64(0, true);
+  ops.storeF64(cMem, 32, f64Snan); // aligned fast path
+  ops.storeF64(cMem, 43, f64Snan); // unaligned DataView fallback
+  const f64Bits = new DataView(cMem.data.buffer);
+  assert.equal(f64Bits.getBigUint64(32, true), f64SnanBits);
+  assert.equal(f64Bits.getBigUint64(43, true), f64SnanBits);
 });

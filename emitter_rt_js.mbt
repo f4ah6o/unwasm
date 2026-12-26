@@ -23,29 +23,9 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|///|
     #|extern "js" fn js_sync_mem_views(mem : Memory, data : FixedArray[Byte]) -> Unit =
     #|  #| (mem, data) => {
-    #|  #|   const buf = data.buffer;
-    #|  #|   const len = data.byteLength;
-    #|  #|   if (data.byteOffset === 0) {
-    #|  #|     mem._w2m_data = data;
-    #|  #|     mem._w2m_dv_data = data;
-    #|  #|     mem._w2m_u16 = new Uint16Array(buf, 0, len >>> 1);
-    #|  #|     mem._w2m_i16 = new Int16Array(buf, 0, len >>> 1);
-    #|  #|     mem._w2m_i32 = new Int32Array(buf, 0, len >>> 2);
-    #|  #|     mem._w2m_i64 = new BigInt64Array(buf, 0, len >>> 3);
-    #|  #|     mem._w2m_f32 = new Float32Array(buf, 0, len >>> 2);
-    #|  #|     mem._w2m_f64 = new Float64Array(buf, 0, len >>> 3);
-    #|  #|     mem._w2m_dv = new DataView(buf, 0, len);
-    #|  #|   } else {
-    #|  #|     mem._w2m_data = null;
-    #|  #|     mem._w2m_dv_data = data;
-    #|  #|     mem._w2m_u16 = null;
-    #|  #|     mem._w2m_i16 = null;
-    #|  #|     mem._w2m_i32 = null;
-    #|  #|     mem._w2m_i64 = null;
-    #|  #|     mem._w2m_f32 = null;
-    #|  #|     mem._w2m_f64 = null;
-    #|  #|     mem._w2m_dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    #|  #|   }
+    #|  #|   mem._w2m_data = data.byteOffset === 0 ? data : null;
+    #|  #|   mem._w2m_dv_data = null;
+    #|  #|   mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = mem._w2m_dv = null;
     #|  #| }
     #|
     #|///|
@@ -53,7 +33,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 1) === 0 && mem._w2m_data === d) return mem._w2m_u16[a >>> 1];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 1) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_u16) != null) return v[a >>> 1];
+    #|  #|       return (mem._w2m_u16 = new Uint16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       return (mem._w2m_u16 = new Uint16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getUint16(a, true);
     #|  #| }
     #|
@@ -62,7 +53,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 1) === 0 && mem._w2m_data === d) return mem._w2m_i16[a >>> 1];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 1) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_i16) != null) return v[a >>> 1];
+    #|  #|       return (mem._w2m_i16 = new Int16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       return (mem._w2m_i16 = new Int16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getInt16(a, true);
     #|  #| }
     #|
@@ -71,7 +73,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 3) === 0 && mem._w2m_data === d) return mem._w2m_i32[a >>> 2];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 3) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_i32) != null) return v[a >>> 2];
+    #|  #|       return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getInt32(a, true);
     #|  #| }
     #|
@@ -80,7 +93,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 7) === 0 && mem._w2m_data === d) return mem._w2m_i64[a >>> 3];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 7) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_i64) != null) return v[a >>> 3];
+    #|  #|       return (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       return (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getBigInt64(a, true);
     #|  #| }
     #|
@@ -89,7 +113,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 3) === 0 && mem._w2m_data === d) return mem._w2m_f32[a >>> 2];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 3) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_f32) != null) return v[a >>> 2];
+    #|  #|       return (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f64 = null;
+    #|  #|       return (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getFloat32(a, true);
     #|  #| }
     #|
@@ -98,7 +133,18 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 7) === 0 && mem._w2m_data === d) return mem._w2m_f64[a >>> 3];
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 7) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_f64) != null) return v[a >>> 3];
+    #|  #|       return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+    #|  #|       return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    #|  #|     }
+    #|  #|   }
     #|  #|   return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getFloat64(a, true);
     #|  #| }
     #|
@@ -107,7 +153,20 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, val, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 1) === 0 && mem._w2m_data === d) { mem._w2m_u16[a >>> 1] = val & 0xFFFF; return; }
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 1) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_u16) != null) { v[a >>> 1] = val & 0xFFFF; return; }
+    #|  #|       (mem._w2m_u16 = new Uint16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1] = val & 0xFFFF;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       (mem._w2m_u16 = new Uint16Array(d.buffer, 0, Math.floor(d.byteLength / 2)))[a >>> 1] = val & 0xFFFF;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|   }
     #|  #|   (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setUint16(a, val & 0xFFFF, true);
     #|  #| }
     #|
@@ -116,7 +175,20 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, val, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 3) === 0 && mem._w2m_data === d) { mem._w2m_i32[a >>> 2] = val; return; }
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 3) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_i32) != null) { v[a >>> 2] = val; return; }
+    #|  #|       (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|   }
     #|  #|   (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setInt32(a, val, true);
     #|  #| }
     #|
@@ -125,7 +197,20 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, val, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 7) === 0 && mem._w2m_data === d) { mem._w2m_i64[a >>> 3] = val; return; }
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 7) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_i64) != null) { v[a >>> 3] = val; return; }
+    #|  #|       (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_f32 = mem._w2m_f64 = null;
+    #|  #|       (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|   }
     #|  #|   (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setBigInt64(a, val, true);
     #|  #| }
     #|
@@ -134,7 +219,20 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, val, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 3) === 0 && mem._w2m_data === d) { mem._w2m_f32[a >>> 2] = val; return; }
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 3) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_f32) != null) { v[a >>> 2] = val; return; }
+    #|  #|       (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f64 = null;
+    #|  #|       (mem._w2m_f32 = new Float32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|   }
     #|  #|   (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setFloat32(a, val, true);
     #|  #| }
     #|
@@ -143,7 +241,20 @@ fn emit_rt_memory_unchecked_js_core() -> String {
     #|  #| (mem, addr, val, is_le) => {
     #|  #|   const a = addr >>> 0;
     #|  #|   const d = mem.data;
-    #|  #|   if (is_le && (a & 7) === 0 && mem._w2m_data === d) { mem._w2m_f64[a >>> 3] = val; return; }
+    #|  #|   let v;
+    #|  #|   if (is_le && (a & 7) === 0) {
+    #|  #|     if (mem._w2m_data === d) {
+    #|  #|       if ((v = mem._w2m_f64) != null) { v[a >>> 3] = val; return; }
+    #|  #|       (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|     if (d.byteOffset === 0) {
+    #|  #|       mem._w2m_data = d;
+    #|  #|       mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+    #|  #|       (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+    #|  #|       return;
+    #|  #|     }
+    #|  #|   }
     #|  #|   (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setFloat64(a, val, true);
     #|  #| }
     #|

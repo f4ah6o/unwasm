@@ -170,14 +170,8 @@ export function makeDuckDbEngine({
       cachedPages = cachedLen / pg;
       view = new Uint8Array(buf);
       mem._w2m_data = view;
-      mem._w2m_dv_data = view;
-      mem._w2m_u16 = new Uint16Array(buf, 0, cachedLen >>> 1);
-      mem._w2m_i16 = new Int16Array(buf, 0, cachedLen >>> 1);
-      mem._w2m_i32 = new Int32Array(buf, 0, cachedLen >>> 2);
-      mem._w2m_i64 = new BigInt64Array(buf, 0, cachedLen >>> 3);
-      mem._w2m_f32 = new Float32Array(buf, 0, cachedLen >>> 2);
-      mem._w2m_f64 = new Float64Array(buf, 0, cachedLen >>> 3);
-      mem._w2m_dv = new DataView(buf, 0, cachedLen);
+      mem._w2m_dv_data = null;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = mem._w2m_dv = null;
       if (!shared) {
         mem.data = view;
         mem.pages = cachedPages;
