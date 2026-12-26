@@ -14,11 +14,15 @@ pub fn embed_spec_for(String) -> (String, String)?
 
 pub fn escape_asm_string(String) -> String
 
+pub fn estimate_hoist_savings(String, String, Int32, minification_penalty? : Int32) -> HoistCostEstimate
+
 pub fn extract_cpio_entry(Bytes, Array[String]) -> Bytes?
 
 pub fn extract_param_names(String) -> Array[String]
 
 pub fn finalize_bundled_js(String) -> String
+
+pub fn finalize_hoisted_split_chunks(String, Array[String], run_builtin_alias? : Bool, run_merge_let? : Bool) -> (String, Array[String])
 
 pub fn format_elapsed_ms(Int64) -> String
 
@@ -44,7 +48,7 @@ pub fn gen_register_js(String, Array[String]) -> (String, Int32)
 
 pub fn has_register_chunk(String) -> Bool
 
-pub fn hoist_shared_split_chunks(Array[String], shared_specifier? : String) -> SharedHoistResult
+pub fn hoist_shared_split_chunks(Array[String], shared_specifier? : String, minification_penalty_per_decl? : Int32) -> SharedHoistResult
 
 pub fn is_c_abi_eligible_func(ChunkFunc) -> Bool
 
@@ -134,6 +138,14 @@ pub(all) struct ExampleBuildArgs {
   example : String
   out_dir : String?
   show_help : Bool
+}
+
+pub(all) struct HoistCostEstimate {
+  removed_duplicated_bytes : Int32
+  shared_helper_bytes : Int32
+  import_export_overhead : Int32
+  minification_penalty : Int32
+  estimated_savings : Int32
 }
 
 #derive(Eq, @debug.Debug)

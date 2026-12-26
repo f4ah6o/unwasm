@@ -21,6 +21,66 @@ pub(all) struct SharedHoistResult {
 }
 
 ///|
+/// Explicit cost-model breakdown for hoisting a single shared declaration.
+///
+/// Formula:
+///   estimated_savings = removed_duplicated_bytes
+///                     - shared_helper_bytes
+///                     - import_export_overhead
+///                     - minification_penalty
+pub(all) struct HoistCostEstimate {
+  removed_duplicated_bytes : Int32
+  shared_helper_bytes : Int32
+  import_export_overhead : Int32
+  minification_penalty : Int32
+  estimated_savings : Int32
+}
+
+///|
+/// Compute net byte savings for hoisting `name` (declared by `stmt`) across
+/// `chunk_count` identical chunks.
+///
+/// - `removed_duplicated_bytes`: `chunk_count * (stmt.length() + 1)`
+/// - `shared_helper_bytes`: `stmt.length() + 1` (single copy in `_shared.mjs`)
+/// - `import_export_overhead`: `(name.length() + 1) * (1 + chunk_count)`
+///   accounting for `name,` in `_shared.mjs`'s `export{...};` and in each
+///   participating chunk's `import{...}from"./_shared.mjs";`.
+/// - `minification_penalty`: caller-supplied byte penalty (e.g. when a symbol
+///   cannot be mangled across module boundaries).
+pub fn estimate_hoist_savings(
+  name : String,
+  stmt : String,
+  chunk_count : Int32,
+  minification_penalty~ : Int32 = 0,
+) -> HoistCostEstimate {
+  if chunk_count < 2 {
+    return {
+      removed_duplicated_bytes: 0,
+      shared_helper_bytes: 0,
+      import_export_overhead: 0,
+      minification_penalty,
+      estimated_savings: -minification_penalty,
+    }
+  }
+  let decl_bytes = stmt.length() + 1
+  let removed_duplicated_bytes = chunk_count * decl_bytes
+  let shared_helper_bytes = decl_bytes
+  let binding_bytes = name.length() + 1
+  let import_export_overhead = binding_bytes + chunk_count * binding_bytes
+  let estimated_savings = removed_duplicated_bytes -
+    shared_helper_bytes -
+    import_export_overhead -
+    minification_penalty
+  {
+    removed_duplicated_bytes,
+    shared_helper_bytes,
+    import_export_overhead,
+    minification_penalty,
+    estimated_savings,
+  }
+}
+
+///|
 fn is_hoistable_decl_stmt(stmt : String, name : String) -> Bool {
   let n = stmt.length()
   if substr_eq(stmt, 0, "function") &&
@@ -399,6 +459,7 @@ fn collect_top_level_decl_names(stmt : String) -> Array[String] {
 pub fn hoist_shared_split_chunks(
   chunks : Array[String],
   shared_specifier~ : String = "./_shared.mjs",
+  minification_penalty_per_decl~ : Int32 = 0,
 ) -> SharedHoistResult {
   if chunks.length() < 2 {
     return {
@@ -454,19 +515,29 @@ pub fn hoist_shared_split_chunks(
     }
   }
 
-  // Pass 2: initial candidate set (appears identically in >= 2 chunks, hoistable, unmutated)
+  // Pass 2: initial candidate set (appears identically in >= 2 chunks, hoistable,
+  // unmutated, and strictly positive estimated net byte savings)
   let candidates : Map[String, Bool] = Map([])
   for name in decl_order {
     if decl_conflict.contains(name) || mutated_names.contains(name) {
       continue
     }
-    if decl_count.get(name).unwrap_or(0) < 2 {
+    let count = decl_count.get(name).unwrap_or(0)
+    if count < 2 {
       continue
     }
     match decl_text.get(name) {
       Some(stmt) =>
         if is_hoistable_decl_stmt(stmt, name) {
-          candidates[name] = true
+          let est = estimate_hoist_savings(
+            name,
+            stmt,
+            count,
+            minification_penalty=minification_penalty_per_decl,
+          )
+          if est.estimated_savings > 0 {
+            candidates[name] = true
+          }
         }
       None => ()
     }
@@ -585,11 +656,205 @@ pub fn hoist_shared_split_chunks(
     out_chunks.push(rewritten)
   }
 
-  let saved = if orig_total > new_total { orig_total - new_total } else { 0 }
+  let saved = orig_total - new_total
+  if saved <= 0 {
+    return {
+      shared_code: "",
+      chunks: chunks.copy(),
+      hoisted_decls: 0,
+      bytes_saved: 0,
+    }
+  }
   {
     shared_code,
     chunks: out_chunks,
     hoisted_decls: hoisted_list.length(),
     bytes_saved: saved,
   }
+}
+
+///|
+fn count_global_ident_freqs(src : String, freq : Map[String, Int32]) -> Unit {
+  let n = src.length()
+  let mut i = 0
+  let mut prev_non_ws = 0
+  while i < n {
+    let c = src.code_unit_at(i).to_int()
+    if c == 34 || c == 39 || c == 96 {
+      i = skip_js_string(src, i)
+      prev_non_ws = c
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 47 {
+      i += 2
+      while i < n && src.code_unit_at(i).to_int() != 10 {
+        i += 1
+      }
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 42 {
+      i += 2
+      while i + 1 < n {
+        if src.code_unit_at(i).to_int() == 42 &&
+          src.code_unit_at(i + 1).to_int() == 47 {
+          i += 2
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if is_bundle_ws(c) {
+      i += 1
+      continue
+    }
+    if is_js_ident_start(c) {
+      let start = i
+      i += 1
+      while i < n && is_js_ident_part(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      let ident = slice_str(src, start, i)
+      if is_global_renameable_ident(ident, prev_non_ws) {
+        freq[ident] = freq.get(ident).unwrap_or(0) + 1
+      }
+      prev_non_ws = 97
+      continue
+    }
+    prev_non_ws = c
+    i += 1
+  }
+}
+
+///|
+fn apply_global_rename_map(
+  src : String,
+  rename_map : Map[String, String],
+) -> String {
+  let n = src.length()
+  let out = StringBuilder(capacity=n)
+  let mut i = 0
+  let mut prev_non_ws = 0
+  while i < n {
+    let c = src.code_unit_at(i).to_int()
+    if c == 34 || c == 39 || c == 96 {
+      let end = skip_js_string(src, i)
+      out.write_string(slice_str(src, i, end))
+      prev_non_ws = c
+      i = end
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 47 {
+      let start = i
+      i += 2
+      while i < n && src.code_unit_at(i).to_int() != 10 {
+        i += 1
+      }
+      out.write_string(slice_str(src, start, i))
+      continue
+    }
+    if c == 47 && i + 1 < n && src.code_unit_at(i + 1).to_int() == 42 {
+      let start = i
+      i += 2
+      while i + 1 < n {
+        if src.code_unit_at(i).to_int() == 42 &&
+          src.code_unit_at(i + 1).to_int() == 47 {
+          i += 2
+          break
+        }
+        i += 1
+      }
+      out.write_string(slice_str(src, start, i))
+      continue
+    }
+    if is_bundle_ws(c) {
+      out.write_char(Int32::unsafe_to_char(c))
+      i += 1
+      continue
+    }
+    if is_js_ident_start(c) {
+      let start = i
+      i += 1
+      while i < n && is_js_ident_part(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      let ident = slice_str(src, start, i)
+      if is_global_renameable_ident(ident, prev_non_ws) {
+        out.write_string(rename_map.get(ident).unwrap_or(ident))
+      } else {
+        out.write_string(ident)
+      }
+      prev_non_ws = 97
+      continue
+    }
+    out.write_char(Int32::unsafe_to_char(c))
+    prev_non_ws = c
+    i += 1
+  }
+  out.to_string()
+}
+
+///|
+/// Finalize split-ESM chunks (with or without `_shared.mjs`): computes one
+/// unified frequency-based global identifier rename map for `_M0*` / `$oob`
+/// across `_shared.mjs` and every chunk so ESM `export{...}` / `import{...}`
+/// bindings stay consistent while shrinking both declaration bodies and
+/// import/export lists, then runs optional builtin helper aliasing (`$0`..`$3`)
+/// and `let`/`var` declaration merging per file.
+pub fn finalize_hoisted_split_chunks(
+  shared_code : String,
+  chunks : Array[String],
+  run_builtin_alias~ : Bool = false,
+  run_merge_let~ : Bool = true,
+) -> (String, Array[String]) {
+  let global_freq : Map[String, Int32] = Map([])
+  if shared_code.length() > 0 {
+    count_global_ident_freqs(shared_code, global_freq)
+  }
+  for c in chunks {
+    count_global_ident_freqs(c, global_freq)
+  }
+  let pairs : Array[(String, Int32)] = Array(capacity=global_freq.length())
+  global_freq.each(fn(k, v) { pairs.push((k, v)) })
+  pairs.sort_by(fn(a, b) {
+    if a.1 != b.1 {
+      b.1.compare(a.1)
+    } else {
+      a.0.compare(b.0)
+    }
+  })
+  let global_rename : Map[String, String] = Map([])
+  for idx = 0; idx < pairs.length(); idx = idx + 1 {
+    let orig = pairs[idx].0
+    let short_name = encode_global_name(idx)
+    if short_name.length() < orig.length() {
+      global_rename[orig] = short_name
+    }
+  }
+  let finalize_one = fn(src : String) -> String {
+    if src.length() == 0 {
+      return src
+    }
+    let renamed = if global_rename.length() > 0 {
+      apply_global_rename_map(src, global_rename)
+    } else {
+      src
+    }
+    let aliased = if run_builtin_alias {
+      alias_builtin_helpers(renamed)
+    } else {
+      renamed
+    }
+    if run_merge_let {
+      merge_let_decls(aliased)
+    } else {
+      aliased
+    }
+  }
+  let final_shared = finalize_one(shared_code)
+  let final_chunks : Array[String] = Array(capacity=chunks.length())
+  for c in chunks {
+    final_chunks.push(finalize_one(c))
+  }
+  (final_shared, final_chunks)
 }
