@@ -320,8 +320,8 @@ try {
       }
       rec.rows = lastRowCount
       rec.insufficient_samples = opts.iters < 5
-      rec.pass = rec.checks.every(Boolean)
-      rec.status = rec.pass ? 'pass' : 'mismatch'
+      rec.pass = rec.checks.length > 0 && rec.checks.every(Boolean)
+      rec.status = rec.checks.length === 0 ? 'unverified' : rec.pass ? 'pass' : 'mismatch'
       rec.stats = summarize(rec.samples_ms)
       rec.exec_stats = summarize(rec.exec_samples_ms)
       rec.fetch_stats = summarize(rec.fetch_samples_ms)

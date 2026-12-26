@@ -665,7 +665,7 @@ async function main() {
     runs.push(runResult);
   }
 
-  const allOk = runs.every((r) => r.ok);
+  const allOk = runs.length > 0 && runs.every((r) => r.ok);
   const firstRun = runs[0];
   const report = {
     schema: "unwasm-phase26-unkernel-pure-js-v1",

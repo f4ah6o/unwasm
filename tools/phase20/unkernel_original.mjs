@@ -127,7 +127,7 @@ const result = {
       WORKLOADS.map((w) => [
         w.id,
         {
-          pass_all: runs.every((r) => r.workloads.find((x) => x.id === w.id)?.pass === true),
+          pass_all: runs.length > 0 && runs.every((r) => r.workloads.find((x) => x.id === w.id)?.pass === true),
           ms: summarize(runs.map((r) => r.workloads.find((x) => x.id === w.id)?.ms).filter((v) => typeof v === 'number')),
         },
       ]),
