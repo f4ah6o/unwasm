@@ -77,14 +77,8 @@ function makeFastMem() {
     mem.pages = len / PG;
     mem.byte_len = len;
     mem._w2m_data = view;
-    mem._w2m_dv_data = view;
-    mem._w2m_u16 = new Uint16Array(buf, 0, len >>> 1);
-    mem._w2m_i16 = new Int16Array(buf, 0, len >>> 1);
-    mem._w2m_i32 = new Int32Array(buf, 0, len >>> 2);
-    mem._w2m_i64 = new BigInt64Array(buf, 0, len >>> 3);
-    mem._w2m_f32 = new Float32Array(buf, 0, len >>> 2);
-    mem._w2m_f64 = new Float64Array(buf, 0, len >>> 3);
-    mem._w2m_dv = new DataView(buf, 0, len);
+    mem._w2m_dv_data = null;
+    mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = mem._w2m_dv = null;
   };
   mem._w2m_sync = syncViews;
   syncViews();
@@ -101,67 +95,113 @@ function makeFastMem() {
   return mem;
 }
 
-const syncDv = (mem, d) => {
-  const buf = d.buffer;
-  const len = d.byteLength;
-  if (d.byteOffset === 0) {
-    mem._w2m_data = d;
-    mem._w2m_dv_data = d;
-    mem._w2m_u16 = new Uint16Array(buf, 0, len >>> 1);
-    mem._w2m_i16 = new Int16Array(buf, 0, len >>> 1);
-    mem._w2m_i32 = new Int32Array(buf, 0, len >>> 2);
-    mem._w2m_i64 = new BigInt64Array(buf, 0, len >>> 3);
-    mem._w2m_f32 = new Float32Array(buf, 0, len >>> 2);
-    mem._w2m_f64 = new Float64Array(buf, 0, len >>> 3);
-    mem._w2m_dv = new DataView(buf, 0, len);
-  } else {
-    mem._w2m_data = null;
-    mem._w2m_dv_data = d;
-    mem._w2m_dv = new DataView(buf, d.byteOffset, len);
-  }
-};
-
 const fastLoadI32 = (mem, addr, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 3) === 0 && mem._w2m_data === d) return mem._w2m_i32[a >>> 2];
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  return mem._w2m_dv.getInt32(a, true);
+  let v;
+  if (is_le && (a & 3) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_i32) != null) return v[a >>> 2];
+      return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+      return (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2];
+    }
+  }
+  return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getInt32(a, true);
 };
 const fastStoreI32 = (mem, addr, val, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 3) === 0 && mem._w2m_data === d) { mem._w2m_i32[a >>> 2] = val; return; }
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  mem._w2m_dv.setInt32(a, val, true);
+  let v;
+  if (is_le && (a & 3) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_i32) != null) { v[a >>> 2] = val; return; }
+      (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+      return;
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = null;
+      (mem._w2m_i32 = new Int32Array(d.buffer, 0, Math.floor(d.byteLength / 4)))[a >>> 2] = val;
+      return;
+    }
+  }
+  (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setInt32(a, val, true);
 };
 const fastLoadI64 = (mem, addr, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 7) === 0 && mem._w2m_data === d) return mem._w2m_i64[a >>> 3];
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  return mem._w2m_dv.getBigInt64(a, true);
+  let v;
+  if (is_le && (a & 7) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_i64) != null) return v[a >>> 3];
+      return (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_f32 = mem._w2m_f64 = null;
+      return (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    }
+  }
+  return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getBigInt64(a, true);
 };
 const fastStoreI64 = (mem, addr, val, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 7) === 0 && mem._w2m_data === d) { mem._w2m_i64[a >>> 3] = val; return; }
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  mem._w2m_dv.setBigInt64(a, val, true);
+  let v;
+  if (is_le && (a & 7) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_i64) != null) { v[a >>> 3] = val; return; }
+      (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+      return;
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_f32 = mem._w2m_f64 = null;
+      (mem._w2m_i64 = new BigInt64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+      return;
+    }
+  }
+  (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setBigInt64(a, val, true);
 };
 const fastLoadF64 = (mem, addr, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 7) === 0 && mem._w2m_data === d) return mem._w2m_f64[a >>> 3];
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  return mem._w2m_dv.getFloat64(a, true);
+  let v;
+  if (is_le && (a & 7) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_f64) != null) return v[a >>> 3];
+      return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+      return (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3];
+    }
+  }
+  return (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).getFloat64(a, true);
 };
 const fastStoreF64 = (mem, addr, val, is_le) => {
   const a = addr >>> 0;
   const d = mem.data;
-  if (is_le && (a & 7) === 0 && mem._w2m_data === d) { mem._w2m_f64[a >>> 3] = val; return; }
-  if (mem._w2m_dv_data !== d) syncDv(mem, d);
-  mem._w2m_dv.setFloat64(a, val, true);
+  let v;
+  if (is_le && (a & 7) === 0) {
+    if (mem._w2m_data === d) {
+      if ((v = mem._w2m_f64) != null) { v[a >>> 3] = val; return; }
+      (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+      return;
+    }
+    if (d.byteOffset === 0) {
+      mem._w2m_data = d;
+      mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = null;
+      (mem._w2m_f64 = new Float64Array(d.buffer, 0, Math.floor(d.byteLength / 8)))[a >>> 3] = val;
+      return;
+    }
+  }
+  (mem._w2m_dv_data === d ? mem._w2m_dv : (mem._w2m_dv_data = d, mem._w2m_dv = new DataView(d.buffer, d.byteOffset, d.byteLength))).setFloat64(a, val, true);
 };
 
 function bench(name, fn) {

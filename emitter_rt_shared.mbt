@@ -58,10 +58,10 @@ fn emit_rt_shared_atomic_intrinsic(wide : Bool) -> String {
         #|  #|   let view, idx;
         #|  #|   if (data.byteOffset === 0) {
         #|  #|     if (width === 8) {
-        #|  #|       view = data._w2m_si64 || (data._w2m_si64 = new BigInt64Array(data.buffer, 0, data.byteLength >>> 3));
+        #|  #|       view = data._w2m_si64 || (data._w2m_si64 = new BigInt64Array(data.buffer, 0, Math.floor(data.byteLength / 8)));
         #|  #|       idx = addr >>> 3;
         #|  #|     } else {
-        #|  #|       view = data._w2m_su32 || (data._w2m_su32 = new Uint32Array(data.buffer, 0, data.byteLength >>> 2));
+        #|  #|       view = data._w2m_su32 || (data._w2m_su32 = new Uint32Array(data.buffer, 0, Math.floor(data.byteLength / 4)));
         #|  #|       idx = addr >>> 2;
         #|  #|     }
         #|  #|   } else {
@@ -81,10 +81,10 @@ fn emit_rt_shared_atomic_intrinsic(wide : Bool) -> String {
         #|  #|   let view, idx;
         #|  #|   if (data.byteOffset === 0) {
         #|  #|     if (width === 4) {
-        #|  #|       view = data._w2m_si32 || (data._w2m_si32 = new Int32Array(data.buffer, 0, data.byteLength >>> 2));
+        #|  #|       view = data._w2m_si32 || (data._w2m_si32 = new Int32Array(data.buffer, 0, Math.floor(data.byteLength / 4)));
         #|  #|       idx = addr >>> 2;
         #|  #|     } else if (width === 2) {
-        #|  #|       view = data._w2m_su16 || (data._w2m_su16 = new Uint16Array(data.buffer, 0, data.byteLength >>> 1));
+        #|  #|       view = data._w2m_su16 || (data._w2m_su16 = new Uint16Array(data.buffer, 0, Math.floor(data.byteLength / 2)));
         #|  #|       idx = addr >>> 1;
         #|  #|     } else {
         #|  #|       view = data;
@@ -245,14 +245,8 @@ fn emit_rt_shared_memory_js() -> String {
     #|  #|     cachedPages = cachedLen / 65536;
     #|  #|     bytes = new Uint8Array(buffer);
     #|  #|     mem._w2m_data = bytes;
-    #|  #|     mem._w2m_dv_data = bytes;
-    #|  #|     mem._w2m_u16 = new Uint16Array(buffer, 0, cachedLen >>> 1);
-    #|  #|     mem._w2m_i16 = new Int16Array(buffer, 0, cachedLen >>> 1);
-    #|  #|     mem._w2m_i32 = new Int32Array(buffer, 0, cachedLen >>> 2);
-    #|  #|     mem._w2m_i64 = new BigInt64Array(buffer, 0, cachedLen >>> 3);
-    #|  #|     mem._w2m_f32 = new Float32Array(buffer, 0, cachedLen >>> 2);
-    #|  #|     mem._w2m_f64 = new Float64Array(buffer, 0, cachedLen >>> 3);
-    #|  #|     mem._w2m_dv = new DataView(buffer, 0, cachedLen);
+    #|  #|     mem._w2m_dv_data = null;
+    #|  #|     mem._w2m_u16 = mem._w2m_i16 = mem._w2m_i32 = mem._w2m_i64 = mem._w2m_f32 = mem._w2m_f64 = mem._w2m_dv = null;
     #|  #|   };
     #|  #|   mem._w2m_sync = syncViews;
     #|  #|   syncViews();
