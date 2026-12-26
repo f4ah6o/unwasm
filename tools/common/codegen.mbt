@@ -83,7 +83,16 @@ pub fn parse_chunk_funcs(funcs_mbt : String) -> Array[ChunkFunc] {
     while i < n && is_digit(chars[i]) {
       i += 1
     }
-    if i == 9 || i >= n || chars[i] != '(' {
+    if i == 9 {
+      continue
+    }
+    if i + 3 <= n &&
+      chars[i] == '_' &&
+      chars[i + 1] == 'e' &&
+      chars[i + 2] == 'h' {
+      i += 3
+    }
+    if i >= n || chars[i] != '(' {
       continue
     }
     let name = slice_chars(chars, name_start, i)
@@ -310,6 +319,12 @@ pub fn rewrite_register_mbt(
           k += 1
         }
         if k > j + 3 {
+          if k + 3 <= n &&
+            chars[k] == '_' &&
+            chars[k + 1] == 'e' &&
+            chars[k + 2] == 'h' {
+            k += 3
+          }
           let fn_name = slice_chars(chars, fn_start, k)
           match func_map.get(fn_name) {
             Some(cf) => {
@@ -456,6 +471,12 @@ pub fn gen_register_js(
                   m += 1
                 }
                 if m > k + 3 {
+                  if m + 3 <= n &&
+                    chars[m] == '_' &&
+                    chars[m + 1] == 'e' &&
+                    chars[m + 2] == 'h' {
+                    m += 3
+                  }
                   let fn_name = slice_chars(chars, fn_start, m)
                   assigns.push((sig, slot, cname, fn_name))
                   i = m
