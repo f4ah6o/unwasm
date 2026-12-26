@@ -285,8 +285,9 @@ fn branch_target_eq(a : @ssa.BranchTarget, b : @ssa.BranchTarget) -> Bool {
 
 ///|
 /// `br_table` を lower する。
-/// - `ctx.enable_expr` が有効なときは重複ターゲットを束ねた `match` 文へ lower する。
-/// - それ以外は平坦な `if (idx != k) {} else { branch }` 列 + default へ lower する。
+/// 常に重複ターゲットを束ねた `match` 文へ lower する（JS では `switch` 等へ
+/// 落ちる）。負の i32 値およびテーブル長以上の値は `_ => default` に入り、
+/// WebAssembly の符号なし index 比較と一致する。
 /// IR の targets は「先頭が default、以降 index 0..n-2」。
 fn emit_br_table(
   ctx : LowerCtx,
@@ -299,68 +300,55 @@ fn emit_br_table(
   if targets.length() == 0 {
     raise LowerError("br_table requires at least one target (in \{ctx.fname})")
   }
-  if ctx.enable_expr {
-    let default_target = targets[0]
-    let groups : Array[(@ssa.BranchTarget, Array[Int32])] = []
-    let mut k = 1
-    while k < targets.length() {
-      let t = targets[k]
-      if !branch_target_eq(t, default_target) {
-        let mut found = false
-        for g in groups {
-          if branch_target_eq(g.0, t) {
-            g.1.push(k - 1)
-            found = true
-            break
-          }
-        }
-        if !found {
+  let default_target = targets[0]
+  let groups : Array[(@ssa.BranchTarget, Array[Int32])] = []
+  let group_idx_by_key : Map[Int32, Int32] = Map([])
+  let mut k = 1
+  while k < targets.length() {
+    let t = targets[k]
+    if !branch_target_eq(t, default_target) {
+      let key : Int32 = match t {
+        @ssa.Function => -1
+        @ssa.Label(l) => l.index
+      }
+      match group_idx_by_key.get(key) {
+        Some(gi) => groups[gi].1.push(k - 1)
+        None => {
+          group_idx_by_key[key] = groups.length()
           groups.push((t, [k - 1]))
         }
       }
-      k = k + 1
     }
-    if groups.length() == 0 {
-      if targets.length() > 1 {
-        out_stmts.push(
-          @moon_ast.Let("_", use_expr(ctx, index, "br_table index")),
-        )
-      }
-      emit_branch(ctx, dests, default_target, args, out_stmts)
-      return
-    }
-    let arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
-    for g in groups {
-      let arm_stmts : Array[@moon_ast.MStmt] = []
-      emit_branch(ctx, dests, g.0, args, arm_stmts)
-      arms.push((g.1, arm_stmts))
-    }
-    let default_stmts : Array[@moon_ast.MStmt] = []
-    emit_branch(ctx, dests, default_target, args, default_stmts)
-    out_stmts.push(
-      @moon_ast.Match(
-        use_expr(ctx, index, "br_table index"),
-        arms,
-        default_stmts,
-      ),
-    )
-    return
-  }
-  let mut k = 1
-  while k < targets.length() {
-    let case_stmts : Array[@moon_ast.MStmt] = []
-    emit_branch(ctx, dests, targets[k], args, case_stmts)
-    let cond : @moon_ast.MExpr = @moon_ast.Bin(
-      @moon_ast.Ne,
-      use_expr(ctx, index, "br_table index"),
-      @moon_ast.Lit(@moon_ast.MI32(k - 1)),
-    )
-    // Moon AST の比較は != のみ。一致時は else 側で分岐する（then は空）。
-    out_stmts.push(@moon_ast.If(cond, [], case_stmts))
     k = k + 1
   }
-  // どの case にも一致しなかった場合（負値・範囲外を含む）は default。
-  emit_branch(ctx, dests, targets[0], args, out_stmts)
+  if groups.length() == 0 {
+    if targets.length() > 1 {
+      out_stmts.push(
+        @moon_ast.If(
+          @moon_ast.Bin(
+            @moon_ast.Ne,
+            use_expr(ctx, index, "br_table index"),
+            @moon_ast.Lit(@moon_ast.MI32(0)),
+          ),
+          [],
+          [],
+        ),
+      )
+    }
+    emit_branch(ctx, dests, default_target, args, out_stmts)
+    return
+  }
+  let arms : Array[(Array[Int32], Array[@moon_ast.MStmt])] = []
+  for g in groups {
+    let arm_stmts : Array[@moon_ast.MStmt] = []
+    emit_branch(ctx, dests, g.0, args, arm_stmts)
+    arms.push((g.1, arm_stmts))
+  }
+  let default_stmts : Array[@moon_ast.MStmt] = []
+  emit_branch(ctx, dests, default_target, args, default_stmts)
+  out_stmts.push(
+    @moon_ast.Match(use_expr(ctx, index, "br_table index"), arms, default_stmts),
+  )
 }
 
 ///|
