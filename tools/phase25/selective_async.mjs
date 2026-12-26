@@ -36,6 +36,8 @@ export function createCooperativeSwitchHost({ onFork, onError } = {}) {
   let currentKey = 0n;
   let switches = 0;
   let maxLiveTasks = 0;
+  let stopped = false;
+  let stopReason = null;
 
   function ensureTask(key) {
     let t = tasks.get(key);
@@ -47,7 +49,18 @@ export function createCooperativeSwitchHost({ onFork, onError } = {}) {
     return t;
   }
 
+  function countPendingWaiters() {
+    let count = 0;
+    for (const t of tasks.values()) {
+      if (t.waiter) count += 1;
+    }
+    return count;
+  }
+
   function switchTo(prev, next, isNew, prevDead) {
+    if (stopped) {
+      return Promise.resolve(prev);
+    }
     const prevKey = normalizeTaskKey(prev);
     const nextKey = normalizeTaskKey(next);
     switches += 1;
@@ -68,10 +81,15 @@ export function createCooperativeSwitchHost({ onFork, onError } = {}) {
       if (tasks.size > maxLiveTasks) maxLiveTasks = tasks.size;
       if (typeof onFork === "function") {
         queueMicrotask(() => {
+          if (stopped) return;
           currentKey = nextKey;
           Promise.resolve()
-            .then(() => onFork(prev, next))
+            .then(() => {
+              if (stopped) return;
+              return onFork(prev, next);
+            })
             .catch((err) => {
+              if (stopped) return;
               if (typeof onError === "function") onError(err);
             });
         });
@@ -94,8 +112,49 @@ export function createCooperativeSwitchHost({ onFork, onError } = {}) {
     });
   }
 
+  /**
+   * Stop the cooperative scheduler and cleanly resolve/cancel all pending continuations.
+   * Ensures zero leaked waiter references or queued fork callbacks after shutdown.
+   */
+  function stop(reason = "shutdown") {
+    if (stopped) {
+      return {
+        stopped: true,
+        alreadyStopped: true,
+        reason: stopReason,
+        cancelledWaiters: 0,
+        remainingTasks: tasks.size,
+      };
+    }
+    stopped = true;
+    stopReason = reason;
+
+    const toResolve = [];
+    for (const t of tasks.values()) {
+      if (t.waiter) {
+        toResolve.push({ resolve: t.waiter, value: t.fromPrev ?? 0n });
+        t.waiter = null;
+      }
+    }
+    tasks.clear();
+    currentKey = 0n;
+
+    for (const item of toResolve) {
+      item.resolve(item.value);
+    }
+
+    return {
+      stopped: true,
+      alreadyStopped: false,
+      reason: stopReason,
+      cancelledWaiters: toResolve.length,
+      remainingTasks: tasks.size,
+    };
+  }
+
   return {
     switchTo,
+    stop,
     importFn: (_rt, prev, next, isNew, prevDead) =>
       switchTo(prev, next, isNew, prevDead),
     get taskCount() {
@@ -109,6 +168,18 @@ export function createCooperativeSwitchHost({ onFork, onError } = {}) {
     },
     get currentTaskKey() {
       return currentKey;
+    },
+    get stopped() {
+      return stopped;
+    },
+    get stopReason() {
+      return stopReason;
+    },
+    get pendingCount() {
+      return countPendingWaiters();
+    },
+    get isQuiescent() {
+      return stopped && tasks.size === 0 && countPendingWaiters() === 0;
     },
   };
 }
