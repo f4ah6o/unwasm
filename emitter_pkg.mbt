@@ -995,8 +995,9 @@ fn emit_boot_files(
               )
             } else {
               let cname = chunk_pkg_name(fp.chunk_id)
+              let reg_name = eh_reg_name(plan, fp)
               reg.write_string(
-                "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{fp.mbt_name}\n",
+                "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{reg_name}\n",
               )
             }
         }
@@ -1845,6 +1846,33 @@ fn chunk_pkg_template(
 }
 
 ///|
+fn eh_reg_name(plan : ModulePlan, fp : FuncPlan) -> String {
+  if plan.eh && !plan.func_may_throw[fp.wasm_idx] {
+    fp.mbt_name + "_eh"
+  } else {
+    fp.mbt_name
+  }
+}
+
+///|
+fn emit_eh_wrapper(plan : ModulePlan, fp : FuncPlan) -> String {
+  let ft = plan.canonical_sigs[fp.sig_id]
+  let sb = StringBuilder(capacity=128)
+  sb.write_string("\n///|\npub fn \{fp.mbt_name}_eh(rt : @rt.Runtime")
+  for i = 0; i < ft.params.length(); i = i + 1 {
+    sb.write_string(", p_\{i} : \{valtype_to_mbt(ft.params[i])}")
+  }
+  sb.write_string(
+    ") -> \{results_to_mbt(ft.results)} raise @rt.WasmException {\n  \{fp.mbt_name}(rt",
+  )
+  for i = 0; i < ft.params.length(); i = i + 1 {
+    sb.write_string(", p_\{i}")
+  }
+  sb.write_string(")\n}\n")
+  sb.to_string()
+}
+
+///|
 fn prepend_simd_helpers(src : String) -> String {
   let need_quiet_f32x4 = chunk_has_noncomment_substr(src, "_w2m_quiet_f32x4(")
   let need_quiet_f64x2 = chunk_has_noncomment_substr(src, "_w2m_quiet_f64x2(")
@@ -2303,6 +2331,11 @@ fn transpile_core(
         }
         None => common_sb.write_string(nat_s)
       }
+      let fidx = plan.num_imported_funcs + def_i
+      let fp = plan.funcs[fidx]
+      if plan.eh && fp.chunk_id == c && !plan.func_may_throw[fidx] {
+        common_sb.write_string(emit_eh_wrapper(plan, fp))
+      }
     }
     if plan.funcs.length() >= 64 {
       common_sb.write_string(
@@ -2314,8 +2347,9 @@ fn transpile_core(
         let fidx = plan.num_imported_funcs + def_i
         let fp = plan.funcs[fidx]
         if fp.chunk_id == c {
+          let reg_name = eh_reg_name(plan, fp)
           common_sb.write_string(
-            "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = \{fp.mbt_name}\n",
+            "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = \{reg_name}\n",
           )
           any_reg = true
         }

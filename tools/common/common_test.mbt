@@ -941,3 +941,39 @@ test "finalize_hoisted_split_chunks mangles globals consistently across _shared.
   // merge_let_decls runs on chunk bodies
   assert_true(fin_chunks[0].contains("let a=x,b=1;"))
 }
+
+///|
+test "phase29-c: parse_chunk_funcs, gen_register_js, and native_direct handle _eh wrappers" {
+  let src =
+    #|pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int { p_0 }
+    #|pub fn f_0_eh(rt : @rt.Runtime, p_0 : Int) -> Int raise @rt.WasmException { f_0(rt, p_0) }
+    #|pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int raise @rt.WasmException { p_0 }
+  let funcs = @common.parse_chunk_funcs(src)
+  assert_eq(funcs.length(), 3)
+  assert_eq(funcs[0].name, "f_0")
+  assert_false(funcs[0].raises)
+  assert_true(@common.is_c_abi_eligible_func(funcs[0]))
+  assert_eq(funcs[1].name, "f_0_eh")
+  assert_true(funcs[1].raises)
+  assert_false(@common.is_c_abi_eligible_func(funcs[1]))
+  assert_eq(funcs[2].name, "f_1")
+  assert_true(funcs[2].raises)
+  assert_false(@common.is_c_abi_eligible_func(funcs[2]))
+
+  let reg_mbt =
+    #|  rt.fn_sig_0[0] = @chunk_000.f_0_eh
+    #|  rt.fn_sig_0[1] = @chunk_000.f_1
+  let (js, cnt) = @common.gen_register_js(reg_mbt, ["chunk_000"])
+  assert_eq(cnt, 2)
+  assert_true(js.contains("rt.fn_sig_0[0] = chunk_000.f_0_eh;"))
+  assert_true(js.contains("rt.fn_sig_0[1] = chunk_000.f_1;"))
+
+  let (lazy_js, lazy_cnt) = @common.gen_lazy_register_js(
+    reg_mbt,
+    ["chunk_000"],
+    None,
+  )
+  assert_eq(lazy_cnt, 2)
+  assert_true(lazy_js.contains("f_0_eh"))
+  assert_true(lazy_js.contains("f_1"))
+}

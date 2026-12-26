@@ -22,12 +22,17 @@ const rows = [];
 const destinations = new Set();
 for (const line of source.split('\n')) {
   if (!line.startsWith('  rt.fn_sig_')) continue;
-  const m = /^  rt\.fn_sig_(\d+)\[(\d+)\] = (chunk_\d+)\.f_(\d+);$/.exec(line);
+  const m = /^  rt\.fn_sig_(\d+)\[(\d+)\] = (chunk_\d+)\.f_(\d+)(_eh)?;$/ .exec(line);
   if (!m || !ids.has(m[3])) throw new Error('unsupported index registration: '+line);
+  const fnId = Number(m[4]);
+  if (!Number.isSafeInteger(fnId) || fnId < 0 || fnId > 0x7fffffff) {
+    throw new Error('function index exceeds 31-bit lazy registry limit: ' + m[4]);
+  }
+  const encodedFn = (fnId | (m[5] ? 0x80000000 : 0)) >>> 0;
   const key = m[1]+':'+m[2];
   if (destinations.has(key)) throw new Error('duplicate index registration '+key);
   destinations.add(key);
-  rows.push([Number(m[1]),Number(m[2]),ids.get(m[3]),Number(m[4])]);
+  rows.push([Number(m[1]),Number(m[2]),ids.get(m[3]),encodedFn]);
 }
 if (!names.length || !rows.length) throw new Error('empty split graph');
 const registry = Buffer.alloc(rows.length*16);
@@ -50,8 +55,9 @@ if (buf.byteLength !== ${registry.length}) throw new Error('registry length mism
 const byChunk = names.map(() => []);
 for (let i=0;i<buf.byteLength;i+=16) {
   const sig = buf.getUint32(i,true), slot = buf.getUint32(i+4,true);
-  const chunk = buf.getUint32(i+8,true), fn = buf.getUint32(i+12,true);
-  byChunk[chunk].push(['fn_sig_'+sig,slot,'f_'+fn]);
+  const chunk = buf.getUint32(i+8,true), rawFn = buf.getUint32(i+12,true);
+  const fnName = 'f_' + (rawFn & 0x7fffffff) + ((rawFn & 0x80000000) ? '_eh' : '');
+  byChunk[chunk].push(['fn_sig_'+sig,slot,fnName]);
 }
 const loaded = new Array(names.length);
 export function registerAll(rt) {

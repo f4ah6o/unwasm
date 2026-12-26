@@ -787,3 +787,109 @@ test "simd_scalar: Auto emits target-branched funcs_scalar.mbt, Scalar emits sin
     ),
   )
 }
+
+///|
+test "phase29-c: non-throwing functions omit raise and get boundary _eh wrappers" {
+  let m : WasmModule = {
+    types: [{ params: [I32], results: [I32], }, { params: [], results: [], }],
+    imports: [],
+    func_type_indices: [0, 0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [1],
+    exports: [
+      { name: "leaf", kind: Func, index: 0, },
+      { name: "caller_pure", kind: Func, index: 1, },
+      { name: "thrower", kind: Func, index: 2, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      // f_0: pure leaf (does not throw)
+      { locals: [], body: [LocalGet(0), I32Const(1), I32Add], },
+      // f_1: calls pure leaf f_0 in same chunk (does not throw)
+      { locals: [], body: [LocalGet(0), Call(0)], },
+      // f_2: throws tag 0 (may throw)
+      { locals: [], body: [Throw(0), LocalGet(0)], },
+    ],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let plan = build_module_plan(m, TranspileConfig::default("emitter/eh_opt"))
+  assert_true(plan.eh)
+  assert_false(plan.func_may_throw[0])
+  assert_false(plan.func_may_throw[1])
+  assert_true(plan.func_may_throw[2])
+
+  let out = transpile(m, TranspileConfig::default("emitter/eh_opt"))
+  let chunk0 = emitter_wb_get(out.files, "chunk_000/funcs.mbt")
+  let reg = emitter_wb_get(out.files, "boot/register.mbt")
+  // Pure functions omit `raise @rt.WasmException`
+  assert_true(
+    chunk0.contains("pub fn f_0(rt : @rt.Runtime, p_0 : Int) -> Int {"),
+  )
+  assert_true(
+    chunk0.contains("pub fn f_1(rt : @rt.Runtime, p_0 : Int) -> Int {"),
+  )
+  // Throwing function keeps `raise @rt.WasmException`
+  assert_true(
+    chunk0.contains(
+      "pub fn f_2(rt : @rt.Runtime, p_0 : Int) -> Int raise @rt.WasmException {",
+    ),
+  )
+  // Boundary _eh wrappers emitted for pure functions only
+  assert_true(
+    chunk0.contains(
+      "pub fn f_0_eh(rt : @rt.Runtime, p_0 : Int) -> Int raise @rt.WasmException {",
+    ),
+  )
+  assert_true(
+    chunk0.contains(
+      "pub fn f_1_eh(rt : @rt.Runtime, p_0 : Int) -> Int raise @rt.WasmException {",
+    ),
+  )
+  assert_false(chunk0.contains("pub fn f_2_eh("))
+  // Table registration uses _eh wrappers for pure funcs and direct name for throwing func
+  assert_true(reg.contains("rt.fn_sig_0[0] = @chunk_000.f_0_eh"))
+  assert_true(reg.contains("rt.fn_sig_0[1] = @chunk_000.f_1_eh"))
+  assert_true(reg.contains("rt.fn_sig_0[2] = @chunk_000.f_2"))
+}
+
+///|
+test "phase29-c: cross-chunk and transitive throwing calls stay raising" {
+  let m : WasmModule = {
+    types: [{ params: [I32], results: [I32], }, { params: [], results: [], }],
+    imports: [],
+    func_type_indices: [0, 0, 0],
+    tables: [],
+    memories: [],
+    globals: [],
+    tags: [1],
+    exports: [
+      { name: "leaf", kind: Func, index: 0, },
+      { name: "cross_caller", kind: Func, index: 1, },
+      { name: "thrower", kind: Func, index: 2, },
+    ],
+    start: None,
+    elems: [],
+    codes: [
+      // f_0 in chunk_000: pure
+      { locals: [], body: [LocalGet(0), I32Const(2), I32Add], },
+      // f_1 in chunk_001: calls f_0 across chunk boundary -> must stay raising
+      { locals: [], body: [LocalGet(0), Call(0)], },
+      // f_2 in chunk_002: throws
+      { locals: [], body: [Throw(0), LocalGet(0)], },
+    ],
+    datas: [],
+    customs: [],
+    func_names: Map([]),
+  }
+  let cfg = { ..TranspileConfig::default("emitter/eh_cross"), chunk_size: 1, }
+  let plan = build_module_plan(m, cfg)
+  assert_true(plan.eh)
+  assert_false(plan.func_may_throw[0])
+  assert_true(plan.func_may_throw[1])
+  assert_true(plan.func_may_throw[2])
+}

@@ -3476,7 +3476,7 @@ fn emit_ssa_function(
     }
     stats.add_simplify_applied(loop_key, lstats.loop_unroll_applied)
   }
-  let raise_ty : String? = if plan.eh {
+  let raise_ty : String? = if plan.eh && plan.func_may_throw[fidx] {
     Some("@rt.WasmException")
   } else {
     None
