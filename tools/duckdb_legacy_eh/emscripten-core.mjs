@@ -305,8 +305,13 @@ export function makeDuckDbEngine({
     }
     registerAll(rt);
 
+    const usePureJsExceptions = !shared && (!hasWebAssembly || pureJs !== null);
+    const wrapExceptionOptions = {
+      allowPureJs: usePureJsExceptions,
+      isPureJsException: usePureJsExceptions ? (pureJs?.isException ?? null) : null,
+    };
     const createEscapingException =
-      !hasWebAssembly || pureJs ? pureJs?.createException ?? null : null;
+      usePureJsExceptions ? (pureJs?.createException ?? null) : null;
     const unwrapGuestError = error =>
       unwrapWasmException(error, nativeTags, rt.eh_tags, createEscapingException);
     function bindHost(fn) {
@@ -328,7 +333,7 @@ export function makeDuckDbEngine({
           if (r === undefined) return splitOk(undefined);
           return splitOk(convertResult(r, internal));
         } catch (error) {
-          return wrapWasmException(error, nativeTags, rt.eh_tags);
+          return wrapWasmException(error, nativeTags, rt.eh_tags, wrapExceptionOptions);
         }
       };
     }

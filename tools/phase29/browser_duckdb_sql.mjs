@@ -190,6 +190,7 @@ export function createBrowserDuckDbHostAdapter({ initialPages = 256, maxPages = 
     createTag: (desc) => new PureJsTag(desc),
     createGlobal: (desc, val) => new PureJsGlobal(desc, val),
     createException: (tag, args) => new PureJsException(tag, args),
+    isException: (err) => err instanceof PureJsException,
   };
 }
 

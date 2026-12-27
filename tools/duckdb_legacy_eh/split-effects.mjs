@@ -13,17 +13,24 @@ export function unwrapSplit(result, toError) {
   throw new TypeError('generated JS violated the MoonBit RC2 raising-function ABI');
 }
 
-export function wrapWasmException(error, wasmTags, runtimeTags) {
+export function wrapWasmException(
+  error,
+  wasmTags,
+  runtimeTags,
+  { allowPureJs = false, isPureJsException = null } = {},
+) {
   const isNativeWasmExc =
     typeof WebAssembly !== 'undefined' &&
     typeof WebAssembly.Exception === 'function' &&
     error instanceof WebAssembly.Exception;
   const isPureJsExc =
+    allowPureJs === true &&
     !isNativeWasmExc &&
     error !== null &&
     typeof error === 'object' &&
-    typeof error.is === 'function' &&
-    typeof error.getArg === 'function';
+    (typeof isPureJsException === 'function'
+      ? isPureJsException(error) === true
+      : typeof error.is === 'function' && typeof error.getArg === 'function');
   if (!isNativeWasmExc && !isPureJsExc) throw error;
   const index = wasmTags.findIndex(tag => error.is(tag));
   if (index < 0) throw error;
