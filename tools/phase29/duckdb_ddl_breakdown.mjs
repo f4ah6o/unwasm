@@ -27,7 +27,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { encodeValue, extractTable, LINEITEM_DDL, SYNTH_ROWS } from '../phase25/duckdb_sql_worker.mjs'
+import {
+  computeTimingAccounting,
+  encodeValue,
+  extractTable,
+  LINEITEM_DDL,
+  SYNTH_ROWS,
+} from '../phase25/duckdb_sql_worker.mjs'
+export { computeTimingAccounting }
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const SCHEMA_VERSION = 'unwasm-phase29-ddl-breakdown-v1'
@@ -269,6 +276,7 @@ async function runSingleProcess(opts) {
     ? JSON.parse(readFileSync(resolve(opts.oracleJson), 'utf8'))
     : null
 
+  const tStart = performance.now()
   const tReq0 = performance.now()
   const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs')
   const module_require_ms = performance.now() - tReq0
@@ -314,11 +322,14 @@ async function runSingleProcess(opts) {
   const tConn0 = performance.now()
   const conn = db.connect()
   const connect_ms = performance.now() - tConn0
+  const wall_start_to_connect_ms = performance.now() - tStart
 
   const scaling = []
   const failures = []
   let first_noop_sql_ms = null
   let first_noop_fetch_ms = null
+  let wall_start_to_first_sql_ms = null
+  let total_verify_ms = 0
   let ctas_lineitem_ms = null
   let ctas_verify = null
   let teardown_ms = null
@@ -332,6 +343,7 @@ async function runSingleProcess(opts) {
     const tNoop2 = performance.now()
     first_noop_sql_ms = tNoop1 - tNoop0
     first_noop_fetch_ms = tNoop2 - tNoop1
+    wall_start_to_first_sql_ms = tNoop2 - tStart
     if (noopTbl.row_count !== 1) {
       failures.push(`first_noop_sql row_count=${noopTbl.row_count}`)
     }
@@ -355,10 +367,13 @@ async function runSingleProcess(opts) {
       conn.query('COMMIT')
       const commit_ms = performance.now() - tCommit0
 
+      const tV0 = performance.now()
       const chk = readSingleRowChecksum(conn, tableName)
       const oracleEntry = oracle?.scaling?.find((s) => s.row_count === n) ?? null
       const expected = oracleEntry ? oracleEntry.checksum : expectedChecksum(n)
       const verify = verifyChecksumPayload(chk.checksum, expected)
+      const verify_ms = performance.now() - tV0
+      total_verify_ms += verify_ms
       if (!verify.ok) {
         failures.push(`scale_${n}: ${verify.reasons.join('; ')}`)
       }
@@ -372,6 +387,7 @@ async function runSingleProcess(opts) {
         total_ddl_load_ms: create_table_ms + begin_ms + insert_data_ms + commit_ms,
         checksum_exec_ms: chk.exec_ms,
         type_conversion_fetch_ms: chk.fetch_ms,
+        verify_ms,
         checksum: chk.checksum,
         verify,
       })
@@ -381,9 +397,12 @@ async function runSingleProcess(opts) {
     const tCtas0 = performance.now()
     conn.query(buildLineitemDdl(opts.lineitemRows))
     ctas_lineitem_ms = performance.now() - tCtas0
+    const tCtasV0 = performance.now()
     const ctasChk = readSingleRowChecksum(conn, 'lineitem')
     const ctasExpected = oracle?.ctas_lineitem?.checksum ?? expectedChecksum(opts.lineitemRows)
     ctas_verify = verifyChecksumPayload(ctasChk.checksum, ctasExpected)
+    const ctas_verify_ms = performance.now() - tCtasV0
+    total_verify_ms += ctas_verify_ms
     if (!ctas_verify.ok) {
       failures.push(`ctas_lineitem: ${ctas_verify.reasons.join('; ')}`)
     }
@@ -402,11 +421,25 @@ async function runSingleProcess(opts) {
         runtime_init_ms,
         get_version_ms,
         connect_ms,
+        init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms,
         init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
+        wall_start_to_connect_ms,
+        wall_start_to_first_sql_ms,
         first_noop_sql_ms,
         first_noop_fetch_ms,
         ctas_lineitem_ms,
+        total_verify_ms,
         teardown_ms: null,
+        init_accounting: computeTimingAccounting({
+          wallMs: wall_start_to_connect_ms,
+          components: {
+            module_require_ms,
+            engine_load_ms,
+            runtime_init_ms,
+            get_version_ms,
+            connect_ms,
+          },
+        }),
       },
       scaling,
       linear_fit_insert: fitLinearScaling(scaling.map((s) => ({ n: s.row_count, ms: s.insert_data_ms }))),
@@ -438,10 +471,14 @@ function aggregateRuns(runs) {
     'runtime_init_ms',
     'get_version_ms',
     'connect_ms',
+    'init_total_ms',
     'init_with_version_ms',
+    'wall_start_to_connect_ms',
+    'wall_start_to_first_sql_ms',
     'first_noop_sql_ms',
     'first_noop_fetch_ms',
     'ctas_lineitem_ms',
+    'total_verify_ms',
   ]
   const timings = Object.fromEntries(keys.map((k) => [k, summarizeSamples(runs.map((r) => r.timings[k]))]))
   const rowCounts = runs[0]?.scaling?.map((s) => s.row_count) ?? []

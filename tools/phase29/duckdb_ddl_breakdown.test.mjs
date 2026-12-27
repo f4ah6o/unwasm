@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   buildCreateTableSql,
   buildInsertSql,
   buildLineitemDdl,
+  computeTimingAccounting,
   DEFAULT_ROW_COUNTS,
   expectedChecksum,
   fitLinearScaling,
@@ -11,6 +15,8 @@ import {
   verifyChecksumPayload,
 } from './duckdb_ddl_breakdown.mjs'
 import { LINEITEM_DDL, SYNTH_ROWS } from '../phase25/duckdb_sql_worker.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
 
 test('buildLineitemDdl matches worker LINEITEM_DDL for default SYNTH_ROWS', () => {
   assert.equal(buildLineitemDdl(SYNTH_ROWS), LINEITEM_DDL)
@@ -88,3 +94,51 @@ test('summarizeSamples computes median, min, p95, max, mean', () => {
   assert.equal(empty.n, 0)
   assert.equal(empty.median, null)
 })
+
+test('computeTimingAccounting passes on balanced wall clock and detects double-counting or unattributed gaps', () => {
+  const balanced = computeTimingAccounting({
+    wallMs: 100.5,
+    components: {
+      module_require_ms: 10,
+      engine_load_ms: 20,
+      runtime_init_ms: 50,
+      get_version_ms: 15,
+      connect_ms: 5,
+    },
+    toleranceMs: 5.0,
+  })
+  assert.equal(balanced.ok, true)
+  assert.equal(balanced.double_counting_detected, false)
+  assert.equal(balanced.unattributed_exceeded, false)
+  assert.equal(balanced.sum_ms, 100)
+
+  const doubleCounted = computeTimingAccounting({
+    wallMs: 100,
+    components: { a: 70, b: 60 },
+    toleranceMs: 5.0,
+  })
+  assert.equal(doubleCounted.ok, false)
+  assert.equal(doubleCounted.double_counting_detected, true)
+  assert.equal(doubleCounted.double_counted_ms, 30)
+
+  const unattributed = computeTimingAccounting({
+    wallMs: 4300,
+    components: { module_require_ms: 50, runtime_init_ms: 80, connect_ms: 2 },
+    toleranceMs: 5.0,
+  })
+  assert.equal(unattributed.ok, false)
+  assert.equal(unattributed.unattributed_exceeded, true)
+  assert.ok(unattributed.unattributed_ms > 4000)
+})
+
+test('duckdb_sql_worker.mjs preserves getVersion() while recording get_version_ms and wall-clock spans', () => {
+  const src = readFileSync(join(__dirname, '../phase25/duckdb_sql_worker.mjs'), 'utf8')
+  assert.ok(src.includes('db.getVersion()'), 'must not remove db.getVersion()')
+  assert.ok(src.includes('get_version_ms'), 'must independently time get_version_ms')
+  assert.ok(src.includes('init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms'))
+  assert.ok(src.includes('wall_start_to_connect_ms'))
+  assert.ok(src.includes('wall_start_to_first_sql_ms'))
+  assert.ok(src.includes('total_warmup_ms'))
+  assert.ok(src.includes('init_accounting'))
+})
+

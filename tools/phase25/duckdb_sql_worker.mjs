@@ -26,6 +26,41 @@ export const DEFAULT_FLOAT_TOLERANCE = Object.freeze({
   absTol: 1e-9,
 })
 
+/**
+ * Verify monotonic wall-clock timing accounting against summed stage components.
+ * Explicitly flags double-counting (sum > wall + tolerance) and unattributed
+ * gaps (wall - sum > tolerance).
+ */
+export function computeTimingAccounting({ wallMs, components = {}, toleranceMs = 5.0 } = {}) {
+  const cleanComponents = {}
+  let sumMs = 0
+  let invalidComponent = false
+  for (const [k, v] of Object.entries(components || {})) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      cleanComponents[k] = v
+      sumMs += v
+    } else if (v !== null && v !== undefined) {
+      invalidComponent = true
+    }
+  }
+  const wallValid = typeof wallMs === 'number' && Number.isFinite(wallMs) && wallMs >= 0
+  const unattributedMs = wallValid ? wallMs - sumMs : null
+  const doubleCountedMs = wallValid && sumMs > wallMs ? sumMs - wallMs : 0
+  const doubleCountingDetected = wallValid ? sumMs - wallMs > toleranceMs : false
+  const unattributedExceeded = wallValid ? wallMs - sumMs > toleranceMs : false
+  return {
+    ok: wallValid && !invalidComponent && !doubleCountingDetected && !unattributedExceeded,
+    wall_ms: wallValid ? wallMs : null,
+    sum_ms: sumMs,
+    unattributed_ms: unattributedMs,
+    double_counted_ms: doubleCountedMs,
+    tolerance_ms: toleranceMs,
+    double_counting_detected: doubleCountingDetected,
+    unattributed_exceeded: unattributedExceeded,
+    components: cleanComponents,
+  }
+}
+
 function parseArgs(argv) {
   const opts = {
     mode: null,
@@ -733,6 +768,7 @@ async function main() {
 
   const wasmPath = resolve(opts.wasm)
   const require = createRequire(join(resolve(opts.pkgDir), 'package.json'))
+  const tWorkerStart = performance.now()
   const tReq0 = performance.now()
   const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs')
   const module_require_ms = performance.now() - tReq0
@@ -772,20 +808,25 @@ async function main() {
   }
   await db.instantiate()
   const runtime_init_ms = performance.now() - tD4
+  const tVer0 = performance.now()
   const duckdbVersion = typeof db.getVersion === 'function' ? db.getVersion() : null
+  const get_version_ms = performance.now() - tVer0
   milestones.D4 = { reached: true, status: 'PASS', duration_ms: runtime_init_ms, reason: null }
 
   // D5: database connection opened
   const tD5 = performance.now()
   const conn = db.connect()
   const connect_ms = performance.now() - tD5
+  const wall_start_to_connect_ms = performance.now() - tWorkerStart
   milestones.D5 = { reached: true, status: 'PASS', duration_ms: connect_ms, reason: null }
 
   const queriesOut = []
   const failures = []
   let ddl_load_ms = null
+  let total_warmup_ms = 0
   let total_sql_ms = 0
   let total_verify_ms = 0
+  let wall_start_to_first_sql_ms = null
   let verifiedQueries = 0
 
   try {
@@ -795,7 +836,7 @@ async function main() {
     ddl_load_ms = performance.now() - tD6
     milestones.D6 = { reached: true, status: 'PASS', duration_ms: ddl_load_ms, reason: null }
 
-    // D7: SQL queries + verification (separated verify_ms)
+    // D7: SQL queries + verification (separated warmup_ms and verify_ms)
     const tD7 = performance.now()
     for (const q of selectedQueries) {
       const exec_ms = []
@@ -804,11 +845,17 @@ async function main() {
       const iterTables = []
       let status = 'unverified'
       let verify = { ok: false, status: 'UNVERIFIED', reasons: ['not_verified'] }
+      let warmup_ms = 0
       let verify_ms = 0
       let error = null
       try {
-        for (let w = 0; w < opts.warmup; w++) {
-          extractTable(conn.query(q.sql))
+        if (opts.warmup > 0) {
+          const tW0 = performance.now()
+          for (let w = 0; w < opts.warmup; w++) {
+            extractTable(conn.query(q.sql))
+          }
+          warmup_ms = performance.now() - tW0
+          total_warmup_ms += warmup_ms
         }
         for (let i = 0; i < opts.iters; i++) {
           const t0 = performance.now()
@@ -816,6 +863,9 @@ async function main() {
           const t1 = performance.now()
           const tbl = extractTable(res)
           const t2 = performance.now()
+          if (wall_start_to_first_sql_ms === null) {
+            wall_start_to_first_sql_ms = t2 - tWorkerStart
+          }
           iterTables.push(tbl)
           exec_ms.push(t1 - t0)
           fetch_ms.push(t2 - t1)
@@ -879,6 +929,7 @@ async function main() {
         exec_ms,
         fetch_ms,
         total_ms,
+        warmup_ms,
         verify_ms,
         verify,
         error,
@@ -927,12 +978,27 @@ async function main() {
       module_require_ms,
       engine_load_ms,
       runtime_init_ms,
+      get_version_ms,
       connect_ms,
       init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms,
+      init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
+      wall_start_to_connect_ms,
+      wall_start_to_first_sql_ms,
       ddl_load_ms,
+      total_warmup_ms,
       total_sql_ms,
       total_verify_ms,
       teardown_ms: milestones.D8.duration_ms,
+      init_accounting: computeTimingAccounting({
+        wallMs: wall_start_to_connect_ms,
+        components: {
+          module_require_ms,
+          engine_load_ms,
+          runtime_init_ms,
+          get_version_ms,
+          connect_ms,
+        },
+      }),
     },
     memory: {
       rss_bytes: mem.rss,
