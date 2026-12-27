@@ -1409,21 +1409,221 @@ async function runViaHttp({ execPath, splitDir, timeoutMs, tmpRoot }) {
   }
 }
 
+export function validateSqliteSplitArtifact(
+  splitDir,
+  { expectedWasmSha256 = null, requireManifest = false } = {},
+) {
+  if (!splitDir || typeof splitDir !== "string" || !existsSync(splitDir)) {
+    return {
+      ok: false,
+      reason: "split_dir_missing",
+      splitDir: splitDir ? path.resolve(splitDir) : null,
+      manifestPath: null,
+      verifiedFiles: 0,
+      wasmSha256: null,
+      staticAudit: auditSplitDirForBrowser(splitDir || ""),
+    };
+  }
+  const absDir = path.resolve(splitDir);
+  for (const requiredFile of ["index.mjs", "w2m_meta.json"]) {
+    if (!existsSync(path.join(absDir, requiredFile))) {
+      return {
+        ok: false,
+        reason: `missing_required_file:${requiredFile}`,
+        splitDir: absDir,
+        manifestPath: null,
+        verifiedFiles: 0,
+        wasmSha256: null,
+        staticAudit: auditSplitDirForBrowser(absDir),
+      };
+    }
+  }
+  try {
+    JSON.parse(readFileSync(path.join(absDir, "w2m_meta.json"), "utf8"));
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `invalid_meta_json:${err && err.message ? err.message : String(err)}`,
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      wasmSha256: null,
+      staticAudit: auditSplitDirForBrowser(absDir),
+    };
+  }
+  const staticAudit = auditSplitDirForBrowser(absDir);
+  if (!staticAudit.ok) {
+    return {
+      ok: false,
+      reason: "static_browser_audit_failed",
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      wasmSha256: null,
+      staticAudit,
+    };
+  }
+  const manifestCandidates = [
+    path.join(absDir, "split-esm.manifest.json"),
+    path.join(absDir, "w2m_manifest.json"),
+    path.join(path.dirname(absDir), "manifests", "split-esm.manifest.json"),
+  ];
+  const manifestPath = manifestCandidates.find((p) => existsSync(p)) || null;
+  if (requireManifest && !manifestPath) {
+    return {
+      ok: false,
+      reason: "missing_artifact_manifest",
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      wasmSha256: null,
+      staticAudit,
+    };
+  }
+  let verifiedFiles = 0;
+  let wasmSha256 = null;
+  if (manifestPath) {
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch (err) {
+      return {
+        ok: false,
+        reason: `invalid_manifest_json:${err && err.message ? err.message : String(err)}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        wasmSha256: null,
+        staticAudit,
+      };
+    }
+    if (manifest.status !== undefined && manifest.status !== "completed") {
+      return {
+        ok: false,
+        reason: `incomplete_artifact_manifest:${manifest.status}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        wasmSha256: null,
+        staticAudit,
+      };
+    }
+    wasmSha256 = manifest?.input?.wasm_sha256 ?? null;
+    if (expectedWasmSha256 && wasmSha256 !== expectedWasmSha256) {
+      return {
+        ok: false,
+        reason: `wasm_sha256_mismatch:actual=${String(wasmSha256)} expected=${expectedWasmSha256}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+    const files = Array.isArray(manifest?.artifacts?.files) ? manifest.artifacts.files : [];
+    for (const entry of files) {
+      if (!entry || typeof entry.path !== "string") continue;
+      const target = path.join(absDir, entry.path);
+      if (!existsSync(target)) {
+        return {
+          ok: false,
+          reason: `missing_manifest_file:${entry.path}`,
+          splitDir: absDir,
+          manifestPath,
+          verifiedFiles,
+          wasmSha256,
+          staticAudit,
+        };
+      }
+      const buf = readFileSync(target);
+      if (typeof entry.bytes === "number" && buf.length !== entry.bytes) {
+        return {
+          ok: false,
+          reason: `artifact_size_mismatch:${entry.path}`,
+          splitDir: absDir,
+          manifestPath,
+          verifiedFiles,
+          wasmSha256,
+          staticAudit,
+        };
+      }
+      if (typeof entry.sha256 === "string") {
+        const digest = crypto.createHash("sha256").update(buf).digest("hex");
+        if (digest !== entry.sha256) {
+          return {
+            ok: false,
+            reason: `artifact_hash_mismatch:${entry.path}`,
+            splitDir: absDir,
+            manifestPath,
+            verifiedFiles,
+            wasmSha256,
+            staticAudit,
+          };
+        }
+      }
+      verifiedFiles++;
+    }
+  } else if (expectedWasmSha256) {
+    return {
+      ok: false,
+      reason: "wasm_sha256_unverifiable_without_manifest",
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      wasmSha256: null,
+      staticAudit,
+    };
+  }
+  return {
+    ok: true,
+    reason: null,
+    splitDir: absDir,
+    manifestPath,
+    verifiedFiles,
+    wasmSha256,
+    staticAudit,
+  };
+}
+
 export async function runBrowserSqliteSql({
   splitDir,
   transport = "auto",
   timeoutMs = 30000,
-  tmpRoot = "/tmp/unwasm_p28/tmp_f",
+  tmpRoot = os.tmpdir(),
+  requireQualification = process.env.UNWASM_REQUIRE_QUALIFICATION === "1",
+  expectedWasmSha256 = null,
+  requireManifest = false,
   detectEnginesFn = detectBrowserEngines,
 } = {}) {
-  const staticAudit = auditSplitDirForBrowser(splitDir);
+  const artifactValidation = validateSqliteSplitArtifact(splitDir, {
+    expectedWasmSha256,
+    requireManifest,
+  });
+  const staticAudit = artifactValidation.staticAudit;
   const engines = detectEnginesFn();
+  if (!artifactValidation.ok) {
+    return {
+      ok: false,
+      skipped: false,
+      status: "FAIL",
+      reason: artifactValidation.reason,
+      engines: engines || null,
+      artifactValidation,
+      staticAudit,
+      browserReport: null,
+      assertionSummary: evaluateSqliteAssertionSuite(null, REQUIRED_SQLITE_ASSERTION_IDS),
+    };
+  }
   if (!engines || !engines.chromium || !engines.chromium.installed) {
     return {
       ok: false,
-      skipped: true,
-      reason: "Chromium not installed",
+      skipped: !requireQualification,
+      status: requireQualification ? "FAIL" : "SKIP",
+      reason: requireQualification
+        ? "qualification_requires_chromium"
+        : "Chromium not installed",
       engines: engines || null,
+      artifactValidation,
       staticAudit,
       browserReport: null,
       assertionSummary: evaluateSqliteAssertionSuite(null, REQUIRED_SQLITE_ASSERTION_IDS),
@@ -1487,10 +1687,12 @@ export async function runBrowserSqliteSql({
   return {
     ok,
     skipped: false,
+    status: ok ? "PASS" : "FAIL",
     transportUsed: res.transportUsed,
     fallbackReason,
     cspPolicy: res.cspPolicy,
     engines,
+    artifactValidation,
     staticAudit,
     assertionSummary,
     int64Validation,
@@ -1499,13 +1701,24 @@ export async function runBrowserSqliteSql({
 }
 
 function parseCliArgs(argv) {
-  const out = { splitDir: null, transport: "auto", timeoutMs: 30000, outPath: null };
+  const out = {
+    splitDir: process.env.UNWASM_SQLITE3_SPLIT_DIR || null,
+    transport: "auto",
+    timeoutMs: 30000,
+    outPath: null,
+    requireQualification: process.env.UNWASM_REQUIRE_QUALIFICATION === "1",
+    expectedWasmSha256: null,
+    requireManifest: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--split-dir") out.splitDir = argv[++i];
     else if (a === "--transport") out.transport = argv[++i];
     else if (a === "--timeout-ms") out.timeoutMs = Number(argv[++i]);
     else if (a === "--out") out.outPath = argv[++i];
+    else if (a === "--require-qualification") out.requireQualification = true;
+    else if (a === "--expected-wasm-sha256") out.expectedWasmSha256 = argv[++i];
+    else if (a === "--require-manifest") out.requireManifest = true;
   }
   return out;
 }
@@ -1513,13 +1726,16 @@ function parseCliArgs(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const args = parseCliArgs(process.argv.slice(2));
   if (!args.splitDir) {
-    console.error("Usage: node tools/phase28/browser_sqlite_sql.mjs --split-dir <dir> [--transport auto|http|cdp-file] [--timeout-ms 30000] [--out <report.json>]");
+    console.error("Usage: node tools/phase28/browser_sqlite_sql.mjs --split-dir <dir> [--transport auto|http|cdp-file] [--timeout-ms 30000] [--require-qualification] [--require-manifest] [--expected-wasm-sha256 <hex>] [--out <report.json>]");
     process.exit(1);
   }
   runBrowserSqliteSql({
     splitDir: args.splitDir,
     transport: args.transport,
     timeoutMs: args.timeoutMs,
+    requireQualification: args.requireQualification,
+    expectedWasmSha256: args.expectedWasmSha256,
+    requireManifest: args.requireManifest,
   })
     .then((report) => {
       const json = JSON.stringify(report, null, 2);
