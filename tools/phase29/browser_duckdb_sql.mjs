@@ -121,6 +121,64 @@ export class PureJsException {
   }
 }
 
+export const STRICT_DUCKDB_CSP_HEADER = "default-src 'self'; script-src 'self'; connect-src 'self'";
+
+export function buildNegativeCspTestHtml({
+  title = "unwasm Phase 30 Negative CSP Enforcement Check",
+  scriptSrc = "/negative_csp.mjs",
+  cspMeta = STRICT_DUCKDB_CSP_HEADER,
+} = {}) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="${cspMeta}" />
+  <title>${title}</title>
+</head>
+<body>
+  <pre id="status">running negative CSP test...</pre>
+  <script type="module" src="${scriptSrc}"></script>
+</body>
+</html>
+`;
+}
+
+export function buildNegativeCspTestMjs() {
+  return `// Negative CSP test: proves eval() and new Function() are blocked under strict CSP.
+const violations = [];
+window.addEventListener("securitypolicyviolation", (ev) => {
+  violations.push({
+    violatedDirective: ev.violatedDirective,
+    effectiveDirective: ev.effectiveDirective,
+    blockedURI: ev.blockedURI,
+  });
+});
+
+let evalBlocked = false;
+let newFunctionBlocked = false;
+try {
+  // eslint-disable-next-line no-eval
+  eval("1 + 1");
+} catch {
+  evalBlocked = true;
+}
+try {
+  const fn = new Function("return 1 + 1;");
+  fn();
+} catch {
+  newFunctionBlocked = true;
+}
+
+globalThis.__UNWASM_NEGATIVE_CSP__ = {
+  ok: evalBlocked && newFunctionBlocked,
+  evalBlocked,
+  newFunctionBlocked,
+  violations,
+};
+document.title = globalThis.__UNWASM_NEGATIVE_CSP__.ok ? "UNWASM_CSP_BLOCKED_OK" : "UNWASM_CSP_NOT_ENFORCED";
+`;
+}
+
 export function createBrowserDuckDbHostAdapter({ initialPages = 256, maxPages = 32768 } = {}) {
   const memory = new PureJsMemory({ initial: initialPages, maximum: maxPages });
   const cppExceptionTag = new PureJsTag({ parameters: ["i32"] });
@@ -128,6 +186,7 @@ export function createBrowserDuckDbHostAdapter({ initialPages = 256, maxPages = 
     webassemblyDisabled: typeof globalThis.WebAssembly === "undefined",
     memory,
     cppExceptionTag,
+    createMemory: (desc) => new PureJsMemory(desc),
     createTag: (desc) => new PureJsTag(desc),
     createGlobal: (desc, val) => new PureJsGlobal(desc, val),
     createException: (tag, args) => new PureJsException(tag, args),
