@@ -61,6 +61,39 @@ export function computeTimingAccounting({ wallMs, components = {}, toleranceMs =
   }
 }
 
+/**
+ * Evaluate measurement integrity separately from SQL correctness.
+ * Fails closed when timing accounting fails (double-counting or unattributed gap)
+ * or when required timing fields are missing/non-finite/negative.
+ */
+export function evaluateMeasurementValidity(timings, { requiredKeys = [] } = {}) {
+  const reasons = []
+  if (!timings || typeof timings !== 'object') {
+    return { ok: false, reasons: ['timings_missing'] }
+  }
+  const acct = timings.init_accounting
+  if (!acct || typeof acct !== 'object') {
+    reasons.push('init_accounting_missing')
+  } else if (acct.ok !== true) {
+    if (acct.double_counting_detected) {
+      reasons.push(`init_accounting_double_counting:${Number(acct.double_counted_ms ?? 0).toFixed(3)}ms`)
+    }
+    if (acct.unattributed_exceeded) {
+      reasons.push(`init_accounting_unattributed_gap:${Number(acct.unattributed_ms ?? 0).toFixed(3)}ms`)
+    }
+    if (!acct.double_counting_detected && !acct.unattributed_exceeded) {
+      reasons.push('init_accounting_invalid')
+    }
+  }
+  for (const key of requiredKeys) {
+    const val = timings[key]
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+      reasons.push(`missing_or_invalid_timing:${key}`)
+    }
+  }
+  return { ok: reasons.length === 0, reasons }
+}
+
 function parseArgs(argv) {
   const opts = {
     mode: null,
@@ -961,9 +994,50 @@ async function main() {
 
   const mem = process.memoryUsage()
   const resUsage = process.resourceUsage()
+  const timingsPayload = {
+    module_require_ms,
+    engine_load_ms,
+    runtime_init_ms,
+    get_version_ms,
+    connect_ms,
+    init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms,
+    init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
+    wall_start_to_connect_ms,
+    wall_start_to_first_sql_ms,
+    ddl_load_ms,
+    total_warmup_ms,
+    total_sql_ms,
+    total_verify_ms,
+    teardown_ms: milestones.D8.duration_ms,
+    init_accounting: computeTimingAccounting({
+      wallMs: wall_start_to_connect_ms,
+      components: {
+        module_require_ms,
+        engine_load_ms,
+        runtime_init_ms,
+        get_version_ms,
+        connect_ms,
+      },
+    }),
+  }
+  const sqlCorrectnessPassed = failures.length === 0 && verifiedQueries > 0
+  const measurementCheck = evaluateMeasurementValidity(timingsPayload, {
+    requiredKeys: [
+      'module_require_ms',
+      'engine_load_ms',
+      'runtime_init_ms',
+      'get_version_ms',
+      'connect_ms',
+      'wall_start_to_connect_ms',
+      'ddl_load_ms',
+      'total_sql_ms',
+    ],
+  })
   const report = {
     schema: 'unwasm-phase26-duckdb-worker-v1',
     mode: opts.mode,
+    cold_or_warm: opts.warmup > 0 ? 'warm' : 'cold',
+    warmup_iterations: opts.warmup,
     timestamp_utc: new Date().toISOString(),
     node: process.version,
     v8: process.versions.v8,
@@ -974,32 +1048,7 @@ async function main() {
     passedComparisonCount: verifiedQueries,
     failedComparisonCount: Math.max(0, queriesOut.length - verifiedQueries),
     milestones,
-    timings: {
-      module_require_ms,
-      engine_load_ms,
-      runtime_init_ms,
-      get_version_ms,
-      connect_ms,
-      init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms,
-      init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
-      wall_start_to_connect_ms,
-      wall_start_to_first_sql_ms,
-      ddl_load_ms,
-      total_warmup_ms,
-      total_sql_ms,
-      total_verify_ms,
-      teardown_ms: milestones.D8.duration_ms,
-      init_accounting: computeTimingAccounting({
-        wallMs: wall_start_to_connect_ms,
-        components: {
-          module_require_ms,
-          engine_load_ms,
-          runtime_init_ms,
-          get_version_ms,
-          connect_ms,
-        },
-      }),
-    },
+    timings: timingsPayload,
     memory: {
       rss_bytes: mem.rss,
       heap_total_bytes: mem.heapTotal,
@@ -1010,7 +1059,11 @@ async function main() {
     engine_calls: bindings?.calls ?? null,
     queries: queriesOut,
     failures,
-    status: failures.length === 0 && verifiedQueries > 0 ? 'PASS' : 'FAIL',
+    sql_correctness_passed: sqlCorrectnessPassed,
+    sql_correctness_status: sqlCorrectnessPassed ? 'PASS' : 'FAIL',
+    measurement_valid: measurementCheck.ok,
+    measurement_reasons: measurementCheck.reasons,
+    status: sqlCorrectnessPassed && measurementCheck.ok ? 'PASS' : 'FAIL',
   }
 
   writeFileSync(resolve(opts.out), JSON.stringify(report, null, 2))
