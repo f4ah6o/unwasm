@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -39,6 +40,14 @@ import {
   detectBrowserEngines,
   startBrowserHarnessServer,
 } from "../phase26/browser_compat.mjs";
+import {
+  STAGE_CONTRACTS,
+  hashDirectoryTree,
+  validateManifestStructure,
+  verifyJsSyntax,
+} from "../phase26/artifact_validation.mjs";
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1420,19 +1429,34 @@ export function validateSqliteSplitArtifact(
       splitDir: splitDir ? path.resolve(splitDir) : null,
       manifestPath: null,
       verifiedFiles: 0,
+      treeSha256: null,
       wasmSha256: null,
       staticAudit: auditSplitDirForBrowser(splitDir || ""),
     };
   }
   const absDir = path.resolve(splitDir);
+  if (!statSync(absDir).isDirectory()) {
+    return {
+      ok: false,
+      reason: "split_dir_not_directory",
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      treeSha256: null,
+      wasmSha256: null,
+      staticAudit: auditSplitDirForBrowser(absDir),
+    };
+  }
   for (const requiredFile of ["index.mjs", "w2m_meta.json"]) {
-    if (!existsSync(path.join(absDir, requiredFile))) {
+    const reqPath = path.join(absDir, requiredFile);
+    if (!existsSync(reqPath) || !statSync(reqPath).isFile()) {
       return {
         ok: false,
         reason: `missing_required_file:${requiredFile}`,
         splitDir: absDir,
         manifestPath: null,
         verifiedFiles: 0,
+        treeSha256: null,
         wasmSha256: null,
         staticAudit: auditSplitDirForBrowser(absDir),
       };
@@ -1447,10 +1471,61 @@ export function validateSqliteSplitArtifact(
       splitDir: absDir,
       manifestPath: null,
       verifiedFiles: 0,
+      treeSha256: null,
       wasmSha256: null,
       staticAudit: auditSplitDirForBrowser(absDir),
     };
   }
+
+  // Verify index.mjs syntax and all chunk_*.mjs imports referenced by index.mjs.
+  const indexPath = path.join(absDir, "index.mjs");
+  const idxSyntax = verifyJsSyntax(indexPath);
+  if (!idxSyntax.ok) {
+    return {
+      ok: false,
+      reason: `invalid_index_syntax:${idxSyntax.reason}`,
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      treeSha256: null,
+      wasmSha256: null,
+      staticAudit: auditSplitDirForBrowser(absDir),
+    };
+  }
+  const indexText = readFileSync(indexPath, "utf8");
+  const referencedChunks = new Set();
+  for (const match of indexText.matchAll(/['"]\.\/(chunk_[^'"]+\.mjs)['"]/g)) {
+    referencedChunks.add(match[1]);
+  }
+  for (const chunkFile of referencedChunks) {
+    const chunkPath = path.join(absDir, chunkFile);
+    if (!existsSync(chunkPath) || !statSync(chunkPath).isFile()) {
+      return {
+        ok: false,
+        reason: `missing_referenced_chunk:${chunkFile}`,
+        splitDir: absDir,
+        manifestPath: null,
+        verifiedFiles: 0,
+        treeSha256: null,
+        wasmSha256: null,
+        staticAudit: auditSplitDirForBrowser(absDir),
+      };
+    }
+    const chunkSyntax = verifyJsSyntax(chunkPath);
+    if (!chunkSyntax.ok) {
+      return {
+        ok: false,
+        reason: `invalid_chunk_syntax:${chunkFile}:${chunkSyntax.reason}`,
+        splitDir: absDir,
+        manifestPath: null,
+        verifiedFiles: 0,
+        treeSha256: null,
+        wasmSha256: null,
+        staticAudit: auditSplitDirForBrowser(absDir),
+      };
+    }
+  }
+
   const staticAudit = auditSplitDirForBrowser(absDir);
   if (!staticAudit.ok) {
     return {
@@ -1459,14 +1534,16 @@ export function validateSqliteSplitArtifact(
       splitDir: absDir,
       manifestPath: null,
       verifiedFiles: 0,
+      treeSha256: null,
       wasmSha256: null,
       staticAudit,
     };
   }
+
   const manifestCandidates = [
+    path.join(path.dirname(absDir), "manifests", "split-esm.manifest.json"),
     path.join(absDir, "split-esm.manifest.json"),
     path.join(absDir, "w2m_manifest.json"),
-    path.join(path.dirname(absDir), "manifests", "split-esm.manifest.json"),
   ];
   const manifestPath = manifestCandidates.find((p) => existsSync(p)) || null;
   if (requireManifest && !manifestPath) {
@@ -1476,12 +1553,28 @@ export function validateSqliteSplitArtifact(
       splitDir: absDir,
       manifestPath: null,
       verifiedFiles: 0,
+      treeSha256: null,
       wasmSha256: null,
       staticAudit,
     };
   }
+  if (expectedWasmSha256 && !manifestPath) {
+    return {
+      ok: false,
+      reason: "wasm_sha256_unverifiable_without_manifest",
+      splitDir: absDir,
+      manifestPath: null,
+      verifiedFiles: 0,
+      treeSha256: null,
+      wasmSha256: null,
+      staticAudit,
+    };
+  }
+
   let verifiedFiles = 0;
+  let treeSha256 = null;
   let wasmSha256 = null;
+
   if (manifestPath) {
     let manifest;
     try {
@@ -1493,22 +1586,43 @@ export function validateSqliteSplitArtifact(
         splitDir: absDir,
         manifestPath,
         verifiedFiles: 0,
+        treeSha256: null,
         wasmSha256: null,
         staticAudit,
       };
     }
-    if (manifest.status !== undefined && manifest.status !== "completed") {
+
+    const structCheck = validateManifestStructure(manifest, "split-esm");
+    if (!structCheck.ok) {
       return {
         ok: false,
-        reason: `incomplete_artifact_manifest:${manifest.status}`,
+        reason: `invalid_artifact_manifest:${structCheck.reason}`,
         splitDir: absDir,
         manifestPath,
         verifiedFiles: 0,
+        treeSha256: null,
         wasmSha256: null,
         staticAudit,
       };
     }
-    wasmSha256 = manifest?.input?.wasm_sha256 ?? null;
+
+    if (
+      manifest.artifacts.file_count === 0 ||
+      (Array.isArray(manifest.artifacts.files) && manifest.artifacts.files.length === 0)
+    ) {
+      return {
+        ok: false,
+        reason: "empty_artifact_manifest_files",
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: null,
+        wasmSha256: null,
+        staticAudit,
+      };
+    }
+
+    wasmSha256 = manifest.input.wasm_sha256;
     if (expectedWasmSha256 && wasmSha256 !== expectedWasmSha256) {
       return {
         ok: false,
@@ -1516,70 +1630,135 @@ export function validateSqliteSplitArtifact(
         splitDir: absDir,
         manifestPath,
         verifiedFiles: 0,
+        treeSha256: null,
         wasmSha256,
         staticAudit,
       };
     }
-    const files = Array.isArray(manifest?.artifacts?.files) ? manifest.artifacts.files : [];
-    for (const entry of files) {
-      if (!entry || typeof entry.path !== "string") continue;
-      const target = path.join(absDir, entry.path);
-      if (!existsSync(target)) {
+
+    const contract = STAGE_CONTRACTS["split-esm"];
+    const reqKeys = new Set([
+      ...contract.requiredFiles,
+      ...Object.keys(manifest.artifacts.required_files),
+    ]);
+    for (const rel of reqKeys) {
+      const expectedHash = manifest.artifacts.required_files[rel];
+      if (typeof expectedHash !== "string" || !SHA256_RE.test(expectedHash)) {
         return {
           ok: false,
-          reason: `missing_manifest_file:${entry.path}`,
+          reason: `missing_required_artifact_hash:${rel}`,
           splitDir: absDir,
           manifestPath,
           verifiedFiles,
+          treeSha256: null,
           wasmSha256,
           staticAudit,
         };
       }
-      const buf = readFileSync(target);
-      if (typeof entry.bytes === "number" && buf.length !== entry.bytes) {
+      const target = path.join(absDir, rel);
+      if (!existsSync(target) || !statSync(target).isFile()) {
         return {
           ok: false,
-          reason: `artifact_size_mismatch:${entry.path}`,
+          reason: `missing_manifest_file:${rel}`,
           splitDir: absDir,
           manifestPath,
           verifiedFiles,
+          treeSha256: null,
           wasmSha256,
           staticAudit,
         };
       }
-      if (typeof entry.sha256 === "string") {
-        const digest = crypto.createHash("sha256").update(buf).digest("hex");
-        if (digest !== entry.sha256) {
-          return {
-            ok: false,
-            reason: `artifact_hash_mismatch:${entry.path}`,
-            splitDir: absDir,
-            manifestPath,
-            verifiedFiles,
-            wasmSha256,
-            staticAudit,
-          };
-        }
+      const actualHash = crypto.createHash("sha256").update(readFileSync(target)).digest("hex");
+      if (actualHash !== expectedHash) {
+        return {
+          ok: false,
+          reason: `artifact_hash_mismatch:${rel}`,
+          splitDir: absDir,
+          manifestPath,
+          verifiedFiles,
+          treeSha256: null,
+          wasmSha256,
+          staticAudit,
+        };
       }
-      verifiedFiles++;
     }
-  } else if (expectedWasmSha256) {
-    return {
-      ok: false,
-      reason: "wasm_sha256_unverifiable_without_manifest",
-      splitDir: absDir,
-      manifestPath: null,
-      verifiedFiles: 0,
-      wasmSha256: null,
-      staticAudit,
-    };
+
+    let current;
+    try {
+      current = hashDirectoryTree(absDir, { stage: "split-esm" });
+    } catch (err) {
+      return {
+        ok: false,
+        reason: `hash_directory_tree_failed:${err && err.message ? err.message : String(err)}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: null,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+
+    if (current.file_count === 0) {
+      return {
+        ok: false,
+        reason: "empty_split_artifact_tree",
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: current.tree_sha256,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+    if (current.tree_sha256 !== manifest.artifacts.tree_sha256) {
+      return {
+        ok: false,
+        reason: `artifact_tree_hash_mismatch:actual=${current.tree_sha256} expected=${manifest.artifacts.tree_sha256}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: current.tree_sha256,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+    if (current.file_count !== manifest.artifacts.file_count) {
+      return {
+        ok: false,
+        reason: `artifact_file_count_mismatch:actual=${current.file_count} expected=${manifest.artifacts.file_count}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: current.tree_sha256,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+    if (current.total_bytes !== manifest.artifacts.total_bytes) {
+      return {
+        ok: false,
+        reason: `artifact_total_bytes_mismatch:actual=${current.total_bytes} expected=${manifest.artifacts.total_bytes}`,
+        splitDir: absDir,
+        manifestPath,
+        verifiedFiles: 0,
+        treeSha256: current.tree_sha256,
+        wasmSha256,
+        staticAudit,
+      };
+    }
+
+    verifiedFiles = current.file_count;
+    treeSha256 = current.tree_sha256;
   }
+
   return {
     ok: true,
     reason: null,
     splitDir: absDir,
     manifestPath,
     verifiedFiles,
+    treeSha256,
     wasmSha256,
     staticAudit,
   };
@@ -1591,13 +1770,31 @@ export async function runBrowserSqliteSql({
   timeoutMs = 30000,
   tmpRoot = os.tmpdir(),
   requireQualification = process.env.UNWASM_REQUIRE_QUALIFICATION === "1",
-  expectedWasmSha256 = null,
+  expectedWasmSha256 = process.env.UNWASM_SQLITE3_WASM_SHA256 || null,
   requireManifest = false,
   detectEnginesFn = detectBrowserEngines,
 } = {}) {
+  const effectiveRequireManifest = Boolean(requireManifest || requireQualification);
+  if (
+    requireQualification &&
+    (typeof expectedWasmSha256 !== "string" || !SHA256_RE.test(expectedWasmSha256))
+  ) {
+    const engines = detectEnginesFn();
+    return {
+      ok: false,
+      skipped: false,
+      status: "FAIL",
+      reason: "qualification_requires_expected_wasm_sha256",
+      engines: engines || null,
+      artifactValidation: null,
+      staticAudit: null,
+      browserReport: null,
+      assertionSummary: evaluateSqliteAssertionSuite(null, REQUIRED_SQLITE_ASSERTION_IDS),
+    };
+  }
   const artifactValidation = validateSqliteSplitArtifact(splitDir, {
     expectedWasmSha256,
-    requireManifest,
+    requireManifest: effectiveRequireManifest,
   });
   const staticAudit = artifactValidation.staticAudit;
   const engines = detectEnginesFn();
@@ -1707,7 +1904,7 @@ function parseCliArgs(argv) {
     timeoutMs: 30000,
     outPath: null,
     requireQualification: process.env.UNWASM_REQUIRE_QUALIFICATION === "1",
-    expectedWasmSha256: null,
+    expectedWasmSha256: process.env.UNWASM_SQLITE3_WASM_SHA256 || null,
     requireManifest: false,
   };
   for (let i = 0; i < argv.length; i++) {
