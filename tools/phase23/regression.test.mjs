@@ -533,3 +533,16 @@ test("Phase 23 R23-04: Pure-JS runtime forced DataView fallback matches Wasm ora
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Phase 28/30: browser_sqlite_sql.test.mjs artifact validation & qualification tests", () => {
+  const res = spawnSync(
+    process.execPath,
+    ["--test", path.join(REPO_ROOT, "tools/phase28/browser_sqlite_sql.test.mjs")],
+    { cwd: REPO_ROOT, encoding: "utf8" },
+  );
+  assert.equal(
+    res.status,
+    0,
+    `tools/phase28/browser_sqlite_sql.test.mjs failed (exit ${res.status}):\n${res.stdout}\n${res.stderr}`,
+  );
+});

@@ -2,7 +2,10 @@
 // Run with: node --test tools/phase28/browser_sqlite_sql.test.mjs
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import crypto from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -15,10 +18,85 @@ import {
   evaluateSqliteAssertionSuite,
   runBrowserSqliteSql,
   validateInt64BigIntResults,
+  validateSqliteSplitArtifact,
 } from "./browser_sqlite_sql.mjs";
 import { auditJsSourceForBrowser, auditSplitDirForBrowser, detectBrowserEngines } from "../phase26/browser_compat.mjs";
+import { recordCompletedStageManifest } from "../phase26/artifact_validation.mjs";
 
-const SPLIT_DIR = process.env.UNWASM_SQLITE3_SPLIT_DIR || "/tmp/unwasm_p28/tmp_f/sqlite3-split";
+const SPLIT_DIR = process.env.UNWASM_SQLITE3_SPLIT_DIR || "";
+const REQUIRE_QUALIFICATION = process.env.UNWASM_REQUIRE_QUALIFICATION === "1";
+
+function requireOrSkipSplitDir(t) {
+  if (SPLIT_DIR && existsSync(SPLIT_DIR)) return true;
+  if (REQUIRE_QUALIFICATION) {
+    assert.fail(
+      `UNWASM_REQUIRE_QUALIFICATION=1 requires a valid UNWASM_SQLITE3_SPLIT_DIR (got: ${SPLIT_DIR || "<unset>"})`,
+    );
+  }
+  t.skip(`dev mode: UNWASM_SQLITE3_SPLIT_DIR not set or missing (${SPLIT_DIR || "<unset>"})`);
+  return false;
+}
+
+const TEST_WASM_SHA256 = "179b9ead9276152427a51ff88a9e670fb35a13ff432713f9fdf0a4788ecdb3b5";
+const TEST_UPSTREAM_SHA256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TEST_BIN_SHA256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+function makeTempSplitFixture(wasmSha256 = TEST_WASM_SHA256, { writeManifest = true } = {}) {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "unwasm-r030-sqlite-"));
+  const splitDir = path.join(workDir, "sqlite3-split");
+  mkdirSync(splitDir, { recursive: true });
+  const chunkSrc = "export function f_0() { return 42; }\n";
+  const indexSrc = "import { f_0 } from './chunk_0.mjs';\nexport function registerAll() { return f_0(); }\n";
+  const metaSrc = JSON.stringify({ module: "sqlite3", memInitial: 16 }) + "\n";
+  writeFileSync(path.join(splitDir, "chunk_0.mjs"), chunkSrc, "utf8");
+  writeFileSync(path.join(splitDir, "index.mjs"), indexSrc, "utf8");
+  writeFileSync(path.join(splitDir, "w2m_meta.json"), metaSrc, "utf8");
+  let manifestPath = null;
+  if (writeManifest) {
+    const rec = recordCompletedStageManifest({
+      workDir,
+      stage: "split-esm",
+      stageDir: splitDir,
+      identity: {
+        source: {
+          git_commit: "f9bc2f3d316b51c612d790ca9f70c868905f3e6a",
+          dirty: false,
+          dirty_fingerprint_sha256: null,
+          reusable: true,
+        },
+        input: {
+          fixture_name: "sqlite3",
+          fixture_version: "3.49.1",
+          wasm_sha256: wasmSha256,
+          wasm_bytes: 1024,
+        },
+        compiler: {
+          binary_path: "/usr/local/bin/unwasm",
+          binary_sha256: TEST_BIN_SHA256,
+          moon_version: "moon 0.1.20261218",
+          moonc_version: "moonc 0.1.20261218",
+          target: "js",
+          build_profile: "release",
+        },
+        config: {
+          ssa_simplify: "all",
+          demand_i64: false,
+          minify: false,
+          bundle: false,
+          lazy: false,
+          build_flags: [],
+          split_flags: [],
+        },
+        dependencies: {
+          upstream_manifest_sha256: TEST_UPSTREAM_SHA256,
+        },
+      },
+      durationMs: 12.5,
+    });
+    manifestPath = rec.path;
+  }
+  return { workDir, splitDir, manifestPath };
+}
 
 function makePassingAssertionMap() {
   const out = {};
@@ -169,19 +247,132 @@ test("NEGATIVE: JS exception in harness yields ok=false and non-null error", () 
   assert.ok(exceptionReport.error.includes("simulated runtime failure"));
 });
 
-test("NEGATIVE: missing browser returns ok=false, skipped=true, and failing assertionSummary", async (t) => {
-  if (!existsSync(SPLIT_DIR)) {
-    t.skip(`split dir not found: ${SPLIT_DIR}`);
-    return;
+test("NEGATIVE: missing browser returns SKIP in dev mode and FAIL in qualification mode", async () => {
+  const { workDir, splitDir } = makeTempSplitFixture();
+  try {
+    const devRes = await runBrowserSqliteSql({
+      splitDir,
+      requireQualification: false,
+      detectEnginesFn: () => ({ chromium: { installed: false, execPath: null } }),
+    });
+    assert.equal(devRes.ok, false);
+    assert.equal(devRes.skipped, true);
+    assert.equal(devRes.status, "SKIP");
+    assert.equal(devRes.browserReport, null);
+    assert.equal(devRes.assertionSummary.ok, false);
+
+    // Qualification mode requires BOTH manifest and expectedWasmSha256
+    const missingHashQual = await runBrowserSqliteSql({
+      splitDir,
+      requireQualification: true,
+      expectedWasmSha256: null,
+      detectEnginesFn: () => ({ chromium: { installed: false, execPath: null } }),
+    });
+    assert.equal(missingHashQual.ok, false);
+    assert.equal(missingHashQual.skipped, false);
+    assert.equal(missingHashQual.status, "FAIL");
+    assert.equal(missingHashQual.reason, "qualification_requires_expected_wasm_sha256");
+
+    const qualRes = await runBrowserSqliteSql({
+      splitDir,
+      requireQualification: true,
+      expectedWasmSha256: TEST_WASM_SHA256,
+      detectEnginesFn: () => ({ chromium: { installed: false, execPath: null } }),
+    });
+    assert.equal(qualRes.ok, false);
+    assert.equal(qualRes.skipped, false);
+    assert.equal(qualRes.status, "FAIL");
+    assert.equal(qualRes.reason, "qualification_requires_chromium");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
-  const res = await runBrowserSqliteSql({
-    splitDir: SPLIT_DIR,
-    detectEnginesFn: () => ({ chromium: { installed: false, execPath: null } }),
-  });
-  assert.equal(res.ok, false);
-  assert.equal(res.skipped, true);
-  assert.equal(res.browserReport, null);
-  assert.equal(res.assertionSummary.ok, false);
+});
+
+test("NEGATIVE: qualification mode fails closed when manifest is missing", async () => {
+  const { workDir, splitDir } = makeTempSplitFixture(TEST_WASM_SHA256, { writeManifest: false });
+  try {
+    const res = await runBrowserSqliteSql({
+      splitDir,
+      requireQualification: true,
+      expectedWasmSha256: TEST_WASM_SHA256,
+      detectEnginesFn: () => ({ chromium: { installed: false, execPath: null } }),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.skipped, false);
+    assert.equal(res.status, "FAIL");
+    assert.equal(res.reason, "missing_artifact_manifest");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("validateSqliteSplitArtifact enforces canonical phase22 manifest and rejects stale, tampered, empty, or unlisted artifacts", () => {
+  const missing = validateSqliteSplitArtifact("/nonexistent/unwasm-r030-split");
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, "split_dir_missing");
+
+  const { workDir, splitDir, manifestPath } = makeTempSplitFixture();
+  try {
+    const valid = validateSqliteSplitArtifact(splitDir, {
+      expectedWasmSha256: TEST_WASM_SHA256,
+      requireManifest: true,
+    });
+    assert.equal(valid.ok, true);
+    assert.equal(valid.verifiedFiles, 3);
+    assert.match(valid.treeSha256, /^[0-9a-f]{64}$/);
+
+    const stale = validateSqliteSplitArtifact(splitDir, {
+      expectedWasmSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+      requireManifest: true,
+    });
+    assert.equal(stale.ok, false);
+    assert.match(stale.reason, /wasm_sha256_mismatch/);
+
+    // Reject unlisted extra chunk (tree_sha256 + file_count mismatch)
+    const extraChunk = path.join(splitDir, "chunk_extra.mjs");
+    writeFileSync(extraChunk, "export function f_extra() { return 99; }\n", "utf8");
+    const withUnlisted = validateSqliteSplitArtifact(splitDir, {
+      expectedWasmSha256: TEST_WASM_SHA256,
+      requireManifest: true,
+    });
+    assert.equal(withUnlisted.ok, false);
+    assert.match(withUnlisted.reason, /artifact_tree_hash_mismatch/);
+    rmSync(extraChunk);
+
+    // 1-byte flip with identical file size
+    const origChunk = readFileSync(path.join(splitDir, "chunk_0.mjs"), "utf8");
+    writeFileSync(path.join(splitDir, "chunk_0.mjs"), "export function f_0() { return 43; }\n", "utf8");
+    const tampered = validateSqliteSplitArtifact(splitDir, { requireManifest: true });
+    assert.equal(tampered.ok, false);
+    assert.match(tampered.reason, /artifact_tree_hash_mismatch/);
+    writeFileSync(path.join(splitDir, "chunk_0.mjs"), origChunk, "utf8");
+
+    // Reject missing referenced chunk from index.mjs
+    rmSync(path.join(splitDir, "chunk_0.mjs"));
+    const missingChunk = validateSqliteSplitArtifact(splitDir, { requireManifest: true });
+    assert.equal(missingChunk.ok, false);
+    assert.match(missingChunk.reason, /missing_referenced_chunk:chunk_0\.mjs/);
+    writeFileSync(path.join(splitDir, "chunk_0.mjs"), origChunk, "utf8");
+
+    // Reject non-canonical status="completed" or empty artifacts.files
+    const origManifestRaw = readFileSync(manifestPath, "utf8");
+    const badStatus = JSON.parse(origManifestRaw);
+    badStatus.status = "completed";
+    writeFileSync(manifestPath, JSON.stringify(badStatus), "utf8");
+    const rejectedStatus = validateSqliteSplitArtifact(splitDir, { requireManifest: true });
+    assert.equal(rejectedStatus.ok, false);
+    assert.match(rejectedStatus.reason, /incomplete stage build: status=completed/);
+
+    const emptyFiles = JSON.parse(origManifestRaw);
+    emptyFiles.artifacts.file_count = 0;
+    emptyFiles.artifacts.files = [];
+    writeFileSync(manifestPath, JSON.stringify(emptyFiles), "utf8");
+    const rejectedEmpty = validateSqliteSplitArtifact(splitDir, { requireManifest: true });
+    assert.equal(rejectedEmpty.ok, false);
+    assert.equal(rejectedEmpty.reason, "empty_artifact_manifest_files");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 test("NEGATIVE: Number-converted BigInt roundtrip fails true 64-bit precision validation", () => {
@@ -203,10 +394,7 @@ test("NEGATIVE: Number-converted BigInt roundtrip fails true 64-bit precision va
 });
 
 test("static browser-compatibility audit passes on sqlite3 split ESM", (t) => {
-  if (!existsSync(SPLIT_DIR)) {
-    t.skip(`split dir not found: ${SPLIT_DIR}`);
-    return;
-  }
+  if (!requireOrSkipSplitDir(t)) return;
   const audit = auditSplitDirForBrowser(SPLIT_DIR);
   assert.equal(audit.ok, true, `static audit failed: ${JSON.stringify(audit.findings)}`);
   assert.ok(audit.filesScanned >= 12);
@@ -214,12 +402,12 @@ test("static browser-compatibility audit passes on sqlite3 split ESM", (t) => {
 });
 
 test("headless Chromium executes full real SQLite SQL workload with WebAssembly undefined", async (t) => {
-  if (!existsSync(SPLIT_DIR)) {
-    t.skip(`split dir not found: ${SPLIT_DIR}`);
-    return;
-  }
+  if (!requireOrSkipSplitDir(t)) return;
   const engines = detectBrowserEngines();
   if (!engines.chromium.installed) {
+    if (REQUIRE_QUALIFICATION) {
+      assert.fail("UNWASM_REQUIRE_QUALIFICATION=1 requires Chromium to be installed");
+    }
     t.skip("Chromium not installed");
     return;
   }
