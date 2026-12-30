@@ -27,7 +27,15 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { encodeValue, extractTable, LINEITEM_DDL, SYNTH_ROWS } from '../phase25/duckdb_sql_worker.mjs'
+import {
+  computeTimingAccounting,
+  encodeValue,
+  evaluateMeasurementValidity,
+  extractTable,
+  LINEITEM_DDL,
+  SYNTH_ROWS,
+} from '../phase25/duckdb_sql_worker.mjs'
+export { computeTimingAccounting, evaluateMeasurementValidity }
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const SCHEMA_VERSION = 'unwasm-phase29-ddl-breakdown-v1'
@@ -269,6 +277,7 @@ async function runSingleProcess(opts) {
     ? JSON.parse(readFileSync(resolve(opts.oracleJson), 'utf8'))
     : null
 
+  const tStart = performance.now()
   const tReq0 = performance.now()
   const duckdb = require('@duckdb/duckdb-wasm/dist/duckdb-node-blocking.cjs')
   const module_require_ms = performance.now() - tReq0
@@ -314,11 +323,14 @@ async function runSingleProcess(opts) {
   const tConn0 = performance.now()
   const conn = db.connect()
   const connect_ms = performance.now() - tConn0
+  const wall_start_to_connect_ms = performance.now() - tStart
 
   const scaling = []
   const failures = []
   let first_noop_sql_ms = null
   let first_noop_fetch_ms = null
+  let wall_start_to_first_sql_ms = null
+  let total_verify_ms = 0
   let ctas_lineitem_ms = null
   let ctas_verify = null
   let teardown_ms = null
@@ -332,6 +344,7 @@ async function runSingleProcess(opts) {
     const tNoop2 = performance.now()
     first_noop_sql_ms = tNoop1 - tNoop0
     first_noop_fetch_ms = tNoop2 - tNoop1
+    wall_start_to_first_sql_ms = tNoop2 - tStart
     if (noopTbl.row_count !== 1) {
       failures.push(`first_noop_sql row_count=${noopTbl.row_count}`)
     }
@@ -355,10 +368,13 @@ async function runSingleProcess(opts) {
       conn.query('COMMIT')
       const commit_ms = performance.now() - tCommit0
 
+      const tV0 = performance.now()
       const chk = readSingleRowChecksum(conn, tableName)
       const oracleEntry = oracle?.scaling?.find((s) => s.row_count === n) ?? null
       const expected = oracleEntry ? oracleEntry.checksum : expectedChecksum(n)
       const verify = verifyChecksumPayload(chk.checksum, expected)
+      const verify_ms = performance.now() - tV0
+      total_verify_ms += verify_ms
       if (!verify.ok) {
         failures.push(`scale_${n}: ${verify.reasons.join('; ')}`)
       }
@@ -372,6 +388,7 @@ async function runSingleProcess(opts) {
         total_ddl_load_ms: create_table_ms + begin_ms + insert_data_ms + commit_ms,
         checksum_exec_ms: chk.exec_ms,
         type_conversion_fetch_ms: chk.fetch_ms,
+        verify_ms,
         checksum: chk.checksum,
         verify,
       })
@@ -381,33 +398,74 @@ async function runSingleProcess(opts) {
     const tCtas0 = performance.now()
     conn.query(buildLineitemDdl(opts.lineitemRows))
     ctas_lineitem_ms = performance.now() - tCtas0
+    const tCtasV0 = performance.now()
     const ctasChk = readSingleRowChecksum(conn, 'lineitem')
     const ctasExpected = oracle?.ctas_lineitem?.checksum ?? expectedChecksum(opts.lineitemRows)
     ctas_verify = verifyChecksumPayload(ctasChk.checksum, ctasExpected)
+    const ctas_verify_ms = performance.now() - tCtasV0
+    total_verify_ms += ctas_verify_ms
     if (!ctas_verify.ok) {
       failures.push(`ctas_lineitem: ${ctas_verify.reasons.join('; ')}`)
     }
 
+    const timingsPayload = {
+      module_require_ms,
+      engine_load_ms,
+      runtime_init_ms,
+      get_version_ms,
+      connect_ms,
+      init_total_ms: module_require_ms + engine_load_ms + runtime_init_ms + connect_ms,
+      init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
+      wall_start_to_connect_ms,
+      wall_start_to_first_sql_ms,
+      first_noop_sql_ms,
+      first_noop_fetch_ms,
+      ctas_lineitem_ms,
+      total_verify_ms,
+      teardown_ms: null,
+      init_accounting: computeTimingAccounting({
+        wallMs: wall_start_to_connect_ms,
+        components: {
+          module_require_ms,
+          engine_load_ms,
+          runtime_init_ms,
+          get_version_ms,
+          connect_ms,
+        },
+      }),
+    }
+    const sqlCorrectnessPassed = failures.length === 0
+    const measurementCheck = evaluateMeasurementValidity(timingsPayload, {
+      requiredKeys: [
+        'module_require_ms',
+        'engine_load_ms',
+        'runtime_init_ms',
+        'get_version_ms',
+        'connect_ms',
+        'wall_start_to_connect_ms',
+        'first_noop_sql_ms',
+        'ctas_lineitem_ms',
+      ],
+    })
+
     return {
       schema: SCHEMA_VERSION,
       mode: opts.mode,
+      cold_or_warm: {
+        first_noop_sql: 'cold',
+        scaling_after_noop: 'warm',
+        ctas_lineitem: 'warm',
+      },
       timestamp_utc: new Date().toISOString(),
       node: process.version,
       v8: process.versions.v8,
       duckdb_version,
-      status: failures.length === 0 ? 'PASS' : 'FAIL',
-      timings: {
-        module_require_ms,
-        engine_load_ms,
-        runtime_init_ms,
-        get_version_ms,
-        connect_ms,
-        init_with_version_ms: module_require_ms + engine_load_ms + runtime_init_ms + get_version_ms + connect_ms,
-        first_noop_sql_ms,
-        first_noop_fetch_ms,
-        ctas_lineitem_ms,
-        teardown_ms: null,
-      },
+      sql_correctness_passed: sqlCorrectnessPassed,
+      sql_correctness_status: sqlCorrectnessPassed ? 'PASS' : 'FAIL',
+      measurement_valid: measurementCheck.ok,
+      measurement_reasons: measurementCheck.reasons,
+      status: sqlCorrectnessPassed && measurementCheck.ok ? 'PASS' : 'FAIL',
+      timings: timingsPayload,
       scaling,
       linear_fit_insert: fitLinearScaling(scaling.map((s) => ({ n: s.row_count, ms: s.insert_data_ms }))),
       linear_fit_total_ddl: fitLinearScaling(scaling.map((s) => ({ n: s.row_count, ms: s.total_ddl_load_ms }))),
@@ -431,22 +489,98 @@ async function runSingleProcess(opts) {
   }
 }
 
-function aggregateRuns(runs) {
+export const REQUIRED_BREAKDOWN_TIMING_KEYS = Object.freeze([
+  'module_require_ms',
+  'engine_load_ms',
+  'runtime_init_ms',
+  'get_version_ms',
+  'connect_ms',
+  'wall_start_to_connect_ms',
+  'first_noop_sql_ms',
+  'ctas_lineitem_ms',
+])
+
+export function evaluateRunIntegrity(run) {
+  if (!run || typeof run !== 'object') {
+    return {
+      sql_correctness_passed: false,
+      measurement_valid: false,
+      reasons: ['run_missing'],
+      init_accounting: null,
+    }
+  }
+  const sqlCorrectnessPassed =
+    typeof run.sql_correctness_passed === 'boolean'
+      ? run.sql_correctness_passed
+      : Array.isArray(run.failures)
+        ? run.failures.length === 0
+        : run.status === 'PASS'
+  const timings = run.timings ?? null
+  const initAccounting =
+    timings?.init_accounting ??
+    (timings
+      ? computeTimingAccounting({
+          wallMs: timings.wall_start_to_connect_ms,
+          components: {
+            module_require_ms: timings.module_require_ms,
+            engine_load_ms: timings.engine_load_ms,
+            runtime_init_ms: timings.runtime_init_ms,
+            get_version_ms: timings.get_version_ms,
+            connect_ms: timings.connect_ms,
+          },
+        })
+      : null)
+  const measurementCheck = evaluateMeasurementValidity(
+    timings ? { ...timings, init_accounting: initAccounting } : null,
+    { requiredKeys: REQUIRED_BREAKDOWN_TIMING_KEYS },
+  )
+  const reasons = [...measurementCheck.reasons]
+  if (run.measurement_valid === false && reasons.length === 0) {
+    reasons.push(...(Array.isArray(run.measurement_reasons) && run.measurement_reasons.length > 0 ? run.measurement_reasons : ['measurement_marked_invalid']))
+  }
+  if (!sqlCorrectnessPassed) {
+    reasons.push('sql_correctness_failed')
+  }
+  return {
+    sql_correctness_passed: sqlCorrectnessPassed,
+    measurement_valid: measurementCheck.ok && run.measurement_valid !== false,
+    reasons,
+    init_accounting: initAccounting,
+  }
+}
+
+export function aggregateRuns(runs) {
   const keys = [
     'module_require_ms',
     'engine_load_ms',
     'runtime_init_ms',
     'get_version_ms',
     'connect_ms',
+    'init_total_ms',
     'init_with_version_ms',
+    'wall_start_to_connect_ms',
+    'wall_start_to_first_sql_ms',
     'first_noop_sql_ms',
     'first_noop_fetch_ms',
     'ctas_lineitem_ms',
+    'total_verify_ms',
   ]
-  const timings = Object.fromEntries(keys.map((k) => [k, summarizeSamples(runs.map((r) => r.timings[k]))]))
-  const rowCounts = runs[0]?.scaling?.map((s) => s.row_count) ?? []
+  const evaluated = (runs ?? []).map((run, idx) => ({
+    run_index: idx,
+    run,
+    check: evaluateRunIntegrity(run),
+  }))
+  const validEntries = evaluated.filter((e) => e.check.measurement_valid)
+  const excludedEntries = evaluated.filter((e) => !e.check.measurement_valid)
+  const validRuns = validEntries.map((e) => e.run)
+
+  const timings = Object.fromEntries(
+    keys.map((k) => [k, summarizeSamples(validRuns.map((r) => r.timings?.[k]))]),
+  )
+  const rowCounts = (validRuns[0] ?? runs[0])?.scaling?.map((s) => s.row_count) ?? []
   const scaling = rowCounts.map((n) => {
-    const entries = runs.map((r) => r.scaling.find((s) => s.row_count === n)).filter(Boolean)
+    const entries = validRuns.map((r) => r.scaling?.find((s) => s.row_count === n)).filter(Boolean)
+    const allEntries = (runs ?? []).map((r) => r.scaling?.find((s) => s.row_count === n)).filter(Boolean)
     return {
       row_count: n,
       create_table_ms: summarizeSamples(entries.map((e) => e.create_table_ms)),
@@ -456,16 +590,53 @@ function aggregateRuns(runs) {
       total_ddl_load_ms: summarizeSamples(entries.map((e) => e.total_ddl_load_ms)),
       checksum_exec_ms: summarizeSamples(entries.map((e) => e.checksum_exec_ms)),
       type_conversion_fetch_ms: summarizeSamples(entries.map((e) => e.type_conversion_fetch_ms)),
-      all_verified: entries.every((e) => e.verify?.ok),
+      all_verified: allEntries.length > 0 && allEntries.every((e) => e.verify?.ok),
     }
   })
+
+  const sqlCorrectnessPassed =
+    evaluated.length > 0 && evaluated.every((e) => e.check.sql_correctness_passed)
+  const measurementValid =
+    evaluated.length > 0 && evaluated.every((e) => e.check.measurement_valid)
+  const allAccountingOk =
+    evaluated.length > 0 && evaluated.every((e) => e.check.init_accounting?.ok === true)
+  const excludedRuns = excludedEntries.map((e) => ({
+    run_index: e.run_index,
+    sql_correctness_passed: e.check.sql_correctness_passed,
+    reasons: e.check.reasons,
+    init_accounting: e.check.init_accounting,
+  }))
+
   return {
     schema: SCHEMA_VERSION,
     mode: runs[0]?.mode ?? null,
+    cold_or_warm: runs[0]?.cold_or_warm ?? {
+      first_noop_sql: 'cold',
+      scaling_after_noop: 'warm',
+      ctas_lineitem: 'warm',
+    },
     runs: runs.length,
+    valid_run_count: validRuns.length,
+    excluded_run_count: excludedRuns.length,
     node: process.version,
     duckdb_version: runs[0]?.duckdb_version ?? null,
-    all_passed: runs.every((r) => r.status === 'PASS'),
+    sql_correctness_passed: sqlCorrectnessPassed,
+    sql_correctness_status: sqlCorrectnessPassed ? 'PASS' : 'FAIL',
+    measurement_valid: measurementValid,
+    all_passed: sqlCorrectnessPassed && measurementValid,
+    accounting: {
+      all_accounting_ok: allAccountingOk,
+      valid_run_count: validRuns.length,
+      excluded_run_count: excludedRuns.length,
+      per_run: evaluated.map((e) => ({
+        run_index: e.run_index,
+        measurement_valid: e.check.measurement_valid,
+        reasons: e.check.reasons,
+        init_accounting: e.check.init_accounting,
+      })),
+      excluded_runs: excludedRuns,
+    },
+    excluded_runs: excludedRuns,
     timings,
     scaling,
     linear_fit_insert_median: fitLinearScaling(
@@ -474,6 +645,7 @@ function aggregateRuns(runs) {
     linear_fit_total_ddl_median: fitLinearScaling(
       scaling.map((s) => ({ n: s.row_count, ms: s.total_ddl_load_ms.median })),
     ),
+    raw_runs: runs,
   }
 }
 
