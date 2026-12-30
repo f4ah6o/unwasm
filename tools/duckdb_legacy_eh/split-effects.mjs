@@ -13,8 +13,25 @@ export function unwrapSplit(result, toError) {
   throw new TypeError('generated JS violated the MoonBit RC2 raising-function ABI');
 }
 
-export function wrapWasmException(error, wasmTags, runtimeTags) {
-  if (!(error instanceof WebAssembly.Exception)) throw error;
+export function wrapWasmException(
+  error,
+  wasmTags,
+  runtimeTags,
+  { allowPureJs = false, isPureJsException = null } = {},
+) {
+  const isNativeWasmExc =
+    typeof WebAssembly !== 'undefined' &&
+    typeof WebAssembly.Exception === 'function' &&
+    error instanceof WebAssembly.Exception;
+  const isPureJsExc =
+    allowPureJs === true &&
+    !isNativeWasmExc &&
+    error !== null &&
+    typeof error === 'object' &&
+    (typeof isPureJsException === 'function'
+      ? isPureJsException(error) === true
+      : typeof error.is === 'function' && typeof error.getArg === 'function');
+  if (!isNativeWasmExc && !isPureJsExc) throw error;
   const index = wasmTags.findIndex(tag => error.is(tag));
   if (index < 0) throw error;
   return splitErr({
@@ -25,12 +42,18 @@ export function wrapWasmException(error, wasmTags, runtimeTags) {
   });
 }
 
-export function unwrapWasmException(error, wasmTags, runtimeTags) {
+export function unwrapWasmException(error, wasmTags, runtimeTags, createException = null) {
   const idx = error?._0?.index;
   if (!Number.isInteger(idx) || !wasmTags[idx] ||
       error._0.identity !== runtimeTags[idx].identity || error._2 !== 0 ||
       error._1?.len !== 1 || error._1.buf[0]?.$tag !== 0) {
     return new TypeError('unsupported escaping DuckDB guest exception');
   }
-  return new WebAssembly.Exception(wasmTags[idx], [error._1.buf[0]._0]);
+  if (typeof createException === 'function') {
+    return createException(wasmTags[idx], [error._1.buf[0]._0]);
+  }
+  if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.Exception === 'function') {
+    return new WebAssembly.Exception(wasmTags[idx], [error._1.buf[0]._0]);
+  }
+  return new TypeError('cannot construct escaping exception without WebAssembly.Exception or createException adapter');
 }

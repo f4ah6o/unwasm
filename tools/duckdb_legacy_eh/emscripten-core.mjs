@@ -7,11 +7,24 @@ const mask = (1 << 20) - 1;
 // (module (import "" "" (memory 0 32767 shared)))
 // Uses Wasm's native import type check to enforce maximum <= 32767 on external
 // shared memories (SharedArrayBuffer.maxByteLength is not usable for Wasm memories).
-const sharedMemoryMaxCheckModule = new WebAssembly.Module(new Uint8Array([
-  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-  0x02, 0x09, 0x01, 0x00, 0x00, 0x02, 0x03, 0x00, 0xff, 0xff, 0x01,
-]));
+// Lazy-initialized so importing emscripten-core.mjs for non-shared Pure-JS mode
+// does not touch WebAssembly when globalThis.WebAssembly === undefined.
+let sharedMemoryMaxCheckModule = null;
+function getSharedMemoryMaxCheckModule() {
+  if (sharedMemoryMaxCheckModule !== null) return sharedMemoryMaxCheckModule;
+  if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
+    throw new TypeError('shared memory requires WebAssembly.Module');
+  }
+  sharedMemoryMaxCheckModule = new WebAssembly.Module(new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x02, 0x09, 0x01, 0x00, 0x00, 0x02, 0x03, 0x00, 0xff, 0xff, 0x01,
+  ]));
+  return sharedMemoryMaxCheckModule;
+}
 export function assertSharedMemoryMaxPages(memory) {
+  if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Memory !== 'function') {
+    throw new TypeError('shared memory requires WebAssembly.Memory');
+  }
   if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
     throw new TypeError('expected a shared WebAssembly.Memory');
   }
@@ -21,7 +34,7 @@ export function assertSharedMemoryMaxPages(memory) {
     );
   }
   try {
-    new WebAssembly.Instance(sharedMemoryMaxCheckModule, { '': { '': memory } });
+    new WebAssembly.Instance(getSharedMemoryMaxCheckModule(), { '': { '': memory } });
   } catch (error) {
     if (error instanceof WebAssembly.LinkError) {
       throw new WebAssembly.RuntimeError(
@@ -119,10 +132,16 @@ function initializer(source, runtime) {
 
 export function makeDuckDbEngine({
   descriptors, publicNames, dylink, signatures, passiveData = null,
-}, meta, data, registerAll) {
+}, meta, data, registerAll, options = {}) {
   const metadataBytes = customsOnlyBytes(Uint8Array.from(dylink));
-  const metadataOnly = new WebAssembly.Module(metadataBytes);
   const shared = passiveData !== null;
+  const hasWebAssembly =
+    typeof WebAssembly !== 'undefined' && typeof WebAssembly.Module === 'function';
+  if (shared && !hasWebAssembly) {
+    throw new TypeError('shared DuckDB mode requires WebAssembly');
+  }
+  const pureJs = !shared ? (options?.pureJs ?? null) : null;
+  const metadataOnly = hasWebAssembly ? new WebAssembly.Module(metadataBytes) : null;
   if (meta.schema !== 2 || !meta.legacyExceptions || meta.memShared !== shared ||
       (meta.startCall !== null) !== shared || (shared && meta.dataWrites.length !== 0)) {
     throw new Error('unexpected generated ABI/wasm profile');
@@ -132,14 +151,22 @@ export function makeDuckDbEngine({
   }
 
   function instantiate(imports) {
-    const memory = shared ? imports.env?.memory
-      : new WebAssembly.Memory({initial: meta.memInitial, maximum: meta.memMax});
-    if (!(memory instanceof WebAssembly.Memory) ||
-        (shared && !(memory.buffer instanceof SharedArrayBuffer))) {
-      throw new Error('threads needs Emscripten’s imported shared env.memory');
-    }
+    let memory;
     if (shared) {
+      memory = imports.env?.memory;
+      if (!(memory instanceof WebAssembly.Memory) || !(memory.buffer instanceof SharedArrayBuffer)) {
+        throw new Error('threads needs Emscripten’s imported shared env.memory');
+      }
       assertSharedMemoryMaxPages(memory);
+    } else if (hasWebAssembly && !pureJs) {
+      memory = new WebAssembly.Memory({initial: meta.memInitial, maximum: meta.memMax});
+    } else if (pureJs && typeof pureJs.createMemory === 'function') {
+      memory = pureJs.createMemory({initial: meta.memInitial, maximum: meta.memMax});
+      if (!memory || !(memory.buffer instanceof ArrayBuffer) || typeof memory.grow !== 'function') {
+        throw new TypeError('pureJs.createMemory must return an ArrayBuffer-backed memory with grow()');
+      }
+    } else {
+      throw new TypeError('non-shared instantiation without WebAssembly requires a pureJs adapter');
     }
     let cachedBuf = null;
     let view = null;
@@ -230,14 +257,27 @@ export function makeDuckDbEngine({
       elem_segs: [new Int32Array()],
       eh_tags: [{index: 0, identity: {val: undefined}}, {index: 1, identity: {val: undefined}}],
     };
-    const nativeTags = [0, 1].map(() => new WebAssembly.Tag({parameters: ['i32']}));
+    const nativeTags =
+      hasWebAssembly && !pureJs
+        ? [0, 1].map(() => new WebAssembly.Tag({parameters: ['i32']}))
+        : [0, 1].map(() => pureJs.createTag({parameters: ['i32']}));
     let g = 0;
     for (const desc of descriptors) {
       if (desc.kind === 'function' || (shared && desc.kind === 'memory' &&
           desc.module === 'env' && desc.name === 'memory')) continue;
       if (desc.kind !== 'global') throw new Error('unsupported import: ' + JSON.stringify(desc));
       const linked = imports[desc.module]?.[desc.name];
-      if (!(linked instanceof WebAssembly.Global)) throw new Error('unlinked global: ' + desc.name);
+      const isWasmGlobal =
+        typeof WebAssembly !== 'undefined' &&
+        typeof WebAssembly.Global === 'function' &&
+        linked instanceof WebAssembly.Global;
+      const isPureGlobal =
+        !isWasmGlobal &&
+        pureJs !== null &&
+        linked !== null &&
+        typeof linked === 'object' &&
+        'value' in linked;
+      if (!isWasmGlobal && !isPureGlobal) throw new Error('unlinked global: ' + desc.name);
       Object.defineProperty(rt, 'g_' + g++, {
         configurable: false, enumerable: true,
         get: () => internal(linked.value),
@@ -265,7 +305,15 @@ export function makeDuckDbEngine({
     }
     registerAll(rt);
 
-    const unwrapGuestError = error => unwrapWasmException(error, nativeTags, rt.eh_tags);
+    const usePureJsExceptions = !shared && (!hasWebAssembly || pureJs !== null);
+    const wrapExceptionOptions = {
+      allowPureJs: usePureJsExceptions,
+      isPureJsException: usePureJsExceptions ? (pureJs?.isException ?? null) : null,
+    };
+    const createEscapingException =
+      usePureJsExceptions ? (pureJs?.createException ?? null) : null;
+    const unwrapGuestError = error =>
+      unwrapWasmException(error, nativeTags, rt.eh_tags, createEscapingException);
     function bindHost(fn) {
       return function(_rt, a0, a1, a2, a3) {
         calls.host++;
@@ -285,7 +333,7 @@ export function makeDuckDbEngine({
           if (r === undefined) return splitOk(undefined);
           return splitOk(convertResult(r, internal));
         } catch (error) {
-          return wrapWasmException(error, nativeTags, rt.eh_tags);
+          return wrapWasmException(error, nativeTags, rt.eh_tags, wrapExceptionOptions);
         }
       };
     }
